@@ -28,6 +28,7 @@ import {
 } from 'react'
 import {
   ICommandService,
+  IEditorService,
   IStorageService,
   autorun,
   CommandsRegistry,
@@ -57,7 +58,7 @@ import {
   type ITreeFocusSource,
   type ITreeRowRenderContext,
 } from '@universe-editor/workbench-ui'
-import { ChevronDown, ChevronRight } from 'lucide-react'
+import { ChevronDown, ChevronRight, FileDiff } from 'lucide-react'
 import { FileIcon } from '../files/fileIconTheme.js'
 import { resolveIcon } from '../icons/icon-map.js'
 import { readDroppedResources } from '../../services/dnd/resourceDropTransfer.js'
@@ -66,10 +67,12 @@ import { invocationOpenTarget, resolveOpenTarget } from '../../services/editor/o
 import { scmHostPath } from '../../services/scm/scmHostPath.js'
 import {
   SCM_TARGETED_OPEN_COMMANDS,
+  scmRowCommandArgs,
   scmTargetedOpenArgs,
 } from '../../services/scm/scmRowCommands.js'
+import { openChangesReview } from '../changesReview/openChangesReview.js'
 import type { ScmResourceArg } from '../../services/scm/scmResourceArg.js'
-import { useService, useObservable } from '../useService.js'
+import { useService, useOptionalService, useObservable } from '../useService.js'
 import { useViewFocusable } from '../useViewFocusable.js'
 import { useRemoteAuthority } from '../useRemoteAuthority.js'
 import {
@@ -195,15 +198,6 @@ function decorationStyle(resource: ISourceControlResourceStateDto): CSSPropertie
     ...(d.strikeThrough ? { textDecoration: 'line-through' } : {}),
     ...(d.faded ? { opacity: 0.6 } : {}),
   }
-}
-
-/** Arguments to pass when running a resource row's click command. A provider can
- *  attach explicit `command.arguments` (e.g. p4's shelved rows, which have no
- *  local file so they carry the changelist + depot path instead); otherwise the
- *  resource DTO itself is the argument (the common file-row case). */
-function commandArgs(resource: ISourceControlResourceStateDto): unknown[] {
-  const explicit = resource.command?.arguments
-  return explicit && explicit.length > 0 ? explicit : [resource]
 }
 
 // --- Tree model ------------------------------------------------------------
@@ -541,11 +535,11 @@ const ScmFileRow = memo(function ScmFileRow({
   }
   const openChange = (): void => {
     if (resource.command)
-      void commandService.executeCommand(resource.command.command, ...commandArgs(resource))
+      void commandService.executeCommand(resource.command.command, ...scmRowCommandArgs(resource))
   }
   const openChangePinned = (): void => {
     if (resource.command)
-      void commandService.executeCommand(resource.command.command, ...commandArgs(resource), {
+      void commandService.executeCommand(resource.command.command, ...scmRowCommandArgs(resource), {
         pinned: true,
       })
   }
@@ -735,6 +729,7 @@ const ScmGroupRow = memo(function ScmGroupRow({
   revision: number
 }) {
   const commandService = useService(ICommandService)
+  const editorService = useOptionalService(IEditorService)
   const authority = useRemoteAuthority()
   const groupScope = useMemo(
     () => ({ scmProvider: providerId, scmResourceGroup: node.groupId }),
@@ -843,6 +838,25 @@ const ScmGroupRow = memo(function ScmGroupRow({
         {node.label}
       </span>
       <span className={styles['groupActions']}>
+        {node.groupId === 'workingTree' && (
+          <button
+            type="button"
+            className={styles['actionButton']}
+            data-testid="scm-group-review"
+            data-tooltip={localize('changesReview.openScm', 'Review Changes')}
+            aria-label={localize('changesReview.openScm', 'Review Changes')}
+            onClick={(e) => {
+              e.stopPropagation()
+              if (editorService === undefined) return
+              openChangesReview(
+                { kind: 'scm', providerId, rootUri, groupId: node.groupId },
+                { editorService },
+              )
+            }}
+          >
+            <FileDiff size={16} strokeWidth={1.6} aria-hidden="true" />
+          </button>
+        )}
         {groupActions.map((a) => (
           <ActionButton
             key={a.id}
@@ -1471,7 +1485,7 @@ function ScmProviderView({ model, revision }: { model: IScmSourceControlModel; r
             // Space previews the change without stealing focus from the list.
             void commandService.executeCommand(
               n.resource.command.command,
-              ...commandArgs(n.resource),
+              ...scmRowCommandArgs(n.resource),
               {
                 preserveFocus: true,
               },
@@ -1482,12 +1496,15 @@ function ScmProviderView({ model, revision }: { model: IScmSourceControlModel; r
           if (target !== 'default') {
             void commandService.executeCommand(
               n.resource.command.command,
-              ...commandArgs(n.resource),
+              ...scmRowCommandArgs(n.resource),
               { pinned: true, openTarget: target },
             )
             return
           }
-          void commandService.executeCommand(n.resource.command.command, ...commandArgs(n.resource))
+          void commandService.executeCommand(
+            n.resource.command.command,
+            ...scmRowCommandArgs(n.resource),
+          )
         }}
       />
 

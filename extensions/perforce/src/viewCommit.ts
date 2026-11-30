@@ -170,29 +170,49 @@ export function revealPathForFile(
   )?.path
 }
 
+/** Both revision texts of one changed file (the review page's content source). */
+export interface P4GraphFileDiffContent {
+  /** Display path used to derive the diff language. */
+  readonly path: string
+  readonly original: string
+  readonly modified: string
+}
+
+/**
+ * Print both revisions of one file. `options.preserveFocus` previews the diff
+ * without stealing focus (Space-preview from the commit-changes view), mirroring
+ * the git extension's `git-graph.openFileDiff`.
+ */
+export async function getGraphFileDiffContent(
+  target: PerforceClient,
+  req: P4GraphFileDiffRequest,
+): Promise<P4GraphFileDiffContent> {
+  const { left, right } = fileDiffRevs(req.depotFile, req.status, req.rev)
+  const [original, modified] = await Promise.all([
+    target.printRevision(left),
+    target.printRevision(right),
+  ])
+  return { path: displayPath(req.depotFile), original, modified }
+}
+
 /**
  * `perforce-graph.openFileDiff` handler: print both revisions of one file and
- * open them in the renderer's diff editor. `options.preserveFocus` previews
- * the diff without stealing focus (Space-preview from the commit-changes
- * view), mirroring the git extension's `git-graph.openFileDiff`.
+ * open them in the renderer's diff editor.
  */
 export async function openGraphFileDiff(
   target: PerforceClient,
   req: P4GraphFileDiffRequest,
   options?: { pinned?: boolean; preserveFocus?: boolean; openTarget?: 'side' | 'newWindow' },
 ): Promise<void> {
+  const content = await getGraphFileDiffContent(target, req)
   const { left, right } = fileDiffRevs(req.depotFile, req.status, req.rev)
-  const [original, modified] = await Promise.all([
-    target.printRevision(left),
-    target.printRevision(right),
-  ])
   const leftLabel = left ? left.slice(left.indexOf('#')) : '∅'
   const rightLabel = right ? right.slice(right.indexOf('#')) : '∅'
   await commands.executeCommand('_workbench.openDiff', {
-    title: `${basename(displayPath(req.depotFile))} (${leftLabel} ↔ ${rightLabel})`,
-    originalUri: pathToFileURL(displayPath(req.depotFile)).href,
-    original,
-    modified,
+    title: `${basename(content.path)} (${leftLabel} ↔ ${rightLabel})`,
+    originalUri: pathToFileURL(content.path).href,
+    original: content.original,
+    modified: content.modified,
     pinned: options?.pinned ?? false,
     preserveFocus: options?.preserveFocus ?? false,
     ...(req.localPath ? { openableUri: pathToFileURL(req.localPath).href } : {}),

@@ -1,17 +1,24 @@
 /*---------------------------------------------------------------------------------------------
  *  Copyright (c) Universe Editor Authors. All rights reserved.
  *  CommitChangesViewToolbar — the Commit Changes view's title-bar actions,
- *  rendered in the SideBar header via the view toolbar registry. Leads with an
- *  "Open in Graph" button (reveals the current commit in the provider's
+ *  rendered in the SideBar header via the view toolbar registry. Leads with a
+ *  "Review Changes" button (opens the multi-file review tab for this commit)
+ *  and an "Open in Graph" button (reveals the current commit in the provider's
  *  history graph); the collapse/expand-all buttons and the `…` overflow with
  *  the View as List / View as Tree toggle come from the shared changesTree
  *  toolbar pieces. State is shared with the view body through
  *  commitChangesViewState.
  *--------------------------------------------------------------------------------------------*/
 
-import { CommandsRegistry, ICommandService, localize } from '@universe-editor/platform'
+import {
+  CommandsRegistry,
+  ICommandService,
+  IEditorService,
+  localize,
+} from '@universe-editor/platform'
 import { useObservable, useService } from '../../useService.js'
 import { ActionButton } from '../scmShared.js'
+import { openChangesReview } from '../../changesReview/openChangesReview.js'
 import {
   ChangesTreeCollapseExpandButtons,
   ChangesTreeViewModeOverflow,
@@ -31,6 +38,7 @@ function openCommitGraphCommand(providerId: string): string {
 
 export function CommitChangesViewToolbar() {
   const commandService = useService(ICommandService)
+  const editorService = useService(IEditorService)
   const payload = useObservable(commitChangesViewState.payload)
   const viewMode = useObservable(commitChangesViewState.viewMode)
 
@@ -41,6 +49,15 @@ export function CommitChangesViewToolbar() {
 
   return (
     <>
+      <ActionButton
+        action={{
+          id: 'commitChanges.review',
+          title: localize('changesReview.openCommit', 'Review Changes'),
+          command: 'commitChanges.review',
+          icon: 'compare-changes',
+        }}
+        onRun={() => openChangesReview({ kind: 'commit', payload }, { editorService })}
+      />
       {hasGraph && graphCommand !== null && (
         <ActionButton
           action={{

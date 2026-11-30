@@ -10,22 +10,29 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import {
   CommandsRegistry,
   ICommandService,
+  IEditorService,
   InstantiationService,
   ServiceCollection,
   type IDisposable,
 } from '@universe-editor/platform'
 import type { ShowCommitChangesPayload } from '@universe-editor/extensions-common'
 import { ServicesContext } from '../../../useService.js'
+import { ChangesReviewEditorInput } from '../../../../services/editor/ChangesReviewEditorInput.js'
 import { CommitChangesViewToolbar } from '../CommitChangesViewToolbar.js'
 import { commitChangesViewState } from '../viewState.js'
 
 const executeCommand = vi.fn(async (..._args: unknown[]) => undefined)
+const openEditor = vi.fn(async (..._args: unknown[]) => undefined)
 
 function renderToolbar() {
   const services = new ServiceCollection()
   services.set(ICommandService, {
     _serviceBrand: undefined,
     executeCommand,
+  } as never)
+  services.set(IEditorService, {
+    _serviceBrand: undefined,
+    openEditor,
   } as never)
   return render(
     <ServicesContext.Provider value={new InstantiationService(services)}>
@@ -82,6 +89,24 @@ describe('CommitChangesViewToolbar', () => {
 
     fireEvent.click(screen.getByTestId('scm-title-action-commitChanges.openInGraph'))
     expect(executeCommand).toHaveBeenCalledWith('_workbench.openGitGraph', 'a1b2c3d')
+  })
+
+  it('opens the review tab for the shown commit', () => {
+    renderToolbar()
+    act(() => {
+      commitChangesViewState.show(payload())
+    })
+
+    fireEvent.click(screen.getByTestId('scm-title-action-commitChanges.review'))
+    expect(openEditor).toHaveBeenCalledTimes(1)
+    const input = openEditor.mock.calls[0]?.[0]
+    expect(input).toBeInstanceOf(ChangesReviewEditorInput)
+    expect((input as ChangesReviewEditorInput).id).toBe('changesReview:commit:git:a1b2c3d')
+  })
+
+  it('hides the review button before any payload has been shown', () => {
+    renderToolbar()
+    expect(screen.queryByTestId('scm-title-action-commitChanges.review')).toBeNull()
   })
 
   it('Open in Graph executes the perforce reveal bridge with the changelist id', () => {

@@ -615,6 +615,10 @@ function registerGitCommands(
       const path = args[0] as string
       return mgr.resolveRepo({ rootUri: graph.current })?.openChange(join(graph.current, path))
     }),
+    register('git-graph.getFileDiffContent', (...args: unknown[]) => {
+      const req = args[0] as GitGraphFileDiffRequest
+      return getGitGraphFileDiffContent(req.root ?? graph.current, req, log)
+    }),
     register('git-graph.openFileDiff', async (...args: unknown[]) => {
       const req = args[0] as GitGraphFileDiffRequest
       const options = args[1] as
