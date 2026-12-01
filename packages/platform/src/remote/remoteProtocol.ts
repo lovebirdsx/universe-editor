@@ -81,8 +81,14 @@ import type { WatcherHostRequest, WatcherHostResponse } from '../files/watcherPr
  * silent fallback to the client host's paths. Restart the daemon after
  * upgrading: an old daemon fails the handshake with
  * `protocol version 15 != 16`.
+ * v16 → v17: the fileWatcher tunnel's response stream gains `{ kind: 'resync' }`
+ * (events may have been missed after a backend rearm or a watcher child
+ * restart). An older daemon never sends it, so a newer client would silently
+ * miss the rescan signal and show stale explorer state after a remote watcher
+ * restart. Restart the daemon after upgrading: an old daemon fails the
+ * handshake with `protocol version 16 != 17`.
  */
-export const REMOTE_PROTOCOL_VERSION = 16
+export const REMOTE_PROTOCOL_VERSION = 17
 
 /** Scheme of remote workspace resources: `remote-ssh://<authority>/<path>`. */
 export const REMOTE_SCHEME = 'remote-ssh'
@@ -295,7 +301,8 @@ export interface IRemoteDaemonInfo {
  * Requests resolve when the server accepted the message (acks still arrive via
  * `onMessage`), which lets the local WatcherProcessClient reuse its seq/ack and
  * desired/replay machinery unchanged. Event paths inside `WatcherHostResponse`
- * are server fsPath strings — the documented string-path exception.
+ * are server fsPath strings — the documented string-path exception. The server
+ * also forwards its watcher-client restarts/resyncs as `{ kind: 'resync' }`.
  */
 export interface IRemoteWatcherTunnel {
   readonly onMessage: Event<WatcherHostResponse>

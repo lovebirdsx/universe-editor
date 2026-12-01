@@ -48,4 +48,18 @@ export interface WatcherErrorResponse {
   readonly error: string
 }
 
-export type WatcherHostResponse = WatcherAckResponse | WatcherEventsResponse | WatcherErrorResponse
+/**
+ * The host may have missed filesystem events (backend rearmed after an error,
+ * kernel buffer overflow, or a watcher process restart). Not tied to a single
+ * subscription: consumers holding a materialized view should rescan/backfill
+ * rather than expect synthetic per-file events.
+ */
+export interface WatcherResyncResponse {
+  readonly kind: 'resync'
+}
+
+export type WatcherHostResponse =
+  | WatcherAckResponse
+  | WatcherEventsResponse
+  | WatcherErrorResponse
+  | WatcherResyncResponse

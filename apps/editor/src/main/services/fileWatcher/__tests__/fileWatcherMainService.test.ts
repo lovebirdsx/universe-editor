@@ -519,7 +519,7 @@ describe('FileWatcherMainService', () => {
       const sub = svc.onDidRestart(() => {
         restarted = true
       })
-      transports[0]!.simulateCrash()
+      await transports[0]!.simulateCrash()
 
       await vi.waitFor(() => expect(restarted).toBe(true), WAIT)
       expect(transports.length).toBe(2)
@@ -532,6 +532,45 @@ describe('FileWatcherMainService', () => {
         svc._flushForTests()
         const matched = c.events.find((e) => normPath(reviveFsPath(e)) === normPath(target))
         expect(matched).toBeDefined()
+      }, WAIT)
+      c.stop()
+      sub.dispose()
+    },
+    WATCHER_TEST_TIMEOUT,
+  )
+
+  it(
+    'keeps every focus scope desired across a host crash and re-arms them all',
+    async () => {
+      const scopeA = join(root, 'Client')
+      const scopeB = join(root, 'Server')
+      await fs.mkdir(scopeA)
+      await fs.mkdir(scopeB)
+      await svc.watch(URI.file(root), {
+        scopes: [URI.file(scopeA), URI.file(scopeB)],
+      })
+      expect(transports.length).toBe(1)
+
+      let restarted = false
+      const sub = svc.onDidRestart(() => {
+        restarted = true
+      })
+      // 订阅途中崩溃不得 reject 在途 subscribe 而让 main 清掉 desired；
+      // 两个 scope 都必须恢复。
+      await transports[0]!.simulateCrash()
+      await vi.waitFor(() => expect(restarted).toBe(true), WAIT)
+      expect(transports.length).toBe(2)
+
+      const c = startCollecting(svc)
+      const fileA = join(scopeA, 'after-crash-a.txt')
+      const fileB = join(scopeB, 'after-crash-b.txt')
+      await fs.writeFile(fileA, 'a')
+      await fs.writeFile(fileB, 'b')
+      await vi.waitFor(() => {
+        svc._flushForTests()
+        const paths = c.events.map((e) => normPath(reviveFsPath(e)))
+        expect(paths).toContain(normPath(fileA))
+        expect(paths).toContain(normPath(fileB))
       }, WAIT)
       c.stop()
       sub.dispose()

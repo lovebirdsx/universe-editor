@@ -10,6 +10,7 @@ import { rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import {
   ChannelPair,
+  Emitter,
   InMemoryMessagePassingProtocol,
   ProxyChannel,
   REMOTE_PROTOCOL_VERSION,
@@ -20,12 +21,15 @@ import {
   type IRemoteHandshakeService,
   type IRemoteWatcherTunnel,
   type ITextSearchMainService,
+  type WatcherHostRequest,
   type WatcherHostResponse,
 } from '@universe-editor/platform'
 import { createRemoteServer } from '../server.js'
 import type {
   IRemoteAgentBinaryService,
   IRemoteExtensionManagementService,
+  IWatcherTransport,
+  WatcherTransportFactory,
 } from '@universe-editor/node-services'
 import { mkTempDir } from '@universe-editor/temp-root'
 
@@ -46,7 +50,11 @@ afterEach(async () => {
   )
 })
 
-function connect(options?: { agentBinaryDir?: string; dataDir?: string }): {
+function connect(options?: {
+  agentBinaryDir?: string
+  dataDir?: string
+  watcherTransportFactory?: WatcherTransportFactory
+}): {
   getClient: <T extends object>(name: string) => T
   dispose: () => void
 } {
@@ -56,6 +64,9 @@ function connect(options?: { agentBinaryDir?: string; dataDir?: string }): {
   const serverDisposable = createRemoteServer(serverPair.server, undefined, {
     ...(options?.agentBinaryDir !== undefined ? { agentBinaryDir: options.agentBinaryDir } : {}),
     ...(options?.dataDir !== undefined ? { dataDir: options.dataDir } : {}),
+    ...(options?.watcherTransportFactory !== undefined
+      ? { watcherTransportFactory: options.watcherTransportFactory }
+      : {}),
   })
   return {
     getClient: <T extends object>(name: string) =>
@@ -70,11 +81,75 @@ function connect(options?: { agentBinaryDir?: string; dataDir?: string }): {
   }
 }
 
+/**
+ * 可控的服务端 watcher transport：在微任务里 ack（或按配置回错误），
+ * 测试可随时触发一次子进程退出。
+ */
+class ControllableTransport implements IWatcherTransport {
+  readonly posted: WatcherHostRequest[] = []
+  ackError: string | undefined
+  private readonly _onMessage = new Emitter<WatcherHostResponse>()
+  readonly onMessage = this._onMessage.event
+  private readonly _onExit = new Emitter<number | undefined>()
+  readonly onExit = this._onExit.event
+
+  post(msg: WatcherHostRequest): void {
+    this.posted.push(msg)
+    queueMicrotask(() => {
+      this._onMessage.fire(
+        this.ackError === undefined
+          ? { kind: 'ack', seq: msg.seq }
+          : { kind: 'ack', seq: msg.seq, error: this.ackError },
+      )
+    })
+  }
+
+  kill(): void {}
+
+  emitExit(code = 1): void {
+    this._onExit.fire(code)
+  }
+
+  subscribeDirs(): string[] {
+    return this.posted.flatMap((m) => (m.kind === 'subscribe' ? [m.dir] : []))
+  }
+}
+
 function nextAck(tunnel: IRemoteWatcherTunnel, seq: number, timeoutMs = 8000): Promise<void> {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error(`no ack for seq ${seq}`)), timeoutMs)
     const sub = tunnel.onMessage((msg: WatcherHostResponse) => {
       if (msg.kind === 'ack' && msg.seq === seq) {
+        clearTimeout(timer)
+        sub.dispose()
+        resolve()
+      }
+    })
+  })
+}
+
+function nextAckMessage(
+  tunnel: IRemoteWatcherTunnel,
+  seq: number,
+  timeoutMs = 8000,
+): Promise<Extract<WatcherHostResponse, { kind: 'ack' }>> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`no ack for seq ${seq}`)), timeoutMs)
+    const sub = tunnel.onMessage((msg: WatcherHostResponse) => {
+      if (msg.kind === 'ack' && msg.seq === seq) {
+        clearTimeout(timer)
+        sub.dispose()
+        resolve(msg)
+      }
+    })
+  })
+}
+
+function nextResync(tunnel: IRemoteWatcherTunnel, timeoutMs = 8000): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('no resync')), timeoutMs)
+    const sub = tunnel.onMessage((msg: WatcherHostResponse) => {
+      if (msg.kind === 'resync') {
         clearTimeout(timer)
         sub.dispose()
         resolve()
@@ -208,6 +283,50 @@ describe('createRemoteServer', () => {
       const ack1 = nextAck(tunnel, 1)
       await tunnel.post({ kind: 'unsubscribe', seq: 1, id: 1 })
       await ack1
+    } finally {
+      dispose()
+    }
+  }, 15000)
+
+  it('forwards a server watcher child restart as an explicit resync', async () => {
+    const transports: ControllableTransport[] = []
+    const watcherTransportFactory: WatcherTransportFactory = () => {
+      const t = new ControllableTransport()
+      transports.push(t)
+      return t
+    }
+    const { getClient, dispose } = connect({ watcherTransportFactory })
+    const tunnel = getClient<IRemoteWatcherTunnel>(RemoteChannels.FileWatcher)
+    try {
+      const ack0 = nextAck(tunnel, 0)
+      await tunnel.post({ kind: 'subscribe', seq: 0, id: 1, dir: '/ws', ignore: [] })
+      await ack0
+      expect(transports).toHaveLength(1)
+
+      // 子进程崩溃：服务端 client 会在新的子进程上重新武装订阅，
+      // 必须通知远端编辑器重扫。
+      const resync = nextResync(tunnel)
+      transports[0]!.emitExit(1)
+      await resync
+      expect(transports).toHaveLength(2)
+      expect(transports[1]!.subscribeDirs()).toEqual(['/ws'])
+    } finally {
+      dispose()
+    }
+  }, 15000)
+
+  it('forwards a genuine subscribe error as an ack, not a resync', async () => {
+    const transport = new ControllableTransport()
+    transport.ackError = 'ENOENT: missing directory'
+    const { getClient, dispose } = connect({ watcherTransportFactory: () => transport })
+    const tunnel = getClient<IRemoteWatcherTunnel>(RemoteChannels.FileWatcher)
+    try {
+      const ack = nextAckMessage(tunnel, 0)
+      await tunnel.post({ kind: 'subscribe', seq: 0, id: 1, dir: '/missing', ignore: [] })
+      const msg = await ack
+      expect(msg.error).toContain('ENOENT')
+      // 没有发生退出，真实失败不能被伪装成 resync。
+      expect(transport.subscribeDirs()).toEqual(['/missing'])
     } finally {
       dispose()
     }

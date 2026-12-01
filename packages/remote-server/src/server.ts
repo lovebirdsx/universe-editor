@@ -131,6 +131,10 @@ export function createRemoteServer(
   )
   disposables.add(watcherClient.onFileEvents((msg) => watcherEvents.fire(msg)))
   disposables.add(watcherClient.onWatchError((msg) => watcherEvents.fire(msg)))
+  // 服务端 client 既会在 watcher 子进程重启后（订阅已重放）触发，也会在后端
+  // resync（Windows 重新武装/溢出）时触发。远端编辑器只需要「事件可能缺失」这
+  // 个后果——转发成显式 resync，让其 onDidRestart 触发并重扫视图。
+  disposables.add(watcherClient.onDidRestart(() => watcherEvents.fire({ kind: 'resync' })))
 
   const watcherTunnel: IRemoteWatcherTunnel = {
     onMessage: watcherEvents.event,

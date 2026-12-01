@@ -66,7 +66,9 @@ node-services 的 `TextSearchService` 把 `_onDidSearchProgress` / `_onDidSearch
 **远端 watcher 通道被多个特性共享**：窗口文件监听与触发器配置热加载都经同一条 `RemoteChannels.FileWatcher`
 （`IRemoteWatcherTunnel` + `WatcherHost` 协议）订阅远端目录，server 端按客户端发来的订阅 id 记账。订阅 id
 必须由 main 进程**全局唯一分配**（`allocateRemoteWatchId`）后再下发——各调用方自己的计数器都从 1 开始，
-两处撞 id 会互相顶掉订阅，表现为其中一侧的热加载 / 监听静默失效。
+两处撞 id 会互相顶掉订阅，表现为其中一侧的热加载 / 监听静默失效。server 端 watcher client 的重启
+（`onDidRestart`）会在响应流里转发为显式 `{ kind: 'resync' }`（协议 v16 → v17），远端编辑器据此重扫视图；
+旧 daemon 不会发该消息，握手会按协议号失败并走重装链。
 
 **Remote Explorer 的 target 行**：侧栏 2026-08-15 把 4 个平铺 view（SSH Targets / WSL Targets / Connections /
 Recent）合并为单一 `workbench.view.remote.targets`（"Targets"）树，构建是纯函数 `buildRemoteTree`

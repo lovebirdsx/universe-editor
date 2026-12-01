@@ -109,10 +109,11 @@ export interface IFileWatcherService {
   readonly onDidChangeFiles: Event<readonly IFileChangeEvent[]>
 
   /**
-   * Fires after the underlying watcher process crashed and was restarted with
-   * the subscription re-armed. Filesystem events during the gap are lost —
-   * consumers holding a materialized view (e.g. an explorer tree) should
-   * rescan on this signal.
+   * Fires when filesystem events may have been missed: after the underlying
+   * watcher process crashed and was restarted with subscriptions re-armed, or
+   * when a backend signals a resync (Windows watcher rearm after a handle
+   * error, kernel buffer overflow). Consumers holding a materialized view
+   * (e.g. an explorer tree) should rescan on this signal.
    */
   readonly onDidRestart: Event<void>
 }

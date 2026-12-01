@@ -40,6 +40,24 @@ class FakeTransport implements IWatcherTransport {
   emitExit(code?: number): void {
     this._onExit.fire(code)
   }
+
+  ack(seq: number, error?: string): void {
+    this.emitMessage(error === undefined ? { kind: 'ack', seq } : { kind: 'ack', seq, error })
+  }
+
+  lastSeq(): number {
+    const last = this.posted.at(-1)
+    if (!last) throw new Error('no request posted')
+    return last.seq
+  }
+
+  subscribeDirs(): string[] {
+    return this.posted.flatMap((m) => (m.kind === 'subscribe' ? [m.dir] : []))
+  }
+
+  subscribeIds(): number[] {
+    return this.posted.flatMap((m) => (m.kind === 'subscribe' ? [m.id] : []))
+  }
 }
 
 describe('WatcherProcessClient', () => {
@@ -95,7 +113,7 @@ describe('WatcherProcessClient', () => {
     await expect(p).rejects.toThrow('ENOENT')
   })
 
-  it('routes events and watch errors by id', async () => {
+  it('routes events for desired ids and watch errors by id', async () => {
     await client.watch(1, '/ws', [])
     const events: number[] = []
     const errors: number[] = []
@@ -106,9 +124,35 @@ describe('WatcherProcessClient', () => {
       id: 1,
       events: [{ path: '/ws/a', type: 'create' }],
     })
+    transports[0]!.emitMessage({
+      kind: 'events',
+      id: 2,
+      events: [{ path: '/ws/b', type: 'create' }],
+    })
     transports[0]!.emitMessage({ kind: 'watch-error', id: 7, error: 'boom' })
     expect(events).toEqual([1])
     expect(errors).toEqual([7])
+  })
+
+  it('stops forwarding events for an id after it is unwatched', async () => {
+    await client.watch(1, '/ws', [])
+    const events: number[] = []
+    client.onFileEvents((m) => events.push(m.id))
+    await client.unwatch(1)
+    transports[0]!.emitMessage({
+      kind: 'events',
+      id: 1,
+      events: [{ path: '/ws/a', type: 'create' }],
+    })
+    expect(events).toEqual([])
+  })
+
+  it('treats a resync message as onDidRestart', async () => {
+    await client.watch(1, '/ws', [])
+    let restarted = 0
+    client.onDidRestart(() => restarted++)
+    transports[0]!.emitMessage({ kind: 'resync' })
+    expect(restarted).toBe(1)
   })
 
   it('restarts after a crash and replays desired subscriptions', async () => {
@@ -129,9 +173,11 @@ describe('WatcherProcessClient', () => {
   it('replay uses the latest desired dir when a watch raced the restart delay', async () => {
     await client.watch(1, '/old', [])
     transports[0]!.emitExit(1)
-    // Before the restart timer fires, the window switches folders.
-    await client.watch(1, '/new', [])
+    // 重启定时器触发前窗口切换了目录；等待现在跨越重启，
+    // 所以要等重放跑完再 await。
+    const raced = client.watch(1, '/new', [])
     await vi.advanceTimersByTimeAsync(400)
+    await raced
 
     const subs = transports
       .slice(1)
@@ -184,20 +230,6 @@ describe('WatcherProcessClient', () => {
     expect(transports.length).toBe(1)
   })
 
-  it('rejects in-flight requests when the host exits', async () => {
-    transports.length = 0
-    const t = new FakeTransport()
-    t.autoAck = false
-    const localClient = new WatcherProcessClient(() => {
-      transports.push(t)
-      return t
-    })
-    const p = localClient.watch(1, '/ws', [])
-    t.emitExit(1)
-    await expect(p).rejects.toThrow(/exited/)
-    localClient.dispose()
-  })
-
   it('ignores a stale exit from an already-replaced transport', async () => {
     await client.watch(1, '/ws', [])
     transports[0]!.emitExit(1)
@@ -207,6 +239,332 @@ describe('WatcherProcessClient', () => {
     transports[0]!.emitExit(1)
     await vi.advanceTimersByTimeAsync(1000)
     expect(transports.length).toBe(2)
+  })
+})
+
+// 崩溃/恢复：host 异常退出的语义是「暂时中断」，进行中的订阅必须活过重启；
+// 真实 ack 错误才是「永久失败」。这些用例用完全手动的 ack 保证时序可复现。
+describe('WatcherProcessClient crash recovery', () => {
+  let clients: WatcherProcessClient[]
+
+  const manualClient = () => {
+    const transports: FakeTransport[] = []
+    const client = new WatcherProcessClient(() => {
+      const t = new FakeTransport()
+      t.autoAck = false
+      transports.push(t)
+      return t
+    })
+    clients.push(client)
+    return { client, transports }
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    clients = []
+  })
+
+  afterEach(() => {
+    for (const c of clients) c.dispose()
+    vi.useRealTimers()
+  })
+
+  it('keeps an in-flight subscribe pending across a crash and resolves it after the replay ack', async () => {
+    const { client, transports } = manualClient()
+    let outcome: 'pending' | 'resolved' | 'rejected' = 'pending'
+    const p = client.watch(1, '/ws', []).then(
+      () => {
+        outcome = 'resolved'
+      },
+      () => {
+        outcome = 'rejected'
+      },
+    )
+
+    transports[0]!.emitExit(1)
+    await vi.advanceTimersByTimeAsync(400)
+
+    expect(transports).toHaveLength(2)
+    expect(transports[1]!.posted).toEqual([
+      { kind: 'subscribe', seq: expect.any(Number), id: 1, dir: '/ws', ignore: [] },
+    ])
+    // 还没有重放 ack 前不得结束等待者——否则 main 会把它当成永久失败清掉 desired。
+    expect(outcome).toBe('pending')
+
+    transports[1]!.ack(transports[1]!.lastSeq())
+    await p
+    expect(outcome).toBe('resolved')
+  })
+
+  it('keeps every in-flight subscription across a crash', async () => {
+    const { client, transports } = manualClient()
+    const p1 = client.watch(1, '/a', [])
+    const p2 = client.watch(2, '/b', [])
+
+    transports[0]!.emitExit(1)
+    await vi.advanceTimersByTimeAsync(400)
+
+    const replay = transports[1]!
+    expect(replay.subscribeDirs().sort()).toEqual(['/a', '/b'])
+    for (const msg of replay.posted) replay.ack(msg.seq)
+    await Promise.all([p1, p2])
+  })
+
+  it('merges a watch issued during the restart delay and does not spawn early', async () => {
+    const { client, transports } = manualClient()
+    const p1 = client.watch(1, '/a', [])
+    transports[0]!.ack(transports[0]!.lastSeq())
+    await p1
+
+    transports[0]!.emitExit(1)
+    const p2 = client.watch(2, '/b', [])
+    expect(transports).toHaveLength(1)
+
+    await vi.advanceTimersByTimeAsync(299)
+    expect(transports).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(transports).toHaveLength(2)
+
+    const replay = transports[1]!
+    expect(replay.subscribeDirs().sort()).toEqual(['/a', '/b'])
+    for (const msg of replay.posted) replay.ack(msg.seq)
+    await p2
+  })
+
+  it('unwatch during the restart delay cancels the restart and does not resurrect the id', async () => {
+    const { client, transports } = manualClient()
+    const p1 = client.watch(1, '/a', [])
+    transports[0]!.ack(transports[0]!.lastSeq())
+    await p1
+
+    transports[0]!.emitExit(1)
+    const pending = client.watch(1, '/a', [])
+    await client.unwatch(1)
+    await pending
+
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(transports).toHaveLength(1)
+
+    const p2 = client.watch(2, '/b', [])
+    expect(transports).toHaveLength(2)
+    expect(transports[1]!.subscribeIds()).toEqual([2])
+    expect(transports[1]!.subscribeDirs()).toEqual(['/b'])
+    transports[1]!.ack(transports[1]!.lastSeq())
+    await p2
+  })
+
+  it('replacement during the restart delay resolves the old waiter as a no-op and only replays the latest', async () => {
+    const { client, transports } = manualClient()
+    const p1 = client.watch(1, '/old', [])
+    transports[0]!.ack(transports[0]!.lastSeq())
+    await p1
+
+    transports[0]!.emitExit(1)
+    const oldWaiter = client.watch(1, '/old', [])
+    const newWaiter = client.watch(1, '/new', [])
+    // 旧调用者按 no-op 结束，避免它的 catch 去 unwatch 已经被替换的新 id。
+    await expect(oldWaiter).resolves.toBeUndefined()
+
+    await vi.advanceTimersByTimeAsync(400)
+    expect(transports[1]!.subscribeDirs()).toEqual(['/new'])
+    transports[1]!.ack(transports[1]!.lastSeq())
+    await newWaiter
+
+    // 再次崩溃不会把被替换掉的旧目标复活。
+    transports[1]!.emitExit(1)
+    await vi.advanceTimersByTimeAsync(400)
+    expect(transports[2]!.subscribeDirs()).toEqual(['/new'])
+  })
+
+  it('ignores a stale ack from a superseded version without touching the new intent', async () => {
+    const { client, transports } = manualClient()
+    const first = client.watch(1, '/a', [])
+    const staleSeq = transports[0]!.lastSeq()
+    let secondOutcome: 'pending' | 'resolved' | 'rejected' = 'pending'
+    const second = client.watch(1, '/b', []).then(
+      () => {
+        secondOutcome = 'resolved'
+      },
+      () => {
+        secondOutcome = 'rejected'
+      },
+    )
+    const currentSeq = transports[0]!.lastSeq()
+
+    transports[0]!.ack(staleSeq, 'stale failure')
+    await Promise.resolve()
+    expect(secondOutcome).toBe('pending')
+
+    transports[0]!.ack(currentSeq)
+    await second
+    expect(secondOutcome).toBe('resolved')
+    await first
+
+    transports[0]!.emitExit(1)
+    await vi.advanceTimersByTimeAsync(400)
+    expect(transports[1]!.subscribeDirs()).toEqual(['/b'])
+  })
+
+  it('a real ack error rejects and drops the desired entry so it is not replayed', async () => {
+    const { client, transports } = manualClient()
+    const p = client.watch(1, '/missing', [])
+    const rejection = expect(p).rejects.toThrow('ENOENT')
+
+    transports[0]!.ack(transports[0]!.lastSeq(), 'ENOENT')
+    await rejection
+
+    transports[0]!.emitExit(1)
+    await vi.advanceTimersByTimeAsync(400)
+    expect(transports).toHaveLength(1)
+
+    const p2 = client.watch(2, '/b', [])
+    expect(transports[1]!.subscribeIds()).toEqual([2])
+    transports[1]!.ack(transports[1]!.lastSeq())
+    await p2
+  })
+
+  it('survives a second crash during replay and fires onDidRestart once', async () => {
+    const { client, transports } = manualClient()
+    let restarted = 0
+    client.onDidRestart(() => restarted++)
+    const p = client.watch(1, '/ws', [])
+
+    transports[0]!.emitExit(1)
+    await vi.advanceTimersByTimeAsync(300)
+    expect(transports[1]!.subscribeDirs()).toEqual(['/ws'])
+
+    transports[1]!.emitExit(1)
+    await vi.advanceTimersByTimeAsync(300)
+    expect(transports[2]!.subscribeDirs()).toEqual(['/ws'])
+
+    transports[2]!.ack(transports[2]!.lastSeq())
+    await p
+    expect(restarted).toBe(1)
+
+    // 已废弃 transport 的陈旧 ack 不得影响当前状态。
+    transports[1]!.ack(transports[1]!.lastSeq())
+    expect(restarted).toBe(1)
+  })
+
+  it('settles a watch added while an already-confirmed subscription is replaying', async () => {
+    const { client, transports } = manualClient()
+    const first = client.watch(1, '/ws', [])
+    transports[0]!.ack(transports[0]!.lastSeq())
+    await first
+    transports[0]!.emitExit(1)
+    await vi.advanceTimersByTimeAsync(300)
+
+    let settled = false
+    const repeated = client.watch(1, '/ws', []).then(() => {
+      settled = true
+    })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(settled).toBe(false)
+    transports[1]!.ack(transports[1]!.lastSeq())
+    await vi.advanceTimersByTimeAsync(0)
+    expect(settled).toBe(true)
+    await repeated
+  })
+
+  it('retries an identical watch after its backend reported a runtime error', async () => {
+    const { client, transports } = manualClient()
+    const first = client.watch(1, '/ws', [])
+    transports[0]!.ack(transports[0]!.lastSeq())
+    await first
+    transports[0]!.emitMessage({ kind: 'watch-error', id: 1, error: 'handle closed' })
+    const retry = client.watch(1, '/ws', [])
+    expect(transports[0]!.subscribeIds()).toEqual([1, 1])
+    transports[0]!.ack(transports[0]!.lastSeq())
+    await retry
+  })
+
+  it('reports a failed replay even when the original watch was already acknowledged', async () => {
+    const { client, transports } = manualClient()
+    const first = client.watch(1, '/ws', [])
+    transports[0]!.ack(transports[0]!.lastSeq())
+    await first
+    const errors: string[] = []
+    client.onWatchError((msg) => errors.push(msg.error))
+    transports[0]!.emitExit(1)
+    await vi.advanceTimersByTimeAsync(300)
+    transports[1]!.ack(transports[1]!.lastSeq(), 'ENOENT')
+    expect(errors).toEqual(['ENOENT'])
+  })
+
+  it('rejects a failed spawn without leaving a subscription to replay', async () => {
+    let fail = true
+    const transport = new FakeTransport()
+    const client = new WatcherProcessClient(() => {
+      if (fail) throw new Error('spawn failed')
+      return transport
+    })
+    clients.push(client)
+    await expect(client.watch(1, '/failed', [])).rejects.toThrow('spawn failed')
+    fail = false
+    await client.watch(2, '/good', [])
+    expect(transport.subscribeIds()).toEqual([2])
+  })
+
+  it('recovers from a synchronous post failure through the bounded restart path', async () => {
+    let fail = true
+    const transports: FakeTransport[] = []
+    const client = new WatcherProcessClient(() => {
+      const transport = new FakeTransport()
+      if (fail)
+        transport.post = () => {
+          throw new Error('channel closed')
+        }
+      transports.push(transport)
+      return transport
+    })
+    clients.push(client)
+    let settled = false
+    const pending = client.watch(1, '/ws', []).then(() => {
+      settled = true
+    })
+    await Promise.resolve()
+    expect(settled).toBe(false)
+    fail = false
+    await vi.advanceTimersByTimeAsync(300)
+    await pending
+    expect(settled).toBe(true)
+    expect(transports).toHaveLength(2)
+    expect(transports[0]!.killed).toBe(true)
+  })
+
+  it('dispose terminates the pending waiter', async () => {
+    const { client } = manualClient()
+    const p = client.watch(1, '/ws', [])
+    const rejection = expect(p).rejects.toThrow(/disposed/)
+    client.dispose()
+    await rejection
+  })
+
+  it('rejects pending waiters when the crash loop trips the fuse', async () => {
+    const { client, transports } = manualClient()
+    const p = client.watch(1, '/ws', [])
+    const rejection = expect(p).rejects.toThrow(/broken/)
+
+    for (let i = 0; i < 4; i++) {
+      transports[transports.length - 1]!.emitExit(1)
+      await vi.advanceTimersByTimeAsync(400)
+    }
+    await rejection
+    expect(transports).toHaveLength(4)
+  })
+
+  it('resolves an in-flight unsubscribe when the host exits', async () => {
+    const { client, transports } = manualClient()
+    const p = client.watch(1, '/ws', [])
+    transports[0]!.ack(transports[0]!.lastSeq())
+    await p
+
+    const unwatch = client.unwatch(1)
+    transports[0]!.emitExit(1)
+    await expect(unwatch).resolves.toBeUndefined()
+
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(transports).toHaveLength(1)
   })
 })
 
