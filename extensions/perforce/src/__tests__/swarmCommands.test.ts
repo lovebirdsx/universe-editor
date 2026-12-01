@@ -12,6 +12,8 @@ const mocks = vi.hoisted(() => ({
   obliterateReview: vi.fn(),
   printRevisionResult: vi.fn(),
   printRevisionBytesResult: vi.fn(),
+  printRevisionForReview: vi.fn(),
+  describeChangeFiles: vi.fn(),
   unshelveFiles: vi.fn(),
   dashboard: vi.fn(),
   showErrorMessage: vi.fn(),
@@ -216,6 +218,8 @@ describe('registerSwarmCommands review operations', () => {
     mocks.obliterateReview.mockReset()
     mocks.printRevisionResult.mockReset()
     mocks.printRevisionBytesResult.mockReset()
+    mocks.printRevisionForReview.mockReset()
+    mocks.describeChangeFiles.mockReset()
     mocks.dashboard.mockReset()
     mocks.showErrorMessage.mockReset()
     logger.debug.mockClear()
@@ -230,6 +234,8 @@ describe('registerSwarmCommands review operations', () => {
           p4Service: {},
           printRevisionResult: mocks.printRevisionResult,
           printRevisionBytesResult: mocks.printRevisionBytesResult,
+          printRevisionForReview: mocks.printRevisionForReview,
+          describeChangeFiles: mocks.describeChangeFiles,
         },
       } as never,
       logger,
@@ -446,6 +452,57 @@ describe('registerSwarmCommands review operations', () => {
     expect(textResult).not.toHaveProperty('error')
     expect(bytesResult.content).toBe('')
     expect(bytesResult).not.toHaveProperty('error')
+  })
+
+  it('honors maxBytes by classifying binary and oversized revisions', async () => {
+    const getContent = (request: Record<string, unknown>) =>
+      mocks.handlers.get('perforce.swarm.getFileContent')?.(request)
+
+    mocks.printRevisionForReview.mockResolvedValueOnce({ kind: 'binary' })
+    expect(
+      await getContent({ depotFile: '//depot/a.bin', revision: '#3', maxBytes: 1024 }),
+    ).toEqual({
+      content: '',
+      binary: true,
+    })
+    expect(mocks.printRevisionForReview).toHaveBeenCalledWith('//depot/a.bin#3', 1024)
+
+    mocks.printRevisionForReview.mockResolvedValueOnce({ kind: 'too-large' })
+    expect(
+      await getContent({ depotFile: '//depot/huge.txt', revision: '#3', maxBytes: 1024 }),
+    ).toEqual({ content: '', tooLarge: true })
+
+    mocks.printRevisionForReview.mockResolvedValueOnce({ kind: 'text', text: 'hello' })
+    expect(
+      await getContent({ depotFile: '//depot/a.txt', revision: '#3', maxBytes: 1024 }),
+    ).toEqual({ content: 'hello' })
+    expect(mocks.printRevisionResult).not.toHaveBeenCalled()
+
+    mocks.printRevisionResult.mockResolvedValue({ content: 'cached' })
+    expect(await getContent({ depotFile: '//depot/a.txt', revision: '#3' })).toEqual({
+      content: 'cached',
+    })
+    expect(mocks.printRevisionResult).toHaveBeenCalledWith('//depot/a.txt#3', false)
+  })
+
+  it('describeVersion distinguishes failed/empty describes and missing clients', async () => {
+    mocks.describeChangeFiles.mockResolvedValueOnce(null)
+    expect(
+      await mocks.handlers.get('perforce.swarm.describeVersion')?.({ change: '900' }),
+    ).toBeNull()
+
+    mocks.describeChangeFiles.mockResolvedValueOnce([])
+    expect(await mocks.handlers.get('perforce.swarm.describeVersion')?.({ change: '900' })).toEqual(
+      [],
+    )
+
+    mocks.describeChangeFiles.mockClear()
+    mocks.handlers.clear()
+    registerSwarmCommands({ active: undefined } as never, logger)
+    expect(
+      await mocks.handlers.get('perforce.swarm.describeVersion')?.({ change: '900' }),
+    ).toBeNull()
+    expect(mocks.describeChangeFiles).not.toHaveBeenCalled()
   })
 })
 

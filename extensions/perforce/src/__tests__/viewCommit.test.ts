@@ -4,7 +4,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PerforceClient } from '../client.js'
 import type { ClientManager } from '../clientManager.js'
 import type { GraphDescribe } from '../p4GraphParser.js'
-import { buildCommitChangesPayload, openGraphFileDiff, viewCommit } from '../viewCommit.js'
+import {
+  buildCommitChangesPayload,
+  getGraphFileDiffContent,
+  openGraphFileDiff,
+  viewCommit,
+} from '../viewCommit.js'
 
 const mocks = vi.hoisted(() => ({
   executeCommand: vi.fn(),
@@ -20,6 +25,7 @@ const ROOT = process.platform === 'win32' ? 'C:\\ws' : '/ws'
 const DEPOT_A = '//depot/main/src/a.txt'
 const DEPOT_B = '//depot/main/src/b.txt'
 const LOCAL_A = join(ROOT, 'src', 'a.txt')
+const REQ = { depotFile: DEPOT_A, status: 'M', rev: '3', localPath: LOCAL_A }
 
 function details(overrides: Partial<GraphDescribe> = {}): GraphDescribe {
   return {
@@ -36,11 +42,14 @@ function details(overrides: Partial<GraphDescribe> = {}): GraphDescribe {
 function fakeClient(overrides: Record<string, unknown> = {}): PerforceClient {
   return {
     root: ROOT,
+    rootUri: ROOT,
     getGraphChangeDetails: vi.fn(async () => ({
       ...details(),
       localPaths: new Map([[DEPOT_A, LOCAL_A]]),
     })),
-    printRevision: vi.fn(async (spec: string | null) => (spec ? `content of ${spec}` : '')),
+    printRevisionForReview: vi.fn(async (spec: string | null) =>
+      spec === null ? { kind: 'missing' } : { kind: 'text', text: `content of ${spec}` },
+    ),
     ...overrides,
   } as unknown as PerforceClient
 }
@@ -65,6 +74,7 @@ describe('buildCommitChangesPayload', () => {
       title: 'Changelist 12345 — fix the crash',
       subtitle: 'alice · ' + new Date(1700000000 * 1000).toLocaleString(),
       commitRef: '12345',
+      rootUri: ROOT,
       openExternalCommand: 'perforce-graph.openFileDiff',
       metadata: {
         author: 'alice',
@@ -195,15 +205,13 @@ describe('viewCommit', () => {
 })
 
 describe('openGraphFileDiff', () => {
-  const REQ = { depotFile: DEPOT_A, status: 'M', rev: '3', localPath: LOCAL_A }
-
   it('prints both revisions and opens the diff, focusing the editor by default', async () => {
     const client = fakeClient()
 
     await openGraphFileDiff(client, REQ)
 
-    expect(client.printRevision).toHaveBeenCalledWith(`${DEPOT_A}#2`)
-    expect(client.printRevision).toHaveBeenCalledWith(`${DEPOT_A}#3`)
+    expect(client.printRevisionForReview).toHaveBeenCalledWith(`${DEPOT_A}#2`)
+    expect(client.printRevisionForReview).toHaveBeenCalledWith(`${DEPOT_A}#3`)
     expect(mocks.executeCommand).toHaveBeenCalledWith(
       '_workbench.openDiff',
       expect.objectContaining({
@@ -245,5 +253,34 @@ describe('openGraphFileDiff', () => {
 
     const payload = mocks.executeCommand.mock.calls[0]?.[1] as Record<string, unknown>
     expect('openableUri' in payload).toBe(false)
+  })
+})
+
+describe('getGraphFileDiffContent', () => {
+  it('returns unavailable instead of an empty side when print fails', async () => {
+    const client = fakeClient({
+      printRevisionForReview: vi.fn(async () => ({
+        kind: 'unavailable',
+        reason: 'p4 print failed',
+      })),
+    })
+    await expect(
+      getGraphFileDiffContent(client, {
+        depotFile: DEPOT_A,
+        status: 'M',
+        rev: '3',
+        localPath: LOCAL_A,
+      }),
+    ).resolves.toEqual({ kind: 'unavailable', reason: 'p4 print failed' })
+  })
+
+  it('does not open a diff for binary or oversized content', async () => {
+    const binary = fakeClient({ printRevisionForReview: vi.fn(async () => ({ kind: 'binary' })) })
+    await openGraphFileDiff(binary, REQ)
+    expect(mocks.executeCommand).not.toHaveBeenCalled()
+
+    const large = fakeClient({ printRevisionForReview: vi.fn(async () => ({ kind: 'too-large' })) })
+    await openGraphFileDiff(large, REQ)
+    expect(mocks.executeCommand).not.toHaveBeenCalled()
   })
 })

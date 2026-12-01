@@ -10,40 +10,17 @@
 import { basename } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { commands } from '@universe-editor/extension-api'
+import {
+  mergeChangeContentSides,
+  type CommitChangesFileEntry,
+  type CommitFileDiffContent,
+  type ShowCommitChangesPayload,
+} from '@universe-editor/extensions-common'
 import { descriptionFirstLine } from './changelist.js'
 import { displayPath, fileDiffRevs, statusFromAction } from './p4GraphParser.js'
 import { uriToFsPath, norm } from './pathUtil.js'
 import type { PerforceClient } from './client.js'
 import type { ClientManager } from './clientManager.js'
-
-interface CommitChangesFileEntry {
-  readonly path: string
-  readonly oldPath: string | null
-  readonly status: string
-  /** Bare absolute path on the provider's host, else null (deleted file). */
-  readonly resourcePath: string | null
-  readonly args: unknown
-}
-
-export interface CommitChangesMetadata {
-  readonly author?: string
-  /** Unix seconds. */
-  readonly authorDate?: number
-  readonly message?: string
-  readonly parents?: string[]
-  readonly compareRefs?: { from: string; to: string }
-}
-
-export interface ShowCommitChangesPayload {
-  readonly providerId: string
-  readonly title: string
-  readonly subtitle?: string
-  readonly commitRef: string
-  readonly openExternalCommand: string
-  readonly files: CommitChangesFileEntry[]
-  readonly revealPath?: string
-  readonly metadata?: CommitChangesMetadata
-}
 
 /** Argument of `perforce-graph.openFileDiff` (structural mirror of the
  *  P4GraphFileDiffRequest contract). */
@@ -108,6 +85,7 @@ export async function buildCommitChangesPayload(
     title: subject ? `${base} — ${subject}` : base,
     subtitle: `${detail.author} · ${new Date(detail.date * 1000).toLocaleString()}`,
     commitRef: String(detail.id),
+    ...(target.rootUri !== undefined ? { rootUri: target.rootUri } : {}),
     openExternalCommand: 'perforce-graph.openFileDiff',
     files,
     metadata: { author: detail.author, authorDate: detail.date, message: detail.body },
@@ -171,28 +149,42 @@ export function revealPathForFile(
 }
 
 /**
+ * Both revision texts of one changed file (the review page's content source),
+ * classified before crossing the command boundary: binary / oversized / failed
+ * reads stay distinguishable from a genuinely empty side.
+ */
+export async function getGraphFileDiffContent(
+  target: PerforceClient,
+  req: P4GraphFileDiffRequest,
+): Promise<CommitFileDiffContent> {
+  const { left, right } = fileDiffRevs(req.depotFile, req.status, req.rev)
+  const [baseline, current] = await Promise.all([
+    target.printRevisionForReview(left),
+    target.printRevisionForReview(right),
+  ])
+  return mergeChangeContentSides(baseline, current)
+}
+
+/**
  * `perforce-graph.openFileDiff` handler: print both revisions of one file and
- * open them in the renderer's diff editor. `options.preserveFocus` previews
- * the diff without stealing focus (Space-preview from the commit-changes
- * view), mirroring the git extension's `git-graph.openFileDiff`.
+ * open them in the renderer's diff editor.
  */
 export async function openGraphFileDiff(
   target: PerforceClient,
   req: P4GraphFileDiffRequest,
   options?: { pinned?: boolean; preserveFocus?: boolean; openTarget?: 'side' | 'newWindow' },
 ): Promise<void> {
+  const content = await getGraphFileDiffContent(target, req)
+  // Binary / oversized / unreadable content has no text diff to show.
+  if (content.kind !== 'text') return
   const { left, right } = fileDiffRevs(req.depotFile, req.status, req.rev)
-  const [original, modified] = await Promise.all([
-    target.printRevision(left),
-    target.printRevision(right),
-  ])
   const leftLabel = left ? left.slice(left.indexOf('#')) : '∅'
   const rightLabel = right ? right.slice(right.indexOf('#')) : '∅'
   await commands.executeCommand('_workbench.openDiff', {
     title: `${basename(displayPath(req.depotFile))} (${leftLabel} ↔ ${rightLabel})`,
     originalUri: pathToFileURL(displayPath(req.depotFile)).href,
-    original,
-    modified,
+    original: content.baseline,
+    modified: content.current,
     pinned: options?.pinned ?? false,
     preserveFocus: options?.preserveFocus ?? false,
     ...(req.localPath ? { openableUri: pathToFileURL(req.localPath).href } : {}),

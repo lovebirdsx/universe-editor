@@ -16,7 +16,7 @@ import { useCallback, useEffect, useMemo, useRef } from 'react'
 import { EyeOff, FileSymlink } from 'lucide-react'
 import {
   IEditorResolverService,
-  IInstantiationService,
+  IFileService,
   IStorageService,
   IUriIdentityService,
   IWorkspaceService,
@@ -29,9 +29,9 @@ import { useObservable, useService } from '../useService.js'
 import { IAcpSessionService } from '../../services/acp/session/acpSessionService.js'
 import {
   ISessionChangeTrackerService,
+  createTrackedSessionDiffInput,
   type SessionFileChange,
 } from '../../services/acp/session/sessionChangeTracker.js'
-import { DiffEditorInput } from '../../services/editor/DiffEditorInput.js'
 import { ResourcePreviewButton } from '../files/ResourcePreviewButton.js'
 import { basenameOfResource, dirnameOfResource } from '../files/resourceInfo.js'
 import {
@@ -239,30 +239,17 @@ export function SessionChangesView() {
 }
 
 function useOpenChange(): (c: SessionFileChange, preview: boolean, target?: OpenTarget) => void {
-  const inst = useService(IInstantiationService)
+  const fileService = useService(IFileService)
   const resolver = useService(IEditorResolverService)
   const createInput = useCallback(
     (c: SessionFileChange) => {
-      // A file created during the session has no baseline to compare against;
-      // open the real file instead of a blank-left diff.
-      if (c.status === 'added') {
-        return resolver.createEditorInput(c.uri)
-      }
-      const input = inst.createInstance(
-        DiffEditorInput,
-        c.uri,
-        c.baseline,
-        c.current,
-        undefined,
-        c.uri,
-        true,
-      )
-      // Only this list owns the tracker baseline as the left side. A working-tree
-      // diff for the same file shares its id/URI but compares against HEAD.
-      input.setTracksSessionChanges(true)
-      return input
+      // A file created during the session has no baseline to compare against,
+      // and a row without texts has nothing to diff; open the real file instead
+      // of a blank-left (or empty, saveable) diff.
+      if (c.status === 'added' || !c.hasTexts) return resolver.createEditorInput(c.uri)
+      return createTrackedSessionDiffInput(c, fileService)
     },
-    [inst, resolver],
+    [fileService, resolver],
   )
   return useOpenDiffEditor(createInput)
 }

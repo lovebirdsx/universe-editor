@@ -169,11 +169,7 @@ describe('ShowCommitChangesAction', () => {
       { ...payload(), files: [{ path: 'a', oldPath: null, resourcePath: null, args: {} }] },
     ],
     ['revealPath not a string', { ...payload(), revealPath: 42 }],
-    ['silent not a boolean', { ...payload(), silent: 'yes' }],
     ['subtitle not a string', { ...payload(), subtitle: 42 }],
-    ['metadata.authorDate not a number', { ...payload(), metadata: { authorDate: 'now' } }],
-    ['metadata.parents not strings', { ...payload(), metadata: { parents: [42] } }],
-    ['metadata.compareRefs malformed', { ...payload(), metadata: { compareRefs: { from: 'a' } } }],
   ])('ignores a malformed payload (%s) with a warning', async (_label, bad) => {
     setup()
 

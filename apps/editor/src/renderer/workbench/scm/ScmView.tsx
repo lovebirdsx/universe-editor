@@ -38,9 +38,10 @@ import {
   URI,
   localize,
 } from '@universe-editor/platform'
-import type {
-  ICommandDto,
-  ISourceControlResourceStateDto,
+import {
+  dirtyDiffCommandId,
+  type ICommandDto,
+  type ISourceControlResourceStateDto,
 } from '@universe-editor/extensions-common'
 import {
   Tree,
@@ -66,6 +67,7 @@ import { invocationOpenTarget, resolveOpenTarget } from '../../services/editor/o
 import { scmHostPath } from '../../services/scm/scmHostPath.js'
 import {
   SCM_TARGETED_OPEN_COMMANDS,
+  scmRowCommandArgs,
   scmTargetedOpenArgs,
 } from '../../services/scm/scmRowCommands.js'
 import type { ScmResourceArg } from '../../services/scm/scmResourceArg.js'
@@ -195,15 +197,6 @@ function decorationStyle(resource: ISourceControlResourceStateDto): CSSPropertie
     ...(d.strikeThrough ? { textDecoration: 'line-through' } : {}),
     ...(d.faded ? { opacity: 0.6 } : {}),
   }
-}
-
-/** Arguments to pass when running a resource row's click command. A provider can
- *  attach explicit `command.arguments` (e.g. p4's shelved rows, which have no
- *  local file so they carry the changelist + depot path instead); otherwise the
- *  resource DTO itself is the argument (the common file-row case). */
-function commandArgs(resource: ISourceControlResourceStateDto): unknown[] {
-  const explicit = resource.command?.arguments
-  return explicit && explicit.length > 0 ? explicit : [resource]
 }
 
 // --- Tree model ------------------------------------------------------------
@@ -541,11 +534,11 @@ const ScmFileRow = memo(function ScmFileRow({
   }
   const openChange = (): void => {
     if (resource.command)
-      void commandService.executeCommand(resource.command.command, ...commandArgs(resource))
+      void commandService.executeCommand(resource.command.command, ...scmRowCommandArgs(resource))
   }
   const openChangePinned = (): void => {
     if (resource.command)
-      void commandService.executeCommand(resource.command.command, ...commandArgs(resource), {
+      void commandService.executeCommand(resource.command.command, ...scmRowCommandArgs(resource), {
         pinned: true,
       })
   }
@@ -737,8 +730,15 @@ const ScmGroupRow = memo(function ScmGroupRow({
   const commandService = useService(ICommandService)
   const authority = useRemoteAuthority()
   const groupScope = useMemo(
-    () => ({ scmProvider: providerId, scmResourceGroup: node.groupId }),
-    [providerId, node.groupId],
+    () => ({
+      scmProvider: providerId,
+      scmResourceGroup: node.groupId,
+      scmCanReviewGroup:
+        CommandsRegistry.getCommand(dirtyDiffCommandId(providerId, 'getChangeContent')) !==
+          undefined && node.groupId !== 'resolve',
+    }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [providerId, node.groupId, revision],
   )
   const groupActions = useMemo(
     () => menuActions(MenuId.ScmResourceGroupContext, groupScope, 'inline'),
@@ -1471,7 +1471,7 @@ function ScmProviderView({ model, revision }: { model: IScmSourceControlModel; r
             // Space previews the change without stealing focus from the list.
             void commandService.executeCommand(
               n.resource.command.command,
-              ...commandArgs(n.resource),
+              ...scmRowCommandArgs(n.resource),
               {
                 preserveFocus: true,
               },
@@ -1482,12 +1482,15 @@ function ScmProviderView({ model, revision }: { model: IScmSourceControlModel; r
           if (target !== 'default') {
             void commandService.executeCommand(
               n.resource.command.command,
-              ...commandArgs(n.resource),
+              ...scmRowCommandArgs(n.resource),
               { pinned: true, openTarget: target },
             )
             return
           }
-          void commandService.executeCommand(n.resource.command.command, ...commandArgs(n.resource))
+          void commandService.executeCommand(
+            n.resource.command.command,
+            ...scmRowCommandArgs(n.resource),
+          )
         }}
       />
 

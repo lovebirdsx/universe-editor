@@ -62,6 +62,9 @@ const ZH_CN: Readonly<Record<string, string>> = {
   'git.stash.none': '没有储藏。',
   // extension.ts
   'git.commit.noMessage': '请先输入提交消息。',
+  'git.graph.binaryFile': '二进制文件',
+  'git.graph.fileTooLarge': '文件过大，无法显示',
+  'git.graph.fileUnavailable': '文件不可用',
   'git.commit.noChanges': '没有可提交的更改。',
   'git.commit.noChangesToAmend': '没有可用于修正提交的更改。',
   'git.commit.noCommitsToAmend': '没有可修正的提交。',

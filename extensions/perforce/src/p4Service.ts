@@ -36,6 +36,16 @@ export interface P4ExecResult {
   readonly timedOut?: boolean
 }
 
+/** {@link P4Service.execBinary} result. */
+export interface P4BinaryExecResult {
+  readonly stdout: Buffer
+  readonly stderr: string
+  readonly exitCode: number
+  /** Set when stdout exceeded {@link P4ExecOptions.maxOutputBytes}; `stdout` is
+   *  empty because the child was killed mid-stream. */
+  readonly truncated?: boolean
+}
+
 /** Connection coordinates prepended as global options to every command. */
 export interface P4Connection {
   readonly port?: string
@@ -703,12 +713,12 @@ export class P4Service {
   /**
    * Run `p4 <args>` and resolve with stdout as raw bytes, for binary files (e.g.
    * `p4 print` of an xlsx) that UTF-8 decoding would corrupt. Same connection
-   * globals + concurrency gate as {@link exec}; stderr decoded as text.
+   * globals + concurrency gate as {@link exec}; stderr decoded as text. Honors
+   * {@link P4ExecOptions.maxOutputBytes}: past the cap the child is killed and
+   * the result reports `truncated`, so a review read never buffers an unbounded
+   * file just to learn it is too large.
    */
-  execBinary(
-    args: readonly string[],
-    options?: P4ExecOptions,
-  ): Promise<{ stdout: Buffer; stderr: string; exitCode: number }> {
+  execBinary(args: readonly string[], options?: P4ExecOptions): Promise<P4BinaryExecResult> {
     const globals = options?.noConnection ? [] : connectionArgs(this._connection, options?.noClient)
     const full = [...globals, ...args]
     return this._gate.run(
@@ -749,9 +759,22 @@ export class P4Service {
             this._killProcess,
             this._log,
           )
+          const maxBytes = options?.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES
           const stdout: Buffer[] = []
           const stderr: Buffer[] = []
-          proc.stdout.on('data', (chunk: Buffer) => stdout.push(chunk))
+          let stdoutBytes = 0
+          let truncated = false
+          proc.stdout.on('data', (chunk: Buffer) => {
+            if (truncated) return
+            stdoutBytes += chunk.length
+            if (stdoutBytes > maxBytes) {
+              truncated = true
+              stdout.length = 0
+              killQuietly(proc, this._killProcess)
+              return
+            }
+            stdout.push(chunk)
+          })
           proc.stderr.on('data', (chunk: Buffer) => stderr.push(chunk))
           proc.on('error', (err) => {
             watchdog.dispose()
@@ -775,6 +798,7 @@ export class P4Service {
               stdout: Buffer.concat(stdout),
               stderr: Buffer.concat(stderr).toString('utf8'),
               exitCode: code ?? 0,
+              ...(truncated ? { truncated: true } : {}),
             })
           })
         }),

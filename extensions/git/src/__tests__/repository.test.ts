@@ -828,4 +828,82 @@ describe('Repository.openChange', () => {
       repo.dispose()
     }
   })
+
+  it('opens staged HEAD ↔ index and unstaged index ↔ working tree diffs', async () => {
+    const { root, repo } = await initRepo()
+    try {
+      await commitFile(root, 'v1\n', 'base')
+      const file = join(root, 'file.txt')
+      await writeFile(file, 'staged\n')
+      await git(['add', 'file.txt'], root)
+      await writeFile(file, 'disk\n')
+      await repo.refresh()
+
+      await repo.openChange(file, false, false, undefined, undefined, 'index')
+      expect(extensionApiMock.executeCommand).toHaveBeenLastCalledWith(
+        '_workbench.openDiff',
+        expect.objectContaining({
+          title: expect.stringContaining('Staged'),
+          original: 'v1\n',
+          modified: 'staged\n',
+          liveModified: false,
+        }),
+      )
+      await repo.openChange(file, false, false, undefined, undefined, 'workingTree')
+      expect(extensionApiMock.executeCommand).toHaveBeenLastCalledWith(
+        '_workbench.openDiff',
+        expect.objectContaining({
+          title: expect.stringContaining('Working Tree'),
+          original: 'staged\n',
+          modified: 'disk\n',
+          liveModified: true,
+        }),
+      )
+    } finally {
+      repo.dispose()
+    }
+  })
+
+  it('getChangeContent splits staged/working-tree baselines, tracks renames, and detects binary/too-large', async () => {
+    const { root, repo } = await initRepo()
+    try {
+      await git(['config', 'core.autocrlf', 'false'], root)
+      const v1 = 'line-1\nline-2\nline-3\nv1\n'
+      const staged = 'line-1\nline-2\nline-3\nstaged\n'
+      const disk = 'line-1\nline-2\nline-3\ndisk\n'
+      await commitFile(root, v1, 'base')
+      const file = join(root, 'file.txt')
+      await writeFile(file, staged)
+      await git(['add', 'file.txt'], root)
+      await writeFile(file, disk)
+      await writeFile(join(root, 'bin.dat'), Buffer.from([0x00, 0x01, 0x02]))
+      await repo.refresh()
+
+      const content = (groupId: string, resourceUri = file) =>
+        repo.getChangeContent({ groupId, resourceUri })
+      await expect(content('index')).resolves.toEqual({
+        kind: 'text',
+        baseline: v1,
+        current: staged,
+      })
+      await expect(content('workingTree')).resolves.toEqual({
+        kind: 'text',
+        baseline: staged,
+        current: disk,
+      })
+      await expect(content('workingTree', join(root, 'bin.dat'))).resolves.toEqual({
+        kind: 'binary',
+      })
+
+      await git(['mv', 'file.txt', 'renamed.txt'], root)
+      await repo.refresh()
+      await expect(content('index', join(root, 'renamed.txt'))).resolves.toEqual({
+        kind: 'text',
+        baseline: v1,
+        current: staged,
+      })
+    } finally {
+      repo.dispose()
+    }
+  })
 })

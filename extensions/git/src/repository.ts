@@ -13,7 +13,7 @@
  * and types / input-command constants / classifiers in repositoryTypes.ts.
  */
 import { basename, isAbsolute, join, relative } from 'node:path'
-import { readFile, stat } from 'node:fs/promises'
+import { lstat, readFile, readlink, stat } from 'node:fs/promises'
 import { pathToFileURL } from 'node:url'
 import {
   commands,
@@ -24,6 +24,14 @@ import {
   type SourceControl,
   type SourceControlResourceGroup,
 } from '@universe-editor/extension-api'
+import {
+  MAX_REVIEW_CONTENT_BYTES,
+  classifyUtf8Bytes,
+  mergeChangeContentSides,
+  type ChangeSideContent,
+  type ScmChangeContentRequest,
+  type ScmChangeContentResult,
+} from '@universe-editor/extensions-common'
 import { localize } from './nls.js'
 import {
   detectGitDirs,
@@ -32,9 +40,10 @@ import {
   type GitDirs,
   type GitExecResult,
 } from './gitService.js'
+import { readGitBlob } from './gitGraphSource.js'
 import { selectHunkPatch } from './hunkPatch.js'
 import { notifyGitFailure } from './gitError.js'
-import { parseStatus } from './statusParser.js'
+import { parseStatus, type GitFileStatus } from './statusParser.js'
 import {
   selectChangedFiles,
   truncateFileDiff,
@@ -98,6 +107,19 @@ function isSpreadsheetPath(path: string): boolean {
   return SPREADSHEET_EXTS.some((ext) => lower.endsWith(ext))
 }
 
+async function readLocalChangeText(absPath: string): Promise<ChangeSideContent> {
+  try {
+    const info = await lstat(absPath)
+    if (info.isSymbolicLink()) return { kind: 'text', text: await readlink(absPath) }
+    if (info.isDirectory()) return { kind: 'unavailable', reason: 'Directory entry' }
+    if (info.size > MAX_REVIEW_CONTENT_BYTES) return { kind: 'too-large' }
+    return classifyUtf8Bytes(await readFile(absPath))
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { kind: 'missing' }
+    return { kind: 'unavailable', reason: (err as Error).message }
+  }
+}
+
 export class Repository {
   private readonly _sc: SourceControl
   private readonly _staged: SourceControlResourceGroup
@@ -121,6 +143,8 @@ export class Repository {
   private _branch: string | undefined
   private _ahead = 0
   private _behind = 0
+  private _stagedPaths = new Set<string>()
+  private _renamedOrigByPath = new Map<string, string>()
   private _autofetchTimer: ReturnType<typeof setTimeout> | undefined
   private _autofetchInitial: ReturnType<typeof setTimeout> | undefined
   /** Set when the latest `git status` exceeded `git.statusLimit`; gates the watcher chain. */
@@ -311,6 +335,14 @@ export class Repository {
     this._branch = status.branch
     this._ahead = status.ahead
     this._behind = status.behind
+    this._stagedPaths = new Set(
+      files.filter((f) => f.kind === 'tracked' && f.index !== '.').map((f) => f.path),
+    )
+    this._renamedOrigByPath = new Map(
+      files
+        .filter((f): f is GitFileStatus & { origPath: string } => f.origPath !== undefined)
+        .map((f) => [f.path, f.origPath]),
+    )
     this._sc.headRevision = status.headRevision
     this._emitChange()
   }
@@ -1027,6 +1059,23 @@ export class Repository {
     return head.exitCode === 0 ? head.stdout : null
   }
 
+  private _baselineSpec(rel: string, scmGroupId?: string): string {
+    return scmGroupId === 'workingTree' && this._stagedPaths.has(rel)
+      ? `:0:${rel}`
+      : `${this._sc.headRevision || 'HEAD'}:${this._renamedOrigByPath.get(rel) ?? rel}`
+  }
+
+  async getChangeContent(req: ScmChangeContentRequest): Promise<ScmChangeContentResult> {
+    const rel = relative(this.root, req.resourceUri).replace(/\\/g, '/')
+    const [baseline, current] = await Promise.all([
+      readGitBlob(this.root, this._baselineSpec(rel, req.groupId), this._log),
+      req.groupId === 'index'
+        ? readGitBlob(this.root, `:0:${rel}`, this._log)
+        : readLocalChangeText(req.resourceUri),
+    ])
+    return mergeChangeContentSides(baseline, current)
+  }
+
   /**
    * The subset of `absPaths` that gitignore-style rules exclude, returned in the
    * exact input string form. One batched `check-ignore --stdin -z` per call; exit
@@ -1056,45 +1105,64 @@ export class Repository {
       .map((rel) => byRel.get(rel) ?? rel)
   }
 
-  /** Open a diff of the file's HEAD revision against its current working-tree content. */
+  /**
+   * Open a diff for the file. The SCM group decides the baseline: staged rows
+   * compare HEAD ↔ index (read-only snapshot), unstaged rows compare index ↔
+   * working tree when the path is also staged, else HEAD ↔ working tree.
+   */
   async openChange(
     absPath: string,
     pinned = false,
     preserveFocus = false,
     openTarget?: 'side' | 'newWindow',
-    groupId?: number,
+    editorGroupId?: number,
+    scmGroupId?: string,
   ): Promise<void> {
     const rel = relative(this.root, absPath).replace(/\\/g, '/')
     // Spreadsheets can't diff as text: route them to the Excel extension's
-    // webview diff (HEAD blob vs working-tree bytes), if that extension is present.
+    // webview diff (baseline blob vs current bytes), if that extension is present.
     if (isSpreadsheetPath(absPath)) {
-      await this._openSpreadsheetChange(absPath, rel, pinned, preserveFocus, openTarget, groupId)
+      await this._openSpreadsheetChange(
+        absPath,
+        rel,
+        pinned,
+        preserveFocus,
+        openTarget,
+        editorGroupId,
+        scmGroupId,
+      )
       return
     }
-    const head = await gitExec(['show', `HEAD:${rel}`], this.root, this._log)
+    const staged = scmGroupId === 'index'
+    const head = await gitExec(['show', this._baselineSpec(rel, scmGroupId)], this.root, this._log)
     let modified: string | undefined
-    try {
-      modified = await readFile(absPath, 'utf8')
-    } catch {
-      modified = undefined // deleted in the working tree
+    if (staged) {
+      const index = await gitExec(['show', `:0:${rel}`], this.root, this._log)
+      modified = index.exitCode === 0 ? index.stdout : undefined
+    } else {
+      try {
+        modified = await readFile(absPath, 'utf8')
+      } catch {
+        modified = undefined // deleted in the working tree
+      }
     }
-    // No HEAD revision and the file is on disk: a new/untracked file. There is no
+    // No baseline and the file is on disk: a new/untracked file. There is no
     // left side to diff, so open the source file instead of a blank-left diff.
-    if (head.exitCode !== 0 && modified !== undefined) {
-      await this._openSourceFile(absPath, pinned, preserveFocus, openTarget, groupId)
+    if (!staged && head.exitCode !== 0 && modified !== undefined) {
+      await this._openSourceFile(absPath, pinned, preserveFocus, openTarget, editorGroupId)
       return
     }
     const original = head.exitCode === 0 ? head.stdout : ''
     await commands.executeCommand('_workbench.openDiff', {
-      title: `${basename(absPath)} (Working Tree)`,
+      title: `${basename(absPath)} (${staged ? 'Staged' : 'Working Tree'})`,
       originalUri: pathToFileURL(absPath).href,
       original,
       modified: modified ?? '',
       pinned,
       preserveFocus,
       openableUri: pathToFileURL(absPath).href,
-      liveModified: true,
-      ...(groupId !== undefined ? { groupId } : {}),
+      liveModified: !staged,
+      ...(editorGroupId !== undefined ? { groupId: editorGroupId } : {}),
       ...(openTarget ? { openTarget } : {}),
     })
   }
@@ -1105,22 +1173,22 @@ export class Repository {
     pinned: boolean,
     preserveFocus: boolean,
     openTarget?: 'side' | 'newWindow',
-    groupId?: number,
+    editorGroupId?: number,
   ): Promise<void> {
     await commands.executeCommand('_workbench.openFile', absPath, {
       pinned,
       preserveFocus,
       // Route images/spreadsheets through the editor resolver, not FileEditor.
       viaResolver: true,
-      ...(groupId !== undefined ? { groupId } : {}),
+      ...(editorGroupId !== undefined ? { groupId: editorGroupId } : {}),
       ...(openTarget ? { openTarget } : {}),
     })
   }
 
   /**
-   * Open a spreadsheet's HEAD revision vs working tree as a webview diff (the
-   * Excel extension renders it). Bytes go by value, base64-encoded; the HEAD
-   * blob is read binary so xlsx isn't corrupted by UTF-8 decoding.
+   * Open a spreadsheet's baseline revision vs current content as a webview diff
+   * (the Excel extension renders it). Bytes go by value, base64-encoded; blobs
+   * are read binary so xlsx isn't corrupted by UTF-8 decoding.
    */
   private async _openSpreadsheetChange(
     absPath: string,
@@ -1128,32 +1196,43 @@ export class Repository {
     pinned: boolean,
     preserveFocus: boolean,
     openTarget?: 'side' | 'newWindow',
-    groupId?: number,
+    editorGroupId?: number,
+    scmGroupId?: string,
   ): Promise<void> {
-    const head = await gitExecBinary(['show', `HEAD:${rel}`], this.root, this._log)
+    const staged = scmGroupId === 'index'
+    const head = await gitExecBinary(
+      ['show', this._baselineSpec(rel, scmGroupId)],
+      this.root,
+      this._log,
+    )
     let modified: Buffer | undefined
-    try {
-      modified = await readFile(absPath)
-    } catch {
-      modified = undefined // deleted in the working tree
+    if (staged) {
+      const index = await gitExecBinary(['show', `:0:${rel}`], this.root, this._log)
+      modified = index.exitCode === 0 ? index.stdout : undefined
+    } else {
+      try {
+        modified = await readFile(absPath)
+      } catch {
+        modified = undefined // deleted in the working tree
+      }
     }
-    // New/untracked workbook: no HEAD side to compare. Open the file itself
+    // New/untracked workbook: no baseline side to compare. Open the file itself
     // (the resolver routes it to the Excel custom editor).
-    if (head.exitCode !== 0 && modified !== undefined) {
-      await this._openSourceFile(absPath, pinned, preserveFocus, openTarget, groupId)
+    if (!staged && head.exitCode !== 0 && modified !== undefined) {
+      await this._openSourceFile(absPath, pinned, preserveFocus, openTarget, editorGroupId)
       return
     }
     const original = head.exitCode === 0 ? head.stdout : Buffer.alloc(0)
     await commands.executeCommand('_workbench.openWebviewDiff', {
       viewType: 'universe.excel',
-      title: `${basename(absPath)} (Working Tree)`,
+      title: `${basename(absPath)} (${staged ? 'Staged' : 'Working Tree'})`,
       leftUri: pathToFileURL(absPath).href,
       rightUri: pathToFileURL(absPath).href,
       leftBase64: original.toString('base64'),
       rightBase64: (modified ?? Buffer.alloc(0)).toString('base64'),
       pinned,
       preserveFocus,
-      ...(groupId !== undefined ? { groupId } : {}),
+      ...(editorGroupId !== undefined ? { groupId: editorGroupId } : {}),
       ...(openTarget ? { openTarget } : {}),
     })
   }

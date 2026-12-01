@@ -66,15 +66,19 @@ export function evalWhen(
   return expr.evaluate({ getValue: (key: string) => scope[key] } as IContext)
 }
 
-/** Re-render trigger that fires whenever any menu contribution changes. */
+/** Re-render trigger that fires whenever any menu or command contribution changes. */
 export function useMenuRevision(): number {
   const [rev, setRev] = useState(0)
   useLayoutEffect(() => {
     // markAsSingleton: a page-reload unmount (beforeunload) snapshots leaks
     // before this effect's cleanup flushes, which would otherwise report the
     // subscription. A normal unmount still disposes it. Mirrors useTitleBarMenus.
-    const d = markAsSingleton(MenuRegistry.onDidChangeMenu(() => setRev((v) => v + 1)))
-    return () => d.dispose()
+    const menuSub = markAsSingleton(MenuRegistry.onDidChangeMenu(() => setRev((v) => v + 1)))
+    const cmdSub = markAsSingleton(CommandsRegistry.onDidChangeCommands(() => setRev((v) => v + 1)))
+    return () => {
+      menuSub.dispose()
+      cmdSub.dispose()
+    }
   }, [])
   return rev
 }

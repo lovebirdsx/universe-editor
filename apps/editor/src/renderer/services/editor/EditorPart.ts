@@ -419,9 +419,12 @@ export class EditorPart extends Disposable implements IEditorPart {
       return {
         editors: persistable.map((e) => ({
           typeId: e.typeId,
-          // Inputs carrying large in-memory content (diffs, webview diffs) expose
-          // a budgeted serializer; the rest fall back to their plain snapshot.
-          data: e.serializeForPersistence?.() ?? e.serialize?.() ?? null,
+          // Inputs carrying large in-memory content (diffs, webview diffs, reviews)
+          // expose a budgeted serializer; returning null explicitly opts out of
+          // persistence instead of falling back to the unbudgeted snapshot.
+          data: e.serializeForPersistence
+            ? (e.serializeForPersistence() ?? null)
+            : (e.serialize?.() ?? null),
         })),
         activeIndex: activeIdx >= 0 ? activeIdx : 0,
         ...(group.stickyCount > 0 ? { sticky: group.stickyCount - 1 } : {}),

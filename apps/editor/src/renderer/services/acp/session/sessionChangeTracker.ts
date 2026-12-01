@@ -43,6 +43,7 @@ import { probeIsBinary } from '../../files/binaryDetection.js'
 import { IMemoryPressureService } from '../../memory/memoryPressureService.js'
 import { MemoryPressureLevel } from '../../memory/memoryPressureLevels.js'
 import { reconstructBaseline, type DiffBatch, type DiffHunk } from './sessionDiffReconstruct.js'
+import { DiffEditorInput } from '../../editor/DiffEditorInput.js'
 import {
   SESSION_CHANGES_BASELINE_CHUNK_CHARS,
   SESSION_CHANGES_ENTRY_GROUP_BYTES,
@@ -2353,6 +2354,24 @@ export class SessionChangeTrackerService
     }
     return binary
   }
+}
+
+/** Create a diff tab for a tracked session change; deleted or textless rows open read-only. */
+export function createTrackedSessionDiffInput(
+  change: SessionFileChange,
+  fileService: IFileService,
+): DiffEditorInput {
+  const input = new DiffEditorInput(
+    change.uri,
+    change.baseline,
+    change.current,
+    undefined,
+    change.uri,
+    change.hasTexts && change.status !== 'deleted',
+    fileService,
+  )
+  input.setTracksSessionChanges(true)
+  return input
 }
 
 registerSingleton(

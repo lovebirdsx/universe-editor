@@ -9,6 +9,7 @@ import { activate, createGitCommandsForTest, normalizeUriArg } from '../extensio
 
 const mocks = vi.hoisted(() => ({
   gitExec: vi.fn(),
+  gitExecBinary: vi.fn(),
   registerCommand: vi.fn(),
   executeCommand: vi.fn(),
   showInformationMessage: vi.fn(),
@@ -23,7 +24,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('../gitService.js', () => ({
   gitExec: mocks.gitExec,
-  gitExecBinary: vi.fn(),
+  gitExecBinary: mocks.gitExecBinary,
   detectRepoRoot: vi.fn(),
   detectGitDirs: async () => undefined,
 }))
@@ -139,6 +140,7 @@ beforeEach(() => {
   mocks.configValues.clear()
   mocks.hasSubmodules.mockResolvedValue(false)
   mocks.gitExec.mockResolvedValue(gitFail())
+  mocks.gitExecBinary.mockResolvedValue({ stdout: Buffer.alloc(0), stderr: '', exitCode: 0 })
   mocks.executeCommand.mockResolvedValue(undefined)
   mocks.showWarningMessage.mockResolvedValue(undefined)
   mocks.workspaceRootPath = undefined
@@ -658,11 +660,13 @@ describe('git-graph.openFileDiff', () => {
 
   function mockBlobContents() {
     mocks.gitExec.mockImplementation((args: string[]) => {
-      if (args[0] === 'show' && typeof args[1] === 'string' && args[1].includes(':')) {
-        return Promise.resolve(gitOk(`content of ${args[1]}`))
-      }
+      if (args[0] === 'cat-file' && args[1] === '-t') return Promise.resolve(gitOk('blob'))
+      if (args[0] === 'cat-file' && args[1] === '-s') return Promise.resolve(gitOk('9'))
       return Promise.resolve(gitFail())
     })
+    mocks.gitExecBinary.mockImplementation((args: string[]) =>
+      Promise.resolve({ stdout: Buffer.from(`content of ${args[1]}`), stderr: '', exitCode: 0 }),
+    )
   }
 
   it('opens the diff focused by default', async () => {
@@ -752,7 +756,7 @@ describe('git open commands — openTarget forwarding', () => {
       { pinned: true, openTarget: 'side' },
     )
 
-    expect(openChange).toHaveBeenCalledWith(FILE, true, false, 'side', undefined)
+    expect(openChange).toHaveBeenCalledWith(FILE, true, false, 'side', undefined, undefined)
   })
 
   it('git.openChange accepts the bare fsPath the unified renderer command sends', async () => {
@@ -764,17 +768,27 @@ describe('git open commands — openTarget forwarding', () => {
     await commands.get('git.openChange')?.(FILE)
 
     expect(mgr.resolveRepo).toHaveBeenCalledWith({ resourceUri: FILE })
-    expect(openChange).toHaveBeenCalledWith(FILE, false, false, undefined, undefined)
+    expect(openChange).toHaveBeenCalledWith(FILE, false, false, undefined, undefined, undefined)
   })
 
-  it('git.openChange forwards the group the diff belongs to', async () => {
+  it('git.openChange forwards the editor group the diff belongs to', async () => {
     const openChange = vi.fn(async () => {})
     const repo = { root: ROOT, refresh: vi.fn(), openChange } as unknown as Repository
     const commands = makeCommands(() => repo)
 
     await commands.get('git.openChange')?.({ resourceUri: FILE }, { groupId: 7 })
 
-    expect(openChange).toHaveBeenCalledWith(FILE, false, false, undefined, 7)
+    expect(openChange).toHaveBeenCalledWith(FILE, false, false, undefined, 7, undefined)
+  })
+
+  it('git.openChange forwards the SCM group id from the resource argument', async () => {
+    const openChange = vi.fn(async () => {})
+    const repo = { root: ROOT, refresh: vi.fn(), openChange } as unknown as Repository
+    const commands = makeCommands(() => repo)
+
+    await commands.get('git.openChange')?.({ resourceUri: FILE, groupId: 'index' })
+
+    expect(openChange).toHaveBeenCalledWith(FILE, false, false, undefined, undefined, 'index')
   })
 
   it('git.openMergeEditor forwards the target', async () => {

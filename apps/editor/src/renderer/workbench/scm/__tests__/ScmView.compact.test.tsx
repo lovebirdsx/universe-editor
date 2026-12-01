@@ -4,9 +4,30 @@
  *  merged into one folder node whose label shows the joined path ("a/b/c").
  *--------------------------------------------------------------------------------------------*/
 
-import { describe, expect, it } from 'vitest'
-import type { IScmGroupModel } from '../../../services/extensions/ScmService.js'
-import { buildSnapshot, groupIconName } from '../ScmView.js'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import {
+  CommandsRegistry,
+  Event,
+  ICommandService,
+  IEditorGroupsService,
+  IEditorResolverService,
+  IStorageService,
+  InstantiationService,
+  ServiceCollection,
+  registerAction2,
+  type IDisposable,
+} from '@universe-editor/platform'
+import {
+  IScmService,
+  ScmService,
+  type IScmGroupModel,
+} from '../../../services/extensions/ScmService.js'
+import { OpenScmGroupReviewAction } from '../../../actions/diffActions.js'
+import { ServicesContext } from '../../useService.js'
+import { _resetScmTreeStateForTests } from '../scmTreeState.js'
+import { scmViewState } from '../scmViewState.js'
+import { ScmView, buildSnapshot, groupIconName } from '../ScmView.js'
 
 type FolderLike = { kind: 'folder'; id: string; name: string; path: string }
 
@@ -195,5 +216,85 @@ describe('groupIconName', () => {
     expect(groupIconName('workingTree')).toBeUndefined()
     expect(groupIconName('index')).toBeUndefined()
     expect(groupIconName('reconcile')).toBeUndefined()
+  })
+})
+
+describe('ScmView — review group action', () => {
+  const REVIEW_BTN = `scm-title-action-${OpenScmGroupReviewAction.ID}`
+  const disposables: IDisposable[] = []
+
+  afterEach(() => {
+    cleanup()
+    while (disposables.length > 0) disposables.pop()?.dispose()
+    _resetScmTreeStateForTests()
+    scmViewState._resetForTests()
+  })
+
+  function mountScm() {
+    disposables.push(registerAction2(OpenScmGroupReviewAction))
+    const executeCommand = vi.fn(async () => undefined)
+    const scm = new ScmService()
+    const services = new ServiceCollection()
+    services.set(IScmService, scm)
+    services.set(ICommandService, { _serviceBrand: undefined, executeCommand } as never)
+    services.set(IEditorGroupsService, {
+      _serviceBrand: undefined,
+      activeGroup: { activeEditor: undefined },
+    } as never)
+    services.set(IStorageService, {
+      _serviceBrand: undefined,
+      get: async () => undefined,
+      set: async () => {},
+      remove: async () => {},
+      onDidChangeWorkspaceScope: Event.None,
+    } as never)
+    services.set(IEditorResolverService, {
+      _serviceBrand: undefined,
+      registerEditor: () => ({ dispose() {} }),
+      resolveEditors: () => [],
+      openEditor: () => Promise.resolve(undefined),
+    } as never)
+    render(
+      <ServicesContext.Provider value={new InstantiationService(services)}>
+        <ScmView />
+      </ServicesContext.Provider>,
+    )
+    return { scm, executeCommand }
+  }
+
+  it('shows review buttons for reviewable groups, excludes resolve, and keeps collapse state', async () => {
+    disposables.push(
+      CommandsRegistry.registerCommand('git.getChangeContent', () => null),
+      CommandsRegistry.registerCommand('perforce.getChangeContent', () => null),
+    )
+    const { scm, executeCommand } = mountScm()
+    await act(async () => {
+      await scm.$registerSourceControl(0, 'git', 'Git', 'X:/repo')
+      await scm.$registerGroup(0, 1, 'index', 'Staged Changes')
+      await scm.$registerGroup(0, 2, 'workingTree', 'Changes')
+      await scm.$updateGroupResourceStates(2, [{ resourceUri: 'X:/repo/a.txt', contextValue: 'M' }])
+      await scm.$registerSourceControl(1, 'perforce', 'Perforce', 'X:/repo-p4')
+      await scm.$registerGroup(1, 3, 'default', 'Default Changelist')
+      await scm.$registerGroup(1, 4, 'resolve', 'Needs Resolve')
+    })
+    await screen.findByText('Changes')
+
+    const buttons = screen.getAllByTestId(REVIEW_BTN)
+    expect(buttons).toHaveLength(2)
+    const workingBtn = buttons[1] as HTMLElement
+    const row = workingBtn.closest('[role="treeitem"]') as HTMLElement
+    const expandedBefore = row.getAttribute('aria-expanded')
+
+    fireEvent.click(workingBtn)
+    expect(row.getAttribute('aria-expanded')).toBe(expandedBefore)
+    expect(executeCommand).toHaveBeenCalledWith(OpenScmGroupReviewAction.ID, {
+      rootUri: 'X:/repo',
+      sourceControlId: 'git',
+      scmResourceGroupId: 'workingTree',
+    })
+
+    act(() => scmViewState.setSelectedRepo('X:/repo-p4'))
+    await screen.findByText('Default Changelist')
+    expect(screen.getAllByTestId(REVIEW_BTN)).toHaveLength(1)
   })
 })

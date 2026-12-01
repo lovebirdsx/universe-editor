@@ -10,8 +10,10 @@ import {
   Action2,
   IContextKeyService,
   IEditorGroupsService,
+  IEditorService,
   IInstantiationService,
   IWorkspaceService,
+  KeybindingWeight,
   MenuId,
   REMOTE_SCHEME,
   URI,
@@ -35,9 +37,17 @@ import { ensureSideGroup } from '../services/editor/openToSide.js'
 import { invocationOpenTarget, type TargetedOpen } from '../services/editor/openTarget.js'
 import {
   openFreshInputWithTarget,
+  openSingletonEditor,
   openTargetServicesFrom,
   openUriEditor,
 } from '../services/editor/openWithTarget.js'
+import {
+  ChangesReviewEditorInput,
+  ChangesReviewViewRegistry,
+  parseChangesReviewTarget,
+  type ChangesReviewNavigationDirection,
+  type ChangesReviewTarget,
+} from '../services/editor/ChangesReviewEditorInput.js'
 import { IWindowFocusService } from '../services/windows/windowFocusService.js'
 import { hasTabActionTarget, resolveTargetEditor } from './editorActionHelpers.js'
 
@@ -582,5 +592,128 @@ export class GoToPreviousDifferenceAction extends Action2 {
 
   override run(accessor: ServicesAccessor, arg?: unknown): void {
     goToDiff(accessor, 'previous', arg)
+  }
+}
+
+const CHANGES_REVIEW_WHEN = `activeEditorTypeId == '${ChangesReviewEditorInput.TYPE_ID}'`
+
+async function openChangesReviewTarget(
+  accessor: ServicesAccessor,
+  reviewTarget: ChangesReviewTarget,
+): Promise<void> {
+  const openTarget = invocationOpenTarget()
+  const services = openTargetServicesFrom(accessor)
+  const editorService = accessor.get(IEditorService)
+  await openSingletonEditor(
+    services,
+    openTarget,
+    () => new ChangesReviewEditorInput(reviewTarget),
+    () => {
+      editorService.openEditor(new ChangesReviewEditorInput(reviewTarget), { pinned: true })
+    },
+  )
+}
+
+function navigateChangesReview(
+  accessor: ServicesAccessor,
+  direction: ChangesReviewNavigationDirection,
+): void {
+  const target = resolveTargetEditor(accessor, undefined)
+  if (!(target?.editor instanceof ChangesReviewEditorInput)) return
+  ChangesReviewViewRegistry.navigate(target.editor.id, direction, target.group.id)
+}
+
+export class OpenChangesReviewAction extends Action2 {
+  static readonly ID = 'workbench.action.changesReview.open'
+
+  constructor() {
+    super({
+      id: OpenChangesReviewAction.ID,
+      title: localize2('changesReview.open', 'Review Changes'),
+      f1: false,
+    })
+  }
+
+  override run(accessor: ServicesAccessor, target?: unknown): Promise<void> {
+    const parsed = parseChangesReviewTarget(target)
+    return parsed ? openChangesReviewTarget(accessor, parsed) : Promise.resolve()
+  }
+}
+
+export class OpenScmGroupReviewAction extends Action2 {
+  static readonly ID = 'workbench.action.scm.reviewGroupChanges'
+
+  constructor() {
+    super({
+      id: OpenScmGroupReviewAction.ID,
+      title: localize2('changesReview.open', 'Review Changes'),
+      icon: 'compare-changes',
+      menu: {
+        id: MenuId.ScmResourceGroupContext,
+        group: 'inline',
+        order: -10,
+        when: 'scmCanReviewGroup',
+      },
+      f1: false,
+    })
+  }
+
+  override run(accessor: ServicesAccessor, arg?: unknown): Promise<void> {
+    const group = arg as
+      | { sourceControlId?: string; rootUri?: string; scmResourceGroupId?: string }
+      | undefined
+    if (!group?.sourceControlId || !group.scmResourceGroupId) return Promise.resolve()
+    return openChangesReviewTarget(accessor, {
+      kind: 'scm',
+      providerId: group.sourceControlId,
+      rootUri: group.rootUri,
+      groupId: group.scmResourceGroupId,
+    })
+  }
+}
+
+export class ChangesReviewNextChangeAction extends Action2 {
+  static readonly ID = 'workbench.action.changesReview.nextChange'
+
+  constructor() {
+    super({
+      id: ChangesReviewNextChangeAction.ID,
+      title: localize2('action.changesReview.nextChange.title', 'Go to Next Change'),
+      category: localize2('command.category.changesReview', 'Changes Review'),
+      keybinding: {
+        primary: 'alt+pagedown',
+        when: CHANGES_REVIEW_WHEN,
+        weight: KeybindingWeight.WorkbenchContrib + 50,
+      },
+      precondition: CHANGES_REVIEW_WHEN,
+      f1: true,
+    })
+  }
+
+  override run(accessor: ServicesAccessor): void {
+    navigateChangesReview(accessor, 'next')
+  }
+}
+
+export class ChangesReviewPreviousChangeAction extends Action2 {
+  static readonly ID = 'workbench.action.changesReview.previousChange'
+
+  constructor() {
+    super({
+      id: ChangesReviewPreviousChangeAction.ID,
+      title: localize2('action.changesReview.previousChange.title', 'Go to Previous Change'),
+      category: localize2('command.category.changesReview', 'Changes Review'),
+      keybinding: {
+        primary: 'alt+pageup',
+        when: CHANGES_REVIEW_WHEN,
+        weight: KeybindingWeight.WorkbenchContrib + 50,
+      },
+      precondition: CHANGES_REVIEW_WHEN,
+      f1: true,
+    })
+  }
+
+  override run(accessor: ServicesAccessor): void {
+    navigateChangesReview(accessor, 'previous')
   }
 }

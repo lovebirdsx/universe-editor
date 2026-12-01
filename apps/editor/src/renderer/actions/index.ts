@@ -5,10 +5,14 @@
 
 import { registerAction2 } from '@universe-editor/platform'
 import {
+  ChangesReviewNextChangeAction,
+  ChangesReviewPreviousChangeAction,
   GoToNextDifferenceAction,
   GoToPreviousDifferenceAction,
+  OpenChangesReviewAction,
   OpenDiffAction,
   OpenDiffSourceFileAction,
+  OpenScmGroupReviewAction,
   OpenTextSnapshotAction,
   OpenWebviewDiffAction,
 } from './diffActions.js'
@@ -902,6 +906,11 @@ registerAction2(GoToNextMergeConflictAction)
 registerAction2(GoToPreviousMergeConflictAction)
 registerAction2(OpenMergeEditorAction)
 registerAction2(CompleteMergeAction)
+
+registerAction2(OpenChangesReviewAction)
+registerAction2(OpenScmGroupReviewAction)
+registerAction2(ChangesReviewPreviousChangeAction)
+registerAction2(ChangesReviewNextChangeAction)
 registerAction2(GetActiveEditorFileAction)
 registerAction2(OpenFileFromExtensionAction)
 registerAction2(OpenFileAtAction)

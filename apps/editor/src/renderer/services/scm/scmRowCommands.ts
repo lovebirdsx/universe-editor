@@ -12,6 +12,7 @@
  *  No runtime imports on purpose: `actions/` and `workbench/scm/` both reference it.
  *--------------------------------------------------------------------------------------------*/
 
+import type { ISourceControlResourceStateDto } from '@universe-editor/extensions-common'
 import type { OpenTarget } from '../editor/openTarget.js'
 
 export const SCM_OPEN_FILE_COMMAND = 'workbench.action.scm.openFile'
@@ -49,4 +50,11 @@ export function scmTargetedOpenArgs(
 ): unknown[] {
   const args = explicit && explicit.length > 0 ? [...explicit] : [primary]
   return openTarget === 'default' ? args : [...args, { openTarget }]
+}
+
+/** Arguments for a row's click command without modifier/target handling.
+ *  Shared by the SCM view and the review editor so both open the same diff. */
+export function scmRowCommandArgs(resource: ISourceControlResourceStateDto): unknown[] {
+  const explicit = resource.command?.arguments
+  return explicit && explicit.length > 0 ? explicit : [resource]
 }

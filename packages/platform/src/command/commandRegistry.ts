@@ -140,3 +140,29 @@ class CommandsRegistryImpl implements ICommandRegistry {
 }
 
 export const CommandsRegistry: ICommandRegistry = new CommandsRegistryImpl()
+
+const DEFAULT_WAIT_FOR_COMMAND_MS = 5000
+
+/** Wait for a runtime-only extension command to register; returns false on abort or timeout. */
+export function waitForCommand(
+  commandId: string,
+  signal?: AbortSignal,
+  timeoutMs = DEFAULT_WAIT_FOR_COMMAND_MS,
+): Promise<boolean> {
+  if (signal?.aborted) return Promise.resolve(false)
+  if (CommandsRegistry.getCommand(commandId)) return Promise.resolve(true)
+  return new Promise((resolve) => {
+    const done = (ready: boolean): void => {
+      subscription.dispose()
+      signal?.removeEventListener('abort', onAbort)
+      clearTimeout(timer)
+      resolve(ready)
+    }
+    const onAbort = (): void => done(false)
+    const timer = setTimeout(() => done(false), timeoutMs)
+    const subscription = CommandsRegistry.onDidChangeCommands(() => {
+      if (CommandsRegistry.getCommand(commandId)) done(true)
+    })
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}

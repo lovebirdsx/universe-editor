@@ -8,6 +8,7 @@
  * and a single file's diff content is fetched on demand by executing
  * `openExternalCommand`, which opens a dedicated single-file diff editor.
  */
+import type { ChangeContentResult } from './dirtyDiff.js'
 
 /** One changed file in a commit-changes payload — metadata only, no content. */
 export interface CommitChangesFileEntry {
@@ -52,6 +53,8 @@ export interface ShowCommitChangesPayload {
   subtitle?: string
   /** Commit hash or changelist number — the identity key per provider. */
   commitRef: string
+  /** Workspace (repo) root the change belongs to; disambiguates multi-root providers. */
+  readonly rootUri?: string
   /** Command opening a single file's diff in a dedicated editor. */
   openExternalCommand: string
   files: CommitChangesFileEntry[]
@@ -69,4 +72,67 @@ export interface ShowCommitChangesPayload {
    * the user's context. Absent/false keeps the default reveal behaviour.
    */
   silent?: boolean
+}
+
+export type CommitFileDiffContent = ChangeContentResult
+
+const COMMIT_CHANGE_STATUSES = new Set(['A', 'M', 'D', 'R', 'C', 'T', 'U'])
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null
+}
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0
+}
+
+function isMetadata(value: unknown): boolean {
+  if (!isRecord(value)) return false
+  if (value.author !== undefined && typeof value.author !== 'string') return false
+  if (value.authorDate !== undefined && typeof value.authorDate !== 'number') return false
+  if (value.message !== undefined && typeof value.message !== 'string') return false
+  if (
+    value.parents !== undefined &&
+    (!Array.isArray(value.parents) || !value.parents.every((p) => typeof p === 'string'))
+  ) {
+    return false
+  }
+  if (value.compareRefs !== undefined) {
+    const c = value.compareRefs
+    if (!isRecord(c) || typeof c.from !== 'string' || typeof c.to !== 'string') return false
+  }
+  return true
+}
+
+export function isCommitChangesFileEntry(value: unknown): value is CommitChangesFileEntry {
+  return (
+    isRecord(value) &&
+    typeof value.path === 'string' &&
+    (value.oldPath === null || typeof value.oldPath === 'string') &&
+    typeof value.status === 'string' &&
+    COMMIT_CHANGE_STATUSES.has(value.status) &&
+    (value.resourcePath === null || typeof value.resourcePath === 'string') &&
+    'args' in value
+  )
+}
+
+export function isShowCommitChangesPayload(value: unknown): value is ShowCommitChangesPayload {
+  return (
+    isRecord(value) &&
+    isNonEmptyString(value.providerId) &&
+    isNonEmptyString(value.title) &&
+    isNonEmptyString(value.commitRef) &&
+    isNonEmptyString(value.openExternalCommand) &&
+    (value.subtitle === undefined || typeof value.subtitle === 'string') &&
+    (value.rootUri === undefined || typeof value.rootUri === 'string') &&
+    (value.revealPath === undefined || typeof value.revealPath === 'string') &&
+    (value.silent === undefined || typeof value.silent === 'boolean') &&
+    (value.metadata === undefined || isMetadata(value.metadata)) &&
+    Array.isArray(value.files) &&
+    value.files.every(isCommitChangesFileEntry)
+  )
+}
+
+export function commitFileDiffContentCommand(providerId: string): string {
+  return `${providerId}-graph.getFileDiffContent`
 }

@@ -43,6 +43,7 @@ import {
 } from 'lucide-react'
 import {
   ICommandService,
+  waitForCommand,
   IConfigurationService,
   IDialogService,
   IEditorGroupsService,
@@ -104,7 +105,6 @@ import {
   type OpenTargetServices,
 } from '../../services/editor/openWithTarget.js'
 import { IAuxiliaryEditorWindowService } from '../../services/windows/auxiliaryEditorWindowService.js'
-import { waitForSwarmCommand } from '../../services/swarm/swarmCommandReady.js'
 import { applySwarmReviewToLocal } from '../../services/swarm/swarmApplyToLocal.js'
 import { resolveReviewStream } from '../../services/swarm/swarmApplyPlan.js'
 import {
@@ -683,7 +683,7 @@ export function SwarmReviewsView() {
   const applyToLocalReview = useCallback(
     async (review: SwarmReviewDto) => {
       try {
-        const ready = await waitForSwarmCommand(SwarmCommands.getReview)
+        const ready = await waitForCommand(SwarmCommands.getReview)
         if (!ready) {
           notifications.notify({
             severity: Severity.Info,

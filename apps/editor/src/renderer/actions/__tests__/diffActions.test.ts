@@ -6,27 +6,40 @@ import {
   GroupDirection,
   IContextKeyService,
   IEditorGroupsService,
+  IEditorService,
   IFileService,
   IInstantiationService,
   IUriIdentityService,
   IWorkspaceService,
   InstantiationService,
+  KeybindingsRegistry,
   MenuId,
   ServiceCollection,
   URI,
   registerAction2,
+  type ContextKeyValue,
+  type IEditorInput,
   type IWorkspace,
   type IWorkspaceService as IWorkspaceServiceType,
 } from '@universe-editor/platform'
 import {
+  ChangesReviewNextChangeAction,
+  ChangesReviewPreviousChangeAction,
+  GoToNextDifferenceAction,
+  GoToPreviousDifferenceAction,
+  OpenChangesReviewAction,
   OpenDiffAction,
+  OpenDiffSourceFileAction,
+  OpenScmGroupReviewAction,
   OpenTextSnapshotAction,
   OpenWebviewDiffAction,
   type OpenDiffPayload,
   type OpenTextSnapshotPayload,
 } from '../diffActions.js'
-import { GoToNextDifferenceAction, OpenDiffSourceFileAction } from '../diffActions.js'
-import { GoToPreviousDifferenceAction } from '../diffActions.js'
+import {
+  ChangesReviewEditorInput,
+  ChangesReviewViewRegistry,
+} from '../../services/editor/ChangesReviewEditorInput.js'
 import { EditorGroupsService } from '../../services/editor/EditorGroupsService.js'
 import { DiffEditorInput } from '../../services/editor/DiffEditorInput.js'
 import { DiffEditorRegistry } from '../../services/editor/DiffEditorRegistry.js'
@@ -741,5 +754,116 @@ describe('OpenTextSnapshotAction', () => {
     runOpenSnapshot(inst, snapshotPayload({ preserveFocus: true, pinned: false }))
 
     expect(inst.focus.focusedGroups).toHaveLength(0)
+  })
+})
+
+describe('changes review actions', () => {
+  const disposables: Array<{ dispose(): void }> = []
+
+  afterEach(() => {
+    while (disposables.length > 0) disposables.pop()?.dispose()
+    ChangesReviewViewRegistry._resetForTests()
+  })
+
+  function ctx(values: Record<string, ContextKeyValue>): ContextKeyService {
+    const service = new ContextKeyService()
+    for (const [k, v] of Object.entries(values)) service.createKey(k, v)
+    return service
+  }
+
+  function reviewInst(opened: IEditorInput[]): InstantiationService {
+    const services = new ServiceCollection()
+    services.set(IEditorGroupsService, {
+      _serviceBrand: undefined,
+      groups: [],
+      activeGroup: { id: 1, editors: [], activeEditor: undefined },
+      openTargetGroup: { id: 1, editors: [], activeEditor: undefined },
+    } as never)
+    services.set(IAuxiliaryEditorWindowService, { _serviceBrand: undefined } as never)
+    services.set(IUriIdentityService, { _serviceBrand: undefined } as never)
+    services.set(IEditorService, {
+      _serviceBrand: undefined,
+      openEditor(input: IEditorInput) {
+        opened.push(input)
+        return Promise.resolve(undefined)
+      },
+    } as never)
+    return new InstantiationService(services)
+  }
+
+  it('binds Alt+PageUp/PageDown only when a review tab is active and drives its controller', () => {
+    disposables.push(
+      registerAction2(ChangesReviewPreviousChangeAction),
+      registerAction2(ChangesReviewNextChangeAction),
+    )
+    const review = ctx({ activeEditorTypeId: ChangesReviewEditorInput.TYPE_ID })
+    expect(KeybindingsRegistry.resolveKeybinding('alt+pageup', review)).toBe(
+      ChangesReviewPreviousChangeAction.ID,
+    )
+    expect(KeybindingsRegistry.resolveKeybinding('alt+pagedown', review)).toBe(
+      ChangesReviewNextChangeAction.ID,
+    )
+    const file = ctx({ activeEditorTypeId: 'file' })
+    expect(KeybindingsRegistry.resolveKeybinding('alt+pagedown', file)).not.toBe(
+      ChangesReviewNextChangeAction.ID,
+    )
+
+    const input = new ChangesReviewEditorInput({ kind: 'session', sessionId: 's1' })
+    const controller = { focus: vi.fn(), navigate: vi.fn(() => true) }
+    disposables.push(
+      ChangesReviewViewRegistry.register(input.id, controller, {
+        groupId: 1,
+        ownerDocument: undefined as never,
+      }),
+    )
+    const services = new ServiceCollection()
+    services.set(IEditorGroupsService, {
+      _serviceBrand: undefined,
+      activeGroup: { id: 1, activeEditor: input },
+    } as never)
+    new InstantiationService(services).invokeFunction((accessor) => {
+      CommandsRegistry.getCommand(ChangesReviewNextChangeAction.ID)!.handler(accessor)
+    })
+    expect(controller.navigate).toHaveBeenCalledWith('next')
+  })
+
+  it('opens valid targets and rejects malformed ones', async () => {
+    disposables.push(
+      registerAction2(OpenChangesReviewAction),
+      registerAction2(OpenScmGroupReviewAction),
+    )
+    const opened: IEditorInput[] = []
+    const inst = reviewInst(opened)
+
+    await inst.invokeFunction((accessor) =>
+      CommandsRegistry.getCommand(OpenChangesReviewAction.ID)!.handler(accessor, {
+        kind: 'session',
+        sessionId: '',
+      }),
+    )
+    expect(opened).toHaveLength(0)
+
+    await inst.invokeFunction((accessor) =>
+      CommandsRegistry.getCommand(OpenChangesReviewAction.ID)!.handler(accessor, {
+        kind: 'session',
+        sessionId: 's-42',
+      }),
+    )
+    expect(opened[0]).toBeInstanceOf(ChangesReviewEditorInput)
+    expect(opened[0]?.id).toBe('changesReview:session:s-42')
+
+    await inst.invokeFunction((accessor) =>
+      CommandsRegistry.getCommand(OpenScmGroupReviewAction.ID)!.handler(accessor, {
+        sourceControlId: 'git',
+        rootUri: 'X:/repo',
+        scmResourceGroupId: 'index',
+      }),
+    )
+    expect((opened[1] as ChangesReviewEditorInput).target).toEqual({
+      kind: 'scm',
+      providerId: 'git',
+      rootUri: 'X:/repo',
+      groupId: 'index',
+    })
   })
 })

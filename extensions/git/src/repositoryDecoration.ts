@@ -26,16 +26,21 @@ function toResourceState(
   path: string,
   letter: string,
   mergeEditor: boolean,
+  groupId: 'index' | 'workingTree',
+  origPath: string | undefined,
 ): SourceControlResourceState {
   const decoration = DECORATIONS[letter] ?? { color: '#cccccc', tooltip: letter }
-  // Conflicted (unmerged) files open the 3-way merge editor when enabled;
-  // everything else opens a working-tree diff.
+  const resourceUri = join(root, path)
   const command =
     letter === 'U' && mergeEditor
       ? { command: 'git.openMergeEditor', title: 'Resolve in Merge Editor' }
-      : { command: 'git.openChange', title: 'Open Changes' }
+      : {
+          command: 'git.openChange',
+          title: 'Open Changes',
+          arguments: [{ resourceUri, groupId, ...(origPath !== undefined ? { origPath } : {}) }],
+        }
   return {
-    resourceUri: join(root, path),
+    resourceUri,
     contextValue: letter,
     decorations: { tooltip: decoration.tooltip, color: decoration.color },
     command,
@@ -49,7 +54,7 @@ export function stagedStates(
 ): SourceControlResourceState[] {
   return files
     .filter((f) => f.kind === 'tracked' && f.index !== '.')
-    .map((f) => toResourceState(root, f.path, f.index, mergeEditor))
+    .map((f) => toResourceState(root, f.path, f.index, mergeEditor, 'index', f.origPath))
 }
 
 export function workingStates(
@@ -59,5 +64,7 @@ export function workingStates(
 ): SourceControlResourceState[] {
   return files
     .filter((f) => f.workingTree !== '.')
-    .map((f) => toResourceState(root, f.path, f.workingTree, mergeEditor))
+    .map((f) =>
+      toResourceState(root, f.path, f.workingTree, mergeEditor, 'workingTree', f.origPath),
+    )
 }

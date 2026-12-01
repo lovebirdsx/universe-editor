@@ -16,6 +16,7 @@ import {
 } from '@universe-editor/platform'
 import type { ShowCommitChangesPayload } from '@universe-editor/extensions-common'
 import { ServicesContext } from '../../../useService.js'
+import { OpenChangesReviewAction } from '../../../../actions/diffActions.js'
 import { CommitChangesViewToolbar } from '../CommitChangesViewToolbar.js'
 import { commitChangesViewState } from '../viewState.js'
 
@@ -82,6 +83,19 @@ describe('CommitChangesViewToolbar', () => {
 
     fireEvent.click(screen.getByTestId('scm-title-action-commitChanges.openInGraph'))
     expect(executeCommand).toHaveBeenCalledWith('_workbench.openGitGraph', 'a1b2c3d')
+  })
+
+  it('opens the review tab for the shown commit', () => {
+    renderToolbar()
+    act(() => {
+      commitChangesViewState.show(payload())
+    })
+
+    fireEvent.click(screen.getByTestId('scm-title-action-commitChanges.review'))
+    expect(executeCommand).toHaveBeenCalledWith(OpenChangesReviewAction.ID, {
+      kind: 'commit',
+      payload: payload(),
+    })
   })
 
   it('Open in Graph executes the perforce reveal bridge with the changelist id', () => {

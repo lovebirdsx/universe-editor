@@ -8,9 +8,22 @@
 
 import { describe, expect, it, vi } from 'vitest'
 import { NullLogger, observableValue, type IEditorInput } from '@universe-editor/platform'
-import type { SwarmReviewFileDto } from '@universe-editor/extensions-common'
+import type {
+  SwarmReviewDetailDto,
+  SwarmReviewFileDto,
+  SwarmVersionDto,
+} from '@universe-editor/extensions-common'
 import { swarmDiffEditorId } from '../../editor/SwarmDiffEditorInput.js'
-import { openSwarmFileDiff, type OpenSwarmFileDiffRequest } from '../openSwarmFileDiff.js'
+import {
+  comparisonFromVersions,
+  latestSwarmComparison,
+  latestSwarmSnapshot,
+  openSwarmFileDiff,
+  planSwarmComparisonFiles,
+  snapshotFromVersion,
+  type OpenSwarmFileDiffRequest,
+  type SwarmComparison,
+} from '../openSwarmFileDiff.js'
 
 const FILE: SwarmReviewFileDto = {
   status: 'M',
@@ -25,12 +38,14 @@ const FILE: SwarmReviewFileDto = {
 const REQUEST: OpenSwarmFileDiffRequest = {
   reviewId: '1001',
   file: FILE,
-  rightChange: '2999',
-  rightRev: 2,
-  leftChange: null,
-  leftVersion: 0,
-  rightImmutable: true,
-  leftImmutable: false,
+  comparison: {
+    rightChange: '2999',
+    rightRev: 2,
+    leftChange: null,
+    leftVersion: 0,
+    rightImmutable: true,
+    leftImmutable: false,
+  },
 }
 
 function createDeps(
@@ -231,5 +246,96 @@ describe('openSwarmFileDiff', () => {
       revision: '@=2999',
       immutable: true,
     })
+  })
+})
+
+describe('swarm snapshot & comparison planning', () => {
+  const detail = (versions: SwarmVersionDto[]): SwarmReviewDetailDto => ({
+    id: '42',
+    state: 'needsReview',
+    stateLabel: 'Needs Review',
+    author: 'dev',
+    description: '',
+    updated: 0,
+    versions,
+    participants: [],
+    transitions: [],
+    commentCount: 0,
+    openTaskCount: 0,
+    testStatus: 'none',
+  })
+  const sf = (path: string, status: string, baseRevision: string | null): SwarmReviewFileDto => ({
+    status,
+    path,
+    depotFile: `//depot/${path}`,
+    localPath: null,
+    baseRevision,
+  })
+  const comp = (leftChange: string | null): SwarmComparison => ({
+    rightChange: '200',
+    rightRev: 2,
+    rightImmutable: false,
+    leftChange,
+    leftVersion: leftChange === null ? 0 : 1,
+    leftImmutable: false,
+  })
+
+  it('derives snapshots and version comparisons preferring immutable archive shelves', () => {
+    const versions: SwarmVersionDto[] = [
+      { version: 1, change: '100', archiveChange: '101', pending: false, time: 0 },
+      { version: 2, change: '200', pending: true, time: 0 },
+    ]
+    expect(latestSwarmSnapshot(null)).toBeNull()
+    expect(latestSwarmSnapshot(detail([]))).toBeNull()
+    expect(snapshotFromVersion(versions[0])).toEqual({ change: '101', rev: 1, immutable: true })
+    expect(snapshotFromVersion(versions[1])).toEqual({ change: '200', rev: 2, immutable: false })
+
+    const latest = latestSwarmSnapshot(detail(versions))!
+    expect(comparisonFromVersions(versions, 1, null)).toEqual(latestSwarmComparison(latest))
+    expect(comparisonFromVersions(versions, 1, 0)).toEqual({
+      rightChange: '200',
+      rightRev: 2,
+      rightImmutable: false,
+      leftChange: '101',
+      leftVersion: 1,
+      leftImmutable: true,
+    })
+    expect(comparisonFromVersions(versions, 1, 9)).toEqual(
+      comparisonFromVersions(versions, 1, null),
+    )
+    expect(comparisonFromVersions(versions, 9, null)).toBeNull()
+  })
+
+  it('merges left/right version file lists across add, modify, delete, and restore', () => {
+    expect(
+      planSwarmComparisonFiles(null, [sf('a.ts', 'M', '3')], comp(null))[0]?.sides,
+    ).toMatchObject({
+      originalRevision: '#3',
+      modifiedRevision: '@=200',
+    })
+    const planned = planSwarmComparisonFiles(
+      [
+        sf('leftOnly.ts', 'M', '3'),
+        sf('bothAdd.ts', 'A', null),
+        sf('bothDel.ts', 'D', '1'),
+        sf('restored.ts', 'D', '2'),
+      ],
+      [sf('bothAdd.ts', 'A', null), sf('rightAdd.ts', 'A', null), sf('bothDel.ts', 'D', '1')],
+      comp('100'),
+    )
+    const byPath = new Map(planned.map((p) => [p.file.path, p]))
+    const expected: Array<[string, string, string | null, string | null]> = [
+      ['leftOnly.ts', 'M', '@=100', '#3'],
+      ['bothAdd.ts', 'M', '@=100', '@=200'],
+      ['rightAdd.ts', 'A', null, '@=200'],
+      ['restored.ts', 'A', null, '#2'],
+    ]
+    for (const [path, status, originalRevision, modifiedRevision] of expected) {
+      expect(byPath.get(path)).toMatchObject({
+        file: { status },
+        sides: { originalRevision, modifiedRevision },
+      })
+    }
+    expect(byPath.has('bothDel.ts')).toBe(false)
   })
 })

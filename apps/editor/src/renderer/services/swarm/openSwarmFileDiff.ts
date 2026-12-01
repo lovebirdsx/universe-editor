@@ -23,7 +23,9 @@ import {
   SwarmCommands,
   type SwarmFileContentRequest,
   type SwarmFileContentResult,
+  type SwarmReviewDetailDto,
   type SwarmReviewFileDto,
+  type SwarmVersionDto,
 } from '@universe-editor/extensions-common'
 import {
   SwarmDiffEditorInput,
@@ -34,6 +36,171 @@ import { recordPerfPhase, recordPerfPhaseAsync } from '../performance/perfPhases
 import type { OpenWebviewDiffPayload } from '../../actions/diffActions.js'
 import type { OpenTarget } from '../editor/openTarget.js'
 import { openFreshInputWithTarget, type OpenTargetServices } from '../editor/openWithTarget.js'
+
+export interface SwarmComparisonSides {
+  readonly leftChange: string | null
+  readonly leftImmutable: boolean
+  readonly rightChange: string | null
+  readonly rightImmutable: boolean
+}
+
+export interface SwarmComparison extends SwarmComparisonSides {
+  readonly rightRev: number | null
+  readonly leftVersion: number
+}
+
+export interface SwarmSnapshot {
+  readonly change: string
+  readonly rev: number
+  readonly immutable: boolean
+}
+
+export interface SwarmFileSides {
+  readonly originalRevision: string | null
+  readonly modifiedRevision: string | null
+  readonly originalImmutable: boolean
+  readonly modifiedImmutable: boolean
+}
+
+export interface SwarmPlannedFile {
+  readonly file: SwarmReviewFileDto
+  readonly sides: SwarmFileSides
+}
+
+export function snapshotFromVersion(
+  version: SwarmVersionDto | null | undefined,
+): SwarmSnapshot | null {
+  if (!version) return null
+  return {
+    change: version.archiveChange ?? version.change,
+    rev: version.version,
+    immutable: version.archiveChange !== undefined,
+  }
+}
+
+export function latestSwarmSnapshot(
+  detail: SwarmReviewDetailDto | null | undefined,
+): SwarmSnapshot | null {
+  const versions = detail?.versions
+  return versions && versions.length > 0 ? snapshotFromVersion(versions[versions.length - 1]) : null
+}
+
+export function latestSwarmComparison(snapshot: SwarmSnapshot): SwarmComparison {
+  return {
+    leftChange: null,
+    leftVersion: 0,
+    leftImmutable: false,
+    rightChange: snapshot.change,
+    rightRev: snapshot.rev,
+    rightImmutable: snapshot.immutable,
+  }
+}
+
+export function comparisonFromVersions(
+  versions: readonly SwarmVersionDto[],
+  selectedIdx: number | null,
+  compareIdx: number | null,
+): SwarmComparison | null {
+  if (selectedIdx === null) return null
+  const right = snapshotFromVersion(versions[selectedIdx])
+  if (!right) return null
+  if (compareIdx === null) return latestSwarmComparison(right)
+  const left = snapshotFromVersion(versions[compareIdx])
+  return {
+    rightChange: right.change,
+    rightRev: right.rev,
+    rightImmutable: right.immutable,
+    leftChange: left?.change ?? null,
+    leftVersion: left?.rev ?? 0,
+    leftImmutable: left?.immutable ?? false,
+  }
+}
+
+export function swarmFileUri(path: string): URI {
+  return URI.from({ scheme: 'swarm', path: `/${path}` })
+}
+
+export function swarmFileSides(
+  file: SwarmReviewFileDto,
+  comparison: SwarmComparisonSides,
+): SwarmFileSides {
+  const added = file.status.charAt(0) === 'A'
+  const deleted = file.status.charAt(0) === 'D'
+  const originalRevision = added
+    ? null
+    : comparison.leftChange === null
+      ? file.baseRevision
+        ? `#${file.baseRevision}`
+        : null
+      : `@=${comparison.leftChange}`
+  const modifiedRevision = deleted
+    ? null
+    : comparison.rightChange
+      ? `@=${comparison.rightChange}`
+      : null
+  return {
+    originalRevision,
+    modifiedRevision,
+    originalImmutable: comparison.leftChange !== null && comparison.leftImmutable,
+    modifiedImmutable: comparison.rightChange !== null && comparison.rightImmutable,
+  }
+}
+
+/** Merge two Swarm version file lists; untouched sides fall back to `#<baseRevision>`. */
+export function planSwarmComparisonFiles(
+  leftFiles: readonly SwarmReviewFileDto[] | null,
+  rightFiles: readonly SwarmReviewFileDto[],
+  comparison: SwarmComparison,
+): SwarmPlannedFile[] {
+  if (comparison.leftChange === null || leftFiles === null) {
+    return rightFiles.map((file) => ({ file, sides: swarmFileSides(file, comparison) }))
+  }
+  const leftByDepot = new Map(leftFiles.map((file) => [file.depotFile, file]))
+  const rightByDepot = new Map(rightFiles.map((file) => [file.depotFile, file]))
+  const planned: SwarmPlannedFile[] = []
+  for (const depotFile of new Set([...leftByDepot.keys(), ...rightByDepot.keys()])) {
+    const leftEntry = leftByDepot.get(depotFile)
+    const rightEntry = rightByDepot.get(depotFile)
+    const base = rightEntry ?? leftEntry
+    if (!base) continue
+    const depotSpec = base.baseRevision ? `#${base.baseRevision}` : null
+    const sideSpec = (entry: SwarmReviewFileDto | undefined, change: string): string | null =>
+      !entry ? depotSpec : entry.status.charAt(0) === 'D' ? null : `@=${change}`
+    const originalRevision = sideSpec(leftEntry, comparison.leftChange)
+    const modifiedRevision = sideSpec(rightEntry, comparison.rightChange ?? '')
+    if (originalRevision === null && modifiedRevision === null) continue
+    const status = originalRevision === null ? 'A' : modifiedRevision === null ? 'D' : 'M'
+    planned.push({
+      file: { ...base, status, path: rightEntry?.path ?? leftEntry?.path ?? base.path },
+      sides: {
+        originalRevision,
+        modifiedRevision,
+        originalImmutable: originalRevision?.startsWith('@=') === true && comparison.leftImmutable,
+        modifiedImmutable: modifiedRevision?.startsWith('@=') === true && comparison.rightImmutable,
+      },
+    })
+  }
+  return planned
+}
+
+export async function swarmGetFileContent(
+  commands: ICommandService,
+  depotFile: string,
+  revision: string | null,
+  immutable: boolean,
+  command: string = SwarmCommands.getFileContent,
+  maxBytes?: number,
+): Promise<SwarmFileContentResult> {
+  if (!revision) return { content: '' }
+  return (
+    (await commands.executeCommand<SwarmFileContentResult>(command, {
+      depotFile,
+      revision,
+      ...(immutable ? { immutable: true } : {}),
+      ...(maxBytes !== undefined ? { maxBytes } : {}),
+    } satisfies SwarmFileContentRequest)) ?? { content: '' }
+  )
+}
 
 /** Custom-editor viewType of the bundled Excel viewer/diff (mirrors the local
  *  Perforce spreadsheet diff in the perforce extension's `client.ts`). */
@@ -73,18 +240,12 @@ function decodeBase64Utf8(base64: string): string {
 export interface OpenSwarmFileDiffRequest {
   readonly reviewId: string
   readonly file: SwarmReviewFileDto
-  /** Right side's backing p4 change (`archiveChange ?? change`); null = absent. */
-  readonly rightChange: string | null
-  /** Right side REV number for display + comment anchoring; null = absent. */
-  readonly rightRev: number | null
-  /** Left side's backing p4 change; null = the depot base. */
-  readonly leftChange: string | null
-  /** Left side REV number; 0 = the depot base. */
-  readonly leftVersion: number
-  /** True when the right side is an immutable archive shelf. */
-  readonly rightImmutable: boolean
-  /** True when the left side is an immutable archive shelf. */
-  readonly leftImmutable: boolean
+  /** The two p4 snapshots to compare (and the REV numbers shown in the tab). */
+  readonly comparison: SwarmComparison
+  /** Pre-resolved per-file print specs. The multi-file review passes these so a
+   *  version-vs-version open prints exactly the revisions its row was diffed
+   *  with (which swarmFileSides alone cannot derive without the left list). */
+  readonly sides?: SwarmFileSides
   /** Light open into the preview slot without stealing focus (single click /
    *  Space). Defaults to a pinned, focus-taking open. */
   readonly preview?: boolean
@@ -115,27 +276,17 @@ export async function openSwarmFileDiff(
   deps: OpenSwarmFileDiffDeps,
 ): Promise<void> {
   const { commands, editorService, inst, logger, notifications, onError, targets } = deps
-  const {
-    reviewId,
-    file,
-    rightChange,
-    rightRev,
-    leftChange,
-    leftVersion,
-    preview = false,
-    openTarget = 'default',
-  } = request
+  const { reviewId, file, comparison, preview = false, openTarget = 'default' } = request
+  const { rightChange, rightRev, leftChange, leftVersion } = comparison
   const targeted = openTarget !== 'default'
 
   const added = file.status.charAt(0) === 'A'
   const deleted = file.status.charAt(0) === 'D'
-  const originalRevision =
-    leftChange === null ? (file.baseRevision ? `#${file.baseRevision}` : null) : `@=${leftChange}`
-  const modifiedRevision = rightChange ? `@=${rightChange}` : null
-  // `#<rev>` sides need no flag — the client caches concrete revisions
-  // unconditionally; the flag matters for `@=<change>` archive shelves.
-  const originalImmutable = leftChange !== null && request.leftImmutable
-  const modifiedImmutable = rightChange !== null && request.rightImmutable
+  // Absent sides (add / delete) are already nulled by swarmFileSides. `#<rev>`
+  // sides need no flag — the client caches concrete revisions unconditionally;
+  // the flag matters for `@=<change>` archive shelves.
+  const { originalRevision, modifiedRevision, originalImmutable, modifiedImmutable } =
+    request.sides ?? swarmFileSides(file, comparison)
 
   const openOptions = preview ? { pinned: false, preserveFocus: true } : { pinned: true }
 
@@ -150,25 +301,20 @@ export async function openSwarmFileDiff(
   let spreadsheetText: { original: string; modified: string } | undefined
   if (isSpreadsheetPath(file.path)) {
     try {
-      const getBytes = async (
+      const getBytes = (
         revision: string | null,
         immutable: boolean,
-      ): Promise<SwarmFileContentResult> => {
-        if (!revision) return { content: '' }
-        return (
-          (await commands.executeCommand<SwarmFileContentResult>(
-            SwarmCommands.getFileContentBytes,
-            {
-              depotFile: file.depotFile,
-              revision,
-              ...(immutable ? { immutable: true } : {}),
-            } satisfies SwarmFileContentRequest,
-          )) ?? { content: '' }
+      ): Promise<SwarmFileContentResult> =>
+        swarmGetFileContent(
+          commands,
+          file.depotFile,
+          revision,
+          immutable,
+          SwarmCommands.getFileContentBytes,
         )
-      }
       const [left, right] = await Promise.all([
-        getBytes(added ? null : originalRevision, originalImmutable),
-        getBytes(deleted ? null : modifiedRevision, modifiedImmutable),
+        getBytes(originalRevision, originalImmutable),
+        getBytes(modifiedRevision, modifiedImmutable),
       ])
       // A failed print comes back as empty bytes — never let it reach the
       // size-based routing below, where 0 bytes would read as a tiny file.
@@ -245,21 +391,13 @@ export async function openSwarmFileDiff(
     }
   }
 
-  const getContent = async (
+  const getContent = (
     revision: string | null,
     immutable: boolean,
-  ): Promise<SwarmFileContentResult> => {
-    if (!revision) return { content: '' }
-    return recordPerfPhaseAsync(
-      'swarm.openFileDiff.fetchSide',
-      async () =>
-        (await commands.executeCommand<SwarmFileContentResult>(SwarmCommands.getFileContent, {
-          depotFile: file.depotFile,
-          revision,
-          ...(immutable ? { immutable: true } : {}),
-        } satisfies SwarmFileContentRequest)) ?? { content: '' },
+  ): Promise<SwarmFileContentResult> =>
+    recordPerfPhaseAsync('swarm.openFileDiff.fetchSide', () =>
+      swarmGetFileContent(commands, file.depotFile, revision, immutable),
     )
-  }
 
   const context: SwarmDiffContext = {
     reviewId,
@@ -319,8 +457,8 @@ export async function openSwarmFileDiff(
       } else {
         const [left, right] = await recordPerfPhaseAsync('swarm.openFileDiff.fetch', () =>
           Promise.all([
-            getContent(added ? null : originalRevision, originalImmutable),
-            getContent(deleted ? null : modifiedRevision, modifiedImmutable),
+            getContent(originalRevision, originalImmutable),
+            getContent(modifiedRevision, modifiedImmutable),
           ]),
         )
         const fetchError = left.error ?? right.error

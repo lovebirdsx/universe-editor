@@ -13,7 +13,11 @@
  */
 import { commands, window, workspace, type Disposable } from '@universe-editor/extension-api'
 import { markExpectedCommandFailure } from '@universe-editor/extensions-common/expected-command-failure'
-import type { SwarmCommandId, SwarmFileContentResult } from '@universe-editor/extensions-common'
+import type {
+  ChangeSideContent,
+  SwarmCommandId,
+  SwarmFileContentResult,
+} from '@universe-editor/extensions-common'
 import type { ClientManager } from '../clientManager.js'
 import { changelistIdFromGroupId } from '../changelist.js'
 import { SwarmClient, type SwarmReviewFilter } from './swarmClient.js'
@@ -64,6 +68,24 @@ const Cmd = {
 type _AssertCoversWireIds = SwarmCommandId extends (typeof Cmd)[keyof typeof Cmd] ? true : never
 const _swarmWireIdCoverage: _AssertCoversWireIds = true
 void _swarmWireIdCoverage
+
+/** Project one classified review side onto the Swarm file-content result. */
+function toSwarmFileContentResult(side: ChangeSideContent): SwarmFileContentResult {
+  switch (side.kind) {
+    case 'text':
+      return { content: side.text }
+    case 'binary':
+      return { content: '', binary: true }
+    case 'too-large':
+      return { content: '', tooLarge: true }
+    case 'unavailable':
+      return side.reason === undefined
+        ? { content: '', error: 'p4 print failed' }
+        : { content: '', error: side.reason }
+    case 'missing':
+      return { content: '' }
+  }
+}
 
 /** Normalize the applyToLocal file list: the current `files[{depotFile,status}]`
  *  shape, the legacy `depotFiles: string[]`, and the two deduped by depot path. */
@@ -735,16 +757,26 @@ export function registerSwarmCommands(
 
     // List the files in a review version's backing (shelved) change. Uses the
     // active PerforceClient's p4 connection (not the Swarm REST API) — the review
-    // snapshot lives in the depot as a shelved change.
+    // snapshot lives in the depot as a shelved change. `null` means the list
+    // could not be read (no client / p4 failure); `[]` means a genuinely empty
+    // changelist.
     commands.registerCommand(Cmd.describeVersion, async (arg: unknown) => {
       const active = mgr.active
       const request =
         typeof arg === 'object' && arg !== null
           ? (arg as { change: string; force?: boolean; immutable?: boolean })
           : { change: String(arg) }
-      if (!active || !request.change) return []
+      if (!active || !request.change) return null
       logger.debug('cmd', `describeVersion change=${request.change} (p4 describe)`)
-      return active.describeChangeFiles(request.change, request.force, request.immutable)
+      try {
+        return await active.describeChangeFiles(request.change, request.force, request.immutable)
+      } catch (err) {
+        logger.warn(
+          'cmd',
+          `describeVersion change=${request.change} failed: ${err instanceof Error ? err.message : String(err)}`,
+        )
+        return null
+      }
     }),
 
     // Restore a review version's files into the workspace (`p4 unshelve -s
@@ -822,7 +854,12 @@ export function registerSwarmCommands(
     // an empty string alone would read as a 0-byte file to the renderer's
     // size-based diff routing.
     commands.registerCommand(Cmd.getFileContent, async (req: unknown) => {
-      const r = req as { depotFile: string; revision: string; immutable?: boolean }
+      const r = req as {
+        depotFile: string
+        revision: string
+        immutable?: boolean
+        maxBytes?: number
+      }
       const active = mgr.active
       if (!r?.depotFile || !/^#\d+$|^@=\d+$/.test(r.revision)) {
         return { content: '', error: 'invalid revision' } satisfies SwarmFileContentResult
@@ -834,10 +871,11 @@ export function registerSwarmCommands(
         'cmd',
         `getFileContent ${r.depotFile}${r.revision} (p4 print${r.immutable === true ? ', immutable' : ''})`,
       )
-      const result = await active.printRevisionResult(
-        `${r.depotFile}${r.revision}`,
-        r.immutable === true,
-      )
+      const spec = `${r.depotFile}${r.revision}`
+      if (typeof r.maxBytes === 'number' && r.maxBytes > 0) {
+        return toSwarmFileContentResult(await active.printRevisionForReview(spec, r.maxBytes))
+      }
+      const result = await active.printRevisionResult(spec, r.immutable === true)
       return result satisfies SwarmFileContentResult
     }),
 

@@ -326,7 +326,7 @@ describe('PerforceClient Swarm diff files', () => {
       workspaceTtlMs: 4000,
     })
     const files = await client!.describeChangeFiles('100439')
-    expect(files[0]?.baseRevision).toBe('17')
+    expect(files?.[0]?.baseRevision).toBe('17')
     client!.dispose()
   })
 
@@ -345,7 +345,7 @@ describe('PerforceClient Swarm diff files', () => {
       workspaceTtlMs: 4000,
     })
     const files = await client!.describeChangeFiles('100405')
-    expect(files[0]?.baseRevision).toBe('3')
+    expect(files?.[0]?.baseRevision).toBe('3')
     client!.dispose()
   })
 
@@ -364,7 +364,50 @@ describe('PerforceClient Swarm diff files', () => {
       workspaceTtlMs: 4000,
     })
     const files = await client!.describeChangeFiles('500')
-    expect(files[0]?.baseRevision).toBeNull()
+    expect(files?.[0]?.baseRevision).toBeNull()
+    client!.dispose()
+  })
+
+  // A real p4 failure must not read as "the changelist is empty": the review
+  // view's "unavailable" state depends on the distinction.
+  it('distinguishes a failed describe from an empty changelist', async () => {
+    let describeMode: 'exit-1' | 'spawn-error' | 'empty' = 'exit-1'
+    spawnMock.mockImplementation((...args: unknown[]) => {
+      const argv = (args[1] as string[]) ?? []
+      const child = new FakeChildProcess()
+      queueMicrotask(() => {
+        if (isClientSpecProbe(argv)) {
+          child.stdout.emit('data', Buffer.from(DISCOVERY_SPEC))
+        } else if (subcommand(argv) === 'info') {
+          child.stdout.emit(
+            'data',
+            Buffer.from(`... clientName testclient\n... clientRoot ${ROOT}\n... userName bob\n\n`),
+          )
+        } else if (subcommand(argv) === 'describe') {
+          if (describeMode === 'exit-1') {
+            child.stderr.emit('data', Buffer.from('Change 900 unknown.'))
+            child.emit('close', 1)
+            return
+          }
+          if (describeMode === 'spawn-error') {
+            child.emit('error', new Error('spawn p4 ENOENT'))
+            return
+          }
+        }
+        child.emit('close', 0)
+      })
+      return child
+    })
+    const client = await PerforceClient.create(ROOT, {}, new ConcurrencyGate(4), {
+      enabled: true,
+      workspaceTtlMs: 4000,
+    })
+
+    expect(await client!.describeChangeFiles('900')).toBeNull()
+    describeMode = 'spawn-error'
+    expect(await client!.describeChangeFiles('900')).toBeNull()
+    describeMode = 'empty'
+    expect(await client!.describeChangeFiles('900')).toEqual([])
     client!.dispose()
   })
 
@@ -599,6 +642,58 @@ describe('PerforceClient Swarm diff files', () => {
     const secondBytes = await client!.printRevisionBytes('//depot/x.xlsx@=2999', true)
     expect(printCount()).toBe(2)
     expect(secondBytes).toEqual(bytes)
+    client!.dispose()
+  })
+
+  it('printRevisionForReview classifies text, binary, too-large, missing, and error', async () => {
+    let payload: { bytes?: Buffer; exit?: number; stderr?: string } = { bytes: Buffer.from('ok\n') }
+    spawnMock.mockImplementation((...args: unknown[]) => {
+      const argv = (args[1] as string[]) ?? []
+      const child = new FakeChildProcess()
+      queueMicrotask(() => {
+        const cmd = subcommand(argv)
+        if (isClientSpecProbe(argv)) {
+          child.stdout.emit('data', Buffer.from(DISCOVERY_SPEC))
+          child.emit('close', 0)
+        } else if (cmd === 'info') {
+          child.stdout.emit(
+            'data',
+            Buffer.from(`... clientName testclient\n... clientRoot ${ROOT}\n... userName bob\n\n`),
+          )
+          child.emit('close', 0)
+        } else if (cmd === 'print') {
+          if (payload.bytes) child.stdout.emit('data', payload.bytes)
+          if (payload.stderr) child.stderr.emit('data', Buffer.from(payload.stderr))
+          child.emit('close', payload.exit ?? 0)
+        } else {
+          child.emit('close', 0)
+        }
+      })
+      return child
+    })
+    const client = await PerforceClient.create(ROOT, {}, new ConcurrencyGate(4), {
+      enabled: true,
+      workspaceTtlMs: 4000,
+    })
+
+    await expect(client!.printRevisionForReview(null)).resolves.toEqual({ kind: 'missing' })
+    await expect(client!.printRevisionForReview('//depot/a.ts#1')).resolves.toEqual({
+      kind: 'text',
+      text: 'ok\n',
+    })
+    payload = { bytes: Buffer.from([0x00, 0x01]) }
+    await expect(client!.printRevisionForReview('//depot/a.bin#1')).resolves.toEqual({
+      kind: 'binary',
+    })
+    payload = { bytes: Buffer.alloc(32, 0x61) }
+    await expect(client!.printRevisionForReview('//depot/big.txt#1', 16)).resolves.toEqual({
+      kind: 'too-large',
+    })
+    payload = { exit: 1, stderr: 'no such file\n' }
+    await expect(client!.printRevisionForReview('//depot/miss#1')).resolves.toEqual({
+      kind: 'unavailable',
+      reason: 'no such file',
+    })
     client!.dispose()
   })
 })

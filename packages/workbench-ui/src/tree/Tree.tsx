@@ -868,6 +868,19 @@ export function Tree<T>(props: ITreeProps<T>) {
 
   const onKeyDown = useCallback(
     (e: ReactKeyboardEvent<HTMLDivElement>) => {
+      // A nested interactive control (a row action button, an inline input)
+      // owns its own Enter/Space activation; preventDefault-ing here would stop
+      // the control from ever receiving the key.
+      if (e.key === 'Enter' || e.key === ' ') {
+        const target = e.target as HTMLElement | null
+        if (
+          target &&
+          target !== e.currentTarget &&
+          target.closest('button, input, textarea, select, a[href], [role="button"]')
+        ) {
+          return
+        }
+      }
       if (
         modifierActivation &&
         (isOpenTargetEnter(e) || (shiftModifierActivation && isShiftOpenTargetEnter(e)))

@@ -317,6 +317,73 @@ describe('DiffEditorInput', () => {
     })
   })
 
+  describe('stale seeded modified content', () => {
+    const staleInput = (targetInst = inst) =>
+      targetInst.createInstance(
+        DiffEditorInput,
+        uri,
+        'head',
+        'stale-v1',
+        undefined,
+        undefined,
+        true,
+      )
+
+    it('adopts the newer on-disk text for a freshly seeded model and stays clean', async () => {
+      fs.store[uri.toString()] = 'disk-v2'
+      const input = staleInput()
+      const model = input.acquireModifiedModel()
+      expect(model.getValue()).toBe('stale-v1')
+
+      await flush()
+
+      expect(model.getValue()).toBe('disk-v2')
+      expect(input.isDirty).toBe(false)
+      // Save All must write the refreshed text, never the stale seed.
+      await input.save()
+      expect(fs.writes).toEqual([{ path: uri.toString(), content: 'disk-v2' }])
+      expect(fs.store[uri.toString()]).toBe('disk-v2')
+      input.releaseModifiedModel()
+      input.dispose()
+    })
+
+    it('never clobbers a pre-existing shared model and reports its dirty state', async () => {
+      fs.store[uri.toString()] = 'disk-v2'
+      const shared = MonacoModelRegistry.acquire(uri, 'unsaved-edit')
+      const input = staleInput()
+      const model = input.acquireModifiedModel()
+      expect(model).toBe(shared)
+
+      await flush()
+
+      expect(model.getValue()).toBe('unsaved-edit')
+      expect(input.isDirty).toBe(true)
+      input.releaseModifiedModel()
+      MonacoModelRegistry.release(uri)
+      input.dispose()
+    })
+
+    it('preserves an edit made before the async disk read lands', async () => {
+      let resolveRead: (text: string) => void = () => undefined
+      const pending = new Promise<string>((resolve) => {
+        resolveRead = resolve
+      })
+      const pendingFs = makeFs()
+      pendingFs.readFileText = async () => pending
+      const input = staleInput(makeInstantiation(pendingFs))
+      const model = input.acquireModifiedModel()
+      model.setValue('user-edit')
+
+      resolveRead('disk-v2')
+      await flush()
+
+      expect(model.getValue()).toBe('user-edit')
+      expect(input.isDirty).toBe(true)
+      input.releaseModifiedModel()
+      input.dispose()
+    })
+  })
+
   describe('save', () => {
     it('writes the edited shared model through IFileService and clears dirty', async () => {
       const uri = URI.file('/ws/a.txt')

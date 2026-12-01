@@ -1131,10 +1131,11 @@ export const EditorGroupView = memo(function EditorGroupView({
     }
     // Most editors (FileEditor especially) are built to reuse one instance
     // across input swaps — switching tabs is a cheap setModel, not a rebuild.
-    // The markdown preview, doc center, Swarm review detail and Perforce graph
-    // are the exception: navigating A→B reuses the same slot, and instance reuse
-    // would keep A's per-input state (scroll position / cached detail / the
-    // graph's per-scope result and selection, whose useState initializers only
+    // The markdown preview, doc center, Swarm review detail, image editor,
+    // Perforce graph and the changes review are the exception: navigating A→B
+    // reuses the same slot, and instance reuse would keep A's per-input state
+    // (scroll position / cached detail / the graph's per-scope result and
+    // selection / the review's expanded gaps, whose useState initializers only
     // run on mount) and leave title actions bound to A's stale DOM. Key them by
     // input id so an in-place swap remounts a clean surface.
     if (
@@ -1142,6 +1143,7 @@ export const EditorGroupView = memo(function EditorGroupView({
       provider.componentKey === 'doc' ||
       provider.componentKey === 'swarmReview' ||
       provider.componentKey === ImageEditorInput.TYPE_ID ||
+      provider.componentKey === 'changesReview' ||
       provider.componentKey === PerforceGraphEditorInput.TYPE_ID
     ) {
       return (

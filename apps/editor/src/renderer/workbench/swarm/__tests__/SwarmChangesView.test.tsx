@@ -37,8 +37,10 @@ import {
   swarmReviewDetailCache,
   notifyReviewMutated,
 } from '../../../services/swarm/swarmViewState.js'
+import { OpenChangesReviewAction } from '../../../actions/diffActions.js'
 import { swarmChangesViewState } from '../swarmChangesViewState.js'
 import { SwarmChangesView } from '../SwarmChangesView.js'
+import { SwarmChangesViewToolbar } from '../SwarmChangesViewToolbar.js'
 
 // v2 carries an archive shelf; the view must diff against THAT change, never the
 // re-shelvable pending changelist ('2002') and never the rev number.
@@ -132,8 +134,8 @@ function renderView(executeCommand: ReturnType<typeof vi.fn>) {
   return { ...result, openEditor, auxCalls }
 }
 
-/** The view gates each fetch on waitForSwarmCommand, which reads the global
- *  CommandsRegistry — register no-op stubs so it does not sit in its retry loop. */
+/** The view gates each fetch on waitForCommand, which reads the global
+ *  CommandsRegistry — register no-op stubs so it does not wait for registration. */
 function registerSwarmCommandStubs(store: DisposableStore): void {
   for (const id of [
     SwarmCommands.getReview,
@@ -274,5 +276,36 @@ describe('SwarmChangesView', () => {
       SwarmCommands.describeVersion,
       expect.anything(),
     )
+  })
+
+  it('surfaces a failed describe as an error instead of an empty file list', async () => {
+    // `describeVersion` resolves to null on a real p4 failure / no active client —
+    // that must not read as a genuinely empty changelist.
+    const executeCommand = fakeSwarmCommands({ [SwarmCommands.describeVersion]: null })
+    renderView(executeCommand)
+    swarmChangesViewState.select('1001')
+
+    expect(await screen.findByText('Review #1001 is unavailable.')).toBeTruthy()
+    expect(screen.queryByTestId('swarm-changes-empty')).toBeNull()
+  })
+})
+
+describe('SwarmChangesViewToolbar', () => {
+  it('opens a latest-version review for the selected review', () => {
+    const executeCommand = vi.fn(async () => undefined)
+    const services = new ServiceCollection()
+    services.set(ICommandService, { _serviceBrand: undefined, executeCommand } as never)
+    swarmChangesViewState.select('42')
+    render(
+      <ServicesContext.Provider value={new InstantiationService(services)}>
+        <SwarmChangesViewToolbar />
+      </ServicesContext.Provider>,
+    )
+    fireEvent.click(screen.getByTestId('scm-title-action-swarmChanges.review'))
+    expect(executeCommand).toHaveBeenCalledWith(OpenChangesReviewAction.ID, {
+      kind: 'swarm',
+      reviewId: '42',
+      comparison: null,
+    })
   })
 })

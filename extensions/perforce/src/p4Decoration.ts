@@ -93,6 +93,7 @@ export function toResourceStates(files: readonly OpenedFile[]): SourceControlRes
 export function toShelvedResourceState(
   file: ShelvedFile,
   changelist: string,
+  rootUri?: string,
 ): SourceControlResourceState {
   const style = ACTION_STYLE[file.action]
   return {
@@ -111,7 +112,15 @@ export function toShelvedResourceState(
     command: {
       command: 'perforce.openShelvedFile',
       title: 'Open Shelved Changes',
-      arguments: [{ changelist, depotFile: file.depotFile, rev: file.rev, action: file.action }],
+      arguments: [
+        {
+          changelist,
+          depotFile: file.depotFile,
+          rev: file.rev,
+          action: file.action,
+          ...(rootUri !== undefined ? { rootUri } : {}),
+        },
+      ],
     },
   }
 }
@@ -119,8 +128,9 @@ export function toShelvedResourceState(
 export function toShelvedResourceStates(
   files: readonly ShelvedFile[],
   changelist: string,
+  rootUri?: string,
 ): SourceControlResourceState[] {
-  return files.map((f) => toShelvedResourceState(f, changelist))
+  return files.map((f) => toShelvedResourceState(f, changelist, rootUri))
 }
 
 /**

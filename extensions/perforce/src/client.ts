@@ -24,9 +24,18 @@ import {
   type SourceControlResourceState,
   type SourceControlSupplementaryDecoration,
 } from '@universe-editor/extension-api'
-import type {
-  P4GraphHaveChangeResult,
-  WorkingTreeChangeDto,
+import {
+  classifyChangeText,
+  classifyUtf8Bytes,
+  isBinaryBytes,
+  MAX_REVIEW_CONTENT_BYTES,
+  mergeChangeContentSides,
+  type ChangeSideContent,
+  type P4GraphHaveChangeResult,
+  type ScmChangeContentRequest,
+  type ScmChangeContentResult,
+  type SwarmReviewFileDto,
+  type WorkingTreeChangeDto,
 } from '@universe-editor/extensions-common'
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
@@ -87,6 +96,7 @@ import {
   shelvedGroupId,
   RECONCILE_GROUP_ID,
   RESOLVE_GROUP_ID,
+  type OpenedFile,
   type PendingChangelist,
   type P4Action,
 } from './changelist.js'
@@ -1242,6 +1252,11 @@ export class PerforceClient {
    *  id), from the last refresh. Lets file-scoped shelve resolve which changelist a
    *  clicked row belongs to without another `p4 opened` round-trip. */
   private _changelistByPath: ReadonlyMap<string, string> = new Map()
+  /** Opened files by normalized local path from the last refresh, so multi-file
+   *  review can read the action without another `p4 opened` round-trip. */
+  private _openedFileByPath: ReadonlyMap<string, OpenedFile> = new Map()
+  /** Shelved files by owning changelist id from the last refresh. */
+  private _shelvedByChangelist: ReadonlyMap<string, readonly ShelvedFile[]> = new Map()
   /** Opened-file count from the last refresh. Contributes half of the SCM badge
    *  (the other half is the working-tree drift total); see {@link _updateScmCount}. */
   private _openedCount = 0
@@ -1737,6 +1752,11 @@ export class PerforceClient {
     )
     this._setAcceptInput(false)
     this._startExternalWatcher()
+  }
+
+  /** The client root as the SCM provider reported it (for review routing). */
+  get rootUri(): string | undefined {
+    return this._sc.rootUri
   }
 
   /** Discover the client for `folder` and build a PerforceClient, or undefined
@@ -3089,7 +3109,7 @@ export class PerforceClient {
           id: shelvedGroupId(clId),
           label: localize('perforce.group.shelved', 'Shelved Files'),
           hideWhenEmpty: true,
-          states: toShelvedResourceStates(shelved, clId),
+          states: toShelvedResourceStates(shelved, clId, this._sc.rootUri),
           parentId: group.id,
         })
       }
@@ -3112,6 +3132,10 @@ export class PerforceClient {
         .filter((f) => f.clientFile)
         .map((f) => [norm(f.clientFile!), f.changelist] as const),
     )
+    this._openedFileByPath = new Map(
+      markedOpenedFiles.filter((f) => f.clientFile).map((f) => [norm(f.clientFile!), f] as const),
+    )
+    this._shelvedByChangelist = new Map(shelvedByCl)
     // `_openedPaths` just changed, and the drift group filters on it: a file
     // collected since the last assignment must leave the drift group in the same
     // frame it appears in its changelist group, or it shows in both.
@@ -9386,6 +9410,71 @@ export class PerforceClient {
   }
 
   /**
+   * Both sides of one SCM group row for multi-file review. Shelved rows read the
+   * shelf + its base revision (both depot-only); opened rows read the have
+   * revision + the working-tree file. Identity comes from the cached refresh
+   * state, never from rendered command arguments.
+   */
+  async getChangeContent(req: ScmChangeContentRequest): Promise<ScmChangeContentResult> {
+    if (req.groupId.startsWith('shelved:')) {
+      const changelist = changelistIdFromGroupId(req.groupId)
+      const file = this._shelvedByChangelist
+        .get(changelist)
+        ?.find((candidate) => candidate.depotFile === req.resourceUri)
+      if (!file) {
+        return {
+          kind: 'unavailable',
+          reason: `shelved file ${req.resourceUri} not in changelist ${changelist}`,
+        }
+      }
+      const isAdd = file.action === 'add' || file.action === 'branch' || file.action === 'import'
+      const isDelete =
+        file.action === 'delete' || file.action === 'move/delete' || file.action === 'purge'
+      const baseSpec = !isAdd && file.rev ? `${file.depotFile}#${file.rev}` : null
+      const shelfSpec = isDelete ? null : `${file.depotFile}@=${changelist}`
+      const [baseline, current] = await Promise.all([
+        this.printRevisionForReview(baseSpec),
+        this.printRevisionForReview(shelfSpec),
+      ])
+      return mergeChangeContentSides(baseline, current)
+    }
+
+    const action = this._openedFileByPath.get(norm(req.resourceUri))?.action
+    const isNew =
+      action === 'add' || action === 'branch' || action === 'import' || action === 'move/add'
+    const isDeleted = action === 'delete' || action === 'move/delete' || action === 'purge'
+
+    const baseline = (async (): Promise<ChangeSideContent> => {
+      if (isNew) return { kind: 'missing' }
+      const base = await this._baseline.getHaveContentResult(req.resourceUri)
+      if (base.error) return { kind: 'unavailable', reason: p4ErrorText(base.error) }
+      if (base.content === undefined) return { kind: 'missing' }
+      return classifyChangeText(base.content)
+    })()
+
+    const current = (async (): Promise<ChangeSideContent> => {
+      if (isDeleted) return { kind: 'missing' }
+      let info
+      try {
+        info = await stat(req.resourceUri)
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { kind: 'missing' }
+        return { kind: 'unavailable', reason: (err as Error).message }
+      }
+      if (info.size > MAX_REVIEW_CONTENT_BYTES) return { kind: 'too-large' }
+      let buf: Buffer
+      try {
+        buf = await readFile(req.resourceUri)
+      } catch (err) {
+        return { kind: 'unavailable', reason: (err as Error).message }
+      }
+      return classifyUtf8Bytes(buf)
+    })()
+
+    return mergeChangeContentSides(await baseline, await current)
+  }
+
+  /**
    * Blame for `localPath` in the {@link P4BlameResult} shape (== BlameResultDto),
    * or null when annotate fails (unsubmitted / non-depot file). Runs
    * `p4 annotate -c -q`, then resolves author/summary/time for the referenced
@@ -9583,72 +9672,74 @@ export class PerforceClient {
     change: string,
     force = false,
     immutable = false,
-  ): Promise<
-    {
-      status: string
-      path: string
-      depotFile: string
-      localPath: string | null
-      baseRevision: string | null
-    }[]
-  > {
+  ): Promise<SwarmReviewFileDto[] | null> {
     // An archive shelf is a permanent, content-addressed snapshot: cache it
     // forever and never let a caller's `force` re-run p4 on it. Only a mutable
     // pending shelf (the author's changelist, re-shelvable in place) uses the
     // short-TTL namespace + force invalidation.
     const ns = immutable ? P4CacheNs.archiveDescribe : P4CacheNs.shelvedDescribe
     if (force && !immutable) this._cache.invalidate(P4CacheNs.shelvedDescribe, change)
-    const cached = await this._cache.wrap(ns, change, async () => {
-      // Expanding a Swarm review's file list is a click-triggered read, but
-      // `describe -S -s` lists every file in the CL (GB-scale on a giant branch
-      // CL) — priority-only, so it keeps the 600s budget rather than a 30s cap.
-      const res = await this._p4.execRecords(
-        ['describe', '-S', '-s', change],
-        INTERACTIVE_CONTENT_EXEC,
-      )
-      if (res.result.exitCode !== 0) return undefined
-      const record = res.records[0]
-      if (!record) return undefined
-      const detail = parseChangeDescribe(record)
-      if (!detail) return undefined
-      const localPaths = await this._whereLocalPaths(
-        detail.files.map((file) => file.depotFile),
-        INTERACTIVE_EXEC,
-      )
-      // `describe -S` reports each file's `rev` with a state-dependent meaning
-      // (confirmed against a real server): for a SUBMITTED change the rev is the
-      // revision that CONTAINS this edit (e.g. #18), so the pre-edit base is
-      // #(rev-1); for a PENDING shelf the rev is already the pre-edit base (the
-      // edit only lives in the shelf), so it's used as-is. Using `#rev` for a
-      // submitted change made both diff sides the post-edit content (blank diff).
-      const submitted = detail.status === 'submitted'
-      const baseRevisionOf = (rev: string): string | null => {
-        if (!submitted) return rev || null
-        const n = Number(rev)
-        return Number.isFinite(n) && n > 1 ? String(n - 1) : null
-      }
-      return JSON.stringify(
-        detail.files.map((f) => {
-          const status = statusFromAction(f.action)
-          return {
-            status,
-            path: displayPath(f.depotFile),
-            depotFile: f.depotFile,
-            localPath: localPaths.get(f.depotFile) ?? null,
-            baseRevision: status === 'A' ? null : baseRevisionOf(f.rev),
-          }
-        }),
-      )
-    })
-    return cached === undefined
-      ? []
-      : (JSON.parse(cached) as {
-          status: string
-          path: string
-          depotFile: string
-          localPath: string | null
-          baseRevision: string | null
-        }[])
+    let cached: string | undefined
+    try {
+      cached = await this._cache.wrap(ns, change, async () => {
+        // Expanding a Swarm review's file list is a click-triggered read, but
+        // `describe -S -s` lists every file in the CL (GB-scale on a giant branch
+        // CL) — priority-only, so it keeps the 600s budget rather than a 30s cap.
+        const res = await this._p4.execRecords(
+          ['describe', '-S', '-s', change],
+          INTERACTIVE_CONTENT_EXEC,
+        )
+        // A non-zero exit (or a spawn failure) is a real p4 error, not an empty
+        // changelist — leave the value uncached so the next call retries, and let
+        // the caller report "unavailable".
+        if (res.result.exitCode !== 0) {
+          this._log?.(
+            `[perforce] describe -S -s ${change} failed (exit ${res.result.exitCode}): ${res.result.stderr.trim()}`,
+          )
+          return undefined
+        }
+        const record = res.records[0]
+        // Success with no record is a genuinely empty changelist.
+        if (!record) return JSON.stringify([])
+        const detail = parseChangeDescribe(record)
+        if (!detail) return undefined
+        const { paths: localPaths, ok } = await this._whereLocalPathsResult(
+          detail.files.map((file) => file.depotFile),
+          INTERACTIVE_EXEC,
+        )
+        // A failed `where` is a real p4 error too: the review's local paths would
+        // silently read as "outside the client view".
+        if (!ok) return undefined
+        // `describe -S` reports each file's `rev` with a state-dependent meaning
+        // (confirmed against a real server): for a SUBMITTED change the rev is the
+        // revision that CONTAINS this edit (e.g. #18), so the pre-edit base is
+        // #(rev-1); for a PENDING shelf the rev is already the pre-edit base (the
+        // edit only lives in the shelf), so it's used as-is. Using `#rev` for a
+        // submitted change made both diff sides the post-edit content (blank diff).
+        const submitted = detail.status === 'submitted'
+        const baseRevisionOf = (rev: string): string | null => {
+          if (!submitted) return rev || null
+          const n = Number(rev)
+          return Number.isFinite(n) && n > 1 ? String(n - 1) : null
+        }
+        return JSON.stringify(
+          detail.files.map((f) => {
+            const status = statusFromAction(f.action)
+            return {
+              status,
+              path: displayPath(f.depotFile),
+              depotFile: f.depotFile,
+              localPath: localPaths.get(f.depotFile) ?? null,
+              baseRevision: status === 'A' ? null : baseRevisionOf(f.rev),
+            }
+          }),
+        )
+      })
+    } catch (err) {
+      this._log?.(`[perforce] describe -S -s ${change} spawn failed: ${String(err)}`)
+      return null
+    }
+    return cached === undefined ? null : (JSON.parse(cached) as SwarmReviewFileDto[])
   }
 
   /**
@@ -10120,6 +10211,40 @@ export class PerforceClient {
     })
     if (value !== undefined) return { content: value }
     return { content: '', error: error ?? 'p4 print failed' }
+  }
+
+  /**
+   * One side of a multi-file review, classified in-band. The raw byte cap makes
+   * an oversized revision a `too-large` result instead of a multi-gigabyte string
+   * crossing the wire; NUL bytes make it `binary`; a null spec is a genuinely
+   * absent side (`missing`), distinct from an empty file.
+   */
+  async printRevisionForReview(
+    spec: string | null,
+    maxBytes = MAX_REVIEW_CONTENT_BYTES,
+  ): Promise<ChangeSideContent> {
+    if (!spec) return { kind: 'missing' }
+    let res: { stdout: Buffer; stderr: string; exitCode: number; truncated?: boolean }
+    try {
+      res = await this._p4.execBinary(['print', '-q', spec], {
+        ...INTERACTIVE_CONTENT_EXEC,
+        noClient: true,
+        maxOutputBytes: maxBytes,
+      })
+    } catch (err) {
+      return { kind: 'unavailable', reason: (err as Error).message }
+    }
+    if (res.truncated) return { kind: 'too-large' }
+    if (res.exitCode !== 0) {
+      this._log?.(`[perforce] print ${spec} failed (exit ${res.exitCode}): ${res.stderr.trim()}`)
+      return {
+        kind: 'unavailable',
+        reason: firstStderrLine(res.stderr) ?? `p4 print failed (exit ${res.exitCode})`,
+      }
+    }
+    if (res.stdout.byteLength > maxBytes) return { kind: 'too-large' }
+    if (isBinaryBytes(res.stdout)) return { kind: 'binary' }
+    return { kind: 'text', text: res.stdout.toString('utf8') }
   }
 
   /**

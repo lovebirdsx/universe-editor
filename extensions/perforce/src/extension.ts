@@ -32,6 +32,7 @@ import type {
   P4GraphSyncScopeDto,
   P4GraphSyncPoint,
   P4SyncLogOpenResult,
+  ScmChangeContentRequest,
   WorkingTreeChangeDto,
 } from '@universe-editor/extensions-common'
 import { existsSync } from 'node:fs'
@@ -86,6 +87,7 @@ import {
 } from './changelist.js'
 import { statusFromAction, displayPath } from './p4GraphParser.js'
 import {
+  getGraphFileDiffContent,
   openGraphFileDiff,
   viewCommit as viewChangelist,
   type P4GraphFileDiffRequest,
@@ -3403,21 +3405,33 @@ export async function activate(context: ExtensionContext): Promise<void> {
     }),
 
     // Open a diff for a shelved file (no local copy exists): shelved content vs
-    // its base revision. The row carries `{ changelist, depotFile, rev, action }`
-    // as the command argument (there's no local path to resolve a client from, so
-    // route via the active client).
+    // its base revision. The row carries `{ changelist, depotFile, rev, action,
+    // rootUri? }` as the command argument; `rootUri` (object payload or trailing
+    // argument) routes to the owning client in a multi-root workspace, falling
+    // back to the active client for older rows.
     commands.registerCommand('perforce.openShelvedFile', async (...args: unknown[]) => {
       const req = args[0] as
-        | { changelist?: string; depotFile?: string; rev?: string; action?: string }
+        | {
+            changelist?: string
+            depotFile?: string
+            rev?: string
+            action?: string
+            rootUri?: string
+          }
         | undefined
-      const options = args[1] as { openTarget?: 'side' | 'newWindow' } | undefined
+      const options = args[1] as
+        | { openTarget?: 'side' | 'newWindow'; rootUri?: string }
+        | string
+        | undefined
       if (!req?.changelist || !req.depotFile) return
-      await mgr.active?.openShelvedFile(
+      const rootUri = req.rootUri ?? (typeof options === 'string' ? options : options?.rootUri)
+      const client = (rootUri ? mgr.resolveClient({ rootUri }) : undefined) ?? mgr.active
+      await client?.openShelvedFile(
         req.changelist,
         req.depotFile,
         req.rev,
         (req.action ?? 'edit') as P4Action,
-        options?.openTarget,
+        typeof options === 'object' ? options?.openTarget : undefined,
       )
     }),
 
@@ -3427,6 +3441,15 @@ export async function activate(context: ExtensionContext): Promise<void> {
       const path = typeof args[0] === 'string' ? args[0] : undefined
       if (!path) return null
       return (await mgr.resolveClient({ resourceUri: path })?.getHeadContent(path)) ?? null
+    }),
+
+    commands.registerCommand('perforce.getChangeContent', async (...args: unknown[]) => {
+      const req = args[0] as ScmChangeContentRequest | undefined
+      if (!req?.resourceUri) return null
+      // A caller that names its workspace must not silently read another one
+      // (multi-root): strict containment lookup, no active-client fallback.
+      const client = req.rootUri ? mgr.resolveContaining(req.rootUri) : mgr.resolveClient(req)
+      return client ? client.getChangeContent(req) : null
     }),
 
     // Inline blame: annotate the file (host addresses this as
@@ -4638,6 +4661,15 @@ export async function activate(context: ExtensionContext): Promise<void> {
         commands.registerCommand('perforce.viewCommit', async (...args: unknown[]) => {
           await viewChangelist(mgr, graphClient, args[0], args[1], log)
         }),
+        commands.registerCommand(
+          'perforce-graph.getFileDiffContent',
+          async (...args: unknown[]) => {
+            const req = args[0] as P4GraphFileDiffRequest
+            const target = graphClientFor(req)
+            if (!target) return undefined
+            return getGraphFileDiffContent(target, req)
+          },
+        ),
         commands.registerCommand('perforce-graph.openFileDiff', async (...args: unknown[]) => {
           const req = args[0] as P4GraphFileDiffRequest
           const target = graphClientFor(req)

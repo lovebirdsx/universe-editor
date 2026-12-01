@@ -47,4 +47,18 @@ describe('repositoryDecoration', () => {
     expect(states[0]?.decorations?.tooltip).toBe('X')
     expect(states[0]?.decorations?.color).toBe('#cccccc')
   })
+
+  it('passes SCM groupId and optional origPath to git.openChange', () => {
+    const files = [
+      tracked({ path: 'staged.ts', index: 'M', workingTree: '.' }),
+      tracked({ path: 'new.ts', index: 'R', workingTree: '.', origPath: 'old.ts' }),
+    ]
+    const states = stagedStates('/repo', files, true)
+    expect(states[0]?.command?.arguments).toEqual([
+      { resourceUri: join('/repo', 'staged.ts'), groupId: 'index' },
+    ])
+    expect(states[1]?.command?.arguments).toEqual([
+      { resourceUri: join('/repo', 'new.ts'), groupId: 'index', origPath: 'old.ts' },
+    ])
+  })
 })

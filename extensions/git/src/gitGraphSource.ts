@@ -10,20 +10,26 @@
  * rename in extensions-common then breaks this extension's compile immediately.
  */
 import { basename, join } from 'node:path'
-import type {
-  GitGraphTagDto,
-  GitGraphRemoteDto,
-  GitGraphStashDto,
-  GitGraphWorktreeDto,
-  GitGraphRepoDto,
-  GitGraphCommitDto,
-  GitGraphLoadOptions as GitGraphLoadOptionsDto,
-  GitGraphLoadResult as GitGraphLoadResultDto,
-  GitGraphFileChangeDto,
-  GitGraphCommitDetailsDto,
-  GitGraphFileDiffRequest as GitGraphFileDiffRequestDto,
+import {
+  MAX_REVIEW_CONTENT_BYTES,
+  classifyUtf8Bytes,
+  mergeChangeContentSides,
+  type ChangeSideContent,
+  type CommitFileDiffContent,
+  type GitGraphTagDto,
+  type GitGraphRemoteDto,
+  type GitGraphStashDto,
+  type GitGraphWorktreeDto,
+  type GitGraphRepoDto,
+  type GitGraphCommitDto,
+  type GitGraphLoadOptions as GitGraphLoadOptionsDto,
+  type GitGraphLoadResult as GitGraphLoadResultDto,
+  type GitGraphFileChangeDto,
+  type GitGraphCommitDetailsDto,
+  type GitGraphFileDiffRequest as GitGraphFileDiffRequestDto,
+  type ShowCommitChangesPayload,
 } from '@universe-editor/extensions-common'
-import { gitExec } from './gitService.js'
+import { gitExec, gitExecBinary } from './gitService.js'
 import { FIELD, buildLogArgs, buildRefArgs, mapLogRecord, type LogRefs } from './gitLogStream.js'
 import { discoverRepos, type DiscoverOptions } from './repoDiscovery.js'
 import { normalizeUriArg } from './extension.js'
@@ -48,48 +54,6 @@ export type GitGraphLoadResult = GitGraphLoadResultDto
 export type GitGraphFileChange = GitGraphFileChangeDto
 export type GitGraphCommitDetails = GitGraphCommitDetailsDto
 export type GitGraphFileDiffRequest = GitGraphFileDiffRequestDto
-
-/** Git-only: the resolved diff payload the extension returns for a file diff
- *  request. Not part of the shared wire contract (renderer opens a diff editor
- *  from it locally), so it stays declared here. */
-export interface GitGraphFileDiffContent {
-  title: string
-  /** Absolute path on disk, used to derive the diff editor's URI and language. */
-  path: string
-  original: string
-  modified: string
-}
-
-// Local copies of the commit-changes wire shapes (`packages/extensions-common/src/
-// contracts/commitChanges.ts`) — same bundling rationale as the Dto aliases above.
-export interface CommitChangesFileEntry {
-  path: string
-  oldPath: string | null
-  status: string
-  /** Bare absolute path on the provider's host, else null (deleted file). */
-  resourcePath: string | null
-  args: unknown
-}
-
-export interface CommitChangesMetadata {
-  author?: string
-  /** Unix seconds. */
-  authorDate?: number
-  message?: string
-  parents?: string[]
-  compareRefs?: { from: string; to: string }
-}
-
-export interface ShowCommitChangesPayload {
-  providerId: string
-  title: string
-  subtitle?: string
-  commitRef: string
-  openExternalCommand: string
-  files: CommitChangesFileEntry[]
-  revealPath?: string
-  metadata?: CommitChangesMetadata
-}
 
 const OPEN_FILE_DIFF_COMMAND = 'git-graph.openFileDiff'
 
@@ -439,34 +403,53 @@ export async function compareCommits(
   return res.exitCode === 0 ? parseNameStatusZ(res.stdout) : []
 }
 
-/** Fetch both sides of a file diff (blob contents) for `_workbench.openDiff`. */
+const MISSING_OBJECT =
+  /does not exist|not a valid object name|invalid object name|exists on disk, but not in|bad object/i
+
+/** Read one git object side for review (handles missing, submodule gitlink, size cap, binary). */
+export async function readGitBlob(
+  root: string,
+  spec: string,
+  log?: (msg: string) => void,
+): Promise<ChangeSideContent> {
+  const typeRes = await gitExec(['cat-file', '-t', spec], root, log)
+  if (typeRes.exitCode !== 0) {
+    const err = typeRes.stderr.trim()
+    return MISSING_OBJECT.test(err) ? { kind: 'missing' } : { kind: 'unavailable', reason: err }
+  }
+  const type = typeRes.stdout.trim()
+  if (type === 'commit') {
+    const hashRes = await gitExec(['rev-parse', spec], root, log)
+    return { kind: 'text', text: `Subproject commit ${hashRes.stdout.trim()}` }
+  }
+  if (type !== 'blob') return { kind: 'unavailable', reason: `Unsupported object type: ${type}` }
+  const sizeRes = await gitExec(['cat-file', '-s', spec], root, log)
+  const bytes = Number(sizeRes.stdout.trim())
+  if (Number.isFinite(bytes) && bytes > MAX_REVIEW_CONTENT_BYTES) return { kind: 'too-large' }
+  const blob = await gitExecBinary(['show', spec], root, log)
+  if (blob.exitCode !== 0) return { kind: 'unavailable', reason: blob.stderr.trim() }
+  return classifyUtf8Bytes(blob.stdout)
+}
+
+/** Fetch both sides of a file diff (classified blob contents). */
 export async function getFileDiffContent(
   root: string,
   req: GitGraphFileDiffRequest,
   log?: (msg: string) => void,
-): Promise<GitGraphFileDiffContent> {
+): Promise<CommitFileDiffContent> {
   const status = req.status.charAt(0)
   const basePath = req.oldPath ?? req.path
+  const from = req.fromHash || EMPTY_TREE
 
-  let original = ''
-  if (status !== 'A') {
-    const from = req.fromHash || EMPTY_TREE
-    const res = await gitExec(['show', `${from}:${basePath}`], root, log)
-    if (res.exitCode === 0) original = res.stdout
-  }
-
-  let modified = ''
-  if (status !== 'D') {
-    const res = await gitExec(['show', `${req.toHash}:${req.path}`], root, log)
-    if (res.exitCode === 0) modified = res.stdout
-  }
-
-  return {
-    title: `${basename(req.path)} (${req.fromHash.slice(0, 7)} ↔ ${req.toHash.slice(0, 7)})`,
-    path: join(root, req.path),
-    original,
-    modified,
-  }
+  const [baseline, current] = await Promise.all([
+    status === 'A'
+      ? Promise.resolve<ChangeSideContent>({ kind: 'missing' })
+      : readGitBlob(root, `${from}:${basePath}`, log),
+    status === 'D'
+      ? Promise.resolve<ChangeSideContent>({ kind: 'missing' })
+      : readGitBlob(root, `${req.toHash}:${req.path}`, log),
+  ])
+  return mergeChangeContentSides(baseline, current)
 }
 
 /**
@@ -492,6 +475,7 @@ export async function buildCommitChangesPayload(
     title: `${details.hash.slice(0, 7)} — ${subject}`,
     subtitle: `${details.author} · ${new Date(details.authorDate * 1000).toLocaleString()}`,
     commitRef: details.hash,
+    rootUri: root,
     openExternalCommand: OPEN_FILE_DIFF_COMMAND,
     files: details.files.map((f) => ({
       path: f.path,

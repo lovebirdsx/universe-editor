@@ -1,0 +1,302 @@
+.view {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: var(--vscode-editor-background, #1e1e1e);
+  color: var(--vscode-editor-foreground, #d4d4d4);
+  outline: none;
+}
+
+.header {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--vscode-workbench-border, rgba(128, 128, 128, 0.35));
+  background: var(--vscode-editor-background, #1e1e1e);
+}
+
+.headerMain {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+
+.title {
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.subtitle,
+.fileDir {
+  color: var(--vscode-descriptionForeground, #9d9d9d);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.subtitle {
+  max-width: 40%;
+}
+
+.summary {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  color: var(--vscode-descriptionForeground, #9d9d9d);
+  font-size: 12px;
+  margin-left: auto;
+}
+
+.additions,
+.statusLetter[data-status='A'],
+.statusLetter[data-status='?'] {
+  color: var(--vscode-gitDecoration-addedResourceForeground, #73c991);
+}
+
+.deletions,
+.statusLetter[data-status='D'] {
+  color: var(--vscode-gitDecoration-deletedResourceForeground, #c74e39);
+}
+
+.headerActions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* Reserved even while idle so the right-aligned summary never shifts during refreshes. */
+.refreshSpinner {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+}
+
+.headerButton,
+.fileChevron,
+.fileAction {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--vscode-editor-foreground, #d4d4d4);
+  cursor: pointer;
+  flex: none;
+}
+
+.headerButton:hover,
+.fileChevron:hover,
+.fileAction:hover {
+  background: var(--vscode-toolbar-hoverBackground, rgba(255, 255, 255, 0.08));
+}
+
+.headerButton:disabled,
+.fileAction:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.headerButtonActive {
+  background: var(--vscode-list-activeSelectionBackground, rgba(255, 255, 255, 0.12));
+}
+
+.headerMessage {
+  flex-basis: 100%;
+  font-size: 12px;
+  color: var(--vscode-errorForeground, #f48771);
+}
+
+.body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.empty {
+  padding: 24px;
+  color: var(--vscode-descriptionForeground, #9d9d9d);
+}
+
+.fileBlock {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 320px;
+  border-bottom: 1px solid var(--vscode-workbench-border, rgba(128, 128, 128, 0.25));
+}
+
+.fileHeader {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  min-height: 30px;
+  background: var(--vscode-sideBarSectionHeader-background, rgba(128, 128, 128, 0.08));
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+
+.fileIcon,
+.badge,
+.statusLetter,
+.fileStats {
+  flex: none;
+}
+
+.filePath {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  flex: 1;
+}
+
+.fileName {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.badge {
+  padding: 0 5px;
+  border-radius: 8px;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--vscode-descriptionForeground, #9d9d9d);
+  border: 1px solid var(--vscode-workbench-border, rgba(128, 128, 128, 0.35));
+}
+
+.statusLetter {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--vscode-descriptionForeground, #9d9d9d);
+}
+
+.statusLetter[data-status='U'] {
+  color: var(--vscode-errorForeground, #f48771);
+}
+
+.fileStats {
+  display: flex;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.fileNotice {
+  padding: 8px 14px;
+  color: var(--vscode-descriptionForeground, #9d9d9d);
+  font-size: 12px;
+}
+
+.diffBody {
+  font-family: var(--font-mono, 'Fira Code', Consolas, monospace);
+  font-size: 13px;
+  line-height: 1.45;
+  overflow-x: auto;
+}
+
+/* Shrink-to-fit so add/delete backgrounds reach the widest line on horizontal scroll. */
+.diffContent {
+  width: max-content;
+  min-width: 100%;
+}
+
+.hunk {
+  scroll-margin-block: 32px;
+}
+
+.hunkActive {
+  outline: 1px solid var(--vscode-focusBorder, #007acc);
+  outline-offset: -1px;
+}
+
+.line {
+  display: flex;
+  min-width: max-content;
+  white-space: pre;
+}
+
+.lineAdd {
+  background: var(--vscode-diffEditor-insertedTextBackground, rgba(46, 160, 67, 0.18));
+}
+
+.lineDel {
+  background: var(--vscode-diffEditor-removedTextBackground, rgba(248, 81, 73, 0.18));
+}
+
+.lineCtx {
+  background: transparent;
+}
+
+.lineNo {
+  flex: none;
+  width: 52px;
+  padding: 0 8px;
+  text-align: right;
+  color: var(--vscode-editor-mutedForeground, #858585);
+  user-select: none;
+}
+
+.lineSign {
+  flex: none;
+  width: 14px;
+  text-align: center;
+  user-select: none;
+}
+
+.lineAdd .lineSign {
+  color: var(--vscode-diff-insertedForeground, #b5e0bd);
+}
+
+.lineDel .lineSign {
+  color: var(--vscode-diff-removedForeground, #f1b0ab);
+}
+
+.lineText {
+  padding-right: 14px;
+}
+
+.gapRow {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  width: 100%;
+  padding: 1px 12px 1px 118px;
+  color: var(--vscode-descriptionForeground, #9d9d9d);
+  font: inherit;
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.gapAction {
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.gapAction:hover {
+  text-decoration: underline;
+}
+
+.gapAction:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder, #007acc);
+  outline-offset: -1px;
+}

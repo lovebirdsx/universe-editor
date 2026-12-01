@@ -3,7 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { describe, expect, it, vi } from 'vitest'
-import { CommandsRegistry } from '../../command/commandRegistry.js'
+import { CommandsRegistry, waitForCommand } from '../../command/commandRegistry.js'
 import { type IMenuItem, MenuId, MenuRegistry } from '../../command/menuRegistry.js'
 import { KeybindingsRegistry } from '../../command/keybindingRegistry.js'
 import { ContextKeyService } from '../../command/contextKey.js'
@@ -77,6 +77,34 @@ describe('CommandsRegistry', () => {
     d2.dispose()
     d1.dispose()
     warn.mockRestore()
+  })
+
+  describe('waitForCommand', () => {
+    it('resolves immediately when already registered', async () => {
+      const d = CommandsRegistry.registerCommand('test.wait.now', vi.fn())
+      try {
+        await expect(waitForCommand('test.wait.now')).resolves.toBe(true)
+      } finally {
+        d.dispose()
+      }
+    })
+
+    it('resolves when registered later, or false on timeout / abort', async () => {
+      const pending = waitForCommand('test.wait.late')
+      const d = CommandsRegistry.registerCommand('test.wait.late', vi.fn())
+      try {
+        await expect(pending).resolves.toBe(true)
+      } finally {
+        d.dispose()
+      }
+
+      await expect(waitForCommand('test.wait.absent', undefined, 20)).resolves.toBe(false)
+
+      const controller = new AbortController()
+      const aborted = waitForCommand('test.wait.aborted', controller.signal, 5000)
+      controller.abort()
+      await expect(aborted).resolves.toBe(false)
+    })
   })
 
   it('allowOverride suppresses the duplicate warning', () => {

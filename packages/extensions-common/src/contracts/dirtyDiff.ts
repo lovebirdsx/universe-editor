@@ -1,16 +1,103 @@
 /**
- * Dirty-diff wire contract, shared by the renderer (which renders the gutter /
- * overview-ruler decorations) and any SCM extension (which reads the baseline
- * revision). The renderer resolves the owning provider for a file and calls
- * `commands.executeCommand('<providerId>.getHeadContent', fsPath)`; the handler
- * returns the file's content at the SCM baseline (git HEAD, p4 `#have`, …) as a
- * string, or null when the file has no baseline (untracked / new) or lives
- * outside any repo.
- *
- * Command ids are provider-scoped (`git.getHeadContent`, `perforce.getHeadContent`)
- * so the host holds no SCM-specific knowledge — it derives the id from whichever
- * provider owns the path.
+ * Dirty-diff & review change-content wire contracts, shared by the renderer and
+ * SCM extensions. Command ids are provider-scoped (`git.getHeadContent`, …).
  */
+
+/** Hard cap on either side of a review diff, in UTF-8 bytes. */
+export const MAX_REVIEW_CONTENT_BYTES = 2 * 1024 * 1024
+
+export type ChangeContentResult =
+  | { readonly kind: 'text'; readonly baseline: string; readonly current: string }
+  | { readonly kind: 'binary' }
+  | { readonly kind: 'too-large' }
+  | { readonly kind: 'unavailable'; readonly reason?: string }
+
+export type ChangeSideContent =
+  | { readonly kind: 'text'; readonly text: string }
+  | { readonly kind: 'missing' }
+  | { readonly kind: 'binary' }
+  | { readonly kind: 'too-large' }
+  | { readonly kind: 'unavailable'; readonly reason?: string }
+
+function exceedsUtf8Bytes(text: string, maxBytes: number): boolean {
+  if (text.length * 3 <= maxBytes) return false
+  let bytes = 0
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i)
+    if (c < 0x80) bytes += 1
+    else if (c < 0x800) bytes += 2
+    else if (c >= 0xd800 && c <= 0xdbff && i + 1 < text.length) {
+      bytes += 4
+      i++
+    } else bytes += 3
+    if (bytes > maxBytes) return true
+  }
+  return false
+}
+
+export function isBinaryBytes(bytes: Uint8Array, sampleSize = 8192): boolean {
+  const limit = Math.min(bytes.length, sampleSize)
+  for (let i = 0; i < limit; i++) {
+    if (bytes[i] === 0) return true
+  }
+  return false
+}
+
+export function classifyUtf8Bytes(
+  bytes: Uint8Array,
+  maxBytes = MAX_REVIEW_CONTENT_BYTES,
+):
+  | { readonly kind: 'text'; readonly text: string }
+  | { readonly kind: 'binary' }
+  | { readonly kind: 'too-large' } {
+  if (bytes.byteLength > maxBytes) return { kind: 'too-large' }
+  if (isBinaryBytes(bytes)) return { kind: 'binary' }
+  return { kind: 'text', text: new TextDecoder('utf-8', { fatal: false }).decode(bytes) }
+}
+
+export function classifyChangeText(
+  text: string,
+  maxBytes = MAX_REVIEW_CONTENT_BYTES,
+):
+  | { readonly kind: 'text'; readonly text: string }
+  | { readonly kind: 'binary' }
+  | { readonly kind: 'too-large' } {
+  if (exceedsUtf8Bytes(text, maxBytes)) return { kind: 'too-large' }
+  if (text.slice(0, 8192).includes('\u0000')) return { kind: 'binary' }
+  return { kind: 'text', text }
+}
+
+export function classifyChangeTextPair(
+  baseline: string | undefined,
+  current: string | undefined,
+  maxBytes = MAX_REVIEW_CONTENT_BYTES,
+): ChangeContentResult {
+  if (baseline === undefined && current === undefined) return { kind: 'unavailable' }
+  return mergeChangeContentSides(
+    baseline === undefined ? { kind: 'missing' } : classifyChangeText(baseline, maxBytes),
+    current === undefined ? { kind: 'missing' } : classifyChangeText(current, maxBytes),
+  )
+}
+
+export function mergeChangeContentSides(
+  baseline: ChangeSideContent,
+  current: ChangeSideContent,
+): ChangeContentResult {
+  if (baseline.kind === 'too-large' || current.kind === 'too-large') return { kind: 'too-large' }
+  if (baseline.kind === 'binary' || current.kind === 'binary') return { kind: 'binary' }
+  if (baseline.kind === 'unavailable' || current.kind === 'unavailable') {
+    const reason =
+      (baseline.kind === 'unavailable' ? baseline.reason : undefined) ??
+      (current.kind === 'unavailable' ? current.reason : undefined)
+    return reason === undefined ? { kind: 'unavailable' } : { kind: 'unavailable', reason }
+  }
+  if (baseline.kind === 'missing' && current.kind === 'missing') return { kind: 'unavailable' }
+  return {
+    kind: 'text',
+    baseline: baseline.kind === 'text' ? baseline.text : '',
+    current: current.kind === 'text' ? current.text : '',
+  }
+}
 
 /** Command-id suffixes each SCM provider contributes, joined to its provider id. */
 export const DirtyDiffCapabilities = {
@@ -56,7 +143,17 @@ export const DirtyDiffCapabilities = {
    * setSupplementaryDecorations.
    */
   checkBehind: 'checkBehind',
+  /** Read both diff sides of one SCM group resource for multi-file review. */
+  getChangeContent: 'getChangeContent',
 } as const
+
+export interface ScmChangeContentRequest {
+  readonly groupId: string
+  readonly resourceUri: string
+  readonly rootUri?: string
+}
+
+export type ScmChangeContentResult = ChangeContentResult
 
 /**
  * One changed path from {@link DirtyDiffCapabilities.checkWorkingTree}, carrying

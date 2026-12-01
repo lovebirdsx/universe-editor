@@ -1,8 +1,9 @@
 /*---------------------------------------------------------------------------------------------
  *  Copyright (c) Universe Editor Authors. All rights reserved.
  *  CommitChangesViewToolbar — the Commit Changes view's title-bar actions,
- *  rendered in the SideBar header via the view toolbar registry. Leads with an
- *  "Open in Graph" button (reveals the current commit in the provider's
+ *  rendered in the SideBar header via the view toolbar registry. Leads with a
+ *  "Review Changes" button (opens the multi-file review tab for this commit)
+ *  and an "Open in Graph" button (reveals the current commit in the provider's
  *  history graph); the collapse/expand-all buttons and the `…` overflow with
  *  the View as List / View as Tree toggle come from the shared changesTree
  *  toolbar pieces. State is shared with the view body through
@@ -12,6 +13,7 @@
 import { CommandsRegistry, ICommandService, localize } from '@universe-editor/platform'
 import { useObservable, useService } from '../../useService.js'
 import { ActionButton } from '../scmShared.js'
+import { OpenChangesReviewAction } from '../../../actions/diffActions.js'
 import {
   ChangesTreeCollapseExpandButtons,
   ChangesTreeViewModeOverflow,
@@ -41,6 +43,20 @@ export function CommitChangesViewToolbar() {
 
   return (
     <>
+      <ActionButton
+        action={{
+          id: 'commitChanges.review',
+          title: localize('changesReview.openCommit', 'Review Changes'),
+          command: 'commitChanges.review',
+          icon: 'compare-changes',
+        }}
+        onRun={() =>
+          void commandService.executeCommand(OpenChangesReviewAction.ID, {
+            kind: 'commit',
+            payload,
+          })
+        }
+      />
       {hasGraph && graphCommand !== null && (
         <ActionButton
           action={{

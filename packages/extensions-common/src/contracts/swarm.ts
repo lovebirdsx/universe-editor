@@ -310,6 +310,8 @@ export interface SwarmFileContentRequest {
    *  content may be served from / stored in the persistent print cache. A pending
    *  shelf selected by `@=change` can be re-shelved in place and must stay uncached. */
   immutable?: boolean
+  /** Review-side cap on the decoded content, in bytes (see `changeContent.ts`). */
+  maxBytes?: number
 }
 
 /** Result of `perforce.swarm.getFileContent` / `perforce.swarm.getFileContentBytes`.
@@ -319,6 +321,10 @@ export interface SwarmFileContentRequest {
 export interface SwarmFileContentResult {
   content: string
   error?: string
+  /** The revision exceeded the requested `maxBytes`; `content` is not usable. */
+  tooLarge?: boolean
+  /** The revision contains NUL bytes; `content` is not usable as text. */
+  binary?: boolean
 }
 
 /** Argument for `perforce.swarm.describeVersion`. */

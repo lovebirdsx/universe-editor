@@ -309,6 +309,32 @@ describe('Tree — arrow navigation drives model.navigate', () => {
     expect(model.isExpanded('0')).toBe(true)
     model.dispose()
   })
+
+  it('does not intercept Enter or Space from a nested button inside a row', () => {
+    const model = makeModel()
+    const onActivate = vi.fn()
+    render(
+      <Tree<Node>
+        model={model}
+        onActivate={onActivate}
+        renderRow={(ctx) => (
+          <div key={ctx.node.id} data-row-key={ctx.node.id} data-selected={ctx.isSelected}>
+            {ctx.node.id}
+            <button type="button" data-testid={`button-${ctx.node.id}`} />
+          </div>
+        )}
+      />,
+    )
+    act(() => model.setSelection(['0'], '0'))
+    const button = screen.getByTestId('button-0')
+    act(() => button.focus())
+
+    expect(fireEvent.keyDown(button, { key: 'Enter', bubbles: true })).toBe(true)
+    expect(fireEvent.keyDown(button, { key: ' ', bubbles: true })).toBe(true)
+    expect(model.isExpanded('0')).toBe(true)
+    expect(onActivate).not.toHaveBeenCalled()
+    model.dispose()
+  })
 })
 
 describe('Tree — shift range extension', () => {

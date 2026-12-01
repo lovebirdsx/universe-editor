@@ -129,14 +129,38 @@ describe('EditorGroupsService serialization', () => {
       }
     }
 
+    class DroppedInput extends EditorInput {
+      static readonly TYPE_ID = 'dropped.test.editor'
+      override get typeId(): string {
+        return DroppedInput.TYPE_ID
+      }
+      override get resource(): URI {
+        return URI.from({ scheme: 'dropped', path: '/x' })
+      }
+      override getName(): string {
+        return 'Dropped'
+      }
+      override serialize(): unknown {
+        return { raw: true }
+      }
+      override serializeForPersistence(): unknown {
+        return null
+      }
+    }
+
     const svc = new EditorGroupsService()
     svc.activeGroup.openEditor(new BudgetedInput())
     svc.activeGroup.openEditor(new RawOnlyInput())
+    svc.activeGroup.openEditor(new DroppedInput())
     const json = svc.toJSON()
     if (json.grid.root.type === 'branch') {
       const leaf = json.grid.root.children?.[0]
       if (leaf?.type === 'leaf' && leaf.data) {
-        expect(leaf.data.editors.map((e) => e.data)).toEqual([{ budgeted: true }, { raw: true }])
+        expect(leaf.data.editors.map((e) => e.data)).toEqual([
+          { budgeted: true },
+          { raw: true },
+          null,
+        ])
       }
     }
     svc.dispose()

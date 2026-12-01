@@ -26,12 +26,14 @@ vi.mock('node:child_process', () => ({ spawn: (...args: unknown[]) => spawnMock(
 
 const mocks = vi.hoisted(() => ({
   readFile: vi.fn(),
+  stat: vi.fn(async () => ({ size: 16 })),
   executeCommand: vi.fn(),
   showMessage: vi.fn(),
 }))
 
 vi.mock('node:fs/promises', () => ({
   readFile: mocks.readFile,
+  stat: mocks.stat,
   chmod: vi.fn(async () => undefined),
   writeFile: vi.fn(async () => undefined),
 }))
@@ -213,5 +215,18 @@ describe('PerforceClient.openChange', () => {
       LOCAL,
       { openTarget: 'side' },
     ])
+  })
+
+  it('getChangeContent returns depot have vs local buffer for opened edits', async () => {
+    mocks.readFile.mockResolvedValue(Buffer.from('local content'))
+    const client = await makeClient()
+
+    await expect(
+      client.getChangeContent({ groupId: 'default', resourceUri: LOCAL }),
+    ).resolves.toEqual({
+      kind: 'text',
+      baseline: 'depot content',
+      current: 'local content',
+    })
   })
 })

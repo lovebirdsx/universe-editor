@@ -21,6 +21,7 @@ import {
   type Disposable,
   type ExtensionContext,
 } from '@universe-editor/extension-api'
+import type { ScmChangeContentRequest } from '@universe-editor/extensions-common'
 import { basename, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { RepositoryManager } from './repositoryManager.js'
@@ -426,7 +427,11 @@ function registerGitCommands(
       statusBar.setVisible(true)
     }),
 
-    register('git.refresh', (arg) => mgr.resolveRepo(arg)?.refresh({ fetch: true })),
+    register('git.refresh', (arg) =>
+      mgr.resolveRepo(arg)?.refresh({
+        fetch: (arg as { fetch?: boolean } | undefined)?.fetch ?? true,
+      }),
+    ),
 
     register('git.commit', (arg) => commitSmart(mgr.resolveRepo(arg))),
     register('git.commitAmend', (arg) => commitAmendSmart(mgr.resolveRepo(arg))),
@@ -615,34 +620,59 @@ function registerGitCommands(
       const path = args[0] as string
       return mgr.resolveRepo({ rootUri: graph.current })?.openChange(join(graph.current, path))
     }),
+    register('git-graph.getFileDiffContent', (...args: unknown[]) => {
+      const req = args[0] as GitGraphFileDiffRequest
+      return getGitGraphFileDiffContent(req.root ?? graph.current, req, log)
+    }),
     register('git-graph.openFileDiff', async (...args: unknown[]) => {
       const req = args[0] as GitGraphFileDiffRequest
       const options = args[1] as
         | { pinned?: boolean; preserveFocus?: boolean; openTarget?: 'side' | 'newWindow' }
         | undefined
-      const content = await getGitGraphFileDiffContent(req.root ?? graph.current, req, log)
-      // Added in this commit/compare: there is no left side to show. Open the
-      // blob as a read-only one-pane snapshot instead of a blank-left diff.
-      if (req.status.charAt(0) === 'A') {
+      const root = req.root ?? graph.current
+      const content = await getGitGraphFileDiffContent(root, req, log)
+      const title = `${basename(req.path)} (${req.fromHash.slice(0, 7)} ↔ ${req.toHash.slice(0, 7)})`
+      if (content.kind !== 'text') {
+        const detail =
+          content.kind === 'binary'
+            ? localize('git.graph.binaryFile', 'Binary file')
+            : content.kind === 'too-large'
+              ? localize('git.graph.fileTooLarge', 'File is too large to display')
+              : localize('git.graph.fileUnavailable', 'File is unavailable')
         await commands.executeCommand('_workbench.openTextSnapshot', {
-          title: content.title,
-          content: content.modified,
+          title,
+          content: detail,
           fileName: req.path,
-          key: `git-graph:${req.root ?? graph.current}:${req.toHash}:${req.path}`,
+          key: `git-graph:${root}:${req.toHash}:${req.path}`,
           pinned: options?.pinned ?? false,
           preserveFocus: options?.preserveFocus ?? false,
           ...(options?.openTarget ? { openTarget: options.openTarget } : {}),
         })
         return
       }
+      // Added in this commit/compare: there is no left side to show. Open the
+      // blob as a read-only one-pane snapshot instead of a blank-left diff.
+      if (req.status.charAt(0) === 'A') {
+        await commands.executeCommand('_workbench.openTextSnapshot', {
+          title,
+          content: content.current,
+          fileName: req.path,
+          key: `git-graph:${root}:${req.toHash}:${req.path}`,
+          pinned: options?.pinned ?? false,
+          preserveFocus: options?.preserveFocus ?? false,
+          ...(options?.openTarget ? { openTarget: options.openTarget } : {}),
+        })
+        return
+      }
+      const path = join(root, req.path)
       await commands.executeCommand('_workbench.openDiff', {
-        title: content.title,
-        originalUri: pathToFileURL(content.path).href,
-        original: content.original,
-        modified: content.modified,
+        title,
+        originalUri: pathToFileURL(path).href,
+        original: content.baseline,
+        modified: content.current,
         pinned: options?.pinned ?? false,
         preserveFocus: options?.preserveFocus ?? false,
-        openableUri: pathToFileURL(content.path).href,
+        openableUri: pathToFileURL(path).href,
         ...(options?.openTarget ? { openTarget: options.openTarget } : {}),
       })
     }),
@@ -857,6 +887,13 @@ function registerGitCommands(
       return repo.getHeadContent(path)
     }),
 
+    register('git.getChangeContent', (...args: unknown[]) => {
+      const req = args[0] as ScmChangeContentRequest | undefined
+      if (!req?.resourceUri) return null
+      const repo = mgr.resolveRepo(req)
+      return repo ? repo.getChangeContent(req) : null
+    }),
+
     register('git.checkIgnore', async (...args: unknown[]) => {
       const paths = Array.isArray(args[0]) ? (args[0] as string[]) : []
       const byRepo = new Map<Repository, string[]>()
@@ -896,11 +933,12 @@ function registerGitCommands(
         ),
       ]
       // The renderer's unified Open Changes command delegates with a bare host
-      // fsPath, while SCM rows pass `{ resourceUri }`; accept both and route the
-      // resolved path through the longest-prefix repo lookup (a bare string
-      // would otherwise fall back to the active repo and misroute submodules).
+      // fsPath, while SCM rows pass `{ resourceUri, groupId }`; accept both and
+      // route the resolved path through the longest-prefix repo lookup (a bare
+      // string would otherwise fall back to the active repo and misroute submodules).
       const path = normalizeUriArg(resourcePath(arg) ?? arg)
       if (!path) return
+      const scmGroupId = (arg as { groupId?: unknown } | undefined)?.groupId
       return mgr
         .resolveRepo({ resourceUri: path })
         ?.openChange(
@@ -909,6 +947,7 @@ function registerGitCommands(
           options?.preserveFocus ?? false,
           options?.openTarget,
           options?.groupId,
+          typeof scmGroupId === 'string' ? scmGroupId : undefined,
         )
     }),
 
@@ -1005,6 +1044,7 @@ export async function activate(context: ExtensionContext): Promise<void> {
   } else {
     stubs = [
       commands.registerCommand('git.getHeadContent', () => null),
+      commands.registerCommand('git.getChangeContent', () => null),
       commands.registerCommand('git.checkIgnore', () => []),
       ...registerGitGraphStubs(),
       ...registerDeliveryProbeStub(),
