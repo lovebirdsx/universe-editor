@@ -47,6 +47,7 @@ import { PerforceGraphEditorInput } from '../services/editor/PerforceGraphEditor
 import { PerforceSyncHistoryEditorInput } from '../services/editor/PerforceSyncHistoryEditorInput.js'
 import { SwarmReviewEditorInput } from '../services/editor/SwarmReviewEditorInput.js'
 import { SwarmDiffEditorInput } from '../services/editor/SwarmDiffEditorInput.js'
+import { ChangesReviewEditorInput } from '../services/editor/ChangesReviewEditorInput.js'
 import { type EditorComponent } from '../services/editor/EditorComponentRegistry.js'
 import { SettingsEditor } from '../workbench/preferences/SettingsEditor.js'
 import { AiSettingsEditor } from '../workbench/ai/AiSettingsEditor.js'
@@ -72,6 +73,7 @@ import { PerforceGraphEditor } from '../workbench/perforceGraph/PerforceGraphEdi
 import { PerforceSyncHistoryEditor } from '../workbench/perforceSyncHistory/PerforceSyncHistoryEditor.js'
 import { SwarmReviewEditor } from '../workbench/swarm/SwarmReviewEditor.js'
 import { SwarmDiffEditor } from '../workbench/swarm/SwarmDiffEditor.js'
+import { ChangesReviewEditor } from '../workbench/changesReview/ChangesReviewEditor.js'
 import { ExtensionEditor } from '../workbench/extensions/ExtensionEditor.js'
 import { CustomEditorHost } from '../workbench/editor/CustomEditorHost.js'
 import { WebviewPanelHost } from '../workbench/editor/WebviewPanelHost.js'
@@ -356,6 +358,15 @@ export class BuiltInEditorProvidersContribution
           deserialize: (data, accessor) => SwarmDiffEditorInput.deserialize(data, accessor),
         },
         SwarmDiffEditor,
+      ),
+    )
+    this._register(
+      registerEditorWithComponent(
+        {
+          typeId: ChangesReviewEditorInput.TYPE_ID,
+          deserialize: (data) => ChangesReviewEditorInput.deserialize(data),
+        },
+        ChangesReviewEditor,
       ),
     )
   }

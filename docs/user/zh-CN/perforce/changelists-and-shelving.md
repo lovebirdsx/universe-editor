@@ -2,6 +2,8 @@
 
 Perforce 用 **changelist（变更列表）** 组织一组待提交的改动，用 **shelve（搁置）** 把改动暂存到服务器而不提交。承接[日常操作](./daily-workflow.md)。
 
+每个 changelist（默认 changelist 与编号 changelist）的**组头悬停**时显示**审阅**按钮，点开会在一个标签页里按文件顺序连续审阅该 changelist 的全部改动，未修改区域自动折叠。文件基线取本地已同步的版本（have revision），改动内容取工作区实际文件。
+
 ## 目录
 
 - [编号 changelist](#编号-changelist)

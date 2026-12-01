@@ -1,37 +1,34 @@
 /*---------------------------------------------------------------------------------------------
- *  Copyright (c) Universe Editor Authors. All rights reserved.
- *  Wait for Swarm's runtime-only commands to be registered by the Perforce
- *  extension host. Restored editors can mount before onStartupFinished runs.
+ *  Runtime-only commands are absent until the owning extension activates, and
+ *  executing them does not trigger activation (they are not contributed). The
+ *  registry's change event is the readiness signal to wait on.
  *--------------------------------------------------------------------------------------------*/
 
 import { CommandsRegistry } from '@universe-editor/platform'
 
-const DEFAULT_RETRY_DELAY_MS = 250
-const DEFAULT_MAX_RETRIES = 20
+/** Upper bound for an extension that never activates (disabled / not installed). */
+const DEFAULT_TIMEOUT_MS = 5000
 
-function delay(ms: number, signal?: AbortSignal): Promise<void> {
-  if (signal?.aborted) return Promise.resolve()
-  return new Promise((resolve) => {
-    const done = (): void => {
-      clearTimeout(timer)
-      signal?.removeEventListener('abort', done)
-      resolve()
-    }
-    const timer = setTimeout(done, ms)
-    signal?.addEventListener('abort', done, { once: true })
-  })
-}
-
-export async function waitForSwarmCommand(
+export function waitForCommand(
   commandId: string,
   signal?: AbortSignal,
-  retryDelayMs = DEFAULT_RETRY_DELAY_MS,
-  maxRetries = DEFAULT_MAX_RETRIES,
+  timeoutMs = DEFAULT_TIMEOUT_MS,
 ): Promise<boolean> {
-  for (let attempt = 0; attempt <= maxRetries; attempt++) {
-    if (signal?.aborted) return false
-    if (CommandsRegistry.getCommand(commandId)) return true
-    if (attempt < maxRetries) await delay(retryDelayMs, signal)
-  }
-  return false
+  if (signal?.aborted) return Promise.resolve(false)
+  if (CommandsRegistry.getCommand(commandId)) return Promise.resolve(true)
+  return new Promise((resolve) => {
+    const done = (ready: boolean): void => {
+      subscription.dispose()
+      signal?.removeEventListener('abort', onAbort)
+      clearTimeout(timer)
+      resolve(ready)
+    }
+    const onAbort = (): void => done(false)
+    const timer = setTimeout(() => done(false), timeoutMs)
+    const subscription = CommandsRegistry.onDidChangeCommands(() => {
+      // Also fired on unregistration, so re-check rather than assume.
+      if (CommandsRegistry.getCommand(commandId)) done(true)
+    })
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
 }

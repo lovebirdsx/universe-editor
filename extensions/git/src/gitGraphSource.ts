@@ -452,13 +452,21 @@ export async function getFileDiffContent(
   if (status !== 'A') {
     const from = req.fromHash || EMPTY_TREE
     const res = await gitExec(['show', `${from}:${basePath}`], root, log)
-    if (res.exitCode === 0) original = res.stdout
+    // An empty blob exits 0 with empty stdout; a non-zero exit is a real read
+    // failure and must surface, not masquerade as an empty (added) side.
+    if (res.exitCode !== 0) {
+      throw new Error(`git show ${from}:${basePath} failed: ${res.stderr.trim()}`)
+    }
+    original = res.stdout
   }
 
   let modified = ''
   if (status !== 'D') {
     const res = await gitExec(['show', `${req.toHash}:${req.path}`], root, log)
-    if (res.exitCode === 0) modified = res.stdout
+    if (res.exitCode !== 0) {
+      throw new Error(`git show ${req.toHash}:${req.path} failed: ${res.stderr.trim()}`)
+    }
+    modified = res.stdout
   }
 
   return {

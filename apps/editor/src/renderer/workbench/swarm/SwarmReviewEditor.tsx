@@ -8,7 +8,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { RefreshCw } from 'lucide-react'
+import { FileDiff, RefreshCw } from 'lucide-react'
 import {
   ICommandService,
   IConfigurationService,
@@ -48,9 +48,11 @@ import type { OpenTarget } from '../../services/editor/openTarget.js'
 import type { OpenTargetServices } from '../../services/editor/openWithTarget.js'
 import { IAuxiliaryEditorWindowService } from '../../services/windows/auxiliaryEditorWindowService.js'
 import { openSwarmFileDiff } from '../../services/swarm/openSwarmFileDiff.js'
+import { type SwarmComparison } from '../../services/swarm/swarmFileContent.js'
+import { openChangesReview } from '../changesReview/openChangesReview.js'
 import { applySwarmReviewToLocal } from '../../services/swarm/swarmApplyToLocal.js'
 import { resolveReviewStream } from '../../services/swarm/swarmApplyPlan.js'
-import { waitForSwarmCommand } from '../../services/swarm/swarmCommandReady.js'
+import { waitForCommand } from '../../services/swarm/swarmCommandReady.js'
 import { buildSwarmReviewUrl } from '../../services/swarm/swarmReviewUrl.js'
 import {
   swarmReviewDetailCache,
@@ -206,7 +208,7 @@ export function SwarmReviewEditor({ input }: { input: IEditorInput }) {
       setLoading(true)
       setError(null)
       void (async () => {
-        const ready = await waitForSwarmCommand(SwarmCommands.getReview, controller.signal)
+        const ready = await waitForCommand(SwarmCommands.getReview, controller.signal)
         if (controller.signal.aborted) return
         if (!ready) {
           if (!detailRef.current) {
@@ -418,6 +420,28 @@ export function SwarmReviewEditor({ input }: { input: IEditorInput }) {
     [detail],
   )
 
+  // The comparison shared by the single-file diff opener and the continuous
+  // review tab. Left defaults to the depot base (0), matching the file list,
+  // which is computed as "shelf vs depot base"; the Compare dropdown picks an
+  // earlier version for a version diff. REV numbers are for display + comment
+  // anchoring only (0 = depot base); identity flows through the changes.
+  const comparison = useMemo<SwarmComparison | null>(() => {
+    const rightChange = changeForVersion(selectedVersionIdx)
+    if (rightChange === null) return null
+    return {
+      rightChange,
+      rightRev:
+        selectedVersionIdx === null
+          ? null
+          : (detail?.versions[selectedVersionIdx]?.version ?? null),
+      rightImmutable: immutableForVersion(selectedVersionIdx),
+      leftChange: compareVersionIdx === null ? null : changeForVersion(compareVersionIdx),
+      leftVersion:
+        compareVersionIdx === null ? 0 : (detail?.versions[compareVersionIdx]?.version ?? 0),
+      leftImmutable: immutableForVersion(compareVersionIdx),
+    }
+  }, [detail, changeForVersion, selectedVersionIdx, compareVersionIdx, immutableForVersion])
+
   // Load the selected version's files. Use the immutable archive shelf (via
   // changeForVersion), not the author's raw changelist: the latter can be
   // re-shelved / emptied after the version was recorded, which would make the
@@ -477,30 +501,12 @@ export function SwarmReviewEditor({ input }: { input: IEditorInput }) {
   // mechanics are shared with the Swarm Changes sidebar view.
   const openFileDiff = useCallback(
     async (file: SwarmReviewFileDto, openTarget: OpenTarget = 'default') => {
-      if (!detail) return
-      const rightChange = changeForVersion(selectedVersionIdx)
-      // Left defaults to the depot base (0), matching the file list — which is
-      // computed as "shelf vs depot base". Comparing against the previous version
-      // instead would show an empty diff for files unchanged between versions but
-      // still listed (they differ from base, not from the prior version). The
-      // Compare dropdown lets the user pick an earlier version for a version diff.
-      // The diff input's left/right versions are REV numbers for display +
-      // comment anchoring (0 = depot base); identity flows through the changes.
-      const rightRev =
-        selectedVersionIdx === null ? null : (detail.versions[selectedVersionIdx]?.version ?? null)
-      const leftVersion =
-        compareVersionIdx === null ? 0 : (detail.versions[compareVersionIdx]?.version ?? 0)
-      const leftChange = compareVersionIdx === null ? null : changeForVersion(compareVersionIdx)
+      if (!detail || !comparison) return
       await openSwarmFileDiff(
         {
           reviewId: detail.id,
           file,
-          rightChange,
-          rightRev,
-          leftChange,
-          leftVersion,
-          rightImmutable: immutableForVersion(selectedVersionIdx),
-          leftImmutable: immutableForVersion(compareVersionIdx),
+          comparison,
           openTarget,
         },
         {
@@ -514,27 +520,22 @@ export function SwarmReviewEditor({ input }: { input: IEditorInput }) {
         },
       )
     },
-    [
-      commands,
-      editorService,
-      inst,
-      detail,
-      logger,
-      notifications,
-      targets,
-      selectedVersionIdx,
-      compareVersionIdx,
-      changeForVersion,
-      immutableForVersion,
-    ],
+    [commands, editorService, inst, detail, comparison, logger, notifications, targets],
   )
+
+  // Continuous review of the currently selected comparison (selected version vs
+  // the compare base / depot base).
+  const reviewChanges = useCallback(() => {
+    if (!detail || !comparison) return
+    openChangesReview({ kind: 'swarm', reviewId: detail.id, comparison }, { editorService })
+  }, [detail, comparison, editorService])
 
   const loadComments = useCallback(
     (signal?: AbortSignal, force = false, silent = true) => {
       if (!reviewId) return
       const request = ++commentsLoadRef.current
       void (async () => {
-        const ready = await waitForSwarmCommand(SwarmCommands.listComments, signal)
+        const ready = await waitForCommand(SwarmCommands.listComments, signal)
         if (!ready || signal?.aborted) {
           if (!signal?.aborted) setComments([])
           return
@@ -655,7 +656,7 @@ export function SwarmReviewEditor({ input }: { input: IEditorInput }) {
     }
     const controller = new AbortController()
     void (async () => {
-      const ready = await waitForSwarmCommand(SwarmCommands.describeVersion, controller.signal)
+      const ready = await waitForCommand(SwarmCommands.describeVersion, controller.signal)
       if (!ready || controller.signal.aborted) {
         if (!controller.signal.aborted) setFiles((current) => current ?? [])
         return
@@ -718,6 +719,14 @@ export function SwarmReviewEditor({ input }: { input: IEditorInput }) {
           <span className={styles['author']}>{detail.author}</span>
           <span className={styles['spacer']} />
           {(loading || busy) && <Spinner />}
+          <IconButton
+            label={localize('changesReview.open', 'Review Changes')}
+            disabled={loading || busy || selectedVersionIdx === null}
+            onClick={reviewChanges}
+            data-testid="swarm-review-review-changes"
+          >
+            <FileDiff size={14} strokeWidth={1.75} aria-hidden="true" />
+          </IconButton>
           <IconButton
             label={localize('swarm.review.refresh', 'Refresh review')}
             disabled={loading || busy}

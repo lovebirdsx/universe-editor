@@ -1,24 +1,68 @@
 /*---------------------------------------------------------------------------------------------
- *  Copyright (c) Universe Editor Authors. All rights reserved.
  *  SessionChangesViewToolbar — the Session Changes view's title-bar actions,
  *  rendered via the view toolbar registry. A list/tree toggle (icon flips with
  *  the current mode) plus the tree-mode collapse/expand-all buttons, mirroring
  *  the SCM CHANGES title toolbar. State is shared with the view body through
  *  sessionChangesViewState.
+ *
+ *  The leading review button opens a multi-file review tab for the active
+ *  session's changes.
  *--------------------------------------------------------------------------------------------*/
 
-import { FolderTree, List } from 'lucide-react'
-import { localize } from '@universe-editor/platform'
-import { useObservable } from '../useService.js'
+import { FileDiff, FolderTree, List } from 'lucide-react'
+import {
+  IEditorService,
+  localize,
+  observableValue,
+  type IObservable,
+} from '@universe-editor/platform'
+import { useObservable, useOptionalService } from '../useService.js'
 import { ChangesTreeCollapseExpandButtons } from '../changesTree/toolbar.js'
+import {
+  IAcpSessionService,
+  type IAcpSession,
+} from '../../services/acp/session/acpSessionService.js'
+import { openChangesReview } from '../changesReview/openChangesReview.js'
 import { sessionChangesViewState } from './sessionChangesViewState.js'
 import styles from './SessionChangesViewToolbar.module.css'
 
+const EMPTY_SESSION_OBS: IObservable<IAcpSession | undefined> = observableValue(
+  'sessionChanges.toolbarEmptySession',
+  undefined,
+)
+
+const EMPTY_SESSION_ID_OBS: IObservable<string | undefined> = observableValue(
+  'sessionChanges.toolbarEmptySessionId',
+  undefined,
+)
+
 export function SessionChangesViewToolbar() {
+  const sessions = useOptionalService(IAcpSessionService)
+  const editorService = useOptionalService(IEditorService)
+  const session = useObservable(sessions?.activeSession ?? EMPTY_SESSION_OBS)
+  const sessionId = useObservable(session?.sessionIdOnAgent ?? EMPTY_SESSION_ID_OBS)
   const viewMode = useObservable(sessionChangesViewState.viewMode)
   const isTree = viewMode === 'tree'
+  const reviewTitle = localize('changesReview.open', 'Review Changes')
+
+  const openReview = (): void => {
+    if (sessionId === undefined || editorService === undefined) return
+    openChangesReview({ kind: 'session', sessionId }, { editorService })
+  }
+
   return (
     <>
+      <button
+        type="button"
+        className={styles['toolbarBtn']}
+        data-testid="session-changes-review"
+        data-tooltip={reviewTitle}
+        aria-label={reviewTitle}
+        disabled={sessionId === undefined}
+        onClick={openReview}
+      >
+        <FileDiff size={16} strokeWidth={1.75} aria-hidden="true" />
+      </button>
       <button
         type="button"
         className={styles['toolbarBtn']}
@@ -31,9 +75,9 @@ export function SessionChangesViewToolbar() {
         onClick={() => sessionChangesViewState.setViewMode(isTree ? 'list' : 'tree')}
       >
         {isTree ? (
-          <List size={14} strokeWidth={1.75} aria-hidden="true" />
+          <List size={16} strokeWidth={1.75} aria-hidden="true" />
         ) : (
-          <FolderTree size={14} strokeWidth={1.75} aria-hidden="true" />
+          <FolderTree size={16} strokeWidth={1.75} aria-hidden="true" />
         )}
       </button>
       <ChangesTreeCollapseExpandButtons

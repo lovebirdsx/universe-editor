@@ -40,7 +40,7 @@ function fakeClient(overrides: Record<string, unknown> = {}): PerforceClient {
       ...details(),
       localPaths: new Map([[DEPOT_A, LOCAL_A]]),
     })),
-    printRevision: vi.fn(async (spec: string | null) => (spec ? `content of ${spec}` : '')),
+    printRevisionResult: vi.fn(async (spec: string) => ({ content: `content of ${spec}` })),
     ...overrides,
   } as unknown as PerforceClient
 }
@@ -202,8 +202,8 @@ describe('openGraphFileDiff', () => {
 
     await openGraphFileDiff(client, REQ)
 
-    expect(client.printRevision).toHaveBeenCalledWith(`${DEPOT_A}#2`)
-    expect(client.printRevision).toHaveBeenCalledWith(`${DEPOT_A}#3`)
+    expect(client.printRevisionResult).toHaveBeenCalledWith(`${DEPOT_A}#2`)
+    expect(client.printRevisionResult).toHaveBeenCalledWith(`${DEPOT_A}#3`)
     expect(mocks.executeCommand).toHaveBeenCalledWith(
       '_workbench.openDiff',
       expect.objectContaining({

@@ -38,6 +38,7 @@ import {
 } from '@universe-editor/extensions-common'
 import { ServicesContext } from '../../useService.js'
 import { SwarmReviewEditorInput } from '../../../services/editor/SwarmReviewEditorInput.js'
+import { ChangesReviewEditorInput } from '../../../services/editor/ChangesReviewEditorInput.js'
 import { SwarmDiffEditorInput } from '../../../services/editor/SwarmDiffEditorInput.js'
 import { DiffEditorInput } from '../../../services/editor/DiffEditorInput.js'
 import {
@@ -1538,5 +1539,37 @@ describe('SwarmReviewFiles list/tree mode', () => {
     fireEvent.keyDown(screen.getByRole('tree'), { key: 'Enter', ctrlKey: true })
 
     expect(onOpenFile).toHaveBeenCalledWith(FILES[0], 'side')
+  })
+})
+
+describe('SwarmReviewEditor review changes', () => {
+  it('opens a multi-file review of the selected version against the base', async () => {
+    const getReview = registerCommand(SwarmCommands.getReview, () => DETAIL)
+    const { editorService } = renderReview()
+    try {
+      await act(async () => Promise.resolve())
+      await act(async () => fireEvent.click(screen.getByTestId('swarm-review-review-changes')))
+
+      const opened = editorService.openEditor.mock.calls
+        .map((call) => call[0])
+        .filter(
+          (input): input is ChangesReviewEditorInput => input instanceof ChangesReviewEditorInput,
+        )
+      expect(opened).toHaveLength(1)
+      expect(opened[0]?.target).toMatchObject({
+        kind: 'swarm',
+        reviewId: '1001',
+        comparison: {
+          rightChange: '2001',
+          rightRev: 1,
+          rightImmutable: false,
+          leftChange: null,
+          leftVersion: 0,
+          leftImmutable: false,
+        },
+      })
+    } finally {
+      getReview.dispose()
+    }
   })
 })

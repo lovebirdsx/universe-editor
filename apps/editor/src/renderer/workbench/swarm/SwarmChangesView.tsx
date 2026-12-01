@@ -22,7 +22,6 @@ import {
   IStorageService,
   IUriIdentityService,
   StorageScope,
-  URI,
   localize,
 } from '@universe-editor/platform'
 import {
@@ -39,7 +38,12 @@ import { resolveOpenTarget, type OpenTarget } from '../../services/editor/openTa
 import type { OpenTargetServices } from '../../services/editor/openWithTarget.js'
 import { IAuxiliaryEditorWindowService } from '../../services/windows/auxiliaryEditorWindowService.js'
 import type { ITreeActivateModifiers } from '@universe-editor/workbench-ui'
-import { waitForSwarmCommand } from '../../services/swarm/swarmCommandReady.js'
+import { waitForCommand } from '../../services/swarm/swarmCommandReady.js'
+import {
+  latestSwarmComparison,
+  latestSwarmSnapshot,
+  swarmFileUri,
+} from '../../services/swarm/swarmFileContent.js'
 import { swarmReviewDetailCache, swarmReviewEvents } from '../../services/swarm/swarmViewState.js'
 import {
   ChangesTree,
@@ -68,25 +72,6 @@ function toItem(file: SwarmReviewFileDto): ChangesTreeItem<SwarmReviewFileDto> {
   const segments = file.path.split('/').filter((p) => p !== '')
   segments.pop()
   return { path: file.path, dirSegments: segments, dir: dirname(file.path), entry: file }
-}
-
-/** A `swarm:` URI over the display path — FileIcon only needs the name for
- *  language + icon resolution, and the depot file has no workspace URI. */
-function fileResource(file: SwarmReviewFileDto): URI {
-  return URI.from({ scheme: 'swarm', path: `/${file.path}` })
-}
-
-/** The latest version's backing snapshot: the immutable archive shelf when the
- *  version has one, else the (re-shelvable) pending changelist. Never the rev —
- *  pending re-shelves all report the same rev. */
-function latestSnapshot(
-  detail: SwarmReviewDetailDto | null,
-): { change: string; rev: number; immutable: boolean } | null {
-  const last = detail?.versions[detail.versions.length - 1]
-  if (!last) return null
-  const change = last.archiveChange ?? last.change
-  if (!change) return null
-  return { change, rev: last.version, immutable: last.archiveChange !== undefined }
 }
 
 interface ChangesState {
@@ -133,7 +118,7 @@ function SwarmChangesContent({ reviewId }: { reviewId: string }) {
     void (async () => {
       let detail = force ? null : (swarmReviewDetailCache.get(reviewId) ?? null)
       if (!detail) {
-        const ready = await waitForSwarmCommand(SwarmCommands.getReview, controller.signal)
+        const ready = await waitForCommand(SwarmCommands.getReview, controller.signal)
         if (!ready || controller.signal.aborted) return
         detail =
           (await commands.executeCommand<SwarmReviewDetailDto | undefined>(
@@ -146,12 +131,12 @@ function SwarmChangesContent({ reviewId }: { reviewId: string }) {
         if (controller.signal.aborted) return
         if (detail) swarmReviewDetailCache.set(reviewId, detail)
       }
-      const snapshot = latestSnapshot(detail)
+      const snapshot = latestSwarmSnapshot(detail)
       if (!snapshot) {
         setState({ files: [], snapshot: null, error: null })
         return
       }
-      const ready = await waitForSwarmCommand(SwarmCommands.describeVersion, controller.signal)
+      const ready = await waitForCommand(SwarmCommands.describeVersion, controller.signal)
       if (!ready || controller.signal.aborted) return
       const files = await commands.executeCommand<SwarmReviewFileDto[]>(
         SwarmCommands.describeVersion,
@@ -182,7 +167,7 @@ function SwarmChangesContent({ reviewId }: { reviewId: string }) {
   const describeFile = useCallback((file: SwarmReviewFileDto): ChangesTreeFileDisplay => {
     const letter = file.status.charAt(0)
     return {
-      iconUri: fileResource(file),
+      iconUri: swarmFileUri(file.path),
       label: basename(file.path),
       tooltip: file.path,
       rowTestId: 'swarm-changes-row',
@@ -210,14 +195,9 @@ function SwarmChangesContent({ reviewId }: { reviewId: string }) {
         {
           reviewId,
           file,
-          rightChange: snapshot.change,
-          rightRev: snapshot.rev,
           // The sidebar always compares the latest version against the depot
           // base, matching how the file list itself is computed.
-          leftChange: null,
-          leftVersion: 0,
-          rightImmutable: snapshot.immutable,
-          leftImmutable: false,
+          comparison: latestSwarmComparison(snapshot),
           preview,
           openTarget: target,
         },

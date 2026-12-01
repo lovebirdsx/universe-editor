@@ -418,7 +418,7 @@ describe('SwarmReviewsView apply to local', () => {
     return CommandsRegistry.registerCommand({ id, handler })
   }
 
-  /** Forwards host commands to the real registry (so waitForSwarmCommand sees
+  /** Forwards host commands to the real registry (so waitForCommand sees
    *  them) and answers the view's own data commands inline. */
   function hybridExecuteCommand() {
     return vi.fn(async (command: string, ...args: unknown[]) => {

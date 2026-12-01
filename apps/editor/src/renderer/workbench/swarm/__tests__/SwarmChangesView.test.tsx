@@ -132,8 +132,8 @@ function renderView(executeCommand: ReturnType<typeof vi.fn>) {
   return { ...result, openEditor, auxCalls }
 }
 
-/** The view gates each fetch on waitForSwarmCommand, which reads the global
- *  CommandsRegistry — register no-op stubs so it does not sit in its retry loop. */
+/** The view gates each fetch on waitForCommand, which reads the global
+ *  CommandsRegistry — register no-op stubs so it does not wait for registration. */
 function registerSwarmCommandStubs(store: DisposableStore): void {
   for (const id of [
     SwarmCommands.getReview,

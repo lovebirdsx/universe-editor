@@ -86,6 +86,7 @@ import {
 } from './changelist.js'
 import { statusFromAction, displayPath } from './p4GraphParser.js'
 import {
+  getGraphFileDiffContent,
   openGraphFileDiff,
   viewCommit as viewChangelist,
   type P4GraphFileDiffRequest,
@@ -4638,6 +4639,15 @@ export async function activate(context: ExtensionContext): Promise<void> {
         commands.registerCommand('perforce.viewCommit', async (...args: unknown[]) => {
           await viewChangelist(mgr, graphClient, args[0], args[1], log)
         }),
+        commands.registerCommand(
+          'perforce-graph.getFileDiffContent',
+          async (...args: unknown[]) => {
+            const req = args[0] as P4GraphFileDiffRequest
+            const target = graphClientFor(req)
+            if (!target) return undefined
+            return getGraphFileDiffContent(target, req)
+          },
+        ),
         commands.registerCommand('perforce-graph.openFileDiff', async (...args: unknown[]) => {
           const req = args[0] as P4GraphFileDiffRequest
           const target = graphClientFor(req)

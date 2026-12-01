@@ -25,12 +25,14 @@ const FILE: SwarmReviewFileDto = {
 const REQUEST: OpenSwarmFileDiffRequest = {
   reviewId: '1001',
   file: FILE,
-  rightChange: '2999',
-  rightRev: 2,
-  leftChange: null,
-  leftVersion: 0,
-  rightImmutable: true,
-  leftImmutable: false,
+  comparison: {
+    rightChange: '2999',
+    rightRev: 2,
+    leftChange: null,
+    leftVersion: 0,
+    rightImmutable: true,
+    leftImmutable: false,
+  },
 }
 
 function createDeps(
