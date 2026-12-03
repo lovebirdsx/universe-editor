@@ -90,6 +90,34 @@ describe('HistoryService', () => {
     expect(backEditors(h).length).toBe(2)
   })
 
+  it('keeps both full jump selections on the same line, even when compacting view entries', () => {
+    const h = makeHistoryService()
+    const resource = URI.from({ scheme: 'diff', path: '/a.ts' })
+    const origin = { startLine: 4, startColumn: 8, endLine: 4, endColumn: 12 }
+    const target = { ...origin, endColumn: 20 }
+    h.record({ resource })
+    h.recordJump({ resource, groupId: 1 }, origin, target)
+    h.recordView('search')
+    h.removeViewEntries()
+    expect(backEditors(h).map((e) => e.selection)).toEqual([origin, target])
+    expect(h.goBack()).toMatchObject({ resource, groupId: 1, selection: origin })
+    expect(h.goForward()).toMatchObject({ resource, groupId: 1, selection: target })
+  })
+
+  it('records a new jump immediately after Back without overwriting a same-line stop', () => {
+    const h = makeHistoryService()
+    const resource = URI.from({ scheme: 'diff', path: '/a.ts' })
+    const origin = { startLine: 4, startColumn: 8, endLine: 4, endColumn: 8 }
+    const target = { ...origin, startLine: 3, endLine: 3 }
+    h.recordJump({ resource }, origin, target)
+    h.goBack()
+
+    const newOrigin = { ...origin, startColumn: 12, endColumn: 12 }
+    h.recordJump({ resource }, newOrigin, target)
+    expect(h.canGoForward()).toBe(false)
+    expect(backEditors(h).map((e) => e.selection)).toEqual([origin, newOrigin, target])
+  })
+
   it('caps back stack at MAX_DEPTH=50', () => {
     const h = makeHistoryService()
     for (let i = 0; i < 60; i++) h.record(entry(`/f${i}.ts`))

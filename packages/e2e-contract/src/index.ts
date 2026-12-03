@@ -1304,6 +1304,18 @@ export interface E2EProbe {
         layoutHeight: number
       }
     | undefined
+  /** The cursor in the requested pane of the active diff, not the Peek preview. */
+  getActiveDiffCursor(
+    side: 'original' | 'modified',
+  ): { lineNumber: number; column: number } | undefined
+  /** Client coordinates of visible text in the requested diff pane, without scrolling it. */
+  getActiveDiffTextPoint(
+    side: 'original' | 'modified',
+    lineNumber: number,
+    column: number,
+  ): { x: number; y: number } | undefined
+  /** Whether both definition and reference providers have registered for this language. */
+  hasSymbolLocationProviders(languageId: string): boolean
   /**
    * Original/modified text as currently rendered by the active diff editor's live
    * Monaco models (the on-screen truth, not the input's snapshot fields). Undefined

@@ -12,9 +12,11 @@
  *  from the local working copy, so a shared cursor would land on the wrong line.
  *--------------------------------------------------------------------------------------------*/
 
-import type { IDisposable } from '@universe-editor/platform'
+import { toDisposable, type IDisposable } from '@universe-editor/platform'
 import type { monaco } from './monaco/MonacoLoader.js'
+import type { RevealModifiedSelection } from '../../services/editor/DiffEditorRegistry.js'
 import { EditorViewStateCache } from '../../services/editor/EditorViewStateCache.js'
+import { applyEditorSelection } from '../../services/editor/revealEditorPosition.js'
 
 export interface DiffViewStateOptions {
   /** The editor group id; when undefined, persistence is disabled (no-op). */
@@ -33,7 +35,7 @@ export interface DiffViewStateOptions {
 export function wireDiffEditorViewState(
   ed: monaco.editor.IStandaloneDiffEditor,
   options: DiffViewStateOptions,
-): IDisposable {
+): IDisposable & { revealModifiedSelection: RevealModifiedSelection } {
   const { groupId, resourceKey, sharedCursorUri } = options
 
   const flushViewState = (): void => {
@@ -100,6 +102,10 @@ export function wireDiffEditorViewState(
   // diff without a saved state. revealFirstDiff() waits for the diff
   // computation (and the ensuing layout) internally — goToDiff does not — so
   // the view reliably lands on the first change.
+  const modified = ed.getModifiedEditor()
+  let pending: { apply(): void; cancel(): void } | undefined
+  let disposed = false
+  let ready = false
   let updateDiffSub: IDisposable | undefined = ed.onDidUpdateDiff(() => {
     updateDiffSub?.dispose()
     updateDiffSub = undefined
@@ -107,11 +113,12 @@ export function wireDiffEditorViewState(
     // A more recent cursor from the plain file editor wins over the diff's own
     // (stale) viewState and over the default first-change reveal.
     const applied = applySharedCursor()
-    if (!savedViewState && !applied) ed.revealFirstDiff()
+    ready = true
+    if (pending) pending.apply()
+    else if (!savedViewState && !applied) ed.revealFirstDiff()
   })
 
   const original = ed.getOriginalEditor()
-  const modified = ed.getModifiedEditor()
   const subs = [
     original.onDidChangeCursorPosition(flushViewState),
     modified.onDidChangeCursorPosition(flushViewState),
@@ -120,7 +127,35 @@ export function wireDiffEditorViewState(
   ]
 
   return {
+    revealModifiedSelection(selection, request): void {
+      if (disposed || request.isDisposed) {
+        request.dispose()
+        return
+      }
+      const apply = (): void => {
+        if (request.isDisposed) return
+        try {
+          applyEditorSelection(modified, selection, { focus: false })
+        } finally {
+          request.dispose()
+        }
+      }
+      if (ready) {
+        apply()
+      } else {
+        pending?.cancel()
+        const next = { apply, cancel: () => request.dispose() }
+        pending = next
+        request.add(
+          toDisposable(() => {
+            if (pending === next) pending = undefined
+          }),
+        )
+      }
+    },
     dispose(): void {
+      disposed = true
+      pending?.cancel()
       flushViewState()
       updateDiffSub?.dispose()
       updateDiffSub = undefined

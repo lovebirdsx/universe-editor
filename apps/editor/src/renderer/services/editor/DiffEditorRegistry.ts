@@ -9,12 +9,18 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Emitter } from '@universe-editor/platform'
-import type { EditorInput } from '@universe-editor/platform'
+import type { DisposableStore, EditorInput, ITextEditorSelection } from '@universe-editor/platform'
 import type { monaco } from '../../workbench/editor/monaco/MonacoLoader.js'
+
+export type RevealModifiedSelection = (
+  selection: ITextEditorSelection,
+  request: DisposableStore,
+) => void
 
 interface Registration {
   editor: monaco.editor.IStandaloneDiffEditor
   groupId: number | undefined
+  revealModifiedSelection: RevealModifiedSelection | undefined
 }
 
 class DiffEditorRegistryImpl {
@@ -26,11 +32,12 @@ class DiffEditorRegistryImpl {
     input: EditorInput,
     editor: monaco.editor.IStandaloneDiffEditor,
     groupId?: number,
+    revealModifiedSelection?: RevealModifiedSelection,
   ): void {
     const list = this._map.get(input) ?? []
     const existing = list.findIndex((r) => r.editor === editor)
     if (existing !== -1) list.splice(existing, 1)
-    list.push({ editor, groupId })
+    list.push({ editor, groupId, revealModifiedSelection })
     this._map.set(input, list)
     this._onDidChange.fire(input)
   }
@@ -48,20 +55,39 @@ class DiffEditorRegistryImpl {
   }
 
   get(input: EditorInput, groupId?: number): monaco.editor.IStandaloneDiffEditor | undefined {
-    const list = this._map.get(input)
-    if (!list || list.length === 0) return undefined
-    if (groupId !== undefined) {
-      for (let i = list.length - 1; i >= 0; i--) {
-        const r = list[i]
-        if (r && r.groupId === groupId) return r.editor
-      }
-      return undefined
-    }
-    return list[list.length - 1]?.editor
+    return this._getRegistration(input, groupId)?.editor
   }
 
-  /** Every live diff mount, in registration order; auto-save uses this for blur hooks. */
-  entries(): readonly {
+  getModifiedSelectionRevealer(
+    input: EditorInput,
+    groupId: number,
+  ): RevealModifiedSelection | undefined {
+    return this._getRegistration(input, groupId)?.revealModifiedSelection
+  }
+
+  findByModifiedEditor(
+    source: monaco.editor.ICodeEditor,
+  ): { input: EditorInput; groupId: number | undefined } | undefined {
+    for (const [input, list] of this._map) {
+      for (const { editor, groupId } of list) {
+        if (editor.getModifiedEditor() === source) return { input, groupId }
+      }
+    }
+    return undefined
+  }
+
+  private _getRegistration(input: EditorInput, groupId?: number): Registration | undefined {
+    const list = this._map.get(input)
+    if (!list || groupId === undefined) return list?.at(-1)
+    for (let i = list.length - 1; i >= 0; i--) {
+      const registration = list[i]
+      if (registration?.groupId === groupId) return registration
+    }
+    return undefined
+  }
+
+  /** Live diff mounts, optionally restricted to one input. */
+  entries(input?: EditorInput): readonly {
     readonly input: EditorInput
     readonly editor: monaco.editor.IStandaloneDiffEditor
     readonly groupId: number | undefined
@@ -71,12 +97,19 @@ class DiffEditorRegistryImpl {
       editor: monaco.editor.IStandaloneDiffEditor
       groupId: number | undefined
     }[] = []
-    for (const [input, list] of this._map) {
-      for (const registration of list) {
-        result.push({ input, editor: registration.editor, groupId: registration.groupId })
+    for (const key of input ? [input] : this._map.keys()) {
+      for (const { editor, groupId } of this._map.get(key) ?? []) {
+        result.push({ input: key, editor, groupId })
       }
     }
     return result
+  }
+
+  hasModifiedModel(model: monaco.editor.ITextModel): boolean {
+    for (const { editor } of this.entries()) {
+      if (editor.getModel()?.modified === model) return true
+    }
+    return false
   }
 
   _resetForTests(): void {

@@ -8,6 +8,7 @@
 import { Emitter, URI, constObservable } from '@universe-editor/platform'
 import { vi } from 'vitest'
 import type { IEditorService, ILoggerService, IWorkspaceService } from '@universe-editor/platform'
+import type { IExtHostLanguages } from '@universe-editor/extensions-common'
 import { DocumentSyncContribution } from '../DocumentSyncContribution.js'
 import type { IExtensionHostClientService } from '../../services/extensions/ExtensionHostClientService.js'
 import type { monaco } from '../../workbench/editor/monaco/MonacoLoader.js'
@@ -162,25 +163,28 @@ export interface DocumentSyncHarness {
   readonly documents: FakeDocuments
   readonly client: {
     getDocuments(): FakeDocuments | undefined
+    getLanguages(): IExtHostLanguages | undefined
     activateByEvent: ReturnType<typeof vi.fn>
   }
   readonly logger: { info: ReturnType<typeof vi.fn>; warn: ReturnType<typeof vi.fn> }
   /** Languages activated by the pipeline, in order. */
   readonly activated: string[]
   /** A new host generation: the old proxy is gone and the mirror with it. */
-  setDocuments(next: FakeDocuments): void
+  setDocuments(next: FakeDocuments, nextLanguages?: IExtHostLanguages): void
   /** The host goes away (crash, restart window) until the next setDocuments(). */
   dropHost(): void
   fireWorkspaceChange(): void
 }
 
-export function setupDocumentSync(): DocumentSyncHarness {
+export function setupDocumentSync(initialLanguages?: IExtHostLanguages): DocumentSyncHarness {
   let documents: FakeDocuments | undefined = fakeDocuments()
+  let languages = initialLanguages
   const workspaceChange = new Emitter<unknown>()
   const logger = { info: vi.fn(), warn: vi.fn() }
   const activated: string[] = []
   const client = {
     getDocuments: () => documents,
+    getLanguages: () => languages,
     activateByEvent: vi.fn(async (event: string) => {
       activated.push(event)
       return undefined
@@ -208,11 +212,13 @@ export function setupDocumentSync(): DocumentSyncHarness {
     client,
     logger,
     activated,
-    setDocuments: (next) => {
+    setDocuments: (next, nextLanguages) => {
       documents = next
+      languages = nextLanguages
     },
     dropHost: () => {
       documents = undefined
+      languages = undefined
     },
     fireWorkspaceChange: () => workspaceChange.fire(null),
   }

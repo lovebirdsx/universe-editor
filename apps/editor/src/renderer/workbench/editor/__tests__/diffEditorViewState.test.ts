@@ -10,7 +10,8 @@
  *  is snapshotted at wiring time, like the view state already was.
  *--------------------------------------------------------------------------------------------*/
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { DisposableStore } from '@universe-editor/platform'
 import { EditorViewStateCache } from '../../../services/editor/EditorViewStateCache.js'
 import { wireDiffEditorViewState } from '../diffEditorViewState.js'
 import type { monaco } from '../monaco/MonacoLoader.js'
@@ -50,6 +51,12 @@ function makeFakeSideEditor() {
     revealLineInCenter(line: number) {
       revealed.push(line)
     },
+    setSelection: vi.fn((range: monaco.IRange) => {
+      position = { lineNumber: range.endLineNumber, column: range.endColumn }
+      for (const l of [...cursorListeners]) l()
+    }),
+    revealRangeInCenterIfOutsideViewport: vi.fn(),
+    focus: vi.fn(),
     fireScroll() {
       for (const l of [...scrollListeners]) l()
     },
@@ -101,9 +108,75 @@ function wire(ed: FakeDiffEditor, groupId: number, resourceKey: string, sharedCu
 const groupId = 1
 const fileUri = 'file:///ws/a.txt'
 const resourceKey = 'diff:file:///ws/a.txt'
+const historicalSelection = { startLineNumber: 18, startColumn: 2, endLineNumber: 18, endColumn: 6 }
 
 afterEach(() => {
   EditorViewStateCache._resetForTests()
+})
+
+describe('wireDiffEditorViewState history selection', () => {
+  it('applies the full selection after the saved state and shared cursor, without focusing', () => {
+    EditorViewStateCache.save(groupId, resourceKey, {
+      pos: { lineNumber: 100, column: 1 },
+      scrollTop: 800,
+    })
+    EditorViewStateCache.saveCursor(groupId, fileUri, { lineNumber: 40, column: 2 })
+    const ed = makeFakeDiffEditor()
+    const wiring = wire(ed, groupId, resourceKey, fileUri)
+    const request = new DisposableStore()
+    wiring.revealModifiedSelection(historicalSelection, request)
+    expect(ed.modified.getPosition()).toEqual({ lineNumber: 100, column: 1 })
+
+    ed.fireUpdateDiff()
+    expect(ed.modified.revealed).toEqual([40])
+    expect(ed.modified.setSelection).toHaveBeenCalledOnce()
+    expect(ed.modified.setSelection).toHaveBeenCalledWith(historicalSelection)
+    expect(ed.modified.revealRangeInCenterIfOutsideViewport).toHaveBeenCalledWith(
+      historicalSelection,
+    )
+    expect(ed.modified.focus).not.toHaveBeenCalled()
+    expect(request.isDisposed).toBe(true)
+    expect(ed.original.setSelection).not.toHaveBeenCalled()
+    wiring.dispose()
+  })
+
+  it('skips the first hunk for a pending reveal and applies later requests immediately', () => {
+    const ed = makeFakeDiffEditor()
+    const wiring = wire(ed, groupId, resourceKey, fileUri)
+    wiring.revealModifiedSelection(historicalSelection, new DisposableStore())
+    ed.fireUpdateDiff()
+    expect(ed.revealFirstDiffCalls).toBe(0)
+
+    const next = { ...historicalSelection, endColumn: 9 }
+    wiring.revealModifiedSelection(next, new DisposableStore())
+    expect(ed.modified.setSelection).toHaveBeenLastCalledWith(next)
+    wiring.dispose()
+  })
+
+  it('lets normal first-hunk reveal proceed when the pending request is cancelled', () => {
+    const ed = makeFakeDiffEditor()
+    const wiring = wire(ed, groupId, resourceKey, fileUri)
+    const request = new DisposableStore()
+    wiring.revealModifiedSelection(historicalSelection, request)
+    request.dispose()
+    ed.fireUpdateDiff()
+
+    expect(ed.revealFirstDiffCalls).toBe(1)
+    expect(ed.modified.setSelection).not.toHaveBeenCalled()
+    wiring.dispose()
+  })
+
+  it('disposes a pending request when its mount goes away', () => {
+    const ed = makeFakeDiffEditor()
+    const wiring = wire(ed, groupId, resourceKey, fileUri)
+    const request = new DisposableStore()
+    wiring.revealModifiedSelection(historicalSelection, request)
+    wiring.dispose()
+    ed.fireUpdateDiff()
+
+    expect(request.isDisposed).toBe(true)
+    expect(ed.modified.setSelection).not.toHaveBeenCalled()
+  })
 })
 
 describe('wireDiffEditorViewState shared cursor', () => {

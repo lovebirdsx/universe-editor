@@ -10,8 +10,12 @@
 import type { IExtHostLanguages, ISemanticTokensLegend } from '@universe-editor/extensions-common'
 import { setParentOfDisposable } from '@universe-editor/platform'
 import type { DisposableStore, Event } from '@universe-editor/platform'
+import { isDiffModelScheme } from '../../workbench/editor/diffModelUri.js'
 import { MonacoLoader, type monaco } from '../../workbench/editor/monaco/MonacoLoader.js'
+import { DiffEditorRegistry } from '../editor/DiffEditorRegistry.js'
+import { DocumentMirrorTracking } from '../extensions/DocumentMirrorTracking.js'
 import { PendingDocumentSync } from '../extensions/PendingDocumentSync.js'
+import { isFileSystemScheme } from '../files/fileSystemScheme.js'
 import type { IWorkspaceSymbolProvider } from './LanguageFeaturesService.js'
 import {
   applyResolvedCompletion,
@@ -42,15 +46,75 @@ import {
   type MonacoInlayHint,
 } from './typescript/lspMonacoConvert.js'
 
+async function querySymbolLocations<T, R>(
+  model: monaco.editor.ITextModel,
+  token: monaco.CancellationToken,
+  extHost: IExtHostLanguages,
+  query: () => Promise<T>,
+  convert: (result: T, monacoNs: typeof monaco) => R,
+): Promise<R | []> {
+  const scheme = model.uri.scheme
+  if (token.isCancellationRequested || model.isDisposed() || isDiffModelScheme(scheme)) return []
+  const version = model.getVersionId()
+  const language = model.getLanguageId()
+  const mirror = isFileSystemScheme(scheme)
+    ? DocumentMirrorTracking.prepareQuery(model, version, extHost)
+    : undefined
+  if (mirror === null) return []
+  // A live Diff pane must have a mirror; on-demand previews can still use the host's fallback.
+  if (
+    mirror === undefined &&
+    isFileSystemScheme(scheme) &&
+    DiffEditorRegistry.hasModifiedModel(model)
+  )
+    return []
+
+  if (mirror?.sync) {
+    let listener: monaco.IDisposable | undefined
+    try {
+      // Stop waiting on cancellation, not the shared open/change in flight.
+      await Promise.race([
+        mirror.sync,
+        new Promise<void>((resolve) => {
+          listener = token.onCancellationRequested(() => resolve())
+        }),
+      ])
+    } catch {
+      return []
+    } finally {
+      listener?.dispose()
+    }
+  }
+
+  const isCurrent = () =>
+    !token.isCancellationRequested &&
+    !model.isDisposed() &&
+    model.getVersionId() === version &&
+    model.getLanguageId() === language &&
+    (mirror?.isCurrent() ?? true)
+
+  if (!isCurrent()) return []
+  try {
+    const result = await query()
+    return isCurrent() ? convert(result, MonacoLoader.get()) : []
+  } catch (error) {
+    if (!isCurrent()) return []
+    throw error
+  }
+}
+
 export function createDefinitionProxy(
   handle: number,
   extHost: IExtHostLanguages,
 ): monaco.languages.DefinitionProvider {
   return {
-    provideDefinition: async (model, position) =>
-      definitionToMonaco(
-        await extHost.$provideDefinition(handle, model.uri, monacoPositionToLsp(position)),
-        MonacoLoader.get(),
+    provideDefinition: (model, position, token) =>
+      querySymbolLocations(
+        model,
+        token,
+        extHost,
+        () => extHost.$provideDefinition(handle, model.uri, monacoPositionToLsp(position)),
+        definitionToMonaco,
       ),
   }
 }
@@ -86,12 +150,16 @@ export function createReferenceProxy(
   extHost: IExtHostLanguages,
 ): monaco.languages.ReferenceProvider {
   return {
-    provideReferences: async (model, position, context) =>
-      locationsToMonaco(
-        await extHost.$provideReferences(handle, model.uri, monacoPositionToLsp(position), {
-          includeDeclaration: context.includeDeclaration,
-        }),
-        MonacoLoader.get(),
+    provideReferences: (model, position, context, token) =>
+      querySymbolLocations(
+        model,
+        token,
+        extHost,
+        () =>
+          extHost.$provideReferences(handle, model.uri, monacoPositionToLsp(position), {
+            includeDeclaration: context.includeDeclaration,
+          }),
+        locationsToMonaco,
       ),
   }
 }

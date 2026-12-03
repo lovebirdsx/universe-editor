@@ -17,7 +17,7 @@
  *  target's window past a slow editor mount. A record for a *different*
  *  resource inside a window is genuine user navigation and passes through
  *  (closing every open window). Stack depth is bounded; consecutive same-line
- *  entries on the same file collapse into one (latest selection wins).
+ *  entries on the same file collapse into one, except for explicit jumps.
  *--------------------------------------------------------------------------------------------*/
 
 import {
@@ -81,6 +81,9 @@ function mergeEditorPair(older: IHistoryEntry, newer: EditorEntryInput): IHistor
     ...(newer.typeId === undefined && older.typeId !== undefined && { typeId: older.typeId }),
     ...(newer.serialized === undefined &&
       older.serialized !== undefined && { serialized: older.serialized }),
+    ...(newer.editorId === undefined &&
+      older.editorId !== undefined && { editorId: older.editorId }),
+    ...(newer.groupId === undefined && older.groupId !== undefined && { groupId: older.groupId }),
     timestamp: Date.now(),
   }
 }
@@ -95,11 +98,21 @@ function sameLine(a: IHistoryEntry, b: EditorEntryInput): boolean {
   return as.startLine === bs.startLine
 }
 
+function sameSelection(a: IHistorySelection, b: IHistorySelection): boolean {
+  return (
+    a.startLine === b.startLine &&
+    a.startColumn === b.startColumn &&
+    a.endLine === b.endLine &&
+    a.endColumn === b.endColumn
+  )
+}
+
 export class HistoryService extends Disposable implements IHistoryService {
   declare readonly _serviceBrand: undefined
 
   private readonly _back: IHistoryStackEntry[] = []
   private readonly _forward: IHistoryStackEntry[] = []
+  private readonly _jumpEntries = new WeakSet<EditorEntryInput>()
   // Resources we are currently navigating to (via goBack/goForward), each with
   // the wall-clock deadline until which records for it are swallowed. A single
   // navigation produces multiple records for its target; all are ignored until
@@ -138,33 +151,78 @@ export class HistoryService extends Disposable implements IHistoryService {
       // user navigation: stop suppressing everything.
       this._suppressed.clear()
     }
-    const next: EditorEntryInput = {
-      resource: reviveResource,
-      selection: entry.selection,
-      ...(entry.typeId !== undefined && { typeId: entry.typeId }),
-      ...(entry.serialized !== undefined && { serialized: entry.serialized }),
-    }
+    this._appendEditor({ ...entry, resource: reviveResource, selection: entry.selection })
+    this._finishRecord()
+  }
+
+  recordJump(
+    editor: Omit<EditorEntryInput, 'selection'>,
+    origin: IHistorySelection,
+    target: IHistorySelection,
+  ): void {
+    if (sameSelection(origin, target)) return
+    this._suppressed.delete(editor.resource.toString())
+    this._appendEditor({ ...editor, selection: origin }, true)
+    this._appendEditor({ ...editor, selection: target }, true)
+    this._finishRecord()
+  }
+
+  private _appendEditor(next: EditorEntryInput, jump = false): void {
     const top = this._back[this._back.length - 1]
-    if (top && !isViewEntry(top) && sameFile(this._uriIdentity, top, next) && sameLine(top, next)) {
-      // Replace top in-place so the latest column / selection wins without
-      // creating a duplicate stack entry.
-      this._back[this._back.length - 1] = mergeEditorPair(top, next)
-      if (this._forward.length > 0) this._forward.length = 0
-      this._onDidChange.fire()
+    if (top && !isViewEntry(top) && this._canMerge(top, next)) {
+      this._back[this._back.length - 1] = this._merge(top, next, jump)
       return
     }
-
-    this._back.push({ ...next, timestamp: Date.now() })
+    const entry = { ...next, timestamp: Date.now() }
+    if (jump) this._jumpEntries.add(entry)
+    this._back.push(entry)
     if (this._back.length > MAX_DEPTH) this._back.shift()
-    if (this._forward.length > 0) this._forward.length = 0
+  }
+
+  private _finishRecord(): void {
+    this._forward.length = 0
     this._onDidChange.fire()
+  }
+
+  private _canMerge(older: IHistoryEntry, newer: EditorEntryInput): boolean {
+    if (!sameFile(this._uriIdentity, older, newer)) return false
+    if (
+      older.editorId !== undefined &&
+      newer.editorId !== undefined &&
+      older.editorId !== newer.editorId
+    )
+      return false
+    if (
+      older.groupId !== undefined &&
+      newer.groupId !== undefined &&
+      older.groupId !== newer.groupId
+    )
+      return false
+    if (
+      older.selection &&
+      newer.selection &&
+      (this._jumpEntries.has(older) || this._jumpEntries.has(newer))
+    ) {
+      return sameSelection(older.selection, newer.selection)
+    }
+    return sameLine(older, newer)
+  }
+
+  private _merge(older: IHistoryEntry, newer: EditorEntryInput, jump = false): IHistoryEntry {
+    const merged = mergeEditorPair(older, newer)
+    if (jump || this._jumpEntries.has(older) || this._jumpEntries.has(newer)) {
+      this._jumpEntries.add(merged)
+    }
+    return merged
   }
 
   updateCurrent(resource: URI, selection: IHistorySelection): void {
     for (let i = this._back.length - 1; i >= 0; i--) {
       const e = this._back[i]
       if (e && !isViewEntry(e) && this._uriIdentity.isEqual(e.resource, resource)) {
-        this._back[i] = { ...e, selection, timestamp: Date.now() }
+        const updated = { ...e, selection, timestamp: Date.now() }
+        if (this._jumpEntries.has(e)) this._jumpEntries.add(updated)
+        this._back[i] = updated
         this._onDidChange.fire()
         return
       }
@@ -280,14 +338,8 @@ export class HistoryService extends Disposable implements IHistoryService {
     for (const entry of list) {
       if (drop(entry)) continue
       const last = out[out.length - 1]
-      if (
-        last &&
-        !isViewEntry(last) &&
-        !isViewEntry(entry) &&
-        sameFile(this._uriIdentity, last, entry) &&
-        sameLine(last, entry)
-      ) {
-        out[out.length - 1] = mergeEditorPair(last, entry)
+      if (last && !isViewEntry(last) && !isViewEntry(entry) && this._canMerge(last, entry)) {
+        out[out.length - 1] = this._merge(last, entry)
         continue
       }
       out.push(entry)

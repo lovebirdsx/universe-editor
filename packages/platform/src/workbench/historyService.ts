@@ -37,6 +37,10 @@ export interface IHistoryEntry {
   readonly typeId?: string
   /** Serialized payload from `EditorInput.serialize?.()` — paired with `typeId`. */
   readonly serialized?: unknown
+  /** Exact tab identity, when the resource alone can name more than one input. */
+  readonly editorId?: string
+  /** Prefer the group where this editor position was recorded, if it still exists. */
+  readonly groupId?: number
   readonly timestamp: number
 }
 
@@ -78,6 +82,13 @@ export interface IHistoryService {
 
   /** Record `entry` as the latest navigation point. Drops the forward stack. */
   record(entry: Omit<IHistoryEntry, 'timestamp'>): void
+
+  /** Record both stops of an explicit jump within one input, regardless of replay suppression. */
+  recordJump(
+    editor: Omit<IHistoryEntry, 'timestamp' | 'selection'>,
+    origin: IHistorySelection,
+    target: IHistorySelection,
+  ): void
 
   /**
    * Update the selection of the most recent back-stack entry for `resource`

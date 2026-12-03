@@ -1371,6 +1371,9 @@ export const ZH_CN_MESSAGES: MessageMap = {
     '为下一次编辑建议发送整个文档作为上下文，而不是仅发送光标附近窗口。',
   'settings.ai.nes.maxTokens': '单次下一次编辑建议生成的最大 token 数。',
   'settings.ai.nes.recentEditsCount': '每个文件发送多少条最近编辑作为下一次编辑建议的上下文。',
+  'settings.diffEditor': '差异编辑器',
+  'settings.diffEditor.layout.description':
+    '控制文本差异的布局：行内、并排或根据可用宽度自动切换。',
   'settings.editor': '编辑器',
   'settings.editor.detectIndentation.description':
     '控制在打开文件时是否根据文件内容自动检测 `editor.tabSize` 和 `editor.insertSpaces`。',
@@ -2323,6 +2326,11 @@ export const ZH_CN_MESSAGES: MessageMap = {
   'swarmChanges.version': 'v{0}',
 
   // --- Diff editor & Merge ---
+  'diffEditor.layout.automatic': '自动',
+  'diffEditor.layout.automaticCurrent': '自动（当前为{layout}）',
+  'diffEditor.layout.inline': '行内',
+  'diffEditor.layout.label': '差异视图布局',
+  'diffEditor.layout.sideBySide': '并排',
   'diffEditor.nextChange': '下一处更改 ({key})',
   'action.diffEditor.openFile.title': '打开源文件',
   'diffEditor.previousChange': '上一处更改 ({key})',

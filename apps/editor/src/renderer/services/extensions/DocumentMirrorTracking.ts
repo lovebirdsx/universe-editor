@@ -12,10 +12,22 @@
  *  import through ExtensionHostClientService.
  *--------------------------------------------------------------------------------------------*/
 
+import type { IExtHostLanguages } from '@universe-editor/extensions-common'
 import type { URI } from '@universe-editor/platform'
 import type { monaco } from '../../workbench/editor/monaco/MonacoLoader.js'
 
+export interface DocumentMirrorQuery {
+  readonly sync: Promise<void> | undefined
+  isCurrent(): boolean
+}
+
 export interface IDocumentMirrorTracker {
+  /** Undefined for an untracked URI; null if the model or provider does not own the mirror. */
+  prepareQuery(
+    model: monaco.editor.ITextModel,
+    version: number,
+    languages: IExtHostLanguages,
+  ): DocumentMirrorQuery | null | undefined
   /** Attach `model` to the mirror pipeline unless already tracked. False once disposed. */
   trackModel(resource: URI, model: monaco.editor.ITextModel): boolean
   /** Whether the document for `resource` is already mirrored. */
@@ -40,6 +52,20 @@ class DocumentMirrorTrackingImpl {
 
   unregister(tracker: IDocumentMirrorTracker): void {
     if (this._tracker === tracker) this._tracker = undefined
+  }
+
+  prepareQuery(
+    model: monaco.editor.ITextModel,
+    version: number,
+    languages: IExtHostLanguages,
+  ): DocumentMirrorQuery | null | undefined {
+    const tracker = this._tracker
+    const query = tracker?.prepareQuery(model, version, languages)
+    if (!query) return query
+    return {
+      sync: query.sync,
+      isCurrent: () => this._tracker === tracker && query.isCurrent(),
+    }
   }
 
   trackModel(resource: URI, model: monaco.editor.ITextModel): boolean {

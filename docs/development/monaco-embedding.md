@@ -61,6 +61,20 @@ host 编辑器加 `automaticLayout` 会经 `getRawOptions` 渗到所有嵌入编
 - 守护：`apps/editor/e2e/specs/agents/agentsPromptEnterLeak.spec.ts`（@p1/@regression——开 .ts 按 Enter → 开 session editor → 切回 .ts 断言 Enter 仍插换行；已验证旧代码下该 spec 正确失败）。
 - 姊妹线：skill `register-monaco-command` 是反向流程（把 Monaco 命令**接进**命令面板）；「只该在本编辑器生效」的键位不要用它。
 
+## 文本 Diff：布局偏好与实际布局分开
+
+普通和 Swarm 文本 Diff 原位更新 Monaco 的 `renderSideBySide` 与 `useInlineViewWhenSpaceIsLimited`。两项要一起写，因为 `updateOptions()` 会保留未传入的选项；否则从强制并排切回自动会丢失窄宽回落。
+
+Monaco 没有公开的实际布局读取 API。布局菜单打开时，只读本组 diff 根节点的 `side-by-side` 类用于「当前为…」提示，不用它驱动布局。升级 Monaco 后用 `apps/editor/e2e/specs/editor/diffEditorLayout.spec.ts` 验证这条约定。
+
+## Diff 定义链接：只镜像实时修改侧
+
+Diff 两个窗格已经有 Monaco 原生定义链接，不另绑鼠标。`DocumentSyncContribution` 在 `DiffEditorRegistry` 注册窗格后核对修改侧是否就是 `DiffEditorInput.peekModifiedModel()` 返回的共享模型，并补扫已挂载的窗格。镜像随模型释放，不随单个窗格卸载。`diff-original:` / `diff-modified:` 是冻结快照；`openableResource` 只是「打开文件」的目标，不能拿来解释快照的行列。
+
+定义和引用 proxy 复用 `PendingDocumentSync.flush()`，但 flush 完成不表示宿主收到了文本。请求前和回包后都核对同一模型、版本及宿主连接的 open/change ACK，避免复用旧坐标；实时 Diff 缺镜像时不发查询。Peek 按需加载的预览仍可走原有未跟踪模型路径。
+
+实时修改侧的同模型跳转用文件模型 URI 做语言查询，但后退/前进记录的是 `diff:` 标签及来源组，避免回到普通文件标签。回放在该组的修改侧执行；首次 Diff 计算尚未完成时，先恢复保存的视图和共享光标，再应用历史选区，不再跳到首处改动。历史选区只在本次导航和挂载期间有效。
+
 ## peek 引用树的裸键方向导航（`h/j/k/l`）
 
 - 实现点在 `apps/editor/src/renderer/contributions/PeekNavigationContribution.ts` 的 window capture 分支：本地 `bareNavigationDirection()` 只认**不带任何修饰键**的 `h/j/k/l`（`e.key` 小写化，CapsLock 的 `J` 仍算；`Shift/Alt/Meta/Ctrl` 一律放行）。作用域是 `.ref-tree` 焦点 + `lastFocusedList.getHTMLElement().contains(activeElement)`（`IListService.lastFocusedList` 是 renderer 全局的，分屏 / 辅助窗口下可能指向别的树），并跳过可编辑焦点（`isEditableElement`），避免裸字母劫持树内输入控件。

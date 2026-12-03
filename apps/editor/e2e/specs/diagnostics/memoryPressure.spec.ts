@@ -61,7 +61,11 @@ test.describe('@p0 renderer memory pressure', () => {
     expect(snapshot.describe).toContain('memory normal')
   })
 
-  test('the memory-holding caches registered themselves as releasers', async ({ page }) => {
+  test('the memory-holding caches registered themselves as releasers', async ({
+    page,
+    workbench,
+  }) => {
+    await workbench.waitForRestored()
     const snapshot = await page.evaluate(() => window.__E2E__!.getMemoryPressure())
     // Each of these holds whole-file text or base64 images. A cache missing from this
     // list is a cache that cannot be given back when the heap is running out.

@@ -37,6 +37,10 @@ import { languageForResource } from '../files/resourceLanguage.js'
 import { DiffEditorInput } from '../../services/editor/DiffEditorInput.js'
 import { DiffEditorRegistry } from '../../services/editor/DiffEditorRegistry.js'
 import {
+  DIFF_EDITOR_LAYOUT_KEY,
+  diffEditorLayoutOptions,
+} from '../../services/editor/diffEditorLayout.js'
+import {
   acquireDiffModels,
   discardDiffModels,
   storeDiffModels,
@@ -134,7 +138,7 @@ export function DiffEditor({ input }: { input: IEditorInput }) {
       ...getEditorFontOptions(configService, diffLanguageRef.current),
       readOnly: true,
       originalEditable: false,
-      renderSideBySide: true,
+      ...diffEditorLayoutOptions(configService),
       scrollBeyondLastLine: false,
       unicodeHighlight: {
         nonBasicASCII: false,
@@ -175,6 +179,9 @@ export function DiffEditor({ input }: { input: IEditorInput }) {
       }
       if (affectsBridgedEditorOption(e)) {
         Object.assign(options, buildBridgedEditorOptions(configService))
+      }
+      if (e.affectsConfiguration(DIFF_EDITOR_LAYOUT_KEY)) {
+        Object.assign(options, diffEditorLayoutOptions(configService))
       }
       if (Object.keys(options).length > 0) diffEditorRef.current?.updateOptions(options)
     })
@@ -255,7 +262,18 @@ export function DiffEditor({ input }: { input: IEditorInput }) {
     originalModelRef.current = originalModel
     modifiedModelRef.current = modifiedModel
     modifiedModelEditableRef.current = modifiedEditable
-    DiffEditorRegistry.register(diffInput, ed, group?.id)
+    const viewState = wireDiffEditorViewState(ed, {
+      groupId: group?.id,
+      resourceKey: diffInput.resource.toString(),
+      sharedCursorUri: diffInput.originalUri.toString(),
+    })
+    viewStateRef.current = viewState
+    DiffEditorRegistry.register(
+      diffInput,
+      ed,
+      group?.id,
+      modifiedEditable ? viewState.revealModifiedSelection : undefined,
+    )
 
     // Vim on the modified side, whether the right pane is the live working-tree
     // buffer or a read-only snapshot (commit changes, timeline revisions, depot
@@ -312,13 +330,6 @@ export function DiffEditor({ input }: { input: IEditorInput }) {
       syncEditorFocusContext(contextKeyService)
       queueMicrotask(() => syncEditorFocusContext(contextKeyService))
     }
-
-    const viewState = wireDiffEditorViewState(ed, {
-      groupId: group?.id,
-      resourceKey: diffInput.resource.toString(),
-      sharedCursorUri: diffInput.originalUri.toString(),
-    })
-    viewStateRef.current = viewState
 
     return () => {
       // On an input swap (editor stays live) this flushes the outgoing diff's

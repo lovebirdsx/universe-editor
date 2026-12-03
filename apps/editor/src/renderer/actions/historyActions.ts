@@ -4,12 +4,13 @@
  *
  *  GoBack / GoForward consult IHistoryService for the previous / next entry,
  *  open the editor for that resource (reusing an existing tab if possible),
- *  and restore the cursor position via the shared revealSelectionInInput helper.
+ *  and restore the cursor position in the file editor or the Diff's modified side.
  *  A view entry (Vim mode) focuses that view instead.
  *--------------------------------------------------------------------------------------------*/
 
 import {
   Action2,
+  DisposableStore,
   EditorInput,
   EditorRegistry,
   IContextKeyService,
@@ -20,18 +21,25 @@ import {
   IViewDescriptorService,
   localize2,
   type IEditorGroup,
+  type IHistoryEntry,
   type IHistoryNavigateOptions,
   type IHistoryStackEntry,
+  type ITextEditorSelection,
   type ServicesAccessor,
 } from '@universe-editor/platform'
 import { activateGroupAndFocus } from '../services/editor/activateGroupAndFocus.js'
+import { DiffEditorInput } from '../services/editor/DiffEditorInput.js'
+import { DiffEditorRegistry } from '../services/editor/DiffEditorRegistry.js'
 import { DocEditorInput } from '../services/editor/DocEditorInput.js'
 import { FileEditorInput } from '../services/editor/FileEditorInput.js'
 import { MarkdownPreviewInput } from '../services/editor/MarkdownPreviewInput.js'
 import { openDocInGroup } from '../services/editor/openDoc.js'
 import { openInLockAwareGroup } from '../services/editor/openInLockAwareGroup.js'
 import { openPreviewInGroup } from '../services/editor/openPreviewInGroup.js'
-import { revealSelectionInInput } from '../services/editor/revealEditorPosition.js'
+import {
+  revealSelectionInInput,
+  whenEditorRegistered,
+} from '../services/editor/revealEditorPosition.js'
 import { isViewAvailable } from '../services/history/historyLocation.js'
 import { IWindowFocusService } from '../services/windows/windowFocusService.js'
 
@@ -46,18 +54,29 @@ async function navigateTo(accessor: ServicesAccessor, entry: IHistoryStackEntry)
   const contextKeyService = accessor.get(IContextKeyService)
   const windowFocus = accessor.get(IWindowFocusService)
   const target = entry.resource.toString()
+  const matches = (editor: EditorInput): boolean =>
+    entry.editorId !== undefined
+      ? editor.id === entry.editorId
+      : editor.resource?.toString() === target
+  const preferred = entry.groupId === undefined ? undefined : groups.getGroup(entry.groupId)
 
   let opened: EditorInput | undefined
   let openedGroup: IEditorGroup | undefined
-  for (const group of groups.groups) {
-    for (const editor of group.editors) {
-      if (editor instanceof EditorInput && editor.resource?.toString() === target) {
-        opened = editor
-        openedGroup = group
-        break
-      }
+  const searchGroups = preferred
+    ? [preferred, ...groups.groups.filter((group) => group !== preferred)]
+    : groups.groups
+  for (const group of searchGroups) {
+    const editor = group.editors.find(matches)
+    if (!editor) continue
+    if (!opened || (editor instanceof DiffEditorInput && editor.modifiedEditable)) {
+      opened = editor
+      openedGroup = group
     }
-    if (opened) break
+    if (
+      entry.editorId === undefined ||
+      (editor instanceof DiffEditorInput && editor.modifiedEditable)
+    )
+      break
   }
   if (opened && openedGroup) {
     activateGroupAndFocus(openedGroup, { groups, contextKeyService, windowFocus }, opened)
@@ -102,7 +121,7 @@ async function navigateTo(accessor: ServicesAccessor, entry: IHistoryStackEntry)
       // Alt+←/→) walk the trail in place instead of opening a new tab.
       openDocInGroup(groups.openTargetGroup, input, false)
     } else {
-      openInLockAwareGroup(groups, input, { activate: true, pinned: false })
+      input = openInLockAwareGroup(groups, input, { activate: true, pinned: false })
     }
     opened = input
     // The preview/doc/lock-aware helpers may have routed the tab to a group in
@@ -114,7 +133,23 @@ async function navigateTo(accessor: ServicesAccessor, entry: IHistoryStackEntry)
   }
 
   const selection = entry.selection
-  if (!selection || !(opened instanceof FileEditorInput)) return
+  if (!selection) return
+  const range = {
+    startLineNumber: selection.startLine,
+    startColumn: selection.startColumn,
+    endLineNumber: selection.endLine,
+    endColumn: selection.endColumn,
+  }
+  if (
+    entry.editorId !== undefined &&
+    opened instanceof DiffEditorInput &&
+    opened.modifiedEditable &&
+    openedGroup
+  ) {
+    revealDiffHistorySelection(opened, openedGroup, range, groups, history, entry)
+    return
+  }
+  if (!(opened instanceof FileEditorInput)) return
 
   // Monaco may not be mounted yet (first open) — the shared helper waits for
   // the registry to report the editor, however long the model takes to build.
@@ -123,12 +158,57 @@ async function navigateTo(accessor: ServicesAccessor, entry: IHistoryStackEntry)
   // extends the target's suppression until after the restore's trailing
   // cursor flush — a slow editor mount must not let that flush escape the
   // suppression window and clear the forward stack.
-  void revealSelectionInInput(opened, {
-    startLineNumber: selection.startLine,
-    startColumn: selection.startColumn,
-    endLineNumber: selection.endLine,
-    endColumn: selection.endColumn,
-  }).then(() => history.settleNavigation(entry.resource))
+  void revealSelectionInInput(opened, range).then(() => history.settleNavigation(entry.resource))
+}
+
+function revealDiffHistorySelection(
+  input: DiffEditorInput,
+  group: IEditorGroup,
+  selection: ITextEditorSelection,
+  groups: IEditorGroupsService,
+  history: IHistoryService,
+  entry: IHistoryEntry,
+): void {
+  if (group.activeEditor !== input || groups.activeGroup !== group || input.isDisposed) return
+  const request = new DisposableStore()
+  request.add(history.onWillNavigate(() => request.dispose()))
+  request.add(
+    history.onDidChange(() => {
+      if (history.getBackStack().at(-1) !== entry) request.dispose()
+    }),
+  )
+  request.add(
+    group.onDidActiveEditorChange(() => {
+      if (group.activeEditor !== input) request.dispose()
+    }),
+  )
+  request.add(
+    groups.onDidActiveGroupChange((active) => {
+      if (active !== group) request.dispose()
+    }),
+  )
+  request.add(
+    groups.onDidRemoveGroup((removed) => {
+      if (removed === group) request.dispose()
+    }),
+  )
+  request.add(input.onWillDispose(() => request.dispose()))
+  request.add(
+    input.onDidChangeContent(() => {
+      if (!input.modifiedEditable) request.dispose()
+    }),
+  )
+
+  whenEditorRegistered(
+    input,
+    DiffEditorRegistry.onDidChange,
+    () => DiffEditorRegistry.getModifiedSelectionRevealer(input, group.id),
+    (reveal) => {
+      if (reveal) reveal(selection, request)
+      else request.dispose()
+    },
+    request,
+  )
 }
 
 /**

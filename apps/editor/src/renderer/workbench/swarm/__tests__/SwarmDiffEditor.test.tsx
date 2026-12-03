@@ -1,5 +1,6 @@
-import { cleanup, render } from '@testing-library/react'
+import { act, cleanup, render } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { monaco } from '../../editor/monaco/MonacoLoader.js'
 
 type Listener = () => void
 
@@ -7,6 +8,8 @@ interface DiffEditorStub {
   model: unknown
   revealFirstDiffCalls: number
   readonly restoreViewStateCalls: unknown[]
+  readonly options: monaco.editor.IDiffEditorOptions
+  updateOptions(options: monaco.editor.IDiffEditorOptions): void
   setModel(model: unknown): void
   fireUpdateDiff(): void
   getOriginalEditor(): unknown
@@ -60,7 +63,7 @@ vi.mock('../../editor/monaco/MonacoLoader.js', () => {
     }
   }
 
-  function makeDiffEditor(): DiffEditorStub {
+  function makeDiffEditor(options: monaco.editor.IDiffEditorOptions): DiffEditorStub {
     const listeners = new Set<Listener>()
     const original = makeCodeEditor()
     const modified = makeCodeEditor()
@@ -68,6 +71,10 @@ vi.mock('../../editor/monaco/MonacoLoader.js', () => {
       model: null as unknown,
       revealFirstDiffCalls: 0,
       restoreViewStateCalls: [] as unknown[],
+      options,
+      updateOptions(next: monaco.editor.IDiffEditorOptions) {
+        Object.assign(this.options, next)
+      },
       setModel(model: unknown) {
         this.model = model
       },
@@ -108,7 +115,8 @@ vi.mock('../../editor/monaco/MonacoLoader.js', () => {
         monacoTestState.createModelCalls++
         return makeModel(text, uri)
       },
-      createDiffEditor: () => makeDiffEditor(),
+      createDiffEditor: (_host: HTMLElement, options: monaco.editor.IDiffEditorOptions) =>
+        makeDiffEditor(options),
     },
   }
 
@@ -134,6 +142,8 @@ vi.mock('../../editor/vim/attachVim.js', () => ({
 }))
 
 import {
+  ConfigurationService,
+  DisposableStore,
   ICommandService,
   IConfigurationService,
   IContextKeyService,
@@ -145,6 +155,7 @@ import {
 import { SwarmDiffEditorInput } from '../../../services/editor/SwarmDiffEditorInput.js'
 import { DiffEditorRegistry } from '../../../services/editor/DiffEditorRegistry.js'
 import { EditorViewStateCache } from '../../../services/editor/EditorViewStateCache.js'
+import { DIFF_EDITOR_LAYOUT_KEY } from '../../../services/editor/diffEditorLayout.js'
 import { _resetDiffModelCacheForTests } from '../../../services/editor/diffModelCache.js'
 import { IVimModeService } from '../../../services/vim/vimModeService.js'
 import { IVimInputMethodService } from '../../../../shared/ipc/vimInputMethodService.js'
@@ -161,20 +172,18 @@ function createVimServices() {
   }
 }
 
+const store = new DisposableStore()
+
 function createInstantiationService(
   options: {
+    config?: ConfigurationService
     vim?: ReturnType<typeof createVimServices>
     commandService?: ICommandService
     groups?: unknown[]
   } = {},
 ): InstantiationService {
   const services = new ServiceCollection()
-  services.set(IConfigurationService, {
-    _serviceBrand: undefined,
-    get: (_key: string, defaultValue?: unknown) => defaultValue,
-    getMerged: () => ({}),
-    onDidChangeConfiguration: () => ({ dispose() {} }),
-  } as never)
+  services.set(IConfigurationService, options.config ?? store.add(new ConfigurationService()))
   services.set(
     ICommandService,
     (options.commandService ?? {
@@ -251,6 +260,7 @@ async function waitForDiffEditor(): Promise<DiffEditorStub> {
 
 afterEach(() => {
   cleanup()
+  store.clear()
   vi.mocked(attachVim).mockClear()
   DiffEditorRegistry._resetForTests()
   EditorViewStateCache._resetForTests()
@@ -347,6 +357,33 @@ describe('SwarmDiffEditor', () => {
     input.update('re-shelved left\n', 're-shelved right\n')
     expect(model.original.getValue()).toBe('re-shelved left\n')
     expect(model.modified.getValue()).toBe('re-shelved right\n')
+  })
+
+  it('applies layout changes to the existing Swarm diff editor and models', async () => {
+    const config = store.add(new ConfigurationService())
+    config.update(DIFF_EDITOR_LAYOUT_KEY, 'inline')
+    render(
+      <ServicesContext.Provider value={createInstantiationService({ config })}>
+        <EditorGroupContext.Provider value={{ id: 10 } as never}>
+          <SwarmDiffEditor input={createInput()} />
+        </EditorGroupContext.Provider>
+      </ServicesContext.Provider>,
+    )
+    const editor = await waitForDiffEditor()
+    const model = editor.model
+    expect(editor.options).toMatchObject({
+      renderSideBySide: false,
+      useInlineViewWhenSpaceIsLimited: false,
+    })
+
+    act(() => config.update(DIFF_EDITOR_LAYOUT_KEY, 'automatic'))
+    expect(editor.options).toMatchObject({
+      renderSideBySide: true,
+      useInlineViewWhenSpaceIsLimited: true,
+    })
+    expect(monacoTestState.diffEditors).toHaveLength(1)
+    expect(editor.model).toBe(model)
+    expect(monacoTestState.createModelCalls).toBe(2)
   })
 
   it('reuses the cached models on a remount with identical content', async () => {

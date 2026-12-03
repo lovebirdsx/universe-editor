@@ -22,11 +22,13 @@ import {
 } from '@universe-editor/platform'
 import { ContextMenu } from '@universe-editor/workbench-ui'
 import { MoreHorizontal } from 'lucide-react'
+import { DiffEditorInput } from '../../services/editor/DiffEditorInput.js'
 import { useService } from '../useService.js'
 import { renderMenuIcon } from '../icons/menuIcon.js'
 import { useContextMenuMemory } from '../contextMenu/useContextMenuMemory.js'
 import { ViewTitleActions } from '../viewContainerHeader/ViewTitleActions.js'
 import { useEditorGroupScopedContextKey } from './useEditorGroupScopedContextKey.js'
+import { DiffEditorLayoutPicker } from './DiffEditorLayoutPicker.js'
 import styles from '../viewContainerHeader/ViewTitleActions.module.css'
 
 const NAVIGATION_GROUP = 'navigation'
@@ -63,9 +65,13 @@ export function EditorTitleActions({ group }: { group: IEditorGroup }) {
   const memory = useContextMenuMemory()
 
   const label = localize('editorTitle.moreActions', 'More Actions…')
+  const active = group.activeEditor
 
   return (
     <>
+      {active instanceof DiffEditorInput && (
+        <DiffEditorLayoutPicker key={active.id} input={active} groupId={group.id} />
+      )}
       <ViewTitleActions
         menuId={MenuId.EditorTitle}
         contextKeyService={ctx}
