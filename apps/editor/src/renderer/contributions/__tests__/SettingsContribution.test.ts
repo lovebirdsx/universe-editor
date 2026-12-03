@@ -27,6 +27,7 @@ describe('SettingsContribution', () => {
 
   it('exposes sensible defaults via getDefaultValue', () => {
     contribution = new SettingsContribution()
+    expect(ConfigurationRegistry.getDefaultValue('diffEditor.layout')).toBe('automatic')
     expect(ConfigurationRegistry.getDefaultValue('editor.fontSize')).toBe(14)
     expect(ConfigurationRegistry.getDefaultValue('editor.fontFamily')).toBe('Consolas')
     expect(ConfigurationRegistry.getDefaultValue('editor.tabSize')).toBe(4)

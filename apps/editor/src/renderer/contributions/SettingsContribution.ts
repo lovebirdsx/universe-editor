@@ -15,6 +15,12 @@ import {
 import { GENERATED_EDITOR_OPTIONS } from './generated/editorOptionsSchema.generated.js'
 import { DISPLAY_LANGUAGE_SETTING_KEY } from '../../shared/i18n/availableLocales.js'
 import {
+  DEFAULT_DIFF_EDITOR_LAYOUT,
+  DIFF_EDITOR_LAYOUT_KEY,
+  DIFF_EDITOR_LAYOUTS,
+  diffEditorLayoutLabels,
+} from '../services/editor/diffEditorLayout.js'
+import {
   EDITOR_FONT_FAMILY_DEFAULT,
   EDITOR_FONT_WEIGHT_DEFAULT,
   EDITOR_DISABLE_MONOSPACE_OPTIMIZATIONS_DEFAULT,
@@ -588,6 +594,25 @@ export class SettingsContribution extends Disposable implements IWorkbenchContri
             description: localize(
               'settings.vim.prompt.defaultMode.description',
               'Mode an agent chat prompt starts in when it is opened. "normal" starts in Vim Normal mode; "insert" starts ready to type. Only affects the prompt while Vim is enabled and vim.surfaces.editor is on.',
+            ),
+          },
+        },
+      }),
+    )
+
+    this._register(
+      ConfigurationRegistry.registerConfiguration({
+        id: 'diffEditor',
+        title: localize('settings.diffEditor', 'Diff Editor'),
+        properties: {
+          [DIFF_EDITOR_LAYOUT_KEY]: {
+            type: 'string',
+            default: DEFAULT_DIFF_EDITOR_LAYOUT,
+            enum: [...DIFF_EDITOR_LAYOUTS],
+            enumItemLabels: diffEditorLayoutLabels(),
+            description: localize(
+              'settings.diffEditor.layout.description',
+              'Controls whether text diffs appear inline, side by side, or switch automatically based on the available width.',
             ),
           },
         },

@@ -35,6 +35,7 @@ import {
   IFocusTrackerService,
   IHistoryService,
   ILayoutService,
+  ILoggerService,
   IStorageService,
   IUriIdentityService,
   IWorkbenchContribution,
@@ -43,8 +44,11 @@ import {
   toDisposable,
   type IDisposable,
   type IHistorySelection,
+  type ILogger,
 } from '@universe-editor/platform'
 import { GoBackAction, GoForwardAction } from '../actions/historyActions.js'
+import { DiffEditorInput } from '../services/editor/DiffEditorInput.js'
+import { DiffEditorRegistry } from '../services/editor/DiffEditorRegistry.js'
 import { FileEditorInput } from '../services/editor/FileEditorInput.js'
 import { installPerWorkbenchDocument } from '../services/windows/workbenchDocumentEvents.js'
 import { FileEditorRegistry } from '../services/editor/FileEditorRegistry.js'
@@ -79,8 +83,25 @@ interface AttachedListener {
   lastLine: number
 }
 
+function toHistorySelection(selection: monaco.IRange | monaco.IPosition): IHistorySelection {
+  return 'startLineNumber' in selection
+    ? {
+        startLine: selection.startLineNumber,
+        startColumn: selection.startColumn,
+        endLine: selection.endLineNumber,
+        endColumn: selection.endColumn,
+      }
+    : {
+        startLine: selection.lineNumber,
+        startColumn: selection.column,
+        endLine: selection.lineNumber,
+        endColumn: selection.column,
+      }
+}
+
 export class HistoryContribution extends Disposable implements IWorkbenchContribution {
   private readonly _listeners = new Map<MonacoLikeEditor, AttachedListener>()
+  private readonly _logger: ILogger
   // View entries are a Vim jump-list feature; off, history stays editor-only.
   private _viewTracking = false
   // Last focus that resolved to the editor area or a view. Transit points
@@ -98,8 +119,10 @@ export class HistoryContribution extends Disposable implements IWorkbenchContrib
     @IFocusTrackerService private readonly _focusTracker: IFocusTrackerService,
     @IConfigurationService private readonly _configurationService: IConfigurationService,
     @ILayoutService private readonly _layoutService: ILayoutService,
+    @ILoggerService loggerService: ILoggerService,
   ) {
     super()
+    this._logger = loggerService.createLogger({ id: 'history', name: 'Navigation History' })
 
     this._registerMouseNavigation(commandService)
 
@@ -433,24 +456,9 @@ export class HistoryContribution extends Disposable implements IWorkbenchContrib
    * selected; a collapsed selection is the caret. Falls back to the caret
    * position when there is no selection, and to null when there is neither.
    */
-  private _readSelection(editor: MonacoLikeEditor): IHistorySelection | null {
-    const selection = editor.getSelection()
-    if (selection) {
-      return {
-        startLine: selection.startLineNumber,
-        startColumn: selection.startColumn,
-        endLine: selection.endLineNumber,
-        endColumn: selection.endColumn,
-      }
-    }
-    const pos = editor.getPosition()
-    if (!pos) return null
-    return {
-      startLine: pos.lineNumber,
-      startColumn: pos.column,
-      endLine: pos.lineNumber,
-      endColumn: pos.column,
-    }
+  private _readSelection(editor: monaco.editor.ICodeEditor): IHistorySelection | null {
+    const selection = editor.getSelection() ?? editor.getPosition()
+    return selection ? toHistorySelection(selection) : null
   }
 
   /** Flush the active editor's pending debounced move, if any, synchronously. */
@@ -483,11 +491,14 @@ export class HistoryContribution extends Disposable implements IWorkbenchContrib
     input: ICodeEditorOpenInput,
     source: monaco.editor.ICodeEditor | null,
   ): Promise<null> {
-    if (!source || !input.options?.selection) return null
-    // Editors outside the workbench (e.g. the peek's embedded preview) have no
-    // attached cursor state and no history identity — skip them.
+    const selection = input.options?.selection
+    if (!source || !selection) return null
+    const targetSelection = toHistorySelection(selection)
     const state = this._listeners.get(source as MonacoLikeEditor)
-    if (!state) return null
+    if (!state) {
+      this._recordDiffJump(source, input.resource, targetSelection)
+      return null
+    }
     // Cancel a pending debounced flush: it would otherwise fire after the
     // target record and misorder the stack.
     if (state.timer) {
@@ -497,21 +508,8 @@ export class HistoryContribution extends Disposable implements IWorkbenchContrib
     // The caret is the significance anchor (see _flush); the selection — full
     // range when the user had one — is the recorded payload.
     const originPos = source.getPosition()
-    if (!originPos) return null
-    const originRange = source.getSelection()
-    const originSelection: IHistorySelection = originRange
-      ? {
-          startLine: originRange.startLineNumber,
-          startColumn: originRange.startColumn,
-          endLine: originRange.endLineNumber,
-          endColumn: originRange.endColumn,
-        }
-      : {
-          startLine: originPos.lineNumber,
-          startColumn: originPos.column,
-          endLine: originPos.lineNumber,
-          endColumn: originPos.column,
-        }
+    const originSelection = this._readSelection(source)
+    if (!originPos || !originSelection) return null
     // state.resource is the canonical EditorInput resource — monaco normalizes
     // Windows drive letters to lowercase on model URIs, which would split the
     // history identity of the same file.
@@ -528,24 +526,38 @@ export class HistoryContribution extends Disposable implements IWorkbenchContrib
     const targetResource =
       findExistingFileEditor(this._groupsService, this._uriIdentity, targetUri)?.editor.resource ??
       targetUri
-    const targetSelection = input.options.selection
-    this._historyService.record({
-      resource: targetResource,
-      selection:
-        'startLineNumber' in targetSelection
-          ? {
-              startLine: targetSelection.startLineNumber,
-              startColumn: targetSelection.startColumn,
-              endLine: targetSelection.endLineNumber,
-              endColumn: targetSelection.endColumn,
-            }
-          : {
-              startLine: targetSelection.lineNumber,
-              startColumn: targetSelection.column,
-              endLine: targetSelection.lineNumber,
-              endColumn: targetSelection.column,
-            },
-    })
+    this._historyService.record({ resource: targetResource, selection: targetSelection })
     return null
+  }
+
+  private _recordDiffJump(
+    source: monaco.editor.ICodeEditor,
+    target: monaco.Uri,
+    targetSelection: IHistorySelection,
+  ): void {
+    const model = source.getModel()
+    // Match the exact Monaco model URI, as the default open handler does.
+    if (!model || model.uri.toString() !== target.toString()) return
+    const registration = DiffEditorRegistry.findByModifiedEditor(source)
+    if (!registration) return
+    const { input, groupId } = registration
+    if (!(input instanceof DiffEditorInput) || input.peekModifiedModel() !== model) return
+    const origin = this._readSelection(source)
+    if (!origin) return
+
+    this._historyService.recordJump(
+      {
+        resource: input.resource,
+        typeId: input.typeId,
+        editorId: input.id,
+        serialized: input.serialize(),
+        ...(groupId !== undefined && { groupId }),
+      },
+      origin,
+      targetSelection,
+    )
+    this._logger.debug(
+      `Diff jump in group ${groupId}: ${origin.startLine}:${origin.startColumn} → ${targetSelection.startLine}:${targetSelection.startColumn}`,
+    )
   }
 }

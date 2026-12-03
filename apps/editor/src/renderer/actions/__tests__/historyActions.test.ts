@@ -4,6 +4,7 @@ import {
   ContextKeyService,
   EditorInput,
   EditorRegistry,
+  GroupDirection,
   IContextKeyService,
   IEditorGroupsService,
   IFileService,
@@ -21,6 +22,8 @@ import {
   type IHistoryEntry,
 } from '@universe-editor/platform'
 import { GoBackAction, GoForwardAction } from '../historyActions.js'
+import { DiffEditorInput } from '../../services/editor/DiffEditorInput.js'
+import { DiffEditorRegistry } from '../../services/editor/DiffEditorRegistry.js'
 import { EditorGroupsService } from '../../services/editor/EditorGroupsService.js'
 import { FileEditorInput } from '../../services/editor/FileEditorInput.js'
 import { FileEditorRegistry } from '../../services/editor/FileEditorRegistry.js'
@@ -96,6 +99,38 @@ async function runCommand(
   })
 }
 
+function createLiveDiff(inst: InstantiationService, uri: URI): DiffEditorInput {
+  return inst.createInstance(DiffEditorInput, uri, 'before', 'after', undefined, uri, true)
+}
+
+function registerDiff(input: DiffEditorInput, groupId: number) {
+  const diff = { focus: vi.fn() }
+  const reveal = vi.fn<NonNullable<Parameters<typeof DiffEditorRegistry.register>[3]>>()
+  DiffEditorRegistry.register(
+    input,
+    diff as unknown as Parameters<typeof DiffEditorRegistry.register>[1],
+    groupId,
+    reveal,
+  )
+  return reveal
+}
+
+function recordDiffJump(history: IHistoryService, diff: DiffEditorInput, groupId: number) {
+  const origin = { startLine: 7, startColumn: 3, endLine: 7, endColumn: 9 }
+  const target = { startLine: 3, startColumn: 1, endLine: 3, endColumn: 1 }
+  history.recordJump(
+    {
+      resource: diff.resource,
+      typeId: diff.typeId,
+      serialized: diff.serialize(),
+      editorId: diff.id,
+      groupId,
+    },
+    origin,
+    target,
+  )
+}
+
 describe('History navigation actions', () => {
   const disposables: IDisposable[] = []
 
@@ -106,6 +141,7 @@ describe('History navigation actions', () => {
   afterEach(() => {
     while (disposables.length > 0) disposables.pop()?.dispose()
     FileEditorRegistry._resetForTests()
+    DiffEditorRegistry._resetForTests()
   })
 
   it('GoBack returns to a file that was replaced in the preview slot — reuses the slot instead of opening a duplicate', async () => {
@@ -254,6 +290,88 @@ describe('History navigation actions', () => {
     expect(groups.activeGroup.previewEditor).toBe(active)
     expect(groups.activeGroup.isPinned(active!)).toBe(false)
     expect(groups.activeGroup.editors).toHaveLength(1)
+  })
+
+  it('replays a Diff jump in the source split, not the first matching tab', async () => {
+    const { groups, history, inst } = setup()
+    const first = groups.activeGroup
+    const second = groups.addGroup(first, GroupDirection.Right)
+    const uri = URI.file('/repo/a.ts')
+    const diffA = createLiveDiff(inst, uri)
+    const diffB = createLiveDiff(inst, uri)
+    first.openEditor(diffA, { pinned: true })
+    second.openEditor(diffB, { pinned: true })
+    groups.activateGroup(first)
+    const revealA = registerDiff(diffA, first.id)
+    const revealB = registerDiff(diffB, second.id)
+    recordDiffJump(history, diffB, second.id)
+
+    await runCommand(inst, GoBackAction, disposables)
+    expect(groups.activeGroup).toBe(second)
+    expect(revealA).not.toHaveBeenCalled()
+    expect(revealB).toHaveBeenCalledWith(
+      { startLineNumber: 7, startColumn: 3, endLineNumber: 7, endColumn: 9 },
+      expect.anything(),
+    )
+    const backRequest = revealB.mock.calls[0]?.[1]
+    expect(backRequest?.isDisposed).toBe(false)
+
+    await runCommand(inst, GoForwardAction, disposables)
+    expect(backRequest?.isDisposed).toBe(true)
+    expect(revealB).toHaveBeenLastCalledWith(
+      { startLineNumber: 3, startColumn: 1, endLineNumber: 3, endColumn: 1 },
+      expect.anything(),
+    )
+    groups.activateGroup(first)
+    expect(revealB.mock.calls[1]?.[1].isDisposed).toBe(true)
+  })
+
+  it('reopens a closed live Diff and reveals only on its actual mount', async () => {
+    const { groups, history, inst } = setup()
+    const group = groups.activeGroup
+    disposables.push(
+      EditorRegistry.registerEditorProvider({
+        typeId: DiffEditorInput.TYPE_ID,
+        componentKey: 'diff',
+        deserialize: (data, accessor) => DiffEditorInput.deserialize(data, accessor),
+      }),
+    )
+    const diff = createLiveDiff(inst, URI.file('/repo/a.ts'))
+    group.openEditor(diff, { pinned: true })
+    recordDiffJump(history, diff, group.id)
+    group.closeEditor(diff)
+    expect(diff.isDisposed).toBe(true)
+
+    await runCommand(inst, GoBackAction, disposables)
+    const reopened = group.activeEditor
+    if (!(reopened instanceof DiffEditorInput)) throw new Error('expected the restored Diff')
+    expect(reopened).not.toBe(diff)
+    expect(reopened.id).toBe(diff.id)
+    expect(reopened.modifiedEditable).toBe(true)
+    expect(reopened.originalContent).toBe('before')
+    const wrongMount = registerDiff(reopened, group.id + 1)
+    expect(wrongMount).not.toHaveBeenCalled()
+    const reveal = registerDiff(reopened, group.id)
+    expect(reveal).toHaveBeenCalledWith(
+      { startLineNumber: 7, startColumn: 3, endLineNumber: 7, endColumn: 9 },
+      expect.anything(),
+    )
+    group.closeEditor(reopened)
+    expect(reveal.mock.calls[0]?.[1].isDisposed).toBe(true)
+  })
+
+  it('does not reveal a Diff history selection if the tab was left before it mounted', async () => {
+    const { groups, history, inst } = setup()
+    const group = groups.activeGroup
+    const diff = createLiveDiff(inst, URI.file('/repo/a.ts'))
+    group.openEditor(diff, { pinned: true })
+    recordDiffJump(history, diff, group.id)
+    await runCommand(inst, GoBackAction, disposables)
+
+    group.openEditor(inst.createInstance(FileEditorInput, URI.file('/repo/b.ts')))
+    group.setActive(diff)
+    const reveal = registerDiff(diff, group.id)
+    expect(reveal).not.toHaveBeenCalled()
   })
 
   it('GoBack rebuilds a closed Swarm diff from its serialized snapshot', async () => {

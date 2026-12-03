@@ -17,7 +17,12 @@ import type { IExtensionHostClientService } from '../../services/extensions/Exte
 const URI_SAVED = URI.file('/ws/draft.txt')
 
 function fakeTracker(whenOpened: IDocumentMirrorTracker['whenOpened']): IDocumentMirrorTracker {
-  return { trackModel: () => true, isTracked: () => false, whenOpened }
+  return {
+    trackModel: () => true,
+    isTracked: () => false,
+    whenOpened,
+    prepareQuery: () => undefined,
+  }
 }
 
 function fakeLogger(warn: (msg: string) => void) {

@@ -16,6 +16,7 @@ import {
   autorun,
   Disposable,
   DisposableStore,
+  type EditorInput,
   IEditorService,
   ILoggerService,
   IWorkspaceService,
@@ -26,6 +27,7 @@ import {
 import {
   languageActivationEvent,
   type IExtHostDocuments,
+  type IExtHostLanguages,
   type TextDocumentContentChangeDto,
 } from '@universe-editor/extensions-common'
 import { type monaco } from '../workbench/editor/monaco/MonacoLoader.js'
@@ -33,8 +35,11 @@ import {
   MonacoModelRegistry,
   monacoModelKey,
 } from '../workbench/editor/monaco/MonacoModelRegistry.js'
+import { DiffEditorInput } from '../services/editor/DiffEditorInput.js'
+import { DiffEditorRegistry } from '../services/editor/DiffEditorRegistry.js'
 import { FileEditorInput } from '../services/editor/FileEditorInput.js'
 import { FileEditorRegistry } from '../services/editor/FileEditorRegistry.js'
+import { isFileSystemUri } from '../services/files/fileSystemScheme.js'
 import { UntitledEditorInput } from '../services/editor/UntitledEditorInput.js'
 import { MarkdownPreviewInput } from '../services/editor/MarkdownPreviewInput.js'
 import { basenameOfResource, extensionOfBasename } from '../workbench/files/resourceInfo.js'
@@ -47,6 +52,7 @@ import {
 import { bumpHeapFlow } from '../services/memory/heapFlowCounters.js'
 import {
   DocumentMirrorTracking,
+  type DocumentMirrorQuery,
   type IDocumentMirrorTracker,
 } from '../services/extensions/DocumentMirrorTracking.js'
 import { monacoChangesToContentChanges } from '../services/extensions/documentSyncChanges.js'
@@ -163,6 +169,8 @@ export class DocumentSyncContribution
     )
     // Monaco mounts asynchronously after the input becomes active.
     this._register(FileEditorRegistry.onDidChange(() => this._sync()))
+    this._register(DiffEditorRegistry.onDidChange((input) => this._syncDiffs(input)))
+    this._syncDiffs()
     // A markdown preview reached via a link acquires its source model on demand
     // (async), after the active-editor autorun already ran and found none. Sync
     // when that model appears so the language service sees the document.
@@ -183,6 +191,33 @@ export class DocumentSyncContribution
     if (this._open.has(key)) return true
     this._attach(key, model, resolveLanguageId(resource, model))
     return true
+  }
+
+  prepareQuery(
+    model: monaco.editor.ITextModel,
+    version: number,
+    languages: IExtHostLanguages,
+  ): DocumentMirrorQuery | null | undefined {
+    const key = model.uri.toString()
+    const entry = this._open.get(key)
+    if (!entry) return undefined
+    const documents = this._client.getDocuments()
+    if (entry.model !== model || !documents || this._client.getLanguages() !== languages)
+      return null
+
+    const isAcknowledged = () =>
+      this._owns(key, entry) &&
+      entry.opened &&
+      !entry.reopen &&
+      entry.documents === documents &&
+      entry.ackedVersion === version &&
+      this._client.getDocuments() === documents &&
+      this._client.getLanguages() === languages
+
+    const sync = isAcknowledged() ? undefined : PendingDocumentSync.flush(key)
+    // Flush may itself start a replacement open. Only keep acknowledgements from that sequence.
+    const generation = entry.generation
+    return { sync, isCurrent: () => entry.generation === generation && isAcknowledged() }
   }
 
   /** IDocumentMirrorTracker: whether the document for `resource` is already mirrored. */
@@ -262,6 +297,14 @@ export class DocumentSyncContribution
     const key = model.uri.toString()
     if (this._open.has(key)) return
     this._attach(key, model, resolveLanguageId(input.resource, model))
+  }
+
+  private _syncDiffs(changedInput?: EditorInput): void {
+    for (const { input, editor } of DiffEditorRegistry.entries(changedInput)) {
+      if (!(input instanceof DiffEditorInput) || !isFileSystemUri(input.modifiedUri)) continue
+      const model = input.peekModifiedModel()
+      if (model && editor.getModel()?.modified === model) this.trackModel(input.modifiedUri, model)
+    }
   }
 
   private _attach(key: string, model: monaco.editor.ITextModel, languageId: string): void {
@@ -408,6 +451,7 @@ export class DocumentSyncContribution
     // 本次 open 从这一刻起独占该文档：`opened` 为假期间 `_push` 不放行任何批，否则「等激活」那段
     // （宿主重启时可能是秒级）里到期的防抖会先发一批，同一文档的全文与增量同时在途。
     entry.opened = false
+    entry.ackedVersion = 0
     // 激活先行：宿主可能还没起来，激活正是把它带起来的路径——提前返回会让启动期打开的文档没有镜像。
     try {
       await this._activate(entry.languageId)
@@ -445,7 +489,7 @@ export class DocumentSyncContribution
     }
     entry.opened = true
     entry.documents = documents
-    entry.ackedVersion = Math.max(entry.ackedVersion, version)
+    entry.ackedVersion = version
     this._settleOpenWaiters(key, true)
     if (text.length > LARGE_DOC_LOG_THRESHOLD) {
       this._logger.info(

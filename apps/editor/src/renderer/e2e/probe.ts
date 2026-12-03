@@ -668,6 +668,14 @@ export function installE2EProbeIfEnabled(services: E2EProbeServices): IDisposabl
     }
   }
 
+  const getActiveDiffPane = (side: 'original' | 'modified') => {
+    const group = services.editorGroupsService.activeGroup
+    const active = group?.activeEditor
+    if (!(active instanceof DiffEditorInput)) return undefined
+    const diff = DiffEditorRegistry.get(active, group?.id)
+    return side === 'original' ? diff?.getOriginalEditor() : diff?.getModifiedEditor()
+  }
+
   const probe: E2EProbe = {
     whenReady: () => services.lifecycleService.when(LifecyclePhase.Ready),
     whenRestored: () => services.lifecycleService.when(LifecyclePhase.Restored),
@@ -1049,6 +1057,34 @@ export function installE2EProbeIfEnabled(services: E2EProbeServices): IDisposabl
         layoutHeight: modified.getLayoutInfo().height,
       }
     },
+    getActiveDiffCursor: (side) => {
+      const position = getActiveDiffPane(side)?.getPosition()
+      return position ? { lineNumber: position.lineNumber, column: position.column } : undefined
+    },
+    getActiveDiffTextPoint: (side, lineNumber, column) => {
+      const pane = getActiveDiffPane(side)
+      const monacoNs = MonacoLoader.peek()
+      const node = pane?.getDomNode()
+      if (!pane || !monacoNs || !node) return undefined
+      if (!pane.getVisibleRanges().some((r) => r.containsPosition({ lineNumber, column }))) {
+        return undefined
+      }
+      const caret = pane.getScrolledVisiblePosition({ lineNumber, column })
+      if (!caret) return undefined
+      const rect = node.getBoundingClientRect()
+      const x = rect.left + caret.left + 1
+      const y = rect.top + caret.top + caret.height / 2
+      if (!node.contains(node.ownerDocument.elementFromPoint(x, y))) return undefined
+      const target = pane.getTargetAtClientPoint(x, y)
+      return target?.type === monacoNs.editor.MouseTargetType.CONTENT_TEXT &&
+        target.position.lineNumber === lineNumber &&
+        target.position.column === column
+        ? { x, y }
+        : undefined
+    },
+    hasSymbolLocationProviders: (languageId) =>
+      services.languageFeaturesService.hasDefinitionProvider(languageId) &&
+      services.languageFeaturesService.hasReferenceProvider(languageId),
     getActiveDiffContent: () => {
       const group = services.editorGroupsService.activeGroup
       const active = group?.activeEditor

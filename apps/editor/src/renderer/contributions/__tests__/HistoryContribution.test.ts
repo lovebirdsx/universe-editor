@@ -16,9 +16,11 @@ import {
   IFocusTrackerService,
   IHistoryService,
   ILayoutService,
+  ILoggerService,
   IStorageService,
   IUriIdentityService,
   InstantiationService,
+  NullLogger,
   ServiceCollection,
   PartId,
   URI,
@@ -38,6 +40,8 @@ import {
   type IFileService as IFileServiceType,
   type IStorageService as IStorageServiceType,
 } from '@universe-editor/platform'
+import { DiffEditorInput } from '../../services/editor/DiffEditorInput.js'
+import { DiffEditorRegistry } from '../../services/editor/DiffEditorRegistry.js'
 import { FileEditorInput } from '../../services/editor/FileEditorInput.js'
 import { FileEditorRegistry } from '../../services/editor/FileEditorRegistry.js'
 import { EditorGroupsService } from '../../services/editor/EditorGroupsService.js'
@@ -289,6 +293,7 @@ function setup(options: SetupOptions = {}) {
   FileEditorRegistry._resetForTests()
   const services = new ServiceCollection()
   services.set(IFileService, makeFileService())
+  services.set(ILoggerService, { createLogger: () => new NullLogger() } as never)
   const contextKeyService = new ContextKeyService()
   services.set(IContextKeyService, contextKeyService)
   const uriIdentity = new UriIdentityService('linux')
@@ -335,7 +340,9 @@ describe('HistoryContribution', () => {
     for (const contrib of activeContributions.splice(0)) contrib.dispose()
     vi.useRealTimers()
     vi.unstubAllGlobals()
+    vi.restoreAllMocks()
     FileEditorRegistry._resetForTests()
+    DiffEditorRegistry._resetForTests()
   })
 
   it('seeds canGoBack / canGoForward context keys to false', () => {
@@ -720,6 +727,77 @@ describe('HistoryContribution', () => {
     expect(stack[0]?.selection?.startLine).toBe(20)
     expect(stack[1]?.selection?.startLine).toBe(23)
   })
+
+  it.each([
+    ['modified', true, true, true],
+    ['original', true, true, false],
+    ['modified', false, true, false],
+    ['modified', true, false, false],
+    ['embedded', true, true, false],
+  ] as const)(
+    'records only the registered live modified side (%s, live=%s, same model URI=%s)',
+    async (side, live, sameUri, recorded) => {
+      const { historyService, inst, setActiveEditor } = setup()
+      const uri = URI.file('/a.ts')
+      const diff = inst.createInstance(
+        DiffEditorInput,
+        uri,
+        'before',
+        'after',
+        undefined,
+        uri,
+        live,
+      )
+      const modified = makeFakeEditor(uri)
+      const original = makeFakeEditor(uri.with({ scheme: 'diff-original' }))
+      const embedded = makeFakeEditor(uri)
+      const model = modified.getModel()
+      vi.spyOn(modified, 'getModel').mockReturnValue(model)
+      vi.spyOn(diff, 'peekModifiedModel').mockReturnValue(live ? (model as never) : undefined)
+      DiffEditorRegistry.register(
+        diff,
+        { getModifiedEditor: () => modified } as unknown as Parameters<
+          typeof DiffEditorRegistry.register
+        >[1],
+        7,
+      )
+      setActiveEditor(diff)
+
+      const source = { original, modified, embedded }[side]
+      source.position = { lineNumber: 7, column: 24 }
+      const target = sameUri ? source.uri : URI.file('/b.ts')
+      expect(
+        await openHandlerState.handler?.(
+          { resource: target, options: { selection: { lineNumber: 3, column: 17 } } },
+          source,
+        ),
+      ).toBeNull()
+      const stack = editorsOf(historyService.getBackStack())
+      if (recorded) {
+        expect(stack).toMatchObject([
+          {
+            resource: diff.resource,
+            typeId: diff.typeId,
+            editorId: diff.id,
+            groupId: 7,
+            selection: { startLine: 7, startColumn: 24 },
+          },
+          {
+            resource: diff.resource,
+            typeId: diff.typeId,
+            editorId: diff.id,
+            groupId: 7,
+            selection: { startLine: 3, startColumn: 17 },
+          },
+        ])
+        expect(stack[0]?.serialized).toBe(stack[1]?.serialized)
+      } else {
+        expect(stack).toHaveLength(1)
+        expect(stack[0]?.selection).toBeUndefined()
+      }
+      diff.dispose()
+    },
+  )
 
   it('flushes the active editor pending move synchronously when goBack fires onWillNavigate', () => {
     const { historyService, inst, setActiveEditor } = setup()

@@ -17,6 +17,10 @@ const SCHEME: Record<DiffSide, string> = {
   modified: 'diff-modified',
 }
 
+export function isDiffModelScheme(scheme: string): boolean {
+  return scheme === SCHEME.original || scheme === SCHEME.modified
+}
+
 export function diffModelUri(originalUri: URI, side: DiffSide, qualifier?: string): URI {
   // The qualifier distinguishes two diffs of the same resource (e.g. a swarm file
   // at two different versions, or the same input mounted in two groups) whose

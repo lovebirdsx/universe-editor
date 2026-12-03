@@ -35,6 +35,7 @@ describe('MainThreadEditor untitled documents', () => {
     },
     isTracked: () => false,
     whenOpened: () => Promise.resolve(true),
+    prepareQuery: () => undefined,
   }
 
   beforeEach(() => {

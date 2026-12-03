@@ -55,6 +55,7 @@ Vim 模式开启期间，`Alt+Left` / `Alt+Right`、标题栏的后退 / 前进�
 导航历史最实用的时刻，就是你"深入去看了一眼、然后想回原地"：
 
 - 按 `F12` 跳到某个 TypeScript 函数的[定义](./symbols-and-definitions.md)后，用 `Alt+Left` 回到刚才的调用处。
+- 在 Diff 的可编辑修改侧，`Ctrl`（macOS 上为 `Cmd`）+ 点击函数调用跳到同一文件的定义后，`Alt+Left` 会在该 Diff 内回到调用处，`Alt+Right` 则回到定义。
 - 在[全局搜索](./global-search.md)结果里依次点开几个匹配文件查看后，用 `Alt+Left` 沿着打开的顺序一路退回来。
 - 用 `Ctrl+T` 工作区符号跳转到另一个文件后，用 `Alt+Left` 回到出发的文件。
 

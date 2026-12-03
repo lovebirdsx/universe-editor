@@ -1,6 +1,6 @@
 /*---------------------------------------------------------------------------------------------
  *  Copyright (c) Universe Editor Authors. All rights reserved.
- *  SwarmDiffEditor — a Monaco side-by-side diff for one file in a Swarm review,
+ *  SwarmDiffEditor — a Monaco diff for one file in a Swarm review,
  *  with GitHub-PR-style inline comments layered on via SwarmInlineCommentController.
  *
  *  Both sides come from p4 snapshots at their version's backing change (passed on
@@ -36,6 +36,10 @@ import { diffModelUri } from '../editor/diffModelUri.js'
 import { wireDiffEditorViewState } from '../editor/diffEditorViewState.js'
 import { SwarmDiffEditorInput } from '../../services/editor/SwarmDiffEditorInput.js'
 import { DiffEditorRegistry } from '../../services/editor/DiffEditorRegistry.js'
+import {
+  DIFF_EDITOR_LAYOUT_KEY,
+  diffEditorLayoutOptions,
+} from '../../services/editor/diffEditorLayout.js'
 import { acquireDiffModels, storeDiffModels } from '../../services/editor/diffModelCache.js'
 import { recordPerfPhase, recordPerfPhaseAsync } from '../../services/performance/perfPhases.js'
 import { syncEditorFocusContext } from '../../services/editor/editorFocus.js'
@@ -150,6 +154,9 @@ export function SwarmDiffEditor({ input }: { input: IEditorInput }) {
       if (e.affectsConfiguration(INLINE_COMMENTS_CONFIG_KEY)) {
         setInlineCommentsEnabled(configService.get<boolean>(INLINE_COMMENTS_CONFIG_KEY) ?? false)
       }
+      if (e.affectsConfiguration(DIFF_EDITOR_LAYOUT_KEY)) {
+        diffEditorRef.current?.updateOptions(diffEditorLayoutOptions(configService))
+      }
     })
     return () => sub.dispose()
   }, [configService])
@@ -180,7 +187,7 @@ export function SwarmDiffEditor({ input }: { input: IEditorInput }) {
       ...buildBridgedEditorOptions(configService),
       readOnly: true,
       originalEditable: false,
-      renderSideBySide: true,
+      ...diffEditorLayoutOptions(configService),
       glyphMargin: true,
       scrollBeyondLastLine: false,
     })

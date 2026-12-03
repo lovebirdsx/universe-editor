@@ -9,11 +9,14 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { monaco } from '../monaco/MonacoLoader.js'
 
 interface DiffEditorStub {
   model: unknown
   disposed: boolean
   scrollTop: number
+  readonly options: monaco.editor.IDiffEditorOptions
+  updateOptions(options: monaco.editor.IDiffEditorOptions): void
   setModel(model: unknown): void
   fireUpdateDiff(): void
 }
@@ -48,18 +51,21 @@ vi.mock('../monaco/MonacoLoader.js', () => {
       dispose: () => {},
     }
   }
-  function makeDiffEditor(): DiffEditorStub {
+  function makeDiffEditor(options: monaco.editor.IDiffEditorOptions): DiffEditorStub {
     const listeners = new Set<Listener>()
     const editor = {
       model: null as unknown,
       disposed: false,
       scrollTop: 120,
+      options,
       setModel(model: unknown) {
         this.model = model
       },
       getOriginalEditor: () => makeCodeEditor(),
       getModifiedEditor: () => makeCodeEditor(),
-      updateOptions: () => {},
+      updateOptions(next: monaco.editor.IDiffEditorOptions) {
+        Object.assign(this.options, next)
+      },
       focus: () => {},
       // A live editor reports its scroll; a disposed one returns null (mirrors
       // Monaco, whose saveViewState() no longer produces state after dispose()).
@@ -86,7 +92,8 @@ vi.mock('../monaco/MonacoLoader.js', () => {
     Uri: { parse: (value: string) => ({ toString: () => value }) },
     editor: {
       createModel: (text: string, language: string, uri: unknown) => makeModel(text, language, uri),
-      createDiffEditor: () => makeDiffEditor(),
+      createDiffEditor: (_host: HTMLElement, options: monaco.editor.IDiffEditorOptions) =>
+        makeDiffEditor(options),
     },
   }
   return {
@@ -99,8 +106,10 @@ vi.mock('../monaco/MonacoLoader.js', () => {
   }
 })
 
-import { cleanup, render } from '@testing-library/react'
+import { act, cleanup, render } from '@testing-library/react'
 import {
+  ConfigurationService,
+  DisposableStore,
   ICommandService,
   IConfigurationService,
   IContextKeyService,
@@ -112,29 +121,18 @@ import {
 } from '@universe-editor/platform'
 import { DiffEditorInput } from '../../../services/editor/DiffEditorInput.js'
 import { EditorViewStateCache } from '../../../services/editor/EditorViewStateCache.js'
+import { DIFF_EDITOR_LAYOUT_KEY } from '../../../services/editor/diffEditorLayout.js'
 import { _resetDiffModelCacheForTests } from '../../../services/editor/diffModelCache.js'
 import { ServicesContext } from '../../useService.js'
 import { DiffEditor } from '../DiffEditor.js'
 import { EditorGroupContext } from '../EditorGroupContext.js'
 
 const fileService = {} as IFileService
+const store = new DisposableStore()
 
-class FakeConfigurationService {
-  declare readonly _serviceBrand: undefined
-  get<T>(_key: string, defaultValue?: T): T | undefined {
-    return defaultValue
-  }
-  onDidChangeConfiguration() {
-    return { dispose() {} }
-  }
-  getMerged<T = Record<string, unknown>>(_key: string): T {
-    return {} as T
-  }
-}
-
-function createInstantiationService(): InstantiationService {
+function createInstantiationService(config: ConfigurationService): InstantiationService {
   const services = new ServiceCollection()
-  services.set(IConfigurationService, new FakeConfigurationService() as never)
+  services.set(IConfigurationService, config)
   services.set(ICommandService, {
     _serviceBrand: undefined,
     executeCommand: async () => undefined,
@@ -149,6 +147,7 @@ function createInstantiationService(): InstantiationService {
 
 afterEach(() => {
   cleanup()
+  store.clear()
   EditorViewStateCache._resetForTests()
   _resetDiffModelCacheForTests()
   monacoTestState.diffEditors.length = 0
@@ -156,7 +155,7 @@ afterEach(() => {
 
 describe('DiffEditor view-state survives unmount (diff ↔ file switch)', () => {
   it('flushes a live view state before disposing the editor on unmount', async () => {
-    const instantiation = createInstantiationService()
+    const instantiation = createInstantiationService(store.add(new ConfigurationService()))
     const group = { id: 7 }
     const input = new DiffEditorInput(
       URI.file('/ws/a.txt'),
@@ -194,4 +193,55 @@ describe('DiffEditor view-state survives unmount (diff ↔ file switch)', () => 
     expect(saved).not.toBeNull()
     expect(saved?.scrollTop).toBe(120)
   })
+})
+
+it('updates the layout of the mounted diff without replacing its model', async () => {
+  const config = store.add(new ConfigurationService())
+  config.update(DIFF_EDITOR_LAYOUT_KEY, 'invalid')
+  const input = new DiffEditorInput(
+    URI.file('/ws/a.txt'),
+    'before\n',
+    'after\n',
+    undefined,
+    undefined,
+    false,
+    fileService,
+  )
+  render(
+    <ServicesContext.Provider value={createInstantiationService(config)}>
+      <EditorGroupContext.Provider value={{ id: 7 } as never}>
+        <DiffEditor input={input} />
+      </EditorGroupContext.Provider>
+    </ServicesContext.Provider>,
+  )
+  const editor = await vi.waitFor(() => {
+    const e = monacoTestState.diffEditors.at(0)
+    expect(e?.model).toBeTruthy()
+    return e!
+  })
+  const model = editor.model
+  expect(editor.options).toMatchObject({
+    renderSideBySide: true,
+    useInlineViewWhenSpaceIsLimited: true,
+  })
+
+  act(() => config.update(DIFF_EDITOR_LAYOUT_KEY, 'inline'))
+  expect(editor.options).toMatchObject({
+    renderSideBySide: false,
+    useInlineViewWhenSpaceIsLimited: false,
+  })
+
+  act(() => config.update(DIFF_EDITOR_LAYOUT_KEY, 'sideBySide'))
+  expect(editor.options).toMatchObject({
+    renderSideBySide: true,
+    useInlineViewWhenSpaceIsLimited: false,
+  })
+
+  act(() => config.update(DIFF_EDITOR_LAYOUT_KEY, 'automatic'))
+  expect(editor.options).toMatchObject({
+    renderSideBySide: true,
+    useInlineViewWhenSpaceIsLimited: true,
+  })
+  expect(monacoTestState.diffEditors).toHaveLength(1)
+  expect(editor.model).toBe(model)
 })

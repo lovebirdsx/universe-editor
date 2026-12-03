@@ -23,6 +23,7 @@ import {
   ITextEditorSelection,
   URI,
   toDisposable,
+  type Event,
   type IEditorInput,
   type IOpenEditorServiceOptions,
 } from '@universe-editor/platform'
@@ -69,34 +70,57 @@ export async function waitForFileEditor(
   input: EditorInput,
   disposables?: DisposableStore,
 ): Promise<monaco.editor.IStandaloneCodeEditor | undefined> {
-  const existing = FileEditorRegistry.get(input)
-  if (existing) return existing
-  if (input.isDisposed) return undefined
-  return new Promise((resolve) => {
-    const store = new DisposableStore()
-    let settled = false
-    const settle = (editor: monaco.editor.IStandaloneCodeEditor | undefined): void => {
-      if (settled) return
-      settled = true
-      disposables?.deleteAndLeak(store)
-      store.dispose()
-      resolve(editor)
-    }
-    // Parent the wait under the owner: if the owner is disposed first, the
-    // sentinel settles the promise and releases the subscriptions.
-    disposables?.add(store)
-    store.add(toDisposable(() => settle(undefined)))
-    const timer = setTimeout(() => settle(undefined), EDITOR_MOUNT_TIMEOUT_MS)
-    store.add(toDisposable(() => clearTimeout(timer)))
-    store.add(
-      FileEditorRegistry.onDidChange((changed) => {
-        if (changed !== input) return
-        const editor = FileEditorRegistry.get(input)
-        if (editor) settle(editor)
-      }),
-    )
-    store.add(input.onWillDispose(() => settle(undefined)))
-  })
+  return new Promise((resolve) =>
+    whenEditorRegistered(
+      input,
+      FileEditorRegistry.onDidChange,
+      () => FileEditorRegistry.get(input),
+      resolve,
+      disposables,
+    ),
+  )
+}
+
+/** Call back in the registration turn, before the mounted editor's deferred view-state work. */
+export function whenEditorRegistered<T>(
+  input: EditorInput,
+  onDidChange: Event<EditorInput>,
+  lookup: () => T | undefined,
+  onMounted: (editor: T | undefined) => void,
+  disposables?: DisposableStore,
+): void {
+  if (disposables?.isDisposed || input.isDisposed) {
+    onMounted(undefined)
+    return
+  }
+  const existing = lookup()
+  if (existing !== undefined) {
+    onMounted(existing)
+    return
+  }
+  const store = new DisposableStore()
+  let settled = false
+  const settle = (editor: T | undefined): void => {
+    if (settled) return
+    settled = true
+    disposables?.deleteAndLeak(store)
+    store.dispose()
+    onMounted(editor)
+  }
+  // Parent the wait under the owner: if the owner is disposed first, the
+  // sentinel settles the wait and releases the subscriptions.
+  disposables?.add(store)
+  store.add(toDisposable(() => settle(undefined)))
+  const timer = setTimeout(() => settle(undefined), EDITOR_MOUNT_TIMEOUT_MS)
+  store.add(toDisposable(() => clearTimeout(timer)))
+  store.add(
+    onDidChange((changed) => {
+      if (changed !== input) return
+      const editor = lookup()
+      if (editor !== undefined) settle(editor)
+    }),
+  )
+  store.add(input.onWillDispose(() => settle(undefined)))
 }
 
 /**
