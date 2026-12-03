@@ -1664,6 +1664,8 @@ export const ZH_CN_MESSAGES: MessageMap = {
     '在 markdown 预览中渲染 LaTeX 数学公式（`$…$`、`$$…$$` 和 ```math 代码块）。',
   'settings.markdown.math.macros':
     '对所有公式生效的自定义 KaTeX 宏，键为宏名（如 \\RR），值为宏定义（如 \\mathbb{R}）。',
+  'settings.markdown.mermaid.maxHeight':
+    '内联 Mermaid 图表的最大高度（如 "400px"、"40vh"）。留空表示不限制。作用于 Markdown 预览与 AI 聊天；展开的全屏视图不受影响。',
   'settings.markdown.preview.renderYamlFrontmatter':
     '在 markdown 预览中将 YAML frontmatter（文件顶部的 `---` 块）渲染为表格。关闭时 frontmatter 会被隐藏。',
   'settings.workbench.editor': '编辑器',
@@ -4342,6 +4344,13 @@ export const ZH_CN_MESSAGES: MessageMap = {
   'markdown.updateLinks.neverAskAgain': '始终如此（不再询问）',
   'markdown.linkFileNotFound': '文件不存在：{path}',
   'markdown.linkSearchUnavailable': '无法确认文件是否存在：{path}，请重试',
+  'markdown.mermaid.diagram': 'Mermaid 图表',
+  'markdown.mermaid.zoomIn': '放大',
+  'markdown.mermaid.zoomOut': '缩小',
+  'markdown.mermaid.fitWidth': '适应宽度',
+  'markdown.mermaid.fitScreen': '适应屏幕',
+  'markdown.mermaid.expand': '展开查看',
+  'markdown.mermaid.close': '关闭',
   'markdownPreview.help.title': '键盘快捷键',
   'markdownPreview.help.linkHintsCurrent': '链接提示（在当前页打开）',
   'markdownPreview.help.linkHintsSide': '链接提示（在侧边打开）',

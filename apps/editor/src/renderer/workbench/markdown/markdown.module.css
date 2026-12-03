@@ -225,16 +225,147 @@
 }
 
 .mermaidBlock {
-  display: flex;
-  justify-content: center;
+  position: relative;
   margin: 4px 0;
-  padding: 8px;
-  overflow: auto;
 }
 
-.mermaidBlock svg {
+/* Inline diagram viewport: identity transform keeps the old fit-width layout;
+   zoom/pan happens inside this clipped box so the document height never jumps. */
+.mermaidViewport {
+  position: relative;
+  width: 100%;
+  padding: 8px;
+  overflow: hidden;
+  border-radius: 4px;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.mermaidViewport:active {
+  cursor: grabbing;
+}
+
+.mermaidViewport:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder, #0078d4);
+  outline-offset: -1px;
+}
+
+.mermaidContent {
+  display: flex;
+  justify-content: center;
+  width: 100%;
+  transform-origin: 50% 50%;
+  will-change: transform;
+}
+
+.mermaidContent svg {
   max-width: 100%;
   height: auto;
+}
+
+/* Controls stay out of the way until the diagram is hovered or focused; the
+   viewport itself is tabbable so :focus-within reveals and allows tabbing on. */
+.mermaidControls {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 1;
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--vscode-menu-border, #454545);
+  border-radius: 4px;
+  background: var(--vscode-menu-background, #252526);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms ease;
+}
+
+.mermaidBlock:hover .mermaidControls,
+.mermaidBlock:focus-within .mermaidControls {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.mermaidControlButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--vscode-foreground, #cccccc);
+  cursor: pointer;
+}
+
+.mermaidControlButton:hover:not(:disabled) {
+  background: var(--vscode-toolbar-hoverBackground, rgba(255, 255, 255, 0.1));
+}
+
+.mermaidControlButton:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+/* Expanded viewer: a view-level modal that stays below the workbench chrome
+   (title/status bars), so the window is never left unclosable. */
+.mermaidOverlayBackdrop {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-view-backdrop);
+  background: var(--vscode-widget-shadow, rgba(0, 0, 0, 0.5));
+}
+
+.mermaidOverlayPanel {
+  position: fixed;
+  top: calc(var(--titlebar-height, 30px) + 8px);
+  right: 8px;
+  bottom: calc(var(--statusbar-height, 22px) + 8px);
+  left: 8px;
+  z-index: var(--z-view-overlay);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--vscode-dialog-border, #454545);
+  border-radius: 8px;
+  background: var(--vscode-dialog-background, #252526);
+  color: var(--vscode-dialog-foreground, #cccccc);
+  box-shadow: var(--shadow-lg);
+}
+
+.mermaidOverlayStage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  padding: 16px;
+  overflow: hidden;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.mermaidOverlayStage:active {
+  cursor: grabbing;
+}
+
+/* width/height 100% + preserveAspectRatio (mermaid's default xMidYMid meet)
+   makes identity === fit-to-screen without measuring the SVG. */
+.mermaidOverlayContent {
+  width: 100%;
+  height: 100%;
+  transform-origin: 50% 50%;
+  will-change: transform;
+}
+
+.mermaidOverlayContent svg {
+  display: block;
+  width: 100% !important;
+  height: 100% !important;
+  max-width: none !important;
 }
 
 /* KaTeX formulas: undo the paragraph's pre-wrap/break-word so a formula stays a

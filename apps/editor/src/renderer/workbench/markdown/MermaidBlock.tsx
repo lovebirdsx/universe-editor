@@ -5,15 +5,17 @@
  *  diagrams follow dark/light, and falls back to the raw code (via CodeBlock)
  *  when the diagram source has a syntax error. mermaid runs its SVG output
  *  through DOMPurify (securityLevel 'strict'), so dangerouslySetInnerHTML is safe.
+ *  The interactive viewport lives in MermaidDiagram, which only mounts once the
+ *  SVG is ready (so its zoom state unmounts with a streaming/failed block).
  *--------------------------------------------------------------------------------------------*/
 
 import { useEffect, useState } from 'react'
 import { IThemeService, isDark as isDarkScheme } from '@universe-editor/platform'
 import { CodeBlock } from '../agents/CodeBlock.js'
 import { useService } from '../useService.js'
+import { MermaidDiagram } from './MermaidDiagram.js'
 import { MermaidLoader } from './mermaidLoader.js'
 import { useMarkdownStreaming } from './markdownStreamingContext.js'
-import styles from './markdown.module.css'
 
 function useIsDarkTheme(): boolean {
   const themeService = useService(IThemeService)
@@ -60,11 +62,5 @@ export function MermaidBlock({ code }: { readonly code: string }) {
   if (streaming || failed || svg === null) {
     return <CodeBlock code={code} lang="mermaid" />
   }
-  return (
-    <div
-      className={styles['mermaidBlock']}
-      data-testid="mermaid-diagram"
-      dangerouslySetInnerHTML={{ __html: svg }}
-    />
-  )
+  return <MermaidDiagram svg={svg} />
 }

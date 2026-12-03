@@ -1,7 +1,7 @@
 /*---------------------------------------------------------------------------------------------
  *  Copyright (c) Universe Editor Authors. All rights reserved.
- *  Registers the markdown.* settings: the preview's YAML frontmatter toggle and
- *  LaTeX math rendering, read by MarkdownPreviewEditor.
+ *  Registers the markdown.* settings: the preview's YAML frontmatter toggle,
+ *  LaTeX math rendering, and the inline Mermaid diagram height cap.
  *--------------------------------------------------------------------------------------------*/
 
 import {
@@ -45,6 +45,14 @@ export class MarkdownConfigurationContribution
             description: localize(
               'settings.markdown.math.macros',
               'Custom KaTeX macros available to every formula, keyed by macro name (e.g. { "\\RR": "\\mathbb{R}" }).',
+            ),
+          },
+          'markdown.mermaid.maxHeight': {
+            type: 'string',
+            default: '',
+            description: localize(
+              'settings.markdown.mermaid.maxHeight',
+              'Maximum height of an inline Mermaid diagram (e.g. "400px", "40vh"). Leave empty for no limit. Applies to the markdown preview and AI chat; the expanded full-screen view is unaffected.',
             ),
           },
         },

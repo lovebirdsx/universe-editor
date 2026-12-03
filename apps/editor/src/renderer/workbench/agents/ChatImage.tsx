@@ -16,15 +16,7 @@
  *  thumbnail's row unmounts there is nothing left to track and it closes.
  *--------------------------------------------------------------------------------------------*/
 
-import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type PointerEvent,
-  type WheelEvent,
-} from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Check, Copy, X } from 'lucide-react'
 import { IHostService, localize } from '@universe-editor/platform'
@@ -33,6 +25,7 @@ import {
   isNodeLike,
   requestOwnerFrame,
   useOwnerDocument,
+  useZoomPan,
   type OwnerFrame,
 } from '@universe-editor/workbench-ui'
 import { toPngBase64 } from '../../services/acp/promptImage.js'
@@ -84,15 +77,6 @@ export function ChatImage({
   )
 }
 
-interface Transform {
-  readonly scale: number
-  readonly x: number
-  readonly y: number
-}
-
-const IDENTITY: Transform = { scale: 1, x: 0, y: 0 }
-const MIN_SCALE = 0.2
-const MAX_SCALE = 8
 /** Gap between the thumbnail and the popover, and the min margin from any edge. */
 const EDGE_GAP = 6
 const VIEWPORT_MARGIN = 8
@@ -215,19 +199,14 @@ function ImagePreviewPopover({
   readonly onDismiss: () => void
 }) {
   const containerRef = useRef<HTMLDivElement | null>(null)
+  const stageRef = useRef<HTMLDivElement | null>(null)
+  const imgRef = useRef<HTMLImageElement | null>(null)
   const contextDocument = useOwnerDocument()
   const [size, setSize] = useState<DisplaySize | null>(null)
   const [placement, setPlacement] = useState<Placement | null>(null)
-  const [t, setT] = useState<Transform>(IDENTITY)
+  const zoom = useZoomPan({ viewportRef: stageRef, contentRef: imgRef, wheelZoom: 'always' })
   const [copied, setCopied] = useState(false)
   const hostService = useOptionalService(IHostService)
-  const drag = useRef<{
-    pointerId: number
-    startX: number
-    startY: number
-    origX: number
-    origY: number
-  } | null>(null)
 
   // Compute the target display size from the (already-decoded) thumbnail's
   // natural pixel size and the current window size — no DOM measurement needed.
@@ -320,52 +299,6 @@ function ImagePreviewPopover({
     }
   }, [anchorRef, contextDocument, onDismiss, scheduleRetrack])
 
-  const onWheel = useCallback((e: WheelEvent<HTMLDivElement>) => {
-    e.preventDefault()
-    const rect = e.currentTarget.getBoundingClientRect()
-    // Anchor the zoom at the cursor: keep the image point under the cursor fixed.
-    const cx = e.clientX - rect.left - rect.width / 2
-    const cy = e.clientY - rect.top - rect.height / 2
-    setT((prev) => {
-      const factor = Math.exp(-e.deltaY * 0.0015)
-      const scale = clamp(prev.scale * factor, MIN_SCALE, MAX_SCALE)
-      const ratio = scale / prev.scale
-      return {
-        scale,
-        x: cx - (cx - prev.x) * ratio,
-        y: cy - (cy - prev.y) * ratio,
-      }
-    })
-  }, [])
-
-  const onPointerDown = useCallback(
-    (e: PointerEvent<HTMLDivElement>) => {
-      e.currentTarget.setPointerCapture(e.pointerId)
-      drag.current = {
-        pointerId: e.pointerId,
-        startX: e.clientX,
-        startY: e.clientY,
-        origX: t.x,
-        origY: t.y,
-      }
-    },
-    [t.x, t.y],
-  )
-
-  const onPointerMove = useCallback((e: PointerEvent<HTMLDivElement>) => {
-    const d = drag.current
-    if (!d || d.pointerId !== e.pointerId) return
-    setT((prev) => ({
-      ...prev,
-      x: d.origX + (e.clientX - d.startX),
-      y: d.origY + (e.clientY - d.startY),
-    }))
-  }, [])
-
-  const endDrag = useCallback((e: PointerEvent<HTMLDivElement>) => {
-    if (drag.current?.pointerId === e.pointerId) drag.current = null
-  }, [])
-
   const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   useEffect(
     () => () => {
@@ -436,22 +369,20 @@ function ImagePreviewPopover({
           <X size={14} strokeWidth={2} aria-hidden="true" />
         </button>
         <div
+          ref={stageRef}
           className={styles['imagePreviewStage']}
           data-testid="acp-image-preview-stage"
           style={{ width: size?.width ?? 0, height: size?.height ?? 0 }}
-          onWheel={onWheel}
-          onPointerDown={onPointerDown}
-          onPointerMove={onPointerMove}
-          onPointerUp={endDrag}
-          onPointerCancel={endDrag}
-          onDoubleClick={() => setT(IDENTITY)}
         >
           <img
+            ref={imgRef}
             src={src}
             alt={alt}
             className={styles['imagePreviewImg']}
             draggable={false}
-            style={{ transform: `translate(${t.x}px, ${t.y}px) scale(${t.scale})` }}
+            style={{
+              transform: `translate(${zoom.transform.x}px, ${zoom.transform.y}px) scale(${zoom.transform.scale})`,
+            }}
           />
         </div>
       </div>
