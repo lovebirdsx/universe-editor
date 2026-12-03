@@ -64,7 +64,11 @@ import {
   type AcpChatWidget,
   type IAcpChatWidgetService as IAcpChatWidgetServiceType,
 } from '../../../services/acp/session/acpChatWidgetService.js'
-import { AcpChatViewStateCache } from '../../../services/acp/session/acpChatViewStateCache.js'
+import {
+  AcpChatViewStateCache,
+  type AcpChatScrollPersister,
+  type AcpChatScrollSnapshot,
+} from '../../../services/acp/session/acpChatViewStateCache.js'
 import { AcpSessionOutlineRegistry } from '../../../services/acp/session/acpSessionOutlineRegistry.js'
 import { memoryTrimmedNotice } from '../../../services/acp/session/acpSession.js'
 import type { SessionConfigOption } from '@agentclientprotocol/sdk'
@@ -86,6 +90,21 @@ afterEach(() => {
   AcpChatViewStateCache._resetForTests()
   AcpSessionOutlineRegistry._resetForTests()
 })
+
+class FakeScrollPersister implements AcpChatScrollPersister {
+  readonly store = new Map<string, AcpChatScrollSnapshot>()
+  readonly saved: Array<{ sessionId: string; snapshot: AcpChatScrollSnapshot }> = []
+  initialize(): Promise<void> {
+    return Promise.resolve()
+  }
+  get(sessionId: string): AcpChatScrollSnapshot | undefined {
+    return this.store.get(sessionId)
+  }
+  save(sessionId: string, snapshot: AcpChatScrollSnapshot): void {
+    this.saved.push({ sessionId, snapshot })
+    this.store.set(sessionId, snapshot)
+  }
+}
 
 const focusedClass = styles['timelineSlotFocused'] as string
 const emptySessionClass = styles['chatEmptySession'] as string
@@ -2300,6 +2319,49 @@ describe('ChatBody — scroll position persistence', () => {
 
     expect(document.activeElement).toBe(scroll)
     expect(scroll.scrollTop).toBe(200)
+  })
+
+  it('restores a persisted snapshot keyed by the durable agent id', () => {
+    const persister = new FakeScrollPersister()
+    persister.store.set('durable-1', { scrollTop: 150, stuck: false })
+    AcpChatViewStateCache.attachPersister(persister)
+    const session = makeSession('local-1', items)
+    ;(session.sessionIdOnAgent as ISettableObservable<string | undefined>).set(
+      'durable-1',
+      undefined,
+    )
+
+    const { container } = renderChat(session)
+
+    expect(scrollEl(container).scrollTop).toBe(150)
+    // The mount flush lands under the durable key, not the per-instance local id.
+    expect(persister.saved.at(-1)?.sessionId).toBe('durable-1')
+  })
+
+  it('restores the persisted position while history replay is still streaming', () => {
+    const persister = new FakeScrollPersister()
+    persister.store.set('durable-2', { scrollTop: 150, stuck: false })
+    AcpChatViewStateCache.attachPersister(persister)
+
+    const { container } = renderChat(makeSession('durable-2', items, { isReplayingHistory: true }))
+
+    expect(scrollEl(container).scrollTop).toBe(150)
+  })
+
+  it('does not write a default snapshot on unmount when nothing was ever saved', () => {
+    const persister = new FakeScrollPersister()
+    AcpChatViewStateCache.attachPersister(persister)
+    const { unmount } = renderChat(makeSession('s1', items))
+    // Simulate the entry being absent at unmount: hydration not landed yet, or
+    // the LRU dropped it. The flush must not synthesize {scrollTop: 0, stuck}.
+    AcpChatViewStateCache.clear('s1')
+    persister.store.clear()
+    const before = persister.saved.length
+
+    unmount()
+
+    expect(persister.saved.length).toBe(before)
+    expect(AcpChatViewStateCache.load('s1')).toBeUndefined()
   })
 })
 

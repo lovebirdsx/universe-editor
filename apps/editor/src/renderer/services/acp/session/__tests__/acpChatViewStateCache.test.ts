@@ -4,9 +4,37 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { afterEach, describe, expect, it } from 'vitest'
-import { AcpChatViewStateCache } from '../acpChatViewStateCache.js'
+import {
+  AcpChatViewStateCache,
+  type AcpChatScrollPersister,
+  type AcpChatScrollSnapshot,
+} from '../acpChatViewStateCache.js'
 
 afterEach(() => AcpChatViewStateCache._resetForTests())
+
+class FakePersister implements AcpChatScrollPersister {
+  readonly store = new Map<string, AcpChatScrollSnapshot>()
+  readonly saved: Array<{ sessionId: string; snapshot: AcpChatScrollSnapshot }> = []
+  initialized = false
+  private _release!: () => void
+  readonly ready = new Promise<void>((resolve) => {
+    this._release = resolve
+  })
+  initialize(): Promise<void> {
+    this.initialized = true
+    return this.ready
+  }
+  get(sessionId: string): AcpChatScrollSnapshot | undefined {
+    return this.store.get(sessionId)
+  }
+  save(sessionId: string, snapshot: AcpChatScrollSnapshot): void {
+    this.saved.push({ sessionId, snapshot })
+    this.store.set(sessionId, snapshot)
+  }
+  release(): void {
+    this._release()
+  }
+}
 
 describe('AcpChatViewStateCache', () => {
   it('returns undefined for an unknown session', () => {
@@ -103,5 +131,88 @@ describe('AcpChatViewStateCache', () => {
     AcpChatViewStateCache.setFocusSurface('late', 'prompt')
     expect(AcpChatViewStateCache.loadFocusSurface('early')).toBe('timeline')
     expect(AcpChatViewStateCache.loadFocusSurface('s0')).toBeUndefined()
+  })
+})
+
+describe('AcpChatViewStateCache — durable persister', () => {
+  it('falls back to the persisted snapshot when the in-memory entry is gone', () => {
+    const persister = new FakePersister()
+    persister.store.set('durable', {
+      scrollTop: 320,
+      stuck: false,
+      anchor: { key: 'm:3', offset: 12 },
+    })
+    AcpChatViewStateCache.attachPersister(persister)
+
+    expect(AcpChatViewStateCache.load('durable')).toEqual({
+      scrollTop: 320,
+      stuck: false,
+      focusedKey: null,
+      anchor: { key: 'm:3', offset: 12 },
+    })
+    expect(persister.initialized).toBe(true)
+  })
+
+  it('forwards only the compact slice on save', () => {
+    const persister = new FakePersister()
+    AcpChatViewStateCache.attachPersister(persister)
+    const anchor = { key: 't:task', offset: 4, index: 2 }
+    AcpChatViewStateCache.save('durable', {
+      scrollTop: 88,
+      stuck: true,
+      focusedKey: 'm:1',
+      anchor,
+      measurements: [{ key: 'm:1', size: 100 }],
+      contentExpandedKeys: ['msg:m:1'],
+      collapse: { mode: 'default', overrides: [], openSubagent: null },
+    })
+
+    expect(persister.saved).toEqual([
+      { sessionId: 'durable', snapshot: { scrollTop: 88, stuck: true, anchor } },
+    ])
+  })
+
+  it('whenHydrated waits for the attached persister, resolving immediately without one', async () => {
+    await expect(AcpChatViewStateCache.whenHydrated()).resolves.toBeUndefined()
+
+    const persister = new FakePersister()
+    AcpChatViewStateCache.attachPersister(persister)
+    let settled = false
+    const wait = AcpChatViewStateCache.whenHydrated().then(() => {
+      settled = true
+    })
+    await Promise.resolve()
+    expect(settled).toBe(false)
+    persister.release()
+    await wait
+    expect(settled).toBe(true)
+  })
+
+  it('stops reading and forwarding after detach', () => {
+    const persister = new FakePersister()
+    persister.store.set('durable', { scrollTop: 10, stuck: false })
+    AcpChatViewStateCache.attachPersister(persister)
+    AcpChatViewStateCache.detachPersister(persister)
+
+    expect(AcpChatViewStateCache.load('durable')).toBeUndefined()
+    AcpChatViewStateCache.save('durable', { scrollTop: 20, stuck: false, focusedKey: null })
+    expect(persister.saved).toHaveLength(0)
+  })
+
+  it('a mismatched detach leaves the active persister attached', () => {
+    const active = new FakePersister()
+    const other = new FakePersister()
+    AcpChatViewStateCache.attachPersister(active)
+    AcpChatViewStateCache.detachPersister(other)
+    active.store.set('durable', { scrollTop: 10, stuck: false })
+    expect(AcpChatViewStateCache.load('durable')?.scrollTop).toBe(10)
+  })
+
+  it('_resetForTests detaches the persister', () => {
+    const persister = new FakePersister()
+    persister.store.set('durable', { scrollTop: 10, stuck: false })
+    AcpChatViewStateCache.attachPersister(persister)
+    AcpChatViewStateCache._resetForTests()
+    expect(AcpChatViewStateCache.load('durable')).toBeUndefined()
   })
 })

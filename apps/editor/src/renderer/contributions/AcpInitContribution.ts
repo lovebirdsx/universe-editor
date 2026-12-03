@@ -18,6 +18,7 @@ import { ISessionChangeTrackerService } from '../services/acp/session/sessionCha
 import { IAcpSessionFilterService } from '../services/acp/session/acpSessionFilterService.js'
 import { ISessionBookmarkService } from '../services/acp/session/sessionBookmarkService.js'
 import { IAcpLastSessionCwdService } from '../services/acp/session/acpLastSessionCwdService.js'
+import { IAcpChatScrollStateService } from '../services/acp/session/acpChatScrollState.js'
 
 export class AcpInitContribution extends Disposable implements IWorkbenchContribution {
   constructor(
@@ -29,6 +30,7 @@ export class AcpInitContribution extends Disposable implements IWorkbenchContrib
     @IAcpSessionFilterService sessionFilter: IAcpSessionFilterService,
     @ISessionBookmarkService sessionBookmarks: ISessionBookmarkService,
     @IAcpLastSessionCwdService lastSessionCwd: IAcpLastSessionCwdService,
+    @IAcpChatScrollStateService chatScrollState: IAcpChatScrollStateService,
   ) {
     super()
     void history.initialize()
@@ -39,5 +41,6 @@ export class AcpInitContribution extends Disposable implements IWorkbenchContrib
     void sessionFilter.initialize()
     void sessionBookmarks.initialize()
     void lastSessionCwd.initialize()
+    void chatScrollState.initialize()
   }
 }

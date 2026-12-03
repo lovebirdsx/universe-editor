@@ -39,6 +39,15 @@ export interface AcpChatCollapseState {
 export interface AcpChatAnchor {
   key: string
   offset: number
+  /**
+   * Durable wire id (`AcpMessage.messageId`) when the anchor is a user message.
+   * Message slot keys are per-AcpSession counters (`m:12`) that restart on the
+   * replay of a resumed session, so they can point at a different row after a
+   * close → resume; the wire id is the agent-side identity and survives.
+   */
+  wireId?: string
+  /** Display index at capture time — the last-resort fallback when neither the slot key nor the wire id resolves. */
+  index?: number
 }
 
 /**
@@ -71,6 +80,30 @@ export interface AcpChatViewState {
 }
 
 /**
+ * The compact slice of `AcpChatViewState` worth persisting across a close /
+ * restart. Measurements, collapse overrides and inner-expansion state stay
+ * in-memory: they are large and cheap to regenerate, while a wrong position is
+ * what the user actually notices.
+ */
+export interface AcpChatScrollSnapshot {
+  readonly scrollTop: number
+  readonly stuck: boolean
+  readonly anchor?: AcpChatAnchor
+}
+
+/**
+ * Backing store for the durable half of the cache. Implemented by
+ * `AcpChatScrollStateService` (WORKSPACE-scoped persisted state); kept as a
+ * structural interface here so the cache stays free of DI and the service
+ * import direction never cycles.
+ */
+export interface AcpChatScrollPersister {
+  initialize(): Promise<void>
+  get(sessionId: string): AcpChatScrollSnapshot | undefined
+  save(sessionId: string, snapshot: AcpChatScrollSnapshot): void
+}
+
+/**
  * Sessions whose scroll state is kept. A state carries the virtualizer's per-slot
  * measurement array, which grows with the timeline, so an entry is not free even though
  * the value looks like UI trivia.
@@ -99,13 +132,60 @@ function lruSet<K, V>(map: Map<K, V>, key: K, value: V): void {
 class AcpChatViewStateCacheImpl {
   private readonly _map = new Map<string, AcpChatViewState>()
   private readonly _focusSurfaces = new Map<string, AcpFocusSurface>()
+  private _persister: AcpChatScrollPersister | undefined
+  /** Resolves once the attached persister's first load lands (or immediately when none is attached). */
+  private _hydration: Promise<void> = Promise.resolve()
+
+  /**
+   * Wire the durable store. Called by `AcpChatScrollStateService` from its
+   * constructor — the cache itself is a module singleton so the service can
+   * attach without either side importing the other at runtime.
+   */
+  attachPersister(persister: AcpChatScrollPersister): void {
+    this._persister = persister
+    // Kick hydration here so a resumed session can await it via whenHydrated();
+    // a failed load must not leave the promise pending forever.
+    this._hydration = persister.initialize().catch(() => undefined)
+  }
+
+  detachPersister(persister?: AcpChatScrollPersister): void {
+    if (persister !== undefined && this._persister !== persister) return
+    this._persister = undefined
+    this._hydration = Promise.resolve()
+  }
+
+  /**
+   * Resolves when the persisted store has hydrated. `_resumeSessionInner` awaits
+   * this alongside history hydration so the ChatScroll's first render reads a
+   * complete `saved` — mounting earlier would seed the virtualizer from a miss
+   * and the later restore effect would never re-read.
+   */
+  whenHydrated(): Promise<void> {
+    return this._hydration
+  }
 
   save(sessionId: string, state: AcpChatViewState): void {
     lruSet(this._map, sessionId, state)
+    const snapshot: AcpChatScrollSnapshot = state.anchor
+      ? { scrollTop: state.scrollTop, stuck: state.stuck, anchor: state.anchor }
+      : { scrollTop: state.scrollTop, stuck: state.stuck }
+    this._persister?.save(sessionId, snapshot)
   }
 
   load(sessionId: string): AcpChatViewState | undefined {
-    return this._map.get(sessionId)
+    const inMemory = this._map.get(sessionId)
+    if (inMemory) return inMemory
+    // Fallback to the durable snapshot (a session whose live entry was dropped
+    // by closeSession or an editor restart). `focusedKey` is not persisted — the
+    // restore falls back to no selection, same as a first visit.
+    const persisted = this._persister?.get(sessionId)
+    if (!persisted) return undefined
+    return {
+      scrollTop: persisted.scrollTop,
+      stuck: persisted.stuck,
+      focusedKey: null,
+      ...(persisted.anchor ? { anchor: persisted.anchor } : {}),
+    }
   }
 
   loadFocusSurface(sessionId: string): AcpFocusSurface | undefined {
@@ -127,6 +207,8 @@ class AcpChatViewStateCacheImpl {
   _resetForTests(): void {
     this._map.clear()
     this._focusSurfaces.clear()
+    this._persister = undefined
+    this._hydration = Promise.resolve()
   }
 }
 

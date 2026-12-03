@@ -1570,11 +1570,13 @@ export class AcpSessionService
     // restored AcpSessionEditorInput triggers an auto-resume via useEffect that
     // races with the load. Wait for hydration so a transient empty-state
     // lookup doesn't masquerade as a genuine "unknown id".
-    try {
-      await this._history.initialize()
-    } catch {
-      // best-effort — proceed and let the lookup decide
-    }
+    //
+    // The scroll-state cache hydrates in parallel: ChatScroll mounts mid-replay
+    // (the spinner is replaced by the first replayed row), reads its saved
+    // position exactly once at mount, and must not race the store read. Waiting
+    // on the cache singleton avoids threading another dependency through this
+    // constructor (and its dozens of test construction sites).
+    await Promise.allSettled([this._history.initialize(), AcpChatViewStateCache.whenHydrated()])
     const entry = this._history.get(sessionId)
     if (!entry) {
       throw new Error(`Unknown agent session id: ${sessionId}`)

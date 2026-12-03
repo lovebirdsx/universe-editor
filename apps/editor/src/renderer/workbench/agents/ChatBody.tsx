@@ -716,6 +716,13 @@ function ChatScroll({
   const timeline = useObservable(session.timeline)
   const status = useObservable(session.status)
   const isRunning = status === 'running'
+  // Durable id once the agent issued one. The persisted scroll state is keyed by
+  // it (not the per-instance local id) so a close → resume from the Sessions
+  // list — and an editor restart, where the rebuilt session's id IS the durable
+  // id — lands on the same entry. Subscribed so the key flips when attach
+  // completes; persist() re-reads the ref-free value on every write.
+  const durableSessionId = useObservable(session.sessionIdOnAgent)
+  const viewKey = durableSessionId ?? session.id
   // The pinned plan bar is a navigation stop (inserted into the move sequence
   // right after the first user message) but lives outside the timeline; only
   // its presence matters here, so the ref is what the handle closures read.
@@ -812,7 +819,7 @@ function ChatScroll({
       showLinkHints: (inNewTab) => linkHintsRef.current.show(inNewTab),
     },
   })
-  const saved = AcpChatViewStateCache.load(session.id)
+  const saved = AcpChatViewStateCache.load(viewKey)
   const stickRef = useRef(saved?.stuck ?? true)
   // True while we are re-applying a restored scrollTop as content settles, so
   // the programmatic scrolls it triggers don't get mistaken for the user
@@ -1127,7 +1134,17 @@ function ChatScroll({
     // detached node would report scrollTop 0). Either way reading the live DOM
     // here would clobber the position handleScroll already saved. Only trust the
     // DOM while the container is still connected; otherwise keep the saved value.
-    const prev = AcpChatViewStateCache.load(session.id)
+    //
+    // Also read the pre-attach local-id entry when the durable key has none: a
+    // fresh session can be scrolled before attach, and the durable key only
+    // exists from then on.
+    const prev =
+      AcpChatViewStateCache.load(viewKey) ??
+      (viewKey !== session.id ? AcpChatViewStateCache.load(session.id) : undefined)
+    // Never synthesize a "top, stuck" snapshot for an unknown session: an
+    // unmount after hydration could otherwise write {scrollTop: 0, stuck: true}
+    // over the persisted row this feature exists to keep.
+    if (!(el?.isConnected ?? false) && prev === undefined) return
     // While a restore is still converging (its RAF window hasn't ended), the live
     // scrollTop/anchor are mid-flight — not where the user left the view. A quick
     // switch-back-and-away unmounts during this window; capturing now would write
@@ -1144,8 +1161,27 @@ function ChatScroll({
     // scrollTop cannot. Only computable while connected and virtualizing; keep
     // the previous anchor otherwise so an unmount flush never wipes it.
     const vz = virtualizerRef.current
-    const anchor =
+    let anchor: AcpChatAnchor | undefined =
       canReadDom && el && virtualizeRef.current && vz ? captureAnchor(el) : prev?.anchor
+    // Enrich a fresh capture with the wire id / display index. The slot key alone
+    // is a per-AcpSession counter for messages (`m:12`) and can point at a
+    // different row once resumed history replays; the user message's wire id
+    // survives that.
+    if (canReadDom && anchor !== undefined) {
+      const captured = anchor
+      const list = displayTimelineRef.current
+      const index = list.findIndex((it) => slotKey(it) === captured.key)
+      if (index >= 0) {
+        const item = list[index]
+        anchor = {
+          ...captured,
+          index,
+          ...(item?.kind === 'message' && item.message.messageId !== undefined
+            ? { wireId: item.message.messageId }
+            : {}),
+        }
+      }
+    }
     const stuck = canReadDom ? stickRef.current : (prev?.stuck ?? stickRef.current)
     // Measurements (A): the real per-row heights, captured before unmount and
     // replayed via initialMeasurementsCache. Persist ONLY rows that were actually
@@ -1175,8 +1211,8 @@ function ChatScroll({
     if (contentExpandedRef.current.size > 0) {
       next.contentExpandedKeys = [...contentExpandedRef.current]
     }
-    AcpChatViewStateCache.save(session.id, next)
-  }, [session.id])
+    AcpChatViewStateCache.save(viewKey, next)
+  }, [session.id, viewKey])
 
   // Persist whenever the overrides change (Alt+F / chevron) or the open sub-agent
   // card moves (chevron on a card header).
@@ -1355,45 +1391,74 @@ function ChatScroll({
   // and the two would creep against each other) and set restoringRef so handleScroll
   // / the ResizeObserver treat the mid-flight position as not-yet-settled. Any real
   // user scroll input aborts immediately and lets the new position stand.
-  const runScrollConvergence = useCallback((applyOnce: () => void) => {
-    const el = containerRef.current
-    if (!el) return
-    activeScrollStopRef.current?.()
-    restoringRef.current = true
-    const vz0 = virtualizerRef.current
-    if (vz0) vz0.shouldAdjustScrollPositionOnItemSizeChange = () => false
+  const runScrollConvergence = useCallback(
+    (
+      applyOnce: () => void,
+      options?: {
+        /**
+         * Keep the convergence window alive while this returns true. The restore
+         * loop uses it to ride out a history replay (`session/load`), which can
+         * stream rows for far longer than the default 600ms window; the caller
+         * still gets a 600ms settle tail once it turns false.
+         */
+        keepAlive?: () => boolean
+        /** Hard cap so a wedged replay cannot keep the loop alive forever. */
+        maxDurationMs?: number
+      },
+    ) => {
+      const el = containerRef.current
+      if (!el) return
+      activeScrollStopRef.current?.()
+      restoringRef.current = true
+      const vz0 = virtualizerRef.current
+      if (vz0) vz0.shouldAdjustScrollPositionOnItemSizeChange = () => false
 
-    applyOnce()
-
-    let rafId: OwnerFrame | undefined
-    const startedAt = performance.now()
-    const stop = (): void => {
-      if (!restoringRef.current) return
-      restoringRef.current = false
-      if (activeScrollStopRef.current === stop) activeScrollStopRef.current = undefined
-      const vz = virtualizerRef.current
-      if (vz) {
-        vz.shouldAdjustScrollPositionOnItemSizeChange = shouldAdjustTimelineScrollOnSizeChange
-      }
-      cancelOwnerFrame(rafId)
-      el.removeEventListener('wheel', stop)
-      el.removeEventListener('pointerdown', stop)
-      el.removeEventListener('keydown', stop)
-    }
-    const tick = (): void => {
-      rafId = undefined
-      if (!restoringRef.current) return
       applyOnce()
-      if (performance.now() - startedAt < 600) rafId = requestOwnerFrame(el, tick)
-      else stop()
-    }
-    rafId = requestOwnerFrame(el, tick)
-    el.addEventListener('wheel', stop, { passive: true })
-    el.addEventListener('pointerdown', stop)
-    el.addEventListener('keydown', stop)
-    activeScrollStopRef.current = stop
-    return stop
-  }, [])
+
+      let rafId: OwnerFrame | undefined
+      const startedAt = performance.now()
+      const maxDurationMs = options?.maxDurationMs ?? Number.POSITIVE_INFINITY
+      // Sliding deadline: keepAlive() pushes it out every frame; once the caller
+      // stops asking, the remaining 600ms is the settle window.
+      let deadline = startedAt + 600
+      const stop = (): void => {
+        if (!restoringRef.current) return
+        restoringRef.current = false
+        if (activeScrollStopRef.current === stop) activeScrollStopRef.current = undefined
+        const vz = virtualizerRef.current
+        if (vz) {
+          vz.shouldAdjustScrollPositionOnItemSizeChange = shouldAdjustTimelineScrollOnSizeChange
+        }
+        cancelOwnerFrame(rafId)
+        el.removeEventListener('wheel', stop)
+        el.removeEventListener('pointerdown', stop)
+        el.removeEventListener('keydown', stop)
+      }
+      const tick = (): void => {
+        rafId = undefined
+        if (!restoringRef.current) return
+        if (!el.isConnected) {
+          stop()
+          return
+        }
+        const now = performance.now()
+        if (options?.keepAlive?.() === true) deadline = now + 600
+        if (now >= deadline || now - startedAt >= maxDurationMs) {
+          stop()
+          return
+        }
+        applyOnce()
+        rafId = requestOwnerFrame(el, tick)
+      }
+      rafId = requestOwnerFrame(el, tick)
+      el.addEventListener('wheel', stop, { passive: true })
+      el.addEventListener('pointerdown', stop)
+      el.addEventListener('keydown', stop)
+      activeScrollStopRef.current = stop
+      return stop
+    },
+    [],
+  )
 
   // Restore a non-stuck scroll position saved before this session was unmounted
   // (tab switch / session switch). Two things make a raw scrollTop unreliable in
@@ -1480,9 +1545,32 @@ function ChatScroll({
     const applyOnce = (): void => {
       const vz = virtualizerRef.current
       if (anchor && virtualizeRef.current && vz) {
+        const list = displayTimelineRef.current
+        // Resolve the anchored row in the CURRENT timeline first. Message slot
+        // keys restart per AcpSession, so after a resume + replay `m:12` may name
+        // a different row; for user messages the wire id (messageId) is the
+        // durable identity. Tool-call / compaction keys are already durable, and
+        // agent messages have no wire id — best-effort via key/index for those.
+        let index = -1
+        let key: string | undefined
+        if (anchor.wireId !== undefined) {
+          index = list.findIndex(
+            (it) => it.kind === 'message' && it.message.messageId === anchor.wireId,
+          )
+          if (index >= 0) {
+            const item = list[index]
+            if (item) key = slotKey(item)
+          }
+        } else {
+          index = list.findIndex((it) => slotKey(it) === anchor.key)
+          if (index >= 0) key = anchor.key
+        }
         // Authoritative path: the anchored row is in the DOM — align by its real
         // rect, immune to estimated heights above it.
-        const node = el.querySelector<HTMLElement>(`[data-slot-key="${cssEscape(anchor.key)}"]`)
+        const node =
+          key === undefined
+            ? null
+            : el.querySelector<HTMLElement>(`[data-slot-key="${cssEscape(key)}"]`)
         if (node) {
           const relTop = node.getBoundingClientRect().top - el.getBoundingClientRect().top
           const max = Math.max(0, el.scrollHeight - el.clientHeight)
@@ -1494,16 +1582,30 @@ function ChatScroll({
         // (recomputes its range and mounts the row), so a later frame can take the
         // DOM path above. scrollToIndex is reliable here where a hand-set scrollTop
         // against the estimate coordinate system is not.
-        const index = displayTimelineRef.current.findIndex((it) => slotKey(it) === anchor.key)
         if (index >= 0) {
           vz.scrollToIndex(index, { align: 'start' })
+          return
+        }
+        // Neither the wire id nor the slot key resolves (the message left the
+        // replay, or this anchor predates wire ids): fall back to the captured
+        // display index, then to the raw pixel offset.
+        if (anchor.index !== undefined && anchor.index < list.length) {
+          vz.scrollToIndex(Math.max(0, anchor.index), { align: 'start' })
           return
         }
       }
       if (el.scrollTop !== saved.scrollTop) el.scrollTop = saved.scrollTop
     }
 
-    return runScrollConvergence(applyOnce)
+    // A resumed session mounts this chat mid-replay (the first replayed row
+    // replaces the spinner), and `session/load` can stream for far longer than
+    // the default 600ms window. Keep re-aligning while the replay flag is set so
+    // an anchored row that only appears later still gets its exact landing; the
+    // hard cap bounds a wedged replay. Any real user scroll input still aborts.
+    return runScrollConvergence(applyOnce, {
+      keepAlive: () => session.isReplayingHistory.get(),
+      maxDurationMs: 5 * 60_000,
+    })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
@@ -1864,7 +1966,10 @@ function ChatScroll({
       if (!el) return false
       el.focus({ preventScroll: true })
       handleRef.current.popoverHide()
-      if (options?.revealLastItem === true && stickRef.current) revealLastItemStart(el)
+      if (options?.revealLastItem === true && stickRef.current) {
+        activeScrollStopRef.current?.()
+        revealLastItemStart(el)
+      }
       return true
     },
     [handleRef, revealLastItemStart],
@@ -1898,6 +2003,10 @@ function ChatScroll({
       persist()
     }
     handle.move = (direction) => {
+      // A user-driven move owns scrollTop from here on: tear down an in-flight
+      // restore/pin loop (it can now stay alive through a long replay), or its
+      // next frame would drag the view back to the saved position.
+      activeScrollStopRef.current?.()
       // Navigate the filtered top-level timeline, not displayTimeline: the first
       // user message is sliced out of displayTimeline because the sticky bar
       // above the scroll container renders it — but it must stay keyboard-
@@ -1988,6 +2097,7 @@ function ChatScroll({
       focusAndReveal(next.key)
     }
     handle.moveLevel = (direction) => {
+      activeScrollStopRef.current?.()
       const raw = focusedKeyRef.current
       if (raw === null) return
       // The plan bar keeps its fold state outside the override store — fold and
@@ -2075,6 +2185,8 @@ function ChatScroll({
     handle.scrollTimeline = (target) => {
       const el = containerRef.current
       if (!el) return
+      // Explicit scroll command: the user's target wins over an in-flight restore.
+      activeScrollStopRef.current?.()
       // Setting scrollTop dispatches onScroll → handleScroll recomputes
       // stickRef and persists, so stick state stays correct without manual work.
       switch (target) {
@@ -2165,6 +2277,8 @@ function ChatScroll({
       persist()
     }
     handle.jumpToPlan = () => {
+      // Explicit jump: stop any restore/pin loop before writing scrollTop.
+      activeScrollStopRef.current?.()
       // Prefer the pinned plan bar: while the agent works, the plan lives on
       // `session.plan` and never reaches the timeline, so the bar is the only
       // place to focus. The bar is pinned above the scroll container — showing

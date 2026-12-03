@@ -8,6 +8,17 @@
 
 **输入框 `/rename` 是 agent 报告的特例**：CLI 内置 `/rename <name>`（别名 `/name`）由 agent 自己执行并写入 `customTitle`，fork 在回合结束经 `session_info_update` 推回。`AcpSession.sendPrompt` 命中时置 `_pendingAgentRename`（带用户输入的期望标题；裸 `/rename` 为 undefined），同时锁 `_titleGenerated`/`_titleLocked`，防止在途 AI 标题在 CLI 改名后回推 `set_session_title` 覆盖 agent 侧真值；收到匹配（复用 `isPromptEchoTitle` 的空白归一化 + `…` 截断容错）的上报后晋升为 manual（`_renameTitle(title, pushToAgent=false)`：覆盖受保护标题、打 `manualTitle`、**不回推**——agent 已持久化，回推只会追加重复 `custom-title`）。pending 只在匹配上报、显式 `renameTitle`（面板/列表重命名）和 dispose 时清理；**不要在 `_ingestPromptResponse` 或下一次普通 `sendPrompt` 清理**——fork 的标题在 `result` 之后的 `idle` 才推，prompt 可能仍在队列/steering。没有任何 `/rename` 时，agent 上报仍是最低优先级（与本地 AI 标题生成天然竞态，不能改成「不一致就覆盖」）。`LOCAL_COMMAND_NAMES` 把 `/rename`/`/name` 当本地命令跳过标题派生/AI 生成/firstPrompt，但**故意不**加进 fork 的 `BUILT_IN_COMMANDS`——那份用于回放，会把 `<command-args>` 剥掉、丢掉新标题。
 
+## 会话重开恢复滚动位置：durable id 持久化 + 历史回放期间保持收敛
+
+桌面原来只有内存态 `AcpChatViewStateCache`（LRU，切 tab 有效），close/重启即丢。该 cache 现在通过 `attachPersister` 挂上 `AcpChatScrollStateService`（storage key `acp.chatScrollState`，`PersistedStateBase` WORKSPACE 双桶，schema v1，LRU 100），只持久化 `scrollTop/stuck/anchor`；measurements/collapse/内容展开仍纯内存。四个易错点：
+
+- **键必须用 durable id**：`ChatBody` 用 `session.sessionIdOnAgent ?? session.id` 作 viewKey。新建会话 attach 前的写入落在 local key，`persist` 读 prev 时回退 `load(local)` 并在 attach 后改写 durable；resume/重启后 `id === sessionIdOnAgent` 才能命中。`closeSession` 只清内存 cache（`clear(localId)`），**绝不清持久层**——清了就没有「关闭标签后重开」恢复；显式删除的孤儿条目由 LRU 回收。
+- **恢复前等 hydrate**：`_resumeSessionInner` 与 history 并行 `await Promise.allSettled([history.initialize(), AcpChatViewStateCache.whenHydrated()])`。ChatScroll 在 replay 中途就挂载（spinner 换成首条回放行），`saved` 只在 mount 读一次，晚到的持久层不会被二次读取。服务在 hydrate 完成前 `save` 只写内存、不落盘（`_ready` 门），`_mergeOnLoad` 内存值优先，避免冷启动 `{0,true}` 覆盖磁盘。
+- **replay 期间保持收敛**：resume 的 `session/load` 常超过恢复 loop 原来的 600ms 窗口。`runScrollConvergence` 增加 `keepAlive: () => session.isReplayingHistory.get()`（replay 结束后仍保留 600ms 收敛尾，硬上限 5 分钟）。wheel/pointerdown/keydown 仍立即中止；`move`/`scrollTimeline`/`jumpToPlan`/`focusTimeline({revealLastItem})` 等程序化滚动入口先调 `activeScrollStopRef.current?.()`，否则旧 loop 会把视口拽回保存点。
+- **anchor 跨 replay**：消息 slot key 是每个 AcpSession 自增的 `m:<n>`，replay 后可能指向别的行。anchor 额外记录用户消息的 durable `wireId`（`message.messageId`）与 `index`；恢复顺序 wireId（找到则用当前 slot key 对 DOM rect）→ index → raw scrollTop，wireId 存在但找不到时不再用旧 key（可能已错位）。toolCall/compaction 的 key 本身 durable，行为不变。卸载 flush 在容器已 detach 且无 prev 时直接 return，绝不合成 `{0,true}`。
+
+移动端（`apps/mobile/src/session/Timeline.tsx`）同题不同解：sessionStorage 快照 `{scrollTop, atBottom, visibleCount, displayLength, displayMode}`，恢复时按 `displayLength` 差值补偿 `visibleCount` 并临时关闭 `scroll-behavior: smooth`；挂载恢复用 rAF 重试等内容长高，pending 期间不落盘、wheel/touchstart/keydown 取消；**只有 displayMode 变化才重置**，`sessionKey` 从 local ref 翻到 durable 不重置并迁移快照键（SessionPage 以路由 key remount 换会话）。
+
 ## 长 timeline 从底向上滚动抖动
 
 有两条独立成因，都会让 `scrollTop` 在某个落点上下高频振荡、直到手动拖进度条才停。

@@ -4,10 +4,38 @@ import type {
   MobileTimelineToolCallItem,
 } from '@universe-editor/mobile-protocol'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MobileClient } from '../../state/mobileClient.js'
 import { strings } from '../../strings.js'
 import { Timeline } from '../Timeline.js'
+import { readTimelineScroll, writeTimelineScroll } from '../timelineScrollState.js'
+
+const scrollHeightDescriptor = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollHeight')
+const clientHeightDescriptor = Object.getOwnPropertyDescriptor(
+  HTMLElement.prototype,
+  'clientHeight',
+)
+
+/** happy-dom has no layout; give every element a fixed scroll viewport. */
+function setScrollMetrics(scrollHeight: number, clientHeight: number): void {
+  Object.defineProperty(Element.prototype, 'scrollHeight', {
+    configurable: true,
+    get: () => scrollHeight,
+  })
+  Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
+    configurable: true,
+    get: () => clientHeight,
+  })
+}
+
+afterEach(() => {
+  if (scrollHeightDescriptor !== undefined) {
+    Object.defineProperty(Element.prototype, 'scrollHeight', scrollHeightDescriptor)
+  }
+  if (clientHeightDescriptor !== undefined) {
+    Object.defineProperty(HTMLElement.prototype, 'clientHeight', clientHeightDescriptor)
+  }
+})
 
 function toolCall(
   id: string,
@@ -631,5 +659,168 @@ describe('Timeline mobile image preview', () => {
     expect(screen.getByTestId('markdown-image').querySelector('img')?.src).toBe(
       'data:image/png;base64,AAA=',
     )
+  })
+})
+
+describe('Timeline scroll restore', () => {
+  const items: MobileTimelineItem[] = [userMessage('m1', 'first'), userMessage('m2', 'second')]
+
+  function seed(overrides: Partial<Parameters<typeof writeTimelineScroll>[1]>): void {
+    writeTimelineScroll('1:s1', {
+      scrollTop: 500,
+      atBottom: false,
+      visibleCount: 200,
+      displayLength: items.length,
+      displayMode: 'full',
+      updatedAt: 7,
+      ...overrides,
+    })
+  }
+
+  it('restores a non-bottom position once the content is tall enough', async () => {
+    seed({})
+    renderTimeline(items, 'full')
+    const scroll = screen.getByTestId('session-timeline')
+    // The first restore frame runs before layout exists; provide the metrics
+    // while the retry loop is still waiting, like a browser finishing layout.
+    setScrollMetrics(1200, 300)
+
+    await waitFor(() => expect(scroll.scrollTop).toBe(500))
+    expect(readTimelineScroll('1:s1')?.atBottom).toBe(false)
+  })
+
+  it('does not persist the clamped intermediate position while restoring', () => {
+    seed({})
+    renderTimeline(items, 'full')
+    const scroll = screen.getByTestId('session-timeline')
+    // Content is still too short, so the restore cannot land yet. A scroll
+    // event in this window (the browser clamping to 0) must not overwrite the
+    // saved target.
+    fireEvent.scroll(scroll)
+
+    expect(readTimelineScroll('1:s1')?.scrollTop).toBe(500)
+    expect(readTimelineScroll('1:s1')?.updatedAt).toBe(7)
+  })
+
+  it('re-pins to the newest message when the previous visit was at the bottom', () => {
+    setScrollMetrics(2000, 300)
+    seed({ scrollTop: 100, atBottom: true })
+    renderTimeline(items, 'full')
+    const scroll = screen.getByTestId('session-timeline')
+
+    expect(scroll.scrollTop).toBe(2000)
+    expect(screen.queryByText(strings.jumpToLatest)).toBeNull()
+  })
+
+  it('persists the live position and stick flag on scroll', () => {
+    renderTimeline(items, 'full')
+    const scroll = screen.getByTestId('session-timeline')
+    setScrollMetrics(1000, 300)
+
+    scroll.scrollTop = 200
+    fireEvent.scroll(scroll)
+
+    const stored = readTimelineScroll('1:s1')
+    expect(stored?.scrollTop).toBe(200)
+    expect(stored?.atBottom).toBe(false)
+    expect(stored?.visibleCount).toBe(200)
+    expect(stored?.displayLength).toBe(items.length)
+  })
+
+  it('widens the load-earlier window by the items that arrived while away', () => {
+    const many = Array.from({ length: 300 }, (_, index) =>
+      userMessage(`m${index}`, `hello ${index}`),
+    )
+    seed({ atBottom: true, visibleCount: 200, displayLength: 250 })
+    renderTimeline(many, 'full')
+
+    expect(screen.queryByText('hello 49')).toBeNull()
+    expect(screen.getByText('hello 50')).toBeTruthy()
+    expect(screen.getByText(strings.loadEarlier)).toBeTruthy()
+  })
+
+  it('cancels the pending restore when the user scrolls first', async () => {
+    seed({})
+    renderTimeline(items, 'full')
+    const scroll = screen.getByTestId('session-timeline')
+
+    fireEvent.wheel(scroll)
+    setScrollMetrics(1200, 300)
+    await new Promise((resolve) => setTimeout(resolve, 50))
+
+    expect(scroll.scrollTop).toBe(0)
+  })
+
+  it('flushes the restore target when unmounted before it settles', () => {
+    seed({})
+    const view = render(
+      <Timeline
+        sessionKey="1:s1"
+        timeline={items}
+        displayMode="full"
+        truncated={false}
+        client={client}
+      />,
+    )
+    view.unmount()
+
+    expect(readTimelineScroll('1:s1')?.scrollTop).toBe(500)
+    expect(readTimelineScroll('1:s1')?.atBottom).toBe(false)
+  })
+
+  it('resets to following the bottom when the display mode changes', () => {
+    seed({})
+    const view = render(
+      <Timeline
+        sessionKey="1:s1"
+        timeline={items}
+        displayMode="full"
+        truncated={false}
+        client={client}
+      />,
+    )
+    view.rerender(
+      <Timeline
+        sessionKey="1:s1"
+        timeline={items}
+        displayMode="onlyMessage"
+        truncated={false}
+        client={client}
+      />,
+    )
+
+    const stored = readTimelineScroll('1:s1')
+    expect(stored?.displayMode).toBe('onlyMessage')
+    expect(stored?.atBottom).toBe(true)
+    expect(stored?.visibleCount).toBe(200)
+  })
+
+  it('carries the snapshot when the session key flips to the durable id', () => {
+    const view = render(
+      <Timeline
+        sessionKey="1:local"
+        timeline={items}
+        displayMode="full"
+        truncated={false}
+        client={client}
+      />,
+    )
+    const scroll = screen.getByTestId('session-timeline')
+    setScrollMetrics(1000, 300)
+    scroll.scrollTop = 240
+    fireEvent.scroll(scroll)
+    expect(readTimelineScroll('1:local')?.scrollTop).toBe(240)
+
+    view.rerender(
+      <Timeline
+        sessionKey="1:durable"
+        timeline={items}
+        displayMode="full"
+        truncated={false}
+        client={client}
+      />,
+    )
+
+    expect(readTimelineScroll('1:durable')?.scrollTop).toBe(240)
   })
 })
