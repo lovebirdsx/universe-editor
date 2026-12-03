@@ -1,6 +1,7 @@
 import { memo, useMemo } from 'react'
 import { PanZoomOverlay } from '../components/PanZoomOverlay.js'
 import { strings } from '../strings.js'
+import { computeMermaidMaxScale } from './mermaidPreviewScale.js'
 
 export function MermaidPreviewOverlay({
   svg,
@@ -10,6 +11,10 @@ export function MermaidPreviewOverlay({
   readonly onClose: () => void
 }) {
   const html = useMemo(() => ({ __html: svg }), [svg])
+  const maxScale = useMemo(
+    () => computeMermaidMaxScale(svg, { width: window.innerWidth, height: window.innerHeight }),
+    [svg],
+  )
   return (
     <PanZoomOverlay
       testId="mermaid-preview"
@@ -17,6 +22,7 @@ export function MermaidPreviewOverlay({
       closeLabel={strings.imagePreviewClose}
       hint={strings.imagePreviewGestureHint}
       className="mermaid-preview"
+      maxScale={maxScale}
       onClose={onClose}
     >
       {({ transform, dragging, dismissOpacity }) => (

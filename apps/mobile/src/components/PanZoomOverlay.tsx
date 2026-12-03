@@ -8,6 +8,7 @@ import {
 import { createPortal } from 'react-dom'
 import {
   IDENTITY_TRANSFORM,
+  MAX_IMAGE_SCALE,
   isDoubleTap,
   movedBeyondTolerance,
   panImage,
@@ -30,6 +31,8 @@ export interface PanZoomOverlayProps {
   readonly closeLabel: string
   readonly hint?: string | undefined
   readonly className?: string | undefined
+  /** Pinch zoom ceiling; defaults to the image viewer's 4x. */
+  readonly maxScale?: number | undefined
   readonly onClose: () => void
   /** Applies the transform itself so the stage stays the children's direct parent. */
   readonly children: (state: PanZoomRenderState) => ReactNode
@@ -52,6 +55,7 @@ export function PanZoomOverlay({
   closeLabel,
   hint,
   className,
+  maxScale = MAX_IMAGE_SCALE,
   onClose,
   children,
 }: PanZoomOverlayProps) {
@@ -137,6 +141,7 @@ export function PanZoomOverlay({
           pinching.scale * (distance / pinching.distance),
           centre.x - window.innerWidth / 2,
           centre.y - window.innerHeight / 2,
+          maxScale,
         ),
       )
       return

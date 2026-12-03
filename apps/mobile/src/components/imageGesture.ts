@@ -21,9 +21,9 @@ const MOVE_TOLERANCE_PX = 4
 
 export const IDENTITY_TRANSFORM: ImageTransform = { scale: 1, x: 0, y: 0 }
 
-export function clampImageScale(scale: number): number {
+export function clampImageScale(scale: number, maxScale: number = MAX_IMAGE_SCALE): number {
   if (!Number.isFinite(scale)) return MIN_IMAGE_SCALE
-  return Math.min(MAX_IMAGE_SCALE, Math.max(MIN_IMAGE_SCALE, scale))
+  return Math.min(maxScale, Math.max(MIN_IMAGE_SCALE, scale))
 }
 
 /**
@@ -35,8 +35,9 @@ export function zoomAround(
   nextScale: number,
   anchorX: number,
   anchorY: number,
+  maxScale: number = MAX_IMAGE_SCALE,
 ): ImageTransform {
-  const scale = clampImageScale(nextScale)
+  const scale = clampImageScale(nextScale, maxScale)
   const ratio = scale / transform.scale
   return {
     scale,

@@ -18,6 +18,11 @@ describe('clampImageScale', () => {
     expect(clampImageScale(9)).toBe(4)
     expect(clampImageScale(Number.NaN)).toBe(1)
   })
+
+  it('honours a caller-supplied ceiling', () => {
+    expect(clampImageScale(9, 12)).toBe(9)
+    expect(clampImageScale(20, 12)).toBe(12)
+  })
 })
 
 describe('zoomAround', () => {
@@ -38,6 +43,10 @@ describe('zoomAround', () => {
     const beforeY = (40 - current.y) / current.scale
     expect((50 - next.x) / next.scale).toBeCloseTo(beforeX)
     expect((40 - next.y) / next.scale).toBeCloseTo(beforeY)
+  })
+
+  it('respects a custom ceiling', () => {
+    expect(zoomAround(IDENTITY_TRANSFORM, 30, 0, 0, 10).scale).toBe(10)
   })
 })
 

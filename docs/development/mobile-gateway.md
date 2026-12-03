@@ -1455,7 +1455,9 @@ localStorage，不走协议。后两个 key 的值为 `ask` / `never`，缺失�
 从网关下载同源动态 chunk（CSP `default-src 'self'` 无需放开 CDN，`style-src 'unsafe-inline'`
 覆盖 mermaid 注入的样式），之后由 Service Worker cache-first 缓存。桌面与手机共用同一个 loader
 与 `securityLevel: 'strict'`（DOMPurify）。流式消息只门控最后一个 AST 节点，已完成的图表可先渲染；
-点击图表进入 `PanZoomOverlay` 全屏查看，与图片预览共用捏合 / 拖动 / 双击 / 下滑手势。
+点击图表进入 `PanZoomOverlay` 全屏查看，与图片预览共用捏合 / 拖动 / 双击 / 下滑手势；
+Mermaid 预览按 SVG 的 viewBox 与视口计算缩放上限（`mermaidPreviewScale.ts`，保证每个 SVG 单位
+至少 2 CSS px，4x 起、24x 封顶），图片预览仍保持 4x。
 
 **M4 通知实现位置**：
 
