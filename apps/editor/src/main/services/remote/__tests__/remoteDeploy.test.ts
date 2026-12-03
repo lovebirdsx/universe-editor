@@ -51,6 +51,7 @@ import {
   RemoteConnectionFailure,
   classifyProbeFailure,
   classifyRunFailure,
+  isSshClientFailure,
 } from '../remoteFailure.js'
 import { getTempRoot, mkTempDir, removeDirWithRetry } from '@universe-editor/temp-root'
 
@@ -233,6 +234,21 @@ describe('defaultRemoteRunner timeouts', () => {
     })
     expect(result.spawnError).toBeTruthy()
     expect(result.timedOut).toBeUndefined()
+  })
+
+  it('decodes a Windows remote OEM-code-page stderr instead of emitting U+FFFD', async () => {
+    // `不是内部或外部命令` in GBK (936) — what cmd.exe writes for an unknown command.
+    const gbkStderr = Buffer.from([0xb2, 0xbb, 0xca, 0xc7, 0xc4, 0xda, 0xb2, 0xbf])
+    const script = `process.stdout.write('out\\n');process.stderr.write(Buffer.from(${JSON.stringify(
+      [...gbkStderr],
+    )}));process.exit(255)`
+    const result = await defaultRemoteRunner(process.execPath, ['-e', script], {
+      timeoutMs: 10_000,
+    })
+    expect(result.code).toBe(255)
+    expect(result.stdout).toBe('out\n')
+    expect(result.stderr).toContain('不是')
+    expect(result.stderr).not.toContain('�')
   })
 })
 
@@ -498,8 +514,46 @@ describe('failure classification', () => {
     expect(classifyProbeFailure({ code: 255, stderr: 'Permission denied (publickey)' })).toBe(
       'authentication',
     )
-    expect(classifyProbeFailure({ code: 255, stderr: 'Connection refused' })).toBe('transport')
+    expect(
+      classifyProbeFailure({
+        code: 255,
+        stderr: 'ssh: connect to host 127.0.0.1 port 22022: Connection refused',
+      }),
+    ).toBe('transport')
     expect(classifyProbeFailure({ code: 1, stderr: 'oops' })).toBe('unknown')
+  })
+
+  it('does not read a remote command exit 255 as an ssh transport failure', () => {
+    // cmd.exe reports the remote side of `uname -sm; (...) | head -n 1` this way;
+    // the 255 comes from the remote pipeline, not from the ssh client.
+    const result = {
+      code: 255,
+      stderr:
+        "'true)' is not recognized as an internal or external command,\r\noperable program or batch file.\r\n",
+    }
+    expect(classifyProbeFailure(result)).toBe('unknown')
+    expect(isSshClientFailure(result.stderr)).toBe(false)
+  })
+
+  it('recognizes a localized ssh client failure by its error lines', () => {
+    expect(isSshClientFailure('ssh: Could not resolve hostname nope: Name does not resolve')).toBe(
+      true,
+    )
+    expect(isSshClientFailure('Bad configuration option: ProxyComand'.concat('\r\n'))).toBe(true)
+    expect(
+      isSshClientFailure('ssh_exchange_identification: Connection closed by remote host'),
+    ).toBe(true)
+  })
+
+  it('does not read the post-quantum advisory banner as a failed connection', () => {
+    // Healthy connections print this on stderr alongside a successful command.
+    expect(
+      isSshClientFailure(
+        '** WARNING: connection is not using a post-quantum key exchange algorithm.\n' +
+          '** This session may be vulnerable to "store now, decrypt later" attacks.\n' +
+          '** The server may need to be upgraded. See https://openssh.com/pq.html\n',
+      ),
+    ).toBe(false)
   })
 
   it('labels a check failure with the transport', () => {
@@ -894,13 +948,47 @@ describe('RemoteDeployer platform probing', () => {
       if (remote === buildUnameCommand()) {
         return Promise.resolve({ code: 0, stdout: 'MINGW64_NT-10.0 x86_64\n', stderr: '' })
       }
-      return Promise.resolve({ code: 3, stdout: '', stderr: '' })
+      // A POSIX git-bash leaves %OS% literal.
+      return Promise.resolve({ code: 0, stdout: '%OS%.%PROCESSOR_ARCHITECTURE%\r\n', stderr: '' })
     }
     const deployer = new RemoteDeployer({ runner, serverVersion: '0.0.0' })
     const failure = deployer.checkRemoteServer('user@host')
     await expect(failure).rejects.toBeInstanceOf(RemoteConnectionFailure)
     await expect(failure).rejects.toMatchObject({ kind: 'platform' })
     await expect(failure).rejects.toThrow(/git-bash\/MSYS.*DefaultShell/s)
+  })
+
+  it('accepts a cmd.exe host that merely has git-bash on PATH', async () => {
+    const calls: string[] = []
+    const runner: RemoteRunner = (_command, args) => {
+      const remote = args[args.length - 1]!
+      calls.push(remote)
+      if (remote === buildUnameCommand()) {
+        // cmd.exe mangles `uname -sm; (...)` and forwards a 255 from the pipeline.
+        return Promise.resolve({
+          code: 255,
+          stdout: 'uname: unknown option -- ;\r\n',
+          stderr:
+            "'true)' is not recognized as an internal or external command,\r\n" +
+            'operable program or batch file.\r\n',
+        })
+      }
+      if (remote === buildWindowsProbeCommand()) {
+        return Promise.resolve({
+          code: 0,
+          stdout: 'UNIVERSE_REMOTE_OS=Windows_NT.AMD64\r\n',
+          stderr: '',
+        })
+      }
+      return Promise.resolve({ code: 3, stdout: '', stderr: '' })
+    }
+    const deployer = new RemoteDeployer({ runner, serverVersion: '0.0.0' })
+    await expect(deployer.checkRemoteServer('user@host')).resolves.toEqual({ state: 'not-running' })
+    expect(calls).toEqual([
+      buildUnameCommand(),
+      buildWindowsProbeCommand(),
+      buildWindowsCheckCommand('0.0.0'),
+    ])
   })
 
   it('fails fast on a uname probe timeout with a retryable error, without the windows probe', async () => {

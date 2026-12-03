@@ -654,12 +654,16 @@ export const defaultRemoteRunner: RemoteRunner = (command, args, options) =>
         // ssh/scp/tar are console programs and the Electron main process owns no
         // console to hand down: without this Windows flashes a window per call.
         windowsHide: true,
-        encoding: 'utf8',
+        // A Windows remote's cmd.exe writes its console OEM code page (GBK on
+        // zh-CN); strict UTF-8 would turn those into U+FFFD, so decode per stream.
+        encoding: 'buffer',
         maxBuffer: 64 * 1024 * 1024,
         timeout: options?.timeoutMs ?? LONG_COMMAND_TIMEOUT_MS,
         ...(options?.cwd !== undefined ? { cwd: options.cwd } : {}),
       },
-      (error, stdout, stderr) => {
+      (error, stdoutBuf, stderrBuf) => {
+        const stdout = decodeDiagnostic(stdoutBuf)
+        const stderr = decodeDiagnostic(stderrBuf)
         if (!error) {
           resolve({ code: 0, stdout, stderr })
           return
@@ -891,8 +895,8 @@ export class RemoteDeployer {
         `SSH connection to '${authority}' failed: uname probe timed out after ${unameResult.timeoutMs}ms`,
       )
     }
-    // exit 255 / spawn errors are ssh-client failures: the remote shell never ran,
-    // so the windows probe over the same dead transport cannot answer either.
+    // Only an ssh client failure means the remote shell never ran; every other
+    // outcome (including a remote-side exit 255) still needs the windows probe.
     const unameKind = classifyProbeFailure(unameResult)
     if (
       unameKind === 'transport' ||
@@ -904,72 +908,67 @@ export class RemoteDeployer {
         unameKind,
       )
     }
-    let resolved: ResolvedRemotePlatform
-    if (unameResult.code === 0) {
-      const uname = unameResult.stdout.split('\n')[0]?.trim() ?? ''
-      const [os] = uname.split(/\s+/)
-      if (os === undefined || os === '') {
-        throw new RemoteConnectionFailure(
-          `failed to probe remote platform: uname probe produced no OS name ('${uname}')`,
-          'platform',
-        )
-      }
-      if (/^(MINGW|MSYS|CYGWIN)/i.test(os)) {
-        // A Windows host whose sshd DefaultShell is git-bash/MSYS: bash's MSYS
-        // runtime rewrites `/d /s /c` argv entries into drive paths (D:/ S:/ C:/)
-        // when spawning cmd.exe, so no single command string works under all
-        // three shells. vscode remote-ssh has the same restriction.
-        throw new RemoteConnectionFailure(
-          `the remote Windows host's ssh shell is git-bash/MSYS ('${uname}'), which is not supported. ` +
-            'Set the OpenSSH DefaultShell to cmd.exe or PowerShell on the remote host ' +
-            '(registry key HKLM\\SOFTWARE\\OpenSSH, value DefaultShell) and reconnect.',
-          'platform',
-        )
-      }
-      resolved = { platform: 'posix', uname: unameResult.stdout }
-      this._logger.info(`[remote:${authority}] remote platform 'posix' (probe: uname '${uname}')`)
-    } else {
-      // uname ran but the shell is not POSIX (e.g. cmd's "not recognized"):
-      // only then does the windows probe tell a Windows remote from a broken shell.
-      const probe = await this._runner(
-        'ssh',
-        sshCommandArgs(authority, buildWindowsProbeCommand()),
-        { timeoutMs: REMOTE_PROBE_TIMEOUT_MS },
+    const uname = unameResult.stdout.split('\n')[0]?.trim() ?? ''
+    const [os] = uname.split(/\s+/)
+    if (os !== undefined && /^(MINGW|MSYS|CYGWIN)/i.test(os)) {
+      // A Windows host whose sshd DefaultShell is git-bash/MSYS: bash's MSYS
+      // runtime rewrites `/d /s /c` argv entries into drive paths (D:/ S:/ C:/)
+      // when spawning cmd.exe, so no single command string works under all
+      // three shells. vscode remote-ssh has the same restriction. A Windows
+      // host that merely has git-bash on PATH never answers uname at all
+      // (cmd.exe fails the `;` pipeline), so this name does identify the shell.
+      throw new RemoteConnectionFailure(
+        `the remote Windows host's ssh shell is git-bash/MSYS ('${uname}'), which is not supported. ` +
+          'Set the OpenSSH DefaultShell to cmd.exe or PowerShell on the remote host ' +
+          '(registry key HKLM\\SOFTWARE\\OpenSSH, value DefaultShell) and reconnect.',
+        'platform',
       )
-      if (probe.timedOut) {
-        throw new RemoteControlTimeoutError(
-          `SSH connection to '${authority}' failed: windows platform probe timed out after ` +
-            `${probe.timeoutMs}ms (uname probe: ${describeRunFailure(unameResult)})`,
-        )
-      }
-      const probeKind = classifyProbeFailure(probe)
-      if (
-        probeKind === 'transport' ||
-        probeKind === 'authentication' ||
-        probeKind === 'configuration'
-      ) {
-        throw new RemoteConnectionFailure(
-          `SSH connection to '${authority}' failed: ${describeRunFailure(probe)}`,
-          probeKind,
-        )
-      }
-      const match = /UNIVERSE_REMOTE_OS=Windows_NT\.(\S+)/.exec(probe.stdout)
-      if (match?.[1]) {
-        const arch = windowsArchFromProbe(match[1])
-        resolved = { platform: 'windows', arch }
-        this._logger.info(
-          `[remote:${authority}] remote platform 'windows-${arch}' (probe: ${match[1]})`,
-        )
-      } else {
-        // The probe result owns the failure reason; uname only supplies context.
-        throw new RemoteConnectionFailure(
-          `failed to probe remote platform: '${authority}' is neither a POSIX host ` +
-            `(uname probe: ${describeRunFailure(unameResult)}) nor a Windows host ` +
-            `(windows probe did not report UNIVERSE_REMOTE_OS (${describeRunFailure(probe)}))`,
-          'platform',
-        )
-      }
     }
+    // Exit code alone is not the verdict: cmd.exe's `uname: unknown option -- ;`
+    // also answers with 255 on 10.0.26100. A POSIX shell always identifies itself
+    // in uname's stdout, so anything else falls through to the windows probe.
+    const posixShell = unameResult.code === 0 && os !== undefined && os !== ''
+    if (posixShell) {
+      const resolved = { platform: 'posix', uname: unameResult.stdout } as const
+      this._logger.info(`[remote:${authority}] remote platform 'posix' (probe: uname '${uname}')`)
+      this._platformCache.set(authority, resolved)
+      return resolved
+    }
+    const probe = await this._runner('ssh', sshCommandArgs(authority, buildWindowsProbeCommand()), {
+      timeoutMs: REMOTE_PROBE_TIMEOUT_MS,
+    })
+    if (probe.timedOut) {
+      throw new RemoteControlTimeoutError(
+        `SSH connection to '${authority}' failed: windows platform probe timed out after ` +
+          `${probe.timeoutMs}ms (uname probe: ${describeRunFailure(unameResult)})`,
+      )
+    }
+    const probeKind = classifyProbeFailure(probe)
+    if (
+      probeKind === 'transport' ||
+      probeKind === 'authentication' ||
+      probeKind === 'configuration'
+    ) {
+      throw new RemoteConnectionFailure(
+        `SSH connection to '${authority}' failed: ${describeRunFailure(probe)}`,
+        probeKind,
+      )
+    }
+    const match = /UNIVERSE_REMOTE_OS=Windows_NT\.(\S+)/.exec(probe.stdout)
+    if (!match?.[1]) {
+      // The probe result owns the failure reason; uname only supplies context.
+      throw new RemoteConnectionFailure(
+        `failed to probe remote platform: '${authority}' is neither a POSIX host ` +
+          `(uname probe: ${describeRunFailure(unameResult)}) nor a Windows host ` +
+          `(windows probe did not report UNIVERSE_REMOTE_OS (${describeRunFailure(probe)}))`,
+        'platform',
+      )
+    }
+    const arch = windowsArchFromProbe(match[1])
+    const resolved = { platform: 'windows', arch } as const
+    this._logger.info(
+      `[remote:${authority}] remote platform 'windows-${arch}' (probe: ${match[1]})`,
+    )
     this._platformCache.set(authority, resolved)
     return resolved
   }

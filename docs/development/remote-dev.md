@@ -153,13 +153,18 @@ win32 整体 toLowerCase），但**所有拿它做字符串前缀匹配的对侧
 ## 4. Windows 远端主机
 
 **平台探测状态机**（`remoteDeploy.ts` 的 `_ensurePlatform`，per-authority 缓存）：先跑 `uname -sm`
-（`Linux` / `Darwin` → posix；`MINGW` / `MSYS` / `CYGWIN` → 判定为 git-bash 直接拒绝，见下）。ssh 自身失败
-（exit 255 / spawn 错误，见 `remoteFailure.ts` 的 `RemoteFailureKind`）直接抛
+（`Linux` / `Darwin` → posix；`MINGW` / `MSYS` / `CYGWIN` → 判定为 git-bash 直接拒绝，见下）。只有 ssh **客户端**
+自己失败（stderr 带 `ssh: ` 等客户端错误行，见 `remoteFailure.ts` 的 `isSshClientFailure`）才直接抛
 `SSH connection to '<authority>' failed: ...`，**不再跑 windows probe**——同一个死传输再探测一次只会重复报错。
-只有 uname 真的执行了但 shell 不是 POSIX（如 cmd 的 `'uname' 不是内部或外部命令`）才退到
+**exit 255 不等于传输失败**：远端命令自己也能返回 255（cmd.exe 跑 `uname -sm; ... | head -n 1` 时 `head` 转发
+255），这种一律当「远端 shell 不是 POSIX」继续探测，否则 Windows 远端永远握手不上。其余情况
+（cmd 的 `'uname' 不是内部或外部命令`、255、空输出）才退到
 `cmd /c "echo UNIVERSE_REMOTE_OS=%OS%.%PROCESSOR_ARCHITECTURE%"`（cmd 与 PowerShell 两种默认 shell 都能执行）；
 `AMD64` → x64、`ARM64` → arm64。失败的 kind 随 `RemoteCheckResult.error.failureKind` 一路带到连接状态机，
 供触发器保活区分永久失败（认证 / 平台 / 配置 / 协议）与可重试的传输失败。
+
+**远端 stderr 解码**：`defaultRemoteRunner` 用 `encoding: 'buffer'` + `decodeDiagnostic`
+（严格 UTF-8 → gb18030 兜底），否则 cmd.exe 用 OEM 代码页（中文系统 GBK）写的「不是内部或外部命令」会变成乱码。
 
 **控制面超时重试**：只读的探测 / check（uname、windows probe、`bootstrap check`）超时抛
 `RemoteControlTimeoutError`，由 `remoteConnectionMainService._bringUp` 等 5s 后**整体重跑 bring-up**，最多 2 次，
