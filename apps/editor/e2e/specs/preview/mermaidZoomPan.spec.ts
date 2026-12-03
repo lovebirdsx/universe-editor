@@ -56,6 +56,21 @@ async function readTransform(
   }, selector)
 }
 
+async function readPaintHints(
+  page: Page,
+  selector: string,
+): Promise<{ willChange: string; is3dTransform: boolean } | null> {
+  return page.evaluate((sel) => {
+    const el = document.querySelector(sel) as HTMLElement | null
+    if (el === null) return null
+    const style = getComputedStyle(el)
+    return {
+      willChange: style.willChange,
+      is3dTransform: style.transform.startsWith('matrix3d('),
+    }
+  }, selector)
+}
+
 async function dispatchWheel(
   page: Page,
   selector: string,
@@ -130,6 +145,14 @@ test.describe('mermaid diagram zoom/pan', () => {
     const zoomed = await readTransform(page, CONTENT)
     expect(zoomed.scale).toBeGreaterThan(1)
 
+    // A promoted (will-change/3D) content box pins the SVG raster scale, so
+    // zoom magnifies a bitmap and vectors go soft. Pixel sharpness is checked
+    // by hand; this guards the compositing cause.
+    expect(await readPaintHints(page, CONTENT)).toEqual({
+      willChange: 'auto',
+      is3dTransform: false,
+    })
+
     // A plain wheel is left to the preview scroller and does not change the zoom.
     expect(await dispatchWheel(page, VIEWPORT, { deltaY: -120 })).toBe(false)
     expect(await readTransform(page, CONTENT)).toEqual(zoomed)
@@ -182,6 +205,10 @@ test.describe('mermaid diagram zoom/pan', () => {
     await expect(page.locator(OVERLAY)).toBeVisible()
     expect(await dispatchWheel(page, OVERLAY_STAGE, { deltaY: -120, ctrlKey: true })).toBe(true)
     expect((await readTransform(page, OVERLAY_CONTENT)).scale).toBeGreaterThan(1)
+    expect(await readPaintHints(page, OVERLAY_CONTENT)).toEqual({
+      willChange: 'auto',
+      is3dTransform: false,
+    })
     await page.locator(OVERLAY_STAGE).dblclick()
     expect(await readTransform(page, OVERLAY_CONTENT)).toEqual({ x: 0, y: 0, scale: 1 })
     await page.evaluate((sel) => {

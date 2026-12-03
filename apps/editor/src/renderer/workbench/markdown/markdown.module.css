@@ -251,12 +251,15 @@
   outline-offset: -1px;
 }
 
+/* Keep this box uncomposited: will-change (or translateZ) makes Chromium
+   rasterize the inline SVG at layout scale and magnify that texture on zoom,
+   so the vectors go soft. Without the hint the transform is rasterized at its
+   final scale instead. */
 .mermaidContent {
   display: flex;
   justify-content: center;
   width: 100%;
   transform-origin: 50% 50%;
-  will-change: transform;
 }
 
 .mermaidContent svg {
@@ -353,12 +356,13 @@
 }
 
 /* width/height 100% + preserveAspectRatio (mermaid's default xMidYMid meet)
-   makes identity === fit-to-screen without measuring the SVG. */
+   makes identity === fit-to-screen without measuring the SVG. Keep the box
+   uncomposited (see .mermaidContent): promoting it would pin the SVG raster
+   scale, so zooming would magnify a cached bitmap instead of rasterizing vectors. */
 .mermaidOverlayContent {
   width: 100%;
   height: 100%;
   transform-origin: 50% 50%;
-  will-change: transform;
 }
 
 .mermaidOverlayContent svg {
