@@ -457,6 +457,7 @@ describe('AcpTerminalMainService — remote routing', () => {
     const connService: IRemoteConnectionService = {
       _serviceBrand: undefined,
       getState: () => undefined,
+      isUserDisconnected: () => false,
       getConnection: async () => conn,
       connect: async () => conn,
       openExtensionHostConnection: async () => {

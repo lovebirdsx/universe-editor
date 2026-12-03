@@ -600,6 +600,7 @@ function makeRemoteFixture(opts?: { leakSafe?: boolean }): RemoteFixture {
   const connService: IRemoteConnectionService = {
     _serviceBrand: undefined,
     getState: () => undefined,
+    isUserDisconnected: () => false,
     getConnection: async () => {
       connectionCalls++
       await gate

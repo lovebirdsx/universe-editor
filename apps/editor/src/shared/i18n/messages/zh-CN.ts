@@ -1698,6 +1698,8 @@ export const ZH_CN_MESSAGES: MessageMap = {
   'settings.triggers': 'Agent 触发器',
   'settings.triggers.maxConcurrentRuns':
     '本机同时执行的触发器发起运行的最大数量。每个触发器自身的 concurrency 限制仍然生效。',
+  'settings.triggers.remote.keepAlive':
+    '让已登记的远程工作区在编辑器运行期间保持连接：没有打开远程窗口时，触发器仍会按计划调度并执行轮询。开启后编辑器会在启动时静默建立 SSH 连接（WSL 会启动对应发行版）；到点运行时仍会打开该工作区的窗口（后台模式下为隐藏窗口）。需要非交互式 SSH 认证（密钥或 agent）；你手动断开的主机不会被自动重连。',
   'settings.scm.blame.editorDecoration.disableHover':
     '禁用指向行内 blame 标注时显示完整提交信息的悬浮提示。',
   'settings.scm.blame.editorDecoration.enabled': '在行尾显示光标所在行的 blame 信息。',

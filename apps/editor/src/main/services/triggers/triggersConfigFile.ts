@@ -21,6 +21,7 @@ import {
 import {
   TRIGGER_DEFAULTS,
   TRIGGERS_MAX_CONCURRENT_RUNS_KEY,
+  TRIGGERS_REMOTE_KEEP_ALIVE_KEY,
   TRIGGERS_WORKSPACE_CONFIG_FILE,
   TRIGGERS_WORKSPACE_DIR,
   type TriggersConfig,
@@ -143,14 +144,27 @@ export function normalizeMaxConcurrentRuns(value: unknown): number {
  * value falls back to the default instead of failing startup.
  */
 export async function readMaxConcurrentRunsSetting(configDir: string): Promise<number> {
-  let raw: Record<string, unknown> | undefined
+  const raw = await readSettingsObject(configDir)
+  return normalizeMaxConcurrentRuns(raw?.[MAX_CONCURRENT_RUNS_SETTING_KEY])
+}
+
+/**
+ * Reads the remote keep-alive opt-in. Only an explicit JSON boolean `true`
+ * enables it; a missing / unparsable setting stays off.
+ */
+export async function readRemoteKeepAliveSetting(configDir: string): Promise<boolean> {
+  const raw = await readSettingsObject(configDir)
+  return raw?.[TRIGGERS_REMOTE_KEEP_ALIVE_KEY] === true
+}
+
+async function readSettingsObject(configDir: string): Promise<Record<string, unknown> | undefined> {
   try {
     const text = await readFile(join(configDir, 'settings.json'), 'utf8')
-    if (text.trim() !== '') {
-      raw = parse(text, [], { allowTrailingComma: true }) as Record<string, unknown> | undefined
-    }
+    if (text.trim() === '') return undefined
+    const parsed = parse(text, [], { allowTrailingComma: true })
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return undefined
+    return parsed as Record<string, unknown>
   } catch {
-    return TRIGGER_DEFAULTS.maxConcurrentRuns
+    return undefined
   }
-  return normalizeMaxConcurrentRuns(raw?.[MAX_CONCURRENT_RUNS_SETTING_KEY])
 }

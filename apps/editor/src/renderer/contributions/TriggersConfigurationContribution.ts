@@ -22,6 +22,7 @@ import { TRIGGERS_SCHEMA } from '../../shared/triggers/configParse.js'
 import {
   TRIGGER_DEFAULTS,
   TRIGGERS_MAX_CONCURRENT_RUNS_KEY,
+  TRIGGERS_REMOTE_KEEP_ALIVE_KEY,
   TRIGGERS_WORKSPACE_CONFIG_FILE,
   TRIGGERS_WORKSPACE_DIR,
 } from '../../shared/triggers/types.js'
@@ -66,14 +67,28 @@ export class TriggersConfigurationContribution
               'Maximum number of trigger-initiated agent runs that may execute at the same time on this machine. Individual triggers also have their own `concurrency` limit.',
             ),
           },
+          [TRIGGERS_REMOTE_KEEP_ALIVE_KEY]: {
+            type: 'boolean',
+            default: TRIGGER_DEFAULTS.remoteKeepAlive,
+            description: localize(
+              'settings.triggers.remote.keepAlive',
+              'Keep registered remote workspaces connected while the editor is running: triggers keep scheduling and polling without an open remote window. The editor connects to SSH hosts silently on startup (WSL starts the distro); a due run still opens that workspace in a window (hidden in background mode). Requires non-interactive SSH authentication; hosts you disconnect manually are never reconnected automatically.',
+            ),
+          },
         },
       }),
     )
     this._register(
       config.onDidChangeConfiguration((event) => {
-        if (!event.affectsConfiguration(TRIGGERS_MAX_CONCURRENT_RUNS_KEY)) return
-        const value = config.get<number>(TRIGGERS_MAX_CONCURRENT_RUNS_KEY)
-        void triggers.setMaxConcurrentRuns(value ?? TRIGGER_DEFAULTS.maxConcurrentRuns)
+        if (event.affectsConfiguration(TRIGGERS_MAX_CONCURRENT_RUNS_KEY)) {
+          const value = config.get<number>(TRIGGERS_MAX_CONCURRENT_RUNS_KEY)
+          void triggers.setMaxConcurrentRuns(value ?? TRIGGER_DEFAULTS.maxConcurrentRuns)
+        }
+        if (event.affectsConfiguration(TRIGGERS_REMOTE_KEEP_ALIVE_KEY)) {
+          void triggers.setRemoteKeepAlive(
+            config.get<boolean>(TRIGGERS_REMOTE_KEEP_ALIVE_KEY) === true,
+          )
+        }
       }),
     )
   }

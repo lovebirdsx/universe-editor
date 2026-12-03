@@ -107,6 +107,7 @@ function makeFixture(): Fixture {
   const connService: IRemoteConnectionService = {
     _serviceBrand: undefined,
     getState: () => undefined,
+    isUserDisconnected: () => false,
     getConnection: async () => {
       throw new Error('getConnection must not be used')
     },

@@ -158,8 +158,12 @@ export interface TriggerWorkspaceSummary {
 /** User setting for the machine-wide concurrent run cap (not per workspace). */
 export const TRIGGERS_MAX_CONCURRENT_RUNS_KEY = 'triggers.maxConcurrentRuns'
 
+/** Opt-in: keep registered remote workspaces connected and scheduled without a window. */
+export const TRIGGERS_REMOTE_KEEP_ALIVE_KEY = 'triggers.remote.keepAlive'
+
 export const TRIGGER_DEFAULTS = {
   maxConcurrentRuns: 2,
+  remoteKeepAlive: false,
   concurrency: 1,
   overflow: 'queue' as TriggerOverflow,
   queueLimit: 20,

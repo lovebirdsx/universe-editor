@@ -6,8 +6,8 @@ Agent 触发器的实现说明：主进程单例调度器 + 每窗口反向运�
 
 ## 1. 定位与边界
 
-- **配置是工作区级的**：定义存在 `<workspace>/.universe-editor/triggers.json`（可提交入库），工作区由文件所在目录隐式确定，文件里没有 `workspace` 字段。并发有两层：工作区文件根级可选 `maxConcurrentRuns`（本工作区所有触发器合计），以及机器级用户设置 `triggers.maxConcurrentRuns`（所有工作区合计），两者同时生效、取较小值。工作区可以是本地文件夹，也可以是远程工作区（`remote-ssh://<authority>/<path>`）；两者共用同一套配置语义，差别只在「在哪执行」与「何时可调度」（见 §2 与 §4）。
-- **后台发现 = 打开过即登记**：窗口打开含该文件的工作区、执行 `openConfig`，或打开触发器管理器（对调用窗口的当前工作区做一次幂等重扫；文件不存在只跳过、不创建）时，main 把工作区登记进 `<userData>/triggers/workspaces.json`，为它建配置读取通路；本地工作区在窗口关闭后继续调度，远程工作区则要求窗口保持打开（§4）。目录 / 文件消失时跳过并在日志体现。`workbench.action.triggers.removeWorkspace` 可把工作区移出登记表（停止调度）。登记表存**工作区 URI**（version 2，旧裸路径数据作废、不迁移）。
+- **配置是工作区级的**：定义存在 `<workspace>/.universe-editor/triggers.json`（可提交入库），工作区由文件所在目录隐式确定，文件里没有 `workspace` 字段。并发有两层：工作区文件根级可选 `maxConcurrentRuns`（本工作区所有触发器合计），以及机器级用户设置 `triggers.maxConcurrentRuns`（所有工作区合计），两者同时生效、取较小值。工作区可以是本地文件夹，也可以是远程工作区（`remote-ssh://<authority>/<path>`）；两者共用同一套配置语义，差别只在「在哪执行」与「何时可调度」（见 §2 与 §4）。机器级设置 `triggers.remote.keepAlive` 可让已登记的远程工作区在没有窗口时继续调度（默认关闭，见 §4）。
+- **后台发现 = 打开过即登记**：窗口打开含该文件的工作区、执行 `openConfig`，或打开触发器管理器（对调用窗口的当前工作区做一次幂等重扫；文件不存在只跳过、不创建）时，main 把工作区登记进 `<userData>/triggers/workspaces.json`，为它建配置读取通路；本地工作区在窗口关闭后继续调度，远程工作区默认要求窗口保持打开，开启 `triggers.remote.keepAlive` 后可由 main 静默保活（§4）。目录 / 文件消失时跳过并在日志体现。`workbench.action.triggers.removeWorkspace` 可把工作区移出登记表（停止调度）。登记表存**工作区 URI**（version 2，旧裸路径数据作废、不迁移）。
 - **本机激活闸门**：每条工作区触发器的定义指纹必须在本机确认一次（`workbench.action.triggers.confirmActivation`，存 `state.json` 的 `activationConfirmed`）。**这一次确认同时覆盖高权限模式**，`allowElevatedMode` 由它推导（见 §7）。未确认时不调度、不执行 poll 取数命令、不允许 `runNow`；定义一改指纹即失效。
 - **默认关闭**：`enabled` 缺省 `false`；全部关闭时不创建调度 / 轮询定时器（仅保留启动门控那一个定时器）。
 - **主进程单例**：调度、去重、状态、审计都在 main。renderer 只负责建会话、跑 Agent、收结果、解析判决。
@@ -58,7 +58,8 @@ TriggerMainService ── IPC facade / summary / audit / history / 装配
 | `triggerScheduler.ts` | 启动门控、错过槽位、poll 到期、唤醒定时器 | 只产生事件 / 委托 PollRunner，不启动 run |
 | `pollRunner.ts` | 同一触发器 poll 不重叠、命令执行、baseline、超过去重上限时只留最新 | 只经后端取数；结果交给 ledger |
 | `triggerRunLedger.ts` | acceptEvent、去重占位、pending、RunQueue、defer / drop / fail、watchdog、运行请求 | 去重检查与 `queued` 占位同步完成 |
-| `triggerWindowHub.ts` | host 注册、ready ack、`windowId → workspace`、后台开窗、reload / crash 回收 | 未 ack 的窗口不接 run；远程只在已开窗且已连接时路由 |
+| `triggerWindowHub.ts` | host 注册、ready ack、`windowId → workspace`、后台开窗、reload / crash 回收 | 未 ack 的窗口不接 run；远程仅在已连接且（已有窗口 或 keep-alive 开启）时路由 / 开窗 |
+| `triggerRemoteKeepAlive.ts` | 按已登记工作区维持远程连接：拨号、stagger、并发上限、失败退避、尊重用户断开 | **唯一**会为无窗口远程工作区发起 bring-up 的地方；只调 `getConnection()`，绝不调 `connect()` |
 | `triggerStateRepository.ts` | state / pending 持久化、启动孤儿清扫、TTL / 条数裁剪 | **唯一**写者；其他模块只通过 patch 接口改状态 |
 | `triggerExecutionBackend.ts` | 本地 / 远程 poll、runDir、report 读取、cwd 解析 | 远程代理每次重取，绝不跨 stop / reconnect 缓存 |
 | `triggerEventSources.ts` | 通用事件源注册表与 `unknown → { key, payload }` 归一 | 不 import 任何具体来源类型 |
@@ -77,6 +78,8 @@ TriggerMainService ── IPC facade / summary / audit / history / 装配
 - **报告读取**：远端 run 的 `report.md` 经同一通道读取（512 KB 上限），PC 报告标签页与手机网关共用。
 
 远程的 agent 会话本身也跑在远端（cwd = 远程工作区 + `session.cwd`），运行目录以**远端原生路径**作为 `additionalDirectories` 下发给会话。工作区身份统一为 URI 字符串（本地 `file:`、远程 `remote-ssh:`）；`workspaces.json` 与 `state.json` 都是 version 2（见 §3）。
+
+`triggers.remote.keepAlive` 只改变**调度阶段**的连接与窗口要求：开启后 main 会在启动时静默 `getConnection()` 已登记工作区的 authority（SSH 走非交互认证，WSL 会启动 distro），并在无窗口时保持 attach、继续 schedule / poll；到点运行时仍按「持有该工作区的窗口」路由，没有就后台开窗（§4 / §9）。事件源（Swarm 等）的上报路径不变，仍需要窗口存在。
 
 ### IPC 通道
 
@@ -189,9 +192,9 @@ state 的 per-trigger 记录、pending、RunQueue、运行请求、日志关联�
 
 ### 远程工作区门禁
 
-远程工作区额外要求**该工作区已有窗口打开，且连接状态为 `connected`**：
+默认（`triggers.remote.keepAlive` 关闭）下，远程工作区额外要求**该工作区已有窗口打开，且连接状态为 `connected`**：
 
-- **绝不后台开窗、绝不隐式建连**：本地工作区在窗口关闭后仍会按需开后台隐藏窗口继续调度；远程工作区不会。没有已打开窗口或未连接时，调度器只是不推进，不会为你打开远程窗口，也不会主动发起 SSH bring-up。
+- **默认不后台开窗、不隐式建连**：本地工作区在窗口关闭后仍会按需开后台隐藏窗口继续调度；远程工作区不会。没有已打开窗口或未连接时，调度器只是不推进，不会为你打开远程窗口，也不会主动发起 SSH bring-up。
 - 连接状态以同步查询读取（不建连接）；状态变化事件驱动 attach / detach 与 deferred 重放。
 - **无窗口 = detach**：远程工作区除了连接状态，还要求该工作区的窗口存在；窗口关闭即 detach，`poll` 与 `schedule` 停止推进（真实环境已验证：关窗后不再轮询 / 定时）。窗口重新打开后重新 attach 并重读配置；此前已接受但未启动的事件仍以 deferred 形态留在 pending，等窗口回来再重放。
 - **断连 = 错过**：`schedule` 在 offline 时不推进 `lastScheduledAt`、不写 pending；重连后由现有 `onMissed` 决定是否补跑（`skip` / `catch-up-once`），语义与「编辑器关闭期间错过」相同。
@@ -199,6 +202,19 @@ state 的 per-trigger 记录、pending、RunQueue、运行请求、日志关联�
 - **手动运行**：offline 时 `runNow` 直接报错（远程未连接），不排队、不留 pending。
 - **deferred**：事件已被接受、但在 run 启动前断连或窗口消失时，事件以 deferred 形态保留在 pending（释放 RunQueue 槽位、不 forget 去重 key、不记失败、不退避）；连接恢复且窗口回来时重放。
 - 远程工作区的发现仍发生在窗口打开工作区、执行 `openConfig` 或打开管理器重扫当前工作区时；未连接时只 deferred，窗口关闭后登记保留，但不调度。
+
+#### keep-alive 保活模式
+
+`triggers.remote.keepAlive` 是机器级布尔设置（默认 `false`，显式 opt-in；见 `TriggersConfigurationContribution` 与 `<configDir>/settings.json`）。开启后，调度阶段的门禁从「连接 + 窗口」放宽为「已登记 + 连接」，运行阶段仍要求窗口：
+
+- **启动静默连接**：`TriggerRemoteKeepAlive` 读取 `workspaces.json` 中所有远程工作区的 authority（归一后去重）。已 `connected` 的直接回调 catalog 重载；未连接的经 `IRemoteConnectionService.getConnection()` 拉起。**绝不调用 `connect()`**：后者会清掉用户显式断开标记。SSH 用现有 `BatchMode=yes` 非交互认证，密码 / 无 agent 会快速失败；WSL 会启动对应 distro。
+- **无窗口 attach**：catalog 的 `remoteWindowMissing`、attach 末尾门控、deferred 重放条件都对 keep-alive authority 放行；`detachRemoteWorkspacesWithoutWindow` 跳过这类 entry。配置读取、热加载、schedule / poll 因此在没有远程窗口时继续。连接恢复时 `reloadAuthority` 会重读该 authority 下窗口持有的工作区 + offline 快照 + 登记表中的工作区。
+- **到点运行仍发生在持有该工作区的窗口**：`resolveHost` 在已连接且 keep-alive 开启时走与本地相同的「找窗口 → `openWindowForFolderInBackground` → 等 host」路径；只有后台模式且无可见窗口时才会创建隐藏窗口。窗口开出来后保留，后续运行复用；同一工作区并发开窗在 hub 内按 workspace key 去重。连接在开窗 / 等 host 期间掉线会转成 deferred，而不是消耗失败次数。
+- **失败退避与限流**：拨号失败按 1m → 2m → 4m … 退避，上限 **10 分钟**；多 authority 稳定排序后约 2s 间隔启动、最多 2 个并发 bring-up，避免开机时同时拉起多个 SSH 部署 / WSL distro。所有定时器 unref，不阻塞退出。
+- **用户断开优先**：`closeConnection` / `stopServer` 置 `userDisconnected`；`isUserDisconnected()` 为 true 时 keep-alive 不拨号、不排重试。用户手动 Connect 后 `connect()` 清标记，`connected` 事件恢复 attach / 调度。
+- **动态开关**：`setRemoteKeepAlive(enabled)` 开启立即 `sync()`；关闭只 detach 无窗口的 entry，**不断开连接、不取消运行中的 run**。`configDirChanged` 会重读该设置。
+- **边界**：事件源（Swarm 等）仍需要窗口上报，keep-alive 不会凭空产生新事件；关窗前已 deferred 的旧事件在重连 + attach 后按原路径重放。最后一个窗口关闭时应用仍按现有 `window-all-closed` 策略退出，长期无人值守需配合后台模式 / 登录项。
+- **断连 = 错过 / poll 跳过 / 手动运行报错 / deferred** 的语义在两种模式下相同；keep-alive 只是移除了调度阶段的窗口要求。
 
 ### schedule
 
@@ -305,7 +321,7 @@ state 的 per-trigger 记录、pending、RunQueue、运行请求、日志关联�
 startRun
   ├─ 入口再查一次 isRunnable（暂停 / 禁用 / 待确认 → 释放槽位、forget key、不计失败）
   ├─ 读 pending 事件
-  ├─ TriggerWindowHub.resolveHost（本地：找窗口 / 后台开窗 / 等 host；远程：只找已打开窗口，不建连、不开窗）
+  ├─ TriggerWindowHub.resolveHost（本地：找窗口 / 后台开窗 / 等 host；远程：已连接且 keep-alive 开启时走同一路径，否则只找已打开窗口）
   ├─ host.isWorkspaceTrusted() → false 则失败（在创建 runDir 之前）
   ├─ 建 runs/<runId>/ 目录（远程经 triggerPoll.createRunDir，路径由远端 server 决定）
   ├─ buildRunRequest（渲染 prompt、由激活确认推导 allowElevatedMode；远程带 authority 与远端原生 cwd / runDir）
@@ -315,7 +331,7 @@ startRun
   └─ 失败 → failActiveRun（释放槽、forget key、记失败/退避）
 ```
 
-远程工作区在 `_resolveHost` 阶段若窗口已关闭或连接不再是 `connected`，事件不按失败处理，而是以 deferred 形态留在 pending（见 §4），等重连且窗口回来时重放。
+远程工作区在 `_resolveHost` 阶段若连接不再是 `connected`，事件不按失败处理，而是以 deferred 形态留在 pending（见 §4），等重连后重放。默认模式下窗口关闭同样 deferred；keep-alive 开启时改为后台开窗并等待 host（开窗失败 / host 超时按真实失败处理，若期间连接掉线则仍转 deferred）。
 
 `host.startRun` 是反向 RPC，没有自带传输超时。`_startHostRun()` 用 `startRunTimeoutMs`（默认 120s）做 `Promise.race`：超时则上层按失败处理并释放槽位；如果 renderer 之后才启动成功，main 会立即 `cancelRun` 并丢弃该 sessionId，避免出现不在调度器账上的会话。
 
@@ -324,7 +340,7 @@ startRun
 - **暂停与手动运行**：`runNow` 不再因单触发器暂停被拒绝，`acceptEvent` / `isRunnable` 对 `manual: true` / `manual:` 前缀放行 `state.paused`；`pausedAll` 仍一律拒绝。手动运行结束后不改变 `paused`（成功上报只清 `autoPaused`）。
 - **手动事件可携带事件数据**：`runNow(triggerKey, event?)` 接受 payload 与可选 `sourceKey`；main 经 `triggerManualPayload.ts` 只保留合法字段名（`^[A-Za-z0-9_]{1,64}$`）的标量值（字符串截断 4000、最多 64 个字段），非法 `sourceKey`（须匹配 `/^poll:[^\u0000\r\n]{1,512}$/u`）只记 debug 并忽略。`sourceKey` 仅在 poll 源下进入 `consumeKeys`；事件 key 仍是 `manual:<uuid>`——`isManualEventKey` 的暂停 / 退避放行依赖该前缀，不能改成 `poll:`。
 - **重新运行历史运行**：`rerunTriggerRun(runId, authority?)` 读取该 run 的 `event.json`，以 `manual:<uuid>` 事件调用 `runNow(entry.triggerKey, { payload })`——**不传 `sourceKey`**（原 poll 条目保持已消费），不改变调度去重状态，可反复验证。入口：管理器运行历史行、报告页右上角、`workbench.action.triggers.rerun`。目标 run 没有 `event.json` / `runDir`（功能上线前的记录）时提示「该次运行未保存输入」。
-- **窗口关闭 / reload**：`unregisterWindowHost` 与同 `windowId` 的**二次 `registerWindowHost`**（renderer reload）都会把它负责的 active run 标为失败（`The window ... closed / reloaded`），释放槽位。**登记表不受影响**：本地工作区继续调度、需要时会重新开后台窗口；远程工作区不会后台开窗，因此在窗口重新打开且连接 `connected` 之前不再调度。
+- **窗口关闭 / reload**：`unregisterWindowHost` 与同 `windowId` 的**二次 `registerWindowHost`**（renderer reload）都会把它负责的 active run 标为失败（`The window ... closed / reloaded`），释放槽位。**登记表不受影响**：本地工作区继续调度、需要时会重新开后台窗口；远程工作区在 keep-alive 开启时继续无窗口调度、下次到点重新开窗，默认模式下在窗口重新打开且连接 `connected` 之前不再调度。
 - **running 看门狗**：run 启动后按 `budget.timeoutMin + budget.approvalTimeoutMin + 10 分钟宽限` 设时；到期仍未 `reportRunEnd` → 记失败、释放槽位，并调用该窗口的 `host.cancelRun`（若 host 还在）。`reportRunEnd` 会清掉定时器。
 - **运行结束**：renderer `TriggerRunHost` 订阅 `AutomatedSessionService.onDidEndRun`，调 `reportRunEnd`。main：
   - `completed` → 清零失败计数、清退避、更新 `lastRunAt`，并清 `autoPaused`；
@@ -339,7 +355,8 @@ startRun
 `workspaceWindowRouting.ts`（与手机网关共用）：
 
 - `findWorkspaceHost(directory, target)`：在已打开工作区里找与目标工作区相同（URI + authority）且已注册 host 的窗口。
-- 没有则 `openWindowForFolderInBackground(URI.file(workspace))`——**仅本地工作区**；远程工作区不会后台开窗，调用方按未找到处理（事件 deferred，见 §4）。
+- 没有则 `openWindowForFolderInBackground(workspaceUri)`。本地工作区总是允许；远程工作区仅当连接 `connected` 且 `triggers.remote.keepAlive` 开启时允许（`mayOpenRemoteWindow`），否则抛 `DeferredRunError`（事件 deferred，见 §4）。隐藏窗口只在后台模式且无可见窗口时创建。
+- 同一工作区并发 `resolveHost` 用 `Map<workspaceKey, Promise<void>>` 去重，避免竞态创建两个窗口。
 - `waitForWorkspaceHost` 轮询直到 host 注册，默认超时 60s；超时 / 开窗失败 / 窗口未暴露 host 都记失败。
 - **ready ack**：main 在窗口创建时就持有反向通道代理，而 renderer 可能尚未注册 handler。窗口只有在调用 `markHostReady(workspaceFolder)` 后才被视为可路由；否则 run 会一直等一个没人服务的通道。forward IPC 服务实例是应用级单例、无法从调用本身识别窗口，因此 `registerMainServices` 为每个窗口包一层 `createWindowScopedTriggerMainService`，把 `windowId` 盖在 ack 上；同工作区的另一个窗口不会被误标 ready。无法识别发送者的直接调用只在「该工作区恰好只有一个窗口」时生效。
 - **reload / crash**：同一 `windowId` 再次注册 host、或窗口崩溃，`TriggerWindowHub` 会 fail 该窗口的 active run，但保留 host 注册（reload 后的 renderer 继续使用同一通道）；窗口真正关闭才 `unregisterHost` 并删除窗口 → 工作区映射。
@@ -615,7 +632,7 @@ Swarm 写操作由 Agent 通过 skill 自带的 CLI 完成（模板见 `docs/use
 - 激活闸门相关用例覆盖：未确认不调度 / 不跑 poll / `runNow` 拒绝；确认后指纹变化失效；两个工作区同名 id 的确认 / 暂停 / 移除互相隔离。
 - 默认暂停相关用例覆盖：首次发现的键初始 `paused: true`（不设 `autoPaused`）、已有键 `paused: false` 不被改写、重启不重判、暂停时 `runNow` 成功但定时不触发、`pausedAll` 仍拒绝 `runNow`、暂停只丢弃自动排队项而保留手动排队项、暂停状态下手动 pending 仍会重放；`RunQueue.remove` 有独立单测。测试 harness 默认在确认激活后显式 resume（可用 `autoResume: false` 观察默认暂停）。
 - 重扫用例覆盖：工作区打开时无文件、之后创建 `triggers.json` 再 `rescanWorkspace` 可发现；重复重扫不产生重复登记 / 重复触发器；无文件时重扫两次仍不创建文件（`skipConfigFile` harness 选项模拟窗口先打开的场景）。
-- 远程门禁用例覆盖：offline 时 `schedule` 不推进、重连后按 `onMissed` 处理（`skip` 丢弃 / `catch-up-once` 只补最近一次）、`poll` 跳过且不记失败、`runNow` 报错；已接受但启动前断连或窗口消失的事件以 deferred 保留在 pending（释放队列槽位、不 forget key、不退避），重连 + 窗口回来时重放；队列出队时若已离线，槽位立即释放并留待重放；连接状态 / 窗口存在性变化驱动 attach / detach；远程 runDir 带 clientId 命名空间且各客户端只清理自己的子目录（`createRunDir` 的保护集按同一 authority 的 active / queued / pending 收集，不依赖工作区 entry 是否还在）；远程报告只有 `connected` 时可读，否则 `unavailable`。
+- 远程门禁用例覆盖：offline 时 `schedule` 不推进、重连后按 `onMissed` 处理（`skip` 丢弃 / `catch-up-once` 只补最近一次）、`poll` 跳过且不记失败、`runNow` 报错；已接受但启动前断连或窗口消失的事件以 deferred 保留在 pending（释放队列槽位、不 forget key、不退避），重连 + 窗口回来时重放；队列出队时若已离线，槽位立即释放并留待重放；连接状态 / 窗口存在性变化驱动 attach / detach；远程 runDir 带 clientId 命名空间且各客户端只清理自己的子目录（`createRunDir` 的保护集按同一 authority 的 active / queued / pending 收集，不依赖工作区 entry 是否还在）；远程报告只有 `connected` 时可读，否则 `unavailable`。keep-alive 由 `triggerRemoteKeepAlive.test.ts`（开关、已连接不拨号、stagger / 并发、1m→10m 退避、用户断开、动态关闭）与 `triggerMainService.remote.test.ts` 的 keep-alive describe（关闭时零拨号/零 attach、无窗口 attach、idle 拨号一次、用户断开、无窗口 poll 到点开窗、关闭设置 detach 但不断连、断连重载）覆盖；`triggerWindowHub.test.ts` 覆盖未连接 / 未允许时 deferred 与并发开窗去重。
 - 手动事件数据用例：`triggerManualPayload.test.ts` 覆盖字段名 / 标量 / 截断 / 字段数上限 / `__proto__` 与 `sourceKey` 正则；`triggerMainService.test.ts` 新 describe 覆盖 `previewPollEvents` 的各门（非 poll / 全局暂停 / 未确认 / 未信任 / 远程离线 / 轮询中 / 取数失败 / 空列表）且不写 baseline / processed / 失败，以及 `runNow` 带 payload 与 `sourceKey` 的渲染、只消费未处理 key、非 poll 源忽略 `sourceKey`、pending 写盘失败回滚两个 key；`triggerActions.test.ts` 覆盖 renderer 的读取通知 / 各 reason 文案 / 空列表 / 取消 / `unsupported` 回退 / 选中后传参。
 - 会话启动测试用 `inMemoryAcpPair` 或假 session（见 `services/acp/CLAUDE.md` 测试套路）。
 - Swarm CLI 模板的单测在 `scripts/swarm/__tests__/swarm-cli.test.mjs`（`pnpm test:scripts`），覆盖参数解析、p4 ticket → Basic 头、投票版本选择、approve 守卫、「ticket 不出现在任何输出」的 RED LINE，以及两条超时路径（p4 `spawnSync` ETIMEDOUT / 被信号终止、fetch `AbortSignal.timeout` 超时只报 method + path）。
@@ -664,7 +681,7 @@ pnpm e2e:smoke
 - **runDir 自动放行不解析符号链接**：路径检查只做字面 `relativePathUnder`；若 `runDir` 内已有指向外部的符号链接，写它会被当成 runDir 内写入。保守模式下安全性依赖「创建符号链接本身要走命令审批」；`plan`（自动退出到 bypass）与 `bypassPermissions` 触发器没有这道保护，runDir 检查仅防误写。
 - **自动化 plan 固定升级到 bypass**：Claude plan 触发器在计划完成后自动以 `bypassPermissions` 继续，不受个人 `acp.plan.autoExecute` 影响；Agent 未提供 `exit-plan-bypass` 时回人工卡并受 `approvalTimeoutMin` 限制。计划制定期间的普通权限请求按 profile 的 `'skip'` 代选一次性 `allow-once`（不写规则）；Agent 未提供该精确选项时回人工卡，因此 bot 机器不再需要预先允许 MCP / 命令工具。
 - **运行目录保留 200 个**：超出按 mtime 删除，会跳过 active / queued / pending 的 runId，可能早于历史会话上限；需要长期留档请自行复制。
-- **远程工作区必须保持窗口打开且已连接**：远程调度只在该工作区窗口存在、且连接状态为 `connected` 时进行；不会后台开窗，也不会隐式建立 SSH 连接。窗口关闭或断连期间不调度：`schedule` 按 `onMissed` 视为错过、`poll` 跳过，手动运行直接报错。需要长期无人值守的场景仍应使用本地工作区。
+- **远程工作区默认必须保持窗口打开且已连接**：默认（`triggers.remote.keepAlive=false`）下远程调度只在该工作区窗口存在、且连接状态为 `connected` 时进行；不会后台开窗，也不会隐式建立 SSH 连接。窗口关闭或断连期间不调度：`schedule` 按 `onMissed` 视为错过、`poll` 跳过，手动运行直接报错。开启 keep-alive 后调度不再要求窗口，但会静默拨号（SSH 需非交互认证；WSL 会启动 distro），到点仍会开窗运行；最后一个窗口关闭时应用照常退出，长期无人值守需配合后台模式 / 登录项。事件源（Swarm 等）仍需要窗口上报。
 - **远端 poll 依赖远端 PATH**：命令在远端执行，`node` / `gh` 等工具必须装在远端并在非交互 shell 的 PATH 中——本机 PATH、本地脚本与本地 node 运行时都不会带过去。WSL / Windows 远端经 `-lc` 或 WMI 启动时的 PATH 差异见 [remote-dev.md](remote-dev.md) §4 / §5。
 - **远端路径一律按大小写敏感比较**：远程工作区身份按远端文件系统语义。Windows 远端上同一个目录写成不同大小写会被视为**不同工作区**（各自登记、确认、暂停与调度）；这是与本地 Windows 工作区（大小写不敏感）的刻意差异。
 - **远端协议 v16**：`triggerPoll` 是新增远端通道（`REMOTE_PROTOCOL_VERSION` 15 → 16）。升级编辑器后旧 daemon 会握手失败（`protocol version 15 != 16`），重连会触发自动重部署；若未自动恢复，用 **Remote-SSH: 停止远程服务器** 后重开该工作区。
@@ -677,6 +694,8 @@ pnpm e2e:smoke
 
 - `apps/editor/src/main/services/triggers/triggerFingerprint.ts` — main 侧 SHA-256 定义指纹（确认闸门绑定它）
 - `apps/editor/src/main/services/triggers/triggerMainService.ts` — 调度、去重、队列、窗口路由、审计、激活闸门
+- `apps/editor/src/main/services/triggers/triggerRemoteKeepAlive.ts` — 远程 keep-alive：已登记 authority 的拨号、stagger / 并发上限、退避、尊重 `userDisconnected`
+- `apps/editor/src/main/services/remote/remoteConnectionMainService.ts` — `getConnection` / `isUserDisconnected` / 连接状态机（keep-alive 只经此取连接）
 - `apps/editor/src/main/services/triggers/triggerManualPayload.ts` — 手动运行 payload / `sourceKey` 清洗（字段名、标量、截断、数量上限）
 - `apps/editor/src/main/services/triggers/triggerWorkspaceRegistry.ts` — 本机工作区登记表（`workspaces.json`）
 - `apps/editor/src/main/services/triggers/triggerHistoryStore.ts` — 运行历史 `history.jsonl` 的追加 / 轮转 / 过滤读取

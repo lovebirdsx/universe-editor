@@ -40,6 +40,11 @@ export interface TriggerWindowHubOptions {
   readonly hostWaitPollMs: number | undefined
   /** Hard gate for remote reads; the hub never dials SSH itself. */
   readonly isRemoteIoAllowed: (authority: string) => boolean
+  /**
+   * Remote keep-alive is on for this authority: a windowless run may open the
+   * workspace's window exactly like a local run does. Off keeps the old defer.
+   */
+  readonly mayOpenRemoteWindow: (authority: string) => boolean
   /** A window's renderer disappeared; its active runs must be failed. */
   readonly failRunsForWindow: (windowId: number, message: string) => void
   /** A window registered / switched folders; the catalog re-runs discovery. */
@@ -57,6 +62,7 @@ export class TriggerWindowHub {
   private readonly _hostWaitTimeoutMs: number
   private readonly _hostWaitPollMs: number | undefined
   private readonly _isRemoteIoAllowed: (authority: string) => boolean
+  private readonly _mayOpenRemoteWindow: (authority: string) => boolean
   private readonly _failRunsForWindow: (windowId: number, message: string) => void
   private readonly _onWorkspaceFolder: (folder: URI | null) => void
   private readonly _onHostRegistered: () => void
@@ -69,12 +75,15 @@ export class TriggerWindowHub {
   /** Windows currently holding a workspace folder; drives remote attach/detach. */
   private readonly _windowFolders = new Map<number, string>()
   private _windows: TriggerWindowProvider | undefined
+  /** Coalesce concurrent background opens of the same workspace. */
+  private readonly _opening = new Map<string, Promise<void>>()
 
   constructor(options: TriggerWindowHubOptions) {
     this._logger = options.logger
     this._hostWaitTimeoutMs = options.hostWaitTimeoutMs
     this._hostWaitPollMs = options.hostWaitPollMs
     this._isRemoteIoAllowed = options.isRemoteIoAllowed
+    this._mayOpenRemoteWindow = options.mayOpenRemoteWindow
     this._failRunsForWindow = options.failRunsForWindow
     this._onWorkspaceFolder = options.onWorkspaceFolder
     this._onHostRegistered = options.onHostRegistered
@@ -187,7 +196,8 @@ export class TriggerWindowHub {
       windowId,
       localize('triggers.error.windowClosed', 'The window running this trigger closed'),
     )
-    // Remote workspaces are only scheduled while one of their windows is open.
+    // Remote workspaces are scheduled while one of their windows is open, or
+    // windowless while keep-alive is on (the catalog decides which to detach).
     this._onWindowFoldersChanged()
   }
 
@@ -217,9 +227,9 @@ export class TriggerWindowHub {
 
   /**
    * Find a routable host for the trigger's workspace. Local workspaces may get a
-   * background window opened and wait for its host; remote workspaces never wake
-   * anything up and never dial SSH — without a live connection and an already open
-   * window the run is deferred, not retried with an unbounded wait.
+   * background window opened and wait for its host. Remote workspaces take the
+   * same path only when keep-alive is on and the authority is connected;
+   * otherwise the run is deferred and nothing is woken up or dialed.
    */
   async resolveHost(trigger: RoutedTrigger): Promise<{ host: ITriggerRunHost; windowId: number }> {
     const target = { folder: trigger.workspace }
@@ -230,12 +240,15 @@ export class TriggerWindowHub {
       if (host !== undefined) return { host, windowId: immediate }
     }
 
+    let remoteAuthority: string | undefined
     if (trigger.workspaceUri.scheme === REMOTE_SCHEME) {
-      const authority = normalizeRemoteAuthority(trigger.workspaceUri.authority)
-      if (!this._isRemoteIoAllowed(authority)) {
-        throw new DeferredRunError(`remote '${authority}' is not connected`)
+      remoteAuthority = normalizeRemoteAuthority(trigger.workspaceUri.authority)
+      if (!this._isRemoteIoAllowed(remoteAuthority)) {
+        throw new DeferredRunError(`remote '${remoteAuthority}' is not connected`)
       }
-      throw new DeferredRunError('no open window holds this remote workspace')
+      if (!this._mayOpenRemoteWindow(remoteAuthority)) {
+        throw new DeferredRunError('no open window holds this remote workspace')
+      }
     }
 
     const provider = this._windows
@@ -251,18 +264,30 @@ export class TriggerWindowHub {
       isSameWorkspace(workspace, target),
     )
     if (!alreadyOpen) {
-      this._logger.info(`trigger ${trigger.id}: opening a background window for its workspace`)
-      try {
-        await provider.openWindowForFolderInBackground(trigger.workspaceUri)
-      } catch (err) {
-        throw new Error(
-          localize(
-            'triggers.error.windowOpenFailed',
-            'Could not open an editor window for the workspace: {reason}',
-            { reason: describeError(err) },
-          ),
-        )
+      const key = workspaceComparisonKey(trigger.workspace)
+      let opening = this._opening.get(key)
+      if (opening === undefined) {
+        this._logger.info(`trigger ${trigger.id}: opening a background window for its workspace`)
+        opening = provider
+          .openWindowForFolderInBackground(trigger.workspaceUri)
+          .catch((err: unknown) => {
+            if (remoteAuthority !== undefined && !this._isRemoteIoAllowed(remoteAuthority)) {
+              throw new DeferredRunError(`remote '${remoteAuthority}' is not connected`)
+            }
+            throw new Error(
+              localize(
+                'triggers.error.windowOpenFailed',
+                'Could not open an editor window for the workspace: {reason}',
+                { reason: describeError(err) },
+              ),
+            )
+          })
+          .finally(() => {
+            this._opening.delete(key)
+          })
+        this._opening.set(key, opening)
       }
+      await opening
     }
 
     const windowId = await waitForWorkspaceHost(directory, {
@@ -271,6 +296,9 @@ export class TriggerWindowHub {
       ...(this._hostWaitPollMs === undefined ? {} : { pollIntervalMs: this._hostWaitPollMs }),
     })
     if (windowId === undefined) {
+      if (remoteAuthority !== undefined && !this._isRemoteIoAllowed(remoteAuthority)) {
+        throw new DeferredRunError(`remote '${remoteAuthority}' is not connected`)
+      }
       throw new Error(
         localize(
           'triggers.error.hostTimeout',
@@ -291,6 +319,7 @@ export class TriggerWindowHub {
     this._hosts.clear()
     this._readyWindows.clear()
     this._windowFolders.clear()
+    this._opening.clear()
   }
 
   private _noteWindowFolder(windowId: number, folder: URI | null): void {

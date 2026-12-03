@@ -131,6 +131,12 @@ export interface IRemoteConnectionService {
    * on `getState(authority) === 'connected'` without dialing SSH by accident.
    */
   getState(authority: string): RemoteConnectionState | undefined
+  /**
+   * Whether the user explicitly disconnected `authority`. Background keep-alive
+   * must never override that intent (`connect()` clears the flag; `getConnection`
+   * rejects while it is set).
+   */
+  isUserDisconnected(authority: string): boolean
   /** Stable per-(authority, channel) service proxy. Calls always route to the
    *  current live connection (implicit bring-up); events survive stop/reconnect. */
   getServiceProxy<T extends object>(authority: string, channelName: string): T
@@ -413,6 +419,10 @@ export class RemoteConnectionMainService extends Disposable implements IRemoteCo
 
   getState(authority: string): RemoteConnectionState | undefined {
     return this._entries.get(normalizeRemoteAuthority(authority))?.state
+  }
+
+  isUserDisconnected(authority: string): boolean {
+    return this._entries.get(normalizeRemoteAuthority(authority))?.userDisconnected === true
   }
 
   getServiceProxy<T extends object>(authority: string, channelName: string): T {

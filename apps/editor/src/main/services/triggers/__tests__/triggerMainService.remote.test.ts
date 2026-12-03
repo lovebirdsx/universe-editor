@@ -3,7 +3,7 @@
  *  pipeline (poll / run dir / deferred replay), and remote report reads.
  *--------------------------------------------------------------------------------------------*/
 
-import { readFile, rm } from 'node:fs/promises'
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mkTempDir } from '@universe-editor/temp-root'
@@ -153,6 +153,9 @@ class FakeConnections {
   state: RemoteConnectionState | undefined = 'connected'
   channelCalls = 0
   connectionCalls = 0
+  userDisconnected = false
+  /** Simulate a successful dial: flip to connected and fire the state event. */
+  bringUpOnGetConnection = false
   readonly proxyChannels: string[] = []
   readonly poll = vi.fn(
     async (_request: TriggerPollRequest): Promise<TriggerPollResult> => ({ ok: true, items: [] }),
@@ -194,8 +197,14 @@ class FakeConnections {
 
   getState = (_authority: string): RemoteConnectionState | undefined => this.state
 
-  getConnection = async (_authority: string): Promise<IRemoteConnection> => {
+  isUserDisconnected = (_authority: string): boolean => this.userDisconnected
+
+  getConnection = async (authority: string): Promise<IRemoteConnection> => {
     this.connectionCalls++
+    if (this.bringUpOnGetConnection) {
+      this.state = 'connected'
+      this._onDidChangeState.fire({ authority, state: 'connected' })
+    }
     return this._connection
   }
 
@@ -262,6 +271,14 @@ interface HarnessOptions {
   readonly pollImpl?: () => Promise<TriggerPollResult>
   /** Renderer run-host acknowledgement (default: ack right after registering). */
   readonly hostReady?: boolean
+  /** `triggers.remote.keepAlive` value read by main (default: off). */
+  readonly remoteKeepAlive?: boolean
+  /** Pre-write these into workspaces.json before startup (remote keep-alive). */
+  readonly registeredWorkspaces?: readonly URI[]
+  /** Make FakeConnections flip to connected when dialed. */
+  readonly bringUpOnGetConnection?: boolean
+  /** Start as if the user had explicitly disconnected this authority. */
+  readonly userDisconnected?: boolean
 }
 
 interface Harness {
@@ -328,9 +345,28 @@ async function discoverAndConfirm(harness: Harness): Promise<void> {
   await confirmAll(harness.service)
 }
 
+/**
+ * `getConnection` is also how the config watcher grabs an existing connection,
+ * so it cannot tell a keep-alive dial from a legitimate shared access. The
+ * controller logs every attempt to bring an authority up.
+ */
+function keepAliveDials(harness: Harness): number {
+  return harness.loggerLines.filter((line) => line.includes("keep-alive: connecting '")).length
+}
+
 async function createHarness(options: HarnessOptions = {}): Promise<Harness> {
   const dir = mkTempDir('ue-triggers-remote-')
   dirs.push(dir)
+  if (options.registeredWorkspaces !== undefined) {
+    await mkdir(join(dir, 'triggers'), { recursive: true })
+    await writeFile(
+      join(dir, 'triggers', 'workspaces.json'),
+      JSON.stringify({
+        version: 2,
+        workspaces: options.registeredWorkspaces.map((uri) => uri.toString()),
+      }),
+    )
+  }
   const workspace = options.workspace ?? WORKSPACE
   const configUri = workspaceTriggersConfigUri(workspace)
   const dirUri = workspaceTriggersConfigDirUri(workspace)
@@ -341,6 +377,8 @@ async function createHarness(options: HarnessOptions = {}): Promise<Harness> {
   }
   const connections = new FakeConnections()
   connections.state = options.state ?? 'connected'
+  connections.bringUpOnGetConnection = options.bringUpOnGetConnection ?? false
+  connections.userDisconnected = options.userDisconnected ?? false
   if (options.pollImpl !== undefined) connections.poll.mockImplementation(options.pollImpl)
   const { logger, lines } = createLogger()
   const requests: TriggerRunRequest[] = []
@@ -361,6 +399,7 @@ async function createHarness(options: HarnessOptions = {}): Promise<Harness> {
     clock,
     startupGraceMs: 0,
     readMaxConcurrentRuns: async () => 2,
+    readRemoteKeepAlive: async () => options.remoteKeepAlive ?? false,
     fileService: files as unknown as IFileService,
     remoteConnections: connections as unknown as IRemoteConnectionService,
     clientId: options.clientIdImpl ?? (async () => options.clientId ?? CLIENT_ID),
@@ -1130,5 +1169,136 @@ describe('TriggerMainService remote workspace identity', () => {
 
     expect((await harness.service.listTriggers())[0]?.workspaceName).toBe('proj (dev)')
     expect((await harness.service.listWorkspaces())[0]?.name).toBe('proj (dev)')
+  })
+})
+
+describe('TriggerMainService remote keep-alive', () => {
+  it('does not dial or attach registered remote workspaces while the setting is off', async () => {
+    const harness = await createHarness({
+      remoteKeepAlive: false,
+      registeredWorkspaces: [WORKSPACE],
+      registerWindow: false,
+      config: configText('remote-a'),
+    })
+
+    expect(await harness.service.listTriggers()).toEqual([])
+    expect(harness.connections.connectionCalls).toBe(0)
+    expect(harness.files.reads).toEqual([])
+  })
+
+  it('attaches a registered workspace without a window while already connected', async () => {
+    const harness = await createHarness({
+      remoteKeepAlive: true,
+      registeredWorkspaces: [WORKSPACE],
+      registerWindow: false,
+      config: configText('remote-a'),
+    })
+    await waitFor(async () => (await harness.service.listTriggers()).length === 1)
+
+    const [summary] = await harness.service.listTriggers()
+    expect(summary?.workspace).toBe(WORKSPACE.toString())
+    expect(summary?.offline).toBe(false)
+    expect(keepAliveDials(harness)).toBe(0)
+    expect(harness.files.reads).toContain(CONFIG_URI.toString())
+  })
+
+  it('dials an idle authority once and attaches after it connects', async () => {
+    const harness = await createHarness({
+      remoteKeepAlive: true,
+      registeredWorkspaces: [WORKSPACE],
+      registerWindow: false,
+      config: configText('remote-a'),
+      state: 'idle',
+      bringUpOnGetConnection: true,
+    })
+    await waitFor(async () => (await harness.service.listTriggers()).length === 1)
+
+    expect(keepAliveDials(harness)).toBe(1)
+    expect((await harness.service.listTriggers())[0]?.offline).toBe(false)
+  })
+
+  it('respects an explicit user disconnect at startup and recovers when connected again', async () => {
+    const harness = await createHarness({
+      remoteKeepAlive: true,
+      registeredWorkspaces: [WORKSPACE],
+      registerWindow: false,
+      config: configText('remote-a'),
+      state: 'idle',
+      userDisconnected: true,
+    })
+    await settle()
+
+    expect(harness.connections.connectionCalls).toBe(0)
+    expect(await harness.service.listTriggers()).toEqual([])
+    expect(harness.loggerLines.some((line) => line.includes('disconnected by the user'))).toBe(true)
+
+    // A user-initiated Connect clears the flag and fires the state event.
+    harness.connections.userDisconnected = false
+    harness.connections.setState('connected')
+    await waitFor(async () => (await harness.service.listTriggers()).length === 1)
+  })
+
+  it('polls without a window and opens the remote workspace window when a run is due', async () => {
+    const harness = await createHarness({
+      remoteKeepAlive: true,
+      registeredWorkspaces: [WORKSPACE],
+      registerWindow: false,
+      config: configText('remote-poll', { source: pollSource() }),
+      pollImpl: async () => ({ ok: true, items: [{ key: 'A', payload: { id: 'A' } }] }),
+    })
+    await discoverAndConfirm(harness)
+    await harness.clock.advance(0)
+    await waitFor(() => harness.poll.mock.calls.length === 1)
+
+    harness.openWindow.mockImplementation(async () => harness.showWindow())
+    harness.poll.mockResolvedValue({ ok: true, items: [{ key: 'B', payload: { id: 'B' } }] })
+    await harness.clock.advance(30_000)
+    await vi.waitFor(() => expect(harness.startRun).toHaveBeenCalledTimes(1))
+
+    expect(harness.openWindow).toHaveBeenCalledTimes(1)
+    expect(harness.openWindow.mock.calls[0]![0].toString()).toBe(WORKSPACE.toString())
+    expect(harness.requests[0]?.authority).toBe(AUTHORITY)
+    expect(harness.requests[0]?.cwd).toBe('/home/testuser/proj')
+    expect(harness.requests[0]?.origin.eventKey).toBe('poll:B')
+  })
+
+  it('detaches windowless entries when the setting is turned off without closing the connection', async () => {
+    const harness = await createHarness({
+      remoteKeepAlive: true,
+      registeredWorkspaces: [WORKSPACE],
+      registerWindow: false,
+      config: configText('remote-a'),
+    })
+    await waitFor(async () => (await harness.service.listTriggers()).length === 1)
+
+    await harness.service.setRemoteKeepAlive(false)
+    expect(await harness.service.listTriggers()).toEqual([])
+    expect(harness.connections.state).toBe('connected')
+    expect(keepAliveDials(harness)).toBe(0)
+
+    await harness.service.setRemoteKeepAlive(true)
+    await waitFor(async () => (await harness.service.listTriggers()).length === 1)
+    expect(keepAliveDials(harness)).toBe(0)
+  })
+
+  it('keeps the offline snapshot on disconnect and reloads it without a window on reconnect', async () => {
+    const harness = await createHarness({
+      remoteKeepAlive: true,
+      registeredWorkspaces: [WORKSPACE],
+      registerWindow: false,
+      config: configText('remote-a'),
+    })
+    await waitFor(async () => (await harness.service.listTriggers()).length === 1)
+
+    harness.connections.setState('reconnecting')
+    await waitFor(async () => (await harness.service.listTriggers())[0]?.offline === true)
+
+    harness.files.files.set(CONFIG_URI.toString(), configText('remote-b'))
+    harness.connections.setState('connected')
+    await waitFor(async () => {
+      const [summary] = await harness.service.listTriggers()
+      return summary?.id === 'remote-b' && summary.offline === false
+    })
+    expect(keepAliveDials(harness)).toBe(0)
   })
 })

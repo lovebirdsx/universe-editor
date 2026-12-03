@@ -94,6 +94,7 @@ import { TriggerHistoryStore } from './triggerHistoryStore.js'
 import { getMachineId } from '../host/machineId.js'
 import { processLifecycle } from '../process/processLifecycle.js'
 import type { IRemoteConnectionService } from '../remote/remoteConnectionMainService.js'
+import { TriggerRemoteKeepAlive } from './triggerRemoteKeepAlive.js'
 
 /**
  * The forward IPC channel is per window but the service instance is shared, so a
@@ -137,6 +138,8 @@ export interface TriggerMainServiceOptions {
   readonly maxRunDirectories?: number
   /** `triggers.maxConcurrentRuns` from the user settings; defaults to the constant. */
   readonly readMaxConcurrentRuns?: () => Promise<number>
+  /** `triggers.remote.keepAlive`; defaults to off. */
+  readonly readRemoteKeepAlive?: () => Promise<boolean>
   /** Re-read the user setting when the config directory moves. */
   readonly configDirChanged?: Event<string>
   /** Machine-local trusted-folder probe used before running a poll command. */
@@ -184,6 +187,7 @@ export class TriggerMainService extends Disposable implements ITriggerMainServic
   private readonly _registry: TriggerWorkspaceRegistry
   private readonly _stateRepo: TriggerStateRepository
   private readonly _readMaxConcurrentRuns: () => Promise<number>
+  private readonly _readRemoteKeepAlive: () => Promise<boolean>
   private readonly _isWorkspaceTrusted: ((workspace: string) => Promise<boolean>) | undefined
   private readonly _fileService: IFileService | undefined
   private readonly _remoteConnections: IRemoteConnectionService | undefined
@@ -199,6 +203,7 @@ export class TriggerMainService extends Disposable implements ITriggerMainServic
 
   private readonly _windowHub: TriggerWindowHub
   private readonly _catalog: TriggerCatalog
+  private readonly _remoteKeepAlive: TriggerRemoteKeepAlive
   private readonly _eventSources = new TriggerEventSourceRegistry()
   private _changeScheduled = false
   private _lastChangeSignature: string | undefined
@@ -230,6 +235,8 @@ export class TriggerMainService extends Disposable implements ITriggerMainServic
     this._runsDir = join(this._dir, 'runs')
     this._readMaxConcurrentRuns =
       options.readMaxConcurrentRuns ?? (() => Promise.resolve(TRIGGER_DEFAULTS.maxConcurrentRuns))
+    this._readRemoteKeepAlive =
+      options.readRemoteKeepAlive ?? (() => Promise.resolve(TRIGGER_DEFAULTS.remoteKeepAlive))
     this._isWorkspaceTrusted = options.isWorkspaceTrusted
     this._fileService = options.fileService
     this._remoteConnections = options.remoteConnections
@@ -242,13 +249,19 @@ export class TriggerMainService extends Disposable implements ITriggerMainServic
     )
     if (options.remoteConnections !== undefined) {
       this._register(
-        options.remoteConnections.onDidChangeState((change) =>
-          this._catalog?.onConnectionStateChange(change),
-        ),
+        options.remoteConnections.onDidChangeState((change) => {
+          this._catalog?.onConnectionStateChange(change)
+          this._remoteKeepAlive?.onConnectionStateChange(change)
+        }),
       )
     }
     if (options.configDirChanged !== undefined) {
-      this._register(options.configDirChanged(() => void this._reloadMaxConcurrentRuns()))
+      this._register(
+        options.configDirChanged(() => {
+          void this._reloadMaxConcurrentRuns()
+          void this._reloadRemoteKeepAlive()
+        }),
+      )
     }
     this._reportReader = new SessionReportReader({
       runsDir: this._runsDir,
@@ -353,6 +366,7 @@ export class TriggerMainService extends Disposable implements ITriggerMainServic
       hostWaitTimeoutMs: this._hostWaitTimeoutMs,
       hostWaitPollMs: this._hostWaitPollMs,
       isRemoteIoAllowed: (authority) => this._catalog.remoteIoAllowed(authority),
+      mayOpenRemoteWindow: (authority) => this._remoteKeepAlive?.enabledFor(authority) === true,
       failRunsForWindow: (windowId, message) => this._ledger.failRunsForWindow(windowId, message),
       onWorkspaceFolder: (folder) => void this._catalog.discover(folder),
       onHostRegistered: () => this._scheduler.noteHostRegistered(),
@@ -371,6 +385,8 @@ export class TriggerMainService extends Disposable implements ITriggerMainServic
       windowHub: this._windowHub,
       fileService: options.fileService,
       remoteConnections: options.remoteConnections,
+      isRemoteKeepAliveEnabled: (authority) =>
+        this._remoteKeepAlive?.enabledFor(authority) === true,
       createRemoteConfigStore:
         options.createRemoteConfigStore ??
         ((storeOptions) => new RemoteTriggerConfigStore(storeOptions)),
@@ -380,6 +396,13 @@ export class TriggerMainService extends Disposable implements ITriggerMainServic
       isGateOpen: () => this._scheduler.isGateOpen(),
       replayPendingRuns: () => void this._ledger.replayPendingRuns(),
       backendForWorkspace: (workspaceUri) => this._backendForWorkspace(workspaceUri),
+    })
+    this._remoteKeepAlive = new TriggerRemoteKeepAlive({
+      logger: this._logger,
+      clock: this._clock,
+      connections: options.remoteConnections,
+      desiredAuthorities: () => this._desiredRemoteKeepAliveAuthorities(),
+      onAuthorityReady: (authority) => void this._catalog.reloadAuthority(authority),
     })
     this._ready = this._initialize()
   }
@@ -424,6 +447,11 @@ export class TriggerMainService extends Disposable implements ITriggerMainServic
     const normalized = normalizeMaxConcurrentRuns(limit)
     this._ledger.setGlobalLimit(normalized)
     this._logger.info(`trigger concurrency limit: ${normalized} (settings change)`)
+  }
+
+  async setRemoteKeepAlive(enabled: boolean): Promise<void> {
+    await this._awaitReady()
+    this._applyRemoteKeepAlive(enabled === true)
   }
 
   async runNow(triggerKey: string, manualEvent?: TriggerManualEvent): Promise<void> {
@@ -751,6 +779,7 @@ export class TriggerMainService extends Disposable implements ITriggerMainServic
     const removed = await this._registry.remove(workspace)
     const key = workspaceComparisonKey(workspace)
     this._catalog.detach(key)
+    this._remoteKeepAlive.sync()
     if (removed) {
       this._logger.info(`trigger workspace removed from the registry: ${workspace}`)
       this._audit('workspace-removed', 'success', `workspace=${workspace}`)
@@ -980,6 +1009,7 @@ export class TriggerMainService extends Disposable implements ITriggerMainServic
   override dispose(): void {
     if (this._disposed) return
     this._disposed = true
+    this._remoteKeepAlive.dispose()
     this._scheduler.dispose()
     this._remoteBackends.clear()
     this._windowHub.dispose()
@@ -1001,6 +1031,7 @@ export class TriggerMainService extends Disposable implements ITriggerMainServic
       this._logger.warn(`trigger state load failed; starting empty: ${describeError(err)}`)
     }
     await this._reloadMaxConcurrentRuns()
+    await this._reloadRemoteKeepAlive()
     let registered: readonly string[] = []
     try {
       registered = await this._registry.load()
@@ -1013,16 +1044,19 @@ export class TriggerMainService extends Disposable implements ITriggerMainServic
       new Set(registered.map((workspace) => workspaceComparisonKey(workspace))),
     )
     for (const workspace of registered) {
-      // Remote workspaces attach only while one of their windows is open; a
-      // restored registry entry must not start a background watcher (or SSH).
+      // Remote workspaces attach only via remote keep-alive (or an open window):
+      // the controller connects and reloads them after this initialization.
       const uri = parseWorkspaceUri(workspace)
       if (uri !== undefined && isRemoteWorkspaceUri(uri)) {
-        this._logger.info(`registered remote trigger workspace ${workspace} waits for a window`)
+        this._logger.info(
+          `registered remote trigger workspace ${workspace} waits for a window or keep-alive`,
+        )
         continue
       }
       await this._catalog.attach(workspace)
     }
     this._scheduler.armStartupGate()
+    if (this._remoteKeepAlive.enabled) this._remoteKeepAlive.sync()
   }
 
   private async _reloadMaxConcurrentRuns(): Promise<void> {
@@ -1034,6 +1068,48 @@ export class TriggerMainService extends Disposable implements ITriggerMainServic
     }
     this._ledger.setGlobalLimit(limit)
     this._logger.info(`trigger concurrency limit: ${limit}`)
+  }
+
+  private async _reloadRemoteKeepAlive(): Promise<void> {
+    let enabled: boolean = TRIGGER_DEFAULTS.remoteKeepAlive
+    try {
+      enabled = await this._readRemoteKeepAlive()
+    } catch (err) {
+      this._logger.warn(`cannot read the remote keep-alive setting: ${describeError(err)}`)
+    }
+    this._applyRemoteKeepAlive(enabled)
+  }
+
+  /**
+   * Enabling connects and attaches registered remote workspaces; disabling
+   * detaches the windowless ones but never closes a connection or cancels a run.
+   */
+  private _applyRemoteKeepAlive(enabled: boolean): void {
+    if (this._remoteConnections === undefined) {
+      if (enabled) {
+        this._logger.warn('remote trigger keep-alive ignored: no remote connection service')
+      }
+      return
+    }
+    if (!this._remoteKeepAlive.setEnabled(enabled)) return
+    this._logger.info(`remote trigger keep-alive: ${enabled ? 'on' : 'off'}`)
+    this._audit('remote-keep-alive', 'success', `enabled=${enabled}`)
+    if (enabled) {
+      this._remoteKeepAlive.sync()
+      return
+    }
+    this._catalog.detachRemoteWorkspacesWithoutWindow()
+    this._fireChange()
+  }
+
+  private _desiredRemoteKeepAliveAuthorities(): ReadonlySet<string> {
+    const result = new Set<string>()
+    for (const workspace of this._registry.list()) {
+      const uri = parseWorkspaceUri(workspace)
+      const authority = uri === undefined ? undefined : this._workspaceAuthority(uri)
+      if (authority !== undefined) result.add(authority)
+    }
+    return result
   }
 
   // ---- workspace discovery / config stores --------------------------------

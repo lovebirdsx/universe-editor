@@ -87,6 +87,8 @@ export type TriggerPollPreview =
 export interface ITriggerControlService {
   /** Apply the `triggers.maxConcurrentRuns` setting change without restarting main. */
   setMaxConcurrentRuns(limit: number): Promise<void>
+  /** Apply the `triggers.remote.keepAlive` setting change without restarting main. */
+  setRemoteKeepAlive(enabled: boolean): Promise<void>
   /**
    * Fire a manual event now (works for any source type; `enabled` is not required).
    * For poll sources `event.sourceKey` is also marked processed so the next poll

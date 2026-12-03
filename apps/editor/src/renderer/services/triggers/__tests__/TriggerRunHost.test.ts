@@ -102,6 +102,7 @@ class FakeTriggerMain implements ITriggerMainService {
   readonly listWorkspaces = vi.fn(async () => [])
   readonly getRunsDir = vi.fn(async (): Promise<string> => 'X:/workspace/triggers/runs')
   readonly setMaxConcurrentRuns = vi.fn(async (): Promise<void> => undefined)
+  readonly setRemoteKeepAlive = vi.fn(async (): Promise<void> => undefined)
   readonly runNow = vi.fn(async (): Promise<void> => undefined)
   readonly previewPollEvents = vi.fn(
     async (): Promise<TriggerPollPreview> => ({ kind: 'unsupported' }),

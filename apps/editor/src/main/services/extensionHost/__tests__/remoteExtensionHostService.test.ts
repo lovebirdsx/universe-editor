@@ -79,6 +79,7 @@ function makeConnectionService(): {
   const connService: IRemoteConnectionServiceType = {
     _serviceBrand: undefined,
     getState: () => undefined,
+    isUserDisconnected: () => false,
     getConnection: async () => {
       throw new Error('not used')
     },

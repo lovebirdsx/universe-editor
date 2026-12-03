@@ -13,6 +13,7 @@ import {
   readTriggersConfigFile,
   serializeTriggersConfig,
   readMaxConcurrentRunsSetting,
+  readRemoteKeepAliveSetting,
   TRIGGERS_CONFIG_FILE_NAME,
   workspaceTriggersConfigPath,
 } from '../triggersConfigFile.js'
@@ -191,6 +192,38 @@ describe('readMaxConcurrentRunsSetting', () => {
     const dir = await tempDir()
     await writeFile(join(dir, 'settings.json'), '{ "triggers.maxConcurrentRuns": 4, }\n', 'utf8')
     expect(await readMaxConcurrentRunsSetting(dir)).toBe(4)
+  })
+})
+
+describe('readRemoteKeepAliveSetting', () => {
+  it('reads triggers.remote.keepAlive and treats anything but boolean true as off', async () => {
+    const dir = await tempDir()
+    const file = join(dir, 'settings.json')
+    expect(await readRemoteKeepAliveSetting(dir)).toBe(false)
+
+    await writeFile(file, JSON.stringify({ 'triggers.remote.keepAlive': true }), 'utf8')
+    expect(await readRemoteKeepAliveSetting(dir)).toBe(true)
+
+    for (const bad of [false, 'true', 1, null, undefined] as const) {
+      await writeFile(file, JSON.stringify({ 'triggers.remote.keepAlive': bad }), 'utf8')
+      expect(await readRemoteKeepAliveSetting(dir), String(bad)).toBe(false)
+    }
+
+    await writeFile(file, '{ not json', 'utf8')
+    expect(await readRemoteKeepAliveSetting(dir)).toBe(false)
+
+    await writeFile(file, '', 'utf8')
+    expect(await readRemoteKeepAliveSetting(dir)).toBe(false)
+  })
+
+  it('accepts JSONC with comments and a trailing comma', async () => {
+    const dir = await tempDir()
+    await writeFile(
+      join(dir, 'settings.json'),
+      '{\n  // background polling\n  "triggers.remote.keepAlive": true,\n}\n',
+      'utf8',
+    )
+    expect(await readRemoteKeepAliveSetting(dir)).toBe(true)
   })
 })
 

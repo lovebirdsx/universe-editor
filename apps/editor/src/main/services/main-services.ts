@@ -57,7 +57,10 @@ import { MobileGatewayMainService } from './mobileGateway/mobileGatewayMainServi
 import { ITriggerMainService } from '../../shared/ipc/triggerService.js'
 import { TriggerMainService } from './triggers/triggerMainService.js'
 import { createTriggerNotifier } from './triggers/electronNotifier.js'
-import { readMaxConcurrentRunsSetting } from './triggers/triggersConfigFile.js'
+import {
+  readMaxConcurrentRunsSetting,
+  readRemoteKeepAliveSetting,
+} from './triggers/triggersConfigFile.js'
 import { createWorkspaceTrustProbe } from './triggers/workspaceTrustReader.js'
 import { IConfigLocationService } from '../../shared/ipc/configLocationService.js'
 import { IAiModelMainService } from '../../shared/ipc/aiModelService.js'
@@ -302,6 +305,8 @@ registerSingletonFactory(ITriggerMainService, (acc) => {
     notify: createTriggerNotifier(logger),
     readMaxConcurrentRuns: async () =>
       readMaxConcurrentRunsSetting((await configLocation.getInfo()).dir),
+    readRemoteKeepAlive: async () =>
+      readRemoteKeepAliveSetting((await configLocation.getInfo()).dir),
     configDirChanged: configLocation.onDidChangeConfigDir,
     isWorkspaceTrusted: createWorkspaceTrustProbe({
       storage: acc.get(IMainStorageService),

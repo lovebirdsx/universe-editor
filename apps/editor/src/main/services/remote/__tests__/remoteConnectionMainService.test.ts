@@ -299,11 +299,13 @@ describe('RemoteConnectionMainService direct mode', () => {
 
     // Unknown authority: no entry, no state event, no process / bring-up.
     expect(made.svc.getState('unknown-host')).toBeUndefined()
+    expect(made.svc.isUserDisconnected('unknown-host')).toBe(false)
     expect(made.states).toEqual([])
     expect(made.procs).toHaveLength(0)
 
     await made.svc.getConnection('host')
     expect(made.svc.getState('host')).toBe('connected')
+    expect(made.svc.isUserDisconnected('host')).toBe(false)
     expect(made.states.map((s) => s.state)).toEqual(['deploying', 'handshaking', 'connected'])
 
     made.svc.dropSocketForTesting('host')
@@ -403,6 +405,7 @@ describe('RemoteConnectionMainService direct mode', () => {
     expect(made.procs).toHaveLength(1)
 
     await made.svc.stopServer('host')
+    expect(made.svc.isUserDisconnected('host')).toBe(true)
 
     await expect(made.svc.getConnection('host')).rejects.toThrow(/disconnected by user/)
     expect(made.procs).toHaveLength(1)
@@ -414,6 +417,7 @@ describe('RemoteConnectionMainService direct mode', () => {
 
     await made.svc.getConnection('host')
     await made.svc.closeConnection('host')
+    expect(made.svc.isUserDisconnected('host')).toBe(true)
 
     await expect(made.svc.getConnection('host')).rejects.toThrow(/disconnected by user/)
     expect(made.procs).toHaveLength(1)
@@ -485,9 +489,11 @@ describe('RemoteConnectionMainService direct mode', () => {
     await made.svc.getConnection('host')
     await made.svc.stopServer('host')
     await expect(made.svc.getConnection('host')).rejects.toThrow(/disconnected by user/)
+    expect(made.svc.isUserDisconnected('host')).toBe(true)
 
     const conn = await made.svc.connect('host')
     expect(conn.authority).toBe('host')
+    expect(made.svc.isUserDisconnected('host')).toBe(false)
     expect(made.procs).toHaveLength(2)
 
     await expect(made.svc.getConnection('host')).resolves.toBe(conn)
@@ -500,8 +506,10 @@ describe('RemoteConnectionMainService direct mode', () => {
     await made.svc.getConnection('host')
     await made.svc.stopServer('host')
     await expect(made.svc.getConnection('host')).rejects.toThrow(/disconnected by user/)
+    expect(made.svc.isUserDisconnected('host')).toBe(true)
 
     made.svc.retryConnection('host')
+    expect(made.svc.isUserDisconnected('host')).toBe(false)
     await vi.waitFor(() => expect(made!.states.at(-1)?.state).toBe('connected'), {
       timeout: 5000,
     })

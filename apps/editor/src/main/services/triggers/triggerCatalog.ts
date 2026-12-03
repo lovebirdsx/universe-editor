@@ -3,7 +3,8 @@
  *  Owns the workspace catalog: which folders are registered, their config stores and
  *  hot-reload subscriptions, the RoutedTrigger view (composite key + fingerprint), and
  *  the remote-ssh lifecycle (attach only while connected + a window holds the folder,
- *  offline snapshots, reconnect reloads with clock-injected backoff).
+ *  or while the `triggers.remote.keepAlive` opt-in lets it run windowless; offline
+ *  snapshots, reconnect reloads with clock-injected backoff).
  *  TriggerMainService consumes it through `allTriggers` / `findTrigger`; the scheduler,
  *  run ledger and window hub are driven from here so attach/detach stays one path.
  *--------------------------------------------------------------------------------------------*/
@@ -92,6 +93,8 @@ export interface TriggerCatalogOptions {
   readonly windowHub: TriggerWindowHub
   readonly fileService: IFileService | undefined
   readonly remoteConnections: IRemoteConnectionService | undefined
+  /** `triggers.remote.keepAlive`: remote workspaces may stay attached without a window. */
+  readonly isRemoteKeepAliveEnabled: (authority: string) => boolean
   readonly createRemoteConfigStore: (options: RemoteTriggerConfigStoreOptions) => TriggerConfigStore
   readonly fireChange: () => void
   readonly awaitReady: () => Promise<void>
@@ -111,6 +114,7 @@ export class TriggerCatalog {
   private readonly _windowHub: TriggerWindowHub
   private readonly _fileService: IFileService | undefined
   private readonly _remoteConnections: IRemoteConnectionService | undefined
+  private readonly _isRemoteKeepAliveEnabled: (authority: string) => boolean
   private readonly _createRemoteConfigStore: (
     options: RemoteTriggerConfigStoreOptions,
   ) => TriggerConfigStore
@@ -139,6 +143,7 @@ export class TriggerCatalog {
     this._windowHub = options.windowHub
     this._fileService = options.fileService
     this._remoteConnections = options.remoteConnections
+    this._isRemoteKeepAliveEnabled = options.isRemoteKeepAliveEnabled
     this._createRemoteConfigStore = options.createRemoteConfigStore
     this._fireChange = options.fireChange
     this._awaitReady = options.awaitReady
@@ -226,10 +231,11 @@ export class TriggerCatalog {
     this._scheduler.rescheduleWake()
   }
 
-  /** Remote definitions live only while one of their windows is open. */
+  /** Remote definitions live while a window holds them, or while keep-alive is on. */
   detachRemoteWorkspacesWithoutWindow(): void {
     for (const [key, entry] of [...this._workspaces]) {
       if (entry.authority === undefined || this._windowHub.hasOpenWindowFor(key)) continue
+      if (this._isRemoteKeepAliveEnabled(entry.authority)) continue
       this._logger.info(`remote trigger workspace detached (no window open): ${entry.workspace}`)
       this.detach(key, { keepPending: true })
     }
@@ -273,20 +279,7 @@ export class TriggerCatalog {
     if (this._isDisposed()) return
     const authority = normalizeRemoteAuthority(change.authority)
     if (change.state === 'connected') {
-      const candidates = new Map<string, string>()
-      for (const workspace of this._windowHub.remoteWorkspacesForAuthority(authority)) {
-        candidates.set(workspaceComparisonKey(workspace), workspace)
-      }
-      // An offline entry (e.g. opened via `openConfig`) reloads even if the
-      // window mapping was not recorded for it.
-      for (const [key, entry] of this._workspaces) {
-        if (entry.authority === authority && entry.offline) candidates.set(key, entry.workspace)
-      }
-      for (const workspace of candidates.values()) {
-        const entry = this._workspaces.get(workspaceComparisonKey(workspace))
-        if (entry !== undefined && !entry.offline) continue
-        void this._reloadRemoteWorkspace(workspace)
-      }
+      void this.reloadAuthority(authority)
       return
     }
     // Leaving `connected` (reconnecting / failed / idle): stop remote I/O now.
@@ -294,6 +287,38 @@ export class TriggerCatalog {
     for (const entry of [...this._workspaces.values()]) {
       if (entry.authority !== authority || entry.offline) continue
       this._setWorkspaceOffline(entry)
+    }
+  }
+
+  /**
+   * Re-read the workspaces of a connected authority: window holders, offline
+   * snapshots, and — when remote keep-alive is on — every registered workspace of
+   * that authority. Candidates are collected after `awaitReady` so a connected
+   * event that races startup still sees the loaded registry.
+   */
+  async reloadAuthority(authority: string): Promise<void> {
+    await this._awaitReady()
+    if (this._isDisposed()) return
+    const normalized = normalizeRemoteAuthority(authority)
+    if (!this.remoteIoAllowed(normalized)) return
+    const candidates = new Map<string, string>()
+    for (const workspace of this._windowHub.remoteWorkspacesForAuthority(normalized)) {
+      candidates.set(workspaceComparisonKey(workspace), workspace)
+    }
+    for (const [key, entry] of this._workspaces) {
+      if (entry.authority === normalized && entry.offline) candidates.set(key, entry.workspace)
+    }
+    if (this._isRemoteKeepAliveEnabled(normalized)) {
+      for (const workspace of this._registry.list()) {
+        const uri = parseWorkspaceUri(workspace)
+        if (uri === undefined || workspaceAuthorityOf(uri) !== normalized) continue
+        candidates.set(workspaceComparisonKey(workspace), workspace)
+      }
+    }
+    for (const [key, workspace] of candidates) {
+      const entry = this._workspaces.get(key)
+      if (entry !== undefined && !entry.offline) continue
+      void this._reloadRemoteWorkspace(workspace)
     }
   }
 
@@ -310,12 +335,15 @@ export class TriggerCatalog {
     return parsed !== undefined && this._workspaces.get(parsed.workspaceKey)?.offline === true
   }
 
-  /** Remote definitions never run (or schedule) without a window holding them. */
+  /**
+   * Remote definitions never run (or schedule) without a window unless keep-alive
+   * is on for their authority. Connection availability is a separate gate
+   * (`isWorkspaceOffline` / `resolveHost`).
+   */
   remoteWindowMissing(trigger: RoutedTrigger): boolean {
-    return (
-      isRemoteWorkspaceUri(trigger.workspaceUri) &&
-      !this._windowHub.hasOpenWindowFor(workspaceComparisonKey(trigger.workspace))
-    )
+    if (!isRemoteWorkspaceUri(trigger.workspaceUri)) return false
+    if (this._windowHub.hasOpenWindowFor(workspaceComparisonKey(trigger.workspace))) return false
+    return !this._isRemoteKeepAliveEnabled(normalizeRemoteAuthority(trigger.workspaceUri.authority))
   }
 
   allTriggers(): RoutedTrigger[] {
@@ -415,11 +443,12 @@ export class TriggerCatalog {
       await this.attach(workspace, previous)
       const key = workspaceComparisonKey(workspace)
       // A remote workspace only becomes startable again once it is attached,
-      // connected and held by a window: then deferred events can replay.
+      // connected and (unless keep-alive lets it run windowless) held by a window.
       if (
         isRemoteWorkspaceUri(uri) &&
         this._workspaces.has(key) &&
-        this._windowHub.hasOpenWindowFor(key)
+        (this._windowHub.hasOpenWindowFor(key) ||
+          this._isRemoteKeepAliveEnabled(normalizeRemoteAuthority(uri.authority)))
       ) {
         this._replayDeferredEvents(workspace)
       }
@@ -541,11 +570,13 @@ export class TriggerCatalog {
     }
     if (
       authority !== undefined &&
-      (!this.remoteIoAllowed(authority) || !this._windowHub.hasOpenWindowFor(key))
+      (!this.remoteIoAllowed(authority) ||
+        (!this._windowHub.hasOpenWindowFor(key) && !this._isRemoteKeepAliveEnabled(authority)))
     ) {
       // The window closed or the link dropped while the config was loading: drop
-      // the fresh entry rather than keep one that polls without a window. A
-      // failed reload leaves the caller's previous offline snapshot in place.
+      // the fresh entry rather than keep one that polls without a window (or
+      // without keep-alive). A failed reload leaves the caller's previous
+      // offline snapshot in place.
       entry.disposables.dispose()
       if (
         previous !== undefined &&

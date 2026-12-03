@@ -5,12 +5,25 @@
  *  (`overflow`, `onMissed`, event names).
  *--------------------------------------------------------------------------------------------*/
 
-import type { IJSONSchema } from '@universe-editor/platform'
-import { describe, expect, it } from 'vitest'
-import { ELEVATED_MODE_IDS, TRIGGER_EVENT_NAMES } from '../../../shared/triggers/types.js'
+import {
+  ConfigurationRegistry,
+  Emitter,
+  JSONContributionRegistry,
+  type IConfigurationService,
+  type IJSONSchema,
+} from '@universe-editor/platform'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { ITriggerMainService } from '../../../shared/ipc/triggerService.js'
+import {
+  ELEVATED_MODE_IDS,
+  TRIGGER_DEFAULTS,
+  TRIGGERS_REMOTE_KEEP_ALIVE_KEY,
+  TRIGGER_EVENT_NAMES,
+} from '../../../shared/triggers/types.js'
 import {
   TRIGGERS_SCHEMA,
   TRIGGERS_SCHEMA_FILE_MATCH,
+  TriggersConfigurationContribution,
 } from '../TriggersConfigurationContribution.js'
 
 function triggerSchema(): IJSONSchema {
@@ -150,5 +163,78 @@ describe('triggers.json schema', () => {
       default: false,
     })
     expect(triggerSchema().properties?.['showSession']?.description).toContain('窗口')
+  })
+})
+
+interface ConfigChangeEvent {
+  affectsConfiguration(section: string): boolean
+}
+
+class FakeConfig {
+  private readonly _onDidChange = new Emitter<ConfigChangeEvent>()
+  readonly onDidChangeConfiguration = this._onDidChange.event
+  readonly values = new Map<string, unknown>()
+
+  get<T>(key: string): T | undefined {
+    return this.values.get(key) as T | undefined
+  }
+
+  fire(key: string): void {
+    this._onDidChange.fire({ affectsConfiguration: (section) => section === key })
+  }
+}
+
+function setupContribution(): {
+  config: FakeConfig
+  triggers: { setRemoteKeepAlive: ReturnType<typeof vi.fn> }
+  registered: Record<string, unknown>
+  disposable: { dispose(): void }
+} {
+  const config = new FakeConfig()
+  const triggers = { setRemoteKeepAlive: vi.fn(async () => undefined) }
+  let registered: Record<string, unknown> = {}
+  const register = vi
+    .spyOn(ConfigurationRegistry, 'registerConfiguration')
+    .mockImplementation((options) => {
+      registered = options as unknown as Record<string, unknown>
+      return { dispose: () => undefined }
+    })
+  vi.spyOn(JSONContributionRegistry, 'registerSchema').mockReturnValue({ dispose: () => undefined })
+
+  const contribution = new TriggersConfigurationContribution(
+    config as unknown as IConfigurationService,
+    triggers as unknown as ITriggerMainService,
+  )
+  expect(register).toHaveBeenCalledTimes(1)
+  return { config, triggers, registered, disposable: contribution }
+}
+
+describe('triggers configuration contribution', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('registers triggers.remote.keepAlive as an opt-in boolean', () => {
+    const { registered, disposable } = setupContribution()
+    const properties = registered['properties'] as Record<string, Record<string, unknown>>
+    expect(properties[TRIGGERS_REMOTE_KEEP_ALIVE_KEY]).toMatchObject({
+      type: 'boolean',
+      default: TRIGGER_DEFAULTS.remoteKeepAlive,
+    })
+    expect(properties[TRIGGERS_REMOTE_KEEP_ALIVE_KEY]?.['default']).toBe(false)
+    disposable.dispose()
+  })
+
+  it('forwards keep-alive changes to main and normalizes non-boolean values to off', () => {
+    const { config, triggers, disposable } = setupContribution()
+
+    config.values.set(TRIGGERS_REMOTE_KEEP_ALIVE_KEY, true)
+    config.fire(TRIGGERS_REMOTE_KEEP_ALIVE_KEY)
+    expect(triggers.setRemoteKeepAlive).toHaveBeenLastCalledWith(true)
+
+    config.values.set(TRIGGERS_REMOTE_KEEP_ALIVE_KEY, 'true')
+    config.fire(TRIGGERS_REMOTE_KEEP_ALIVE_KEY)
+    expect(triggers.setRemoteKeepAlive).toHaveBeenLastCalledWith(false)
+    disposable.dispose()
   })
 })
