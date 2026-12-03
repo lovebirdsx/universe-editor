@@ -63,7 +63,18 @@ export class RemoteExplorerMenuContribution extends Disposable implements IWorkb
       }),
     )
 
-    // Connection lifecycle — only on live connection rows.
+    // Connection lifecycle — live or failed rows. A failed target row's
+    // `remoteRowKind` is its target kind (e.g. sshTarget), so this matcher
+    // cannot be folded into the kind-scoped loop below.
+    this._register(
+      MenuRegistry.addMenuItem(MenuId.RemoteExplorerContext, {
+        command: CloseConnectionAction.ID,
+        icon: 'disconnect',
+        when: "remoteRowState == 'failed'",
+        group: '2_connection',
+        order: 1,
+      }),
+    )
     for (const state of ['connected', 'reconnecting'] as const) {
       this._register(
         MenuRegistry.addMenuItem(MenuId.RemoteExplorerContext, {

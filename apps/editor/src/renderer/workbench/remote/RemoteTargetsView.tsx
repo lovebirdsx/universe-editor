@@ -313,6 +313,12 @@ export function RemoteTargetsView() {
 const NO_MODIFIERS = { ctrlKey: false, metaKey: false } as const
 
 function targetTooltip(target: RemoteTreeTarget): string {
+  if (target.state === 'failed' && target.errorMessage !== undefined) {
+    return localize('remote.target.failedTooltip', '{label} (connection failed)\n{error}', {
+      label: target.label,
+      error: target.errorMessage,
+    })
+  }
   return target.isRunning
     ? localize('remote.wsl.runningTooltip', '{name} (running)', { name: target.label })
     : target.label
@@ -354,7 +360,7 @@ function TargetActions({ target }: { target: RemoteTreeTarget }) {
           <Plug size={14} strokeWidth={1.75} />
         </IconButton>
       )}
-      {(connected || reconnecting) && (
+      {(connected || reconnecting || failed) && (
         <IconButton
           label={localize('remote.connection.close', 'Close Connection')}
           onClick={() => void commands.executeCommand(CloseConnectionAction.ID, target.authority)}

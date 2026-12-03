@@ -218,6 +218,7 @@ function makeFixture(opts: { gallery?: IManagementGallery } = {}): Fixture {
   const connService: IRemoteConnectionService = {
     _serviceBrand: undefined,
     getState: () => undefined,
+    getFailureKind: () => undefined,
     isUserDisconnected: () => false,
     getConnection: async () => {
       throw new Error('not used')

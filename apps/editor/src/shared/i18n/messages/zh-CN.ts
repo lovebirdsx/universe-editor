@@ -2555,7 +2555,7 @@ export const ZH_CN_MESSAGES: MessageMap = {
   'remote.addHost.title': '添加新的 SSH 主机',
   'remote.closeConnection.confirm': '关闭与"{authority}"的连接？这会关闭远程工作区。',
   'remote.closeConnection.confirmButton': '关闭',
-  'remote.closeConnection.none': '没有可关闭的已连接主机。',
+  'remote.closeConnection.none': '没有可关闭的已连接或失败主机。',
   'remote.closeConnection.placeholder': '选择要关闭的连接',
   'remote.connect.failed': '连接到 {authority} 失败：{message}',
   'remote.connectToHost.placeholder': 'user@host[:port]，或选择一个主机',
@@ -2611,6 +2611,7 @@ export const ZH_CN_MESSAGES: MessageMap = {
   'remote.stopServer.none': '没有可停止的已连接主机。',
   'remote.stopServer.placeholder': '选择要停止服务器的主机',
   'remote.target.connect': '连接到主机…',
+  'remote.target.failedTooltip': '{label}（连接失败）\n{error}',
   'remote.target.forget': '遗忘',
   'remote.target.openFolder': '在主机上打开文件夹…',
   'remote.targets.ariaLabel': '远程目标',
@@ -5172,6 +5173,9 @@ export const ZH_CN_MESSAGES: MessageMap = {
   'triggers.notification.autoPaused.title': '触发器已暂停：{name}',
   'triggers.notification.autoPaused.body':
     '“{name}”连续失败 {count} 次，已自动暂停。运行「触发器: 打开管理器」可查看并恢复。',
+  'triggers.notification.remoteKeepAliveFailed.title': '远程工作区保活已停止',
+  'triggers.notification.remoteKeepAliveFailed.body':
+    '无法保持与 {authority} 的连接：{reason}。自动重试已停止；修复后运行「Remote-SSH: 重试连接」。',
   'settings.listAriaLabel': '设置',
   'processExplorer.table': '进程',
   'trigger.manager.runs.table': '触发器运行记录',

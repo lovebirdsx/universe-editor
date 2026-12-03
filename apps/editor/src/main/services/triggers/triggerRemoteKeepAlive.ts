@@ -8,12 +8,13 @@
  *  which authorities should be up and when to retry.
  *--------------------------------------------------------------------------------------------*/
 
-import { normalizeRemoteAuthority, type ILogger } from '@universe-editor/platform'
+import { localize, normalizeRemoteAuthority, type ILogger } from '@universe-editor/platform'
 import { nextBackoffMs } from '../../../shared/triggers/backoff.js'
 import type {
   IRemoteConnectionService,
   IRemoteConnectionStateChange,
 } from '../remote/remoteConnectionMainService.js'
+import { isPermanentFailureKind, type RemoteFailureKind } from '../remote/remoteFailure.js'
 import { unrefTimer, type TriggerClock, type TriggerTimerHandle } from './triggerClock.js'
 
 /** Failed bring-ups back off to this cap (not the 1h run-failure cap). */
@@ -31,6 +32,10 @@ export interface TriggerRemoteKeepAliveOptions {
   readonly desiredAuthorities: () => ReadonlySet<string>
   /** The authority is connected; reload/attach its registered workspaces. */
   readonly onAuthorityReady: (authority: string) => void
+  /** Native notification for a permanent failure on a windowless authority. */
+  readonly notify?: (title: string, body: string) => void
+  /** Whether any window is showing this authority (its own failed toast suffices). */
+  readonly hasWindow?: (authority: string) => boolean
 }
 
 export class TriggerRemoteKeepAlive {
@@ -39,12 +44,17 @@ export class TriggerRemoteKeepAlive {
   private readonly _connections: IRemoteConnectionService | undefined
   private readonly _desiredAuthorities: () => ReadonlySet<string>
   private readonly _onAuthorityReady: (authority: string) => void
+  private readonly _notify: ((title: string, body: string) => void) | undefined
+  private readonly _hasWindow: ((authority: string) => boolean) | undefined
 
   private _enabled = false
   private _disposed = false
   private readonly _attempts = new Map<string, number>()
   private readonly _timers = new Map<string, TriggerTimerHandle>()
   private readonly _inflight = new Map<string, Promise<void>>()
+  /** Retrying cannot fix these; stop dialing until the user retries or closes. */
+  private readonly _permanent = new Set<string>()
+  private readonly _notified = new Set<string>()
   private readonly _queue: string[] = []
   private _running = 0
   private _lastStartAt = 0
@@ -56,6 +66,8 @@ export class TriggerRemoteKeepAlive {
     this._connections = options.connections
     this._desiredAuthorities = options.desiredAuthorities
     this._onAuthorityReady = options.onAuthorityReady
+    this._notify = options.notify
+    this._hasWindow = options.hasWindow
   }
 
   get enabled(): boolean {
@@ -75,6 +87,8 @@ export class TriggerRemoteKeepAlive {
     if (!next) {
       this._clearAllTimers()
       this._attempts.clear()
+      this._permanent.clear()
+      this._notified.clear()
       this._queue.length = 0
     }
     return true
@@ -88,15 +102,20 @@ export class TriggerRemoteKeepAlive {
       if (!desired.has(authority)) {
         this._clearRetry(authority)
         this._attempts.delete(authority)
+        this._permanent.delete(authority)
+        this._notified.delete(authority)
       }
     }
     const queued = new Set(this._queue)
     for (const authority of [...desired].sort()) {
       if (this._connections.getState(authority) === 'connected') {
         this._clearRetry(authority)
+        this._permanent.delete(authority)
+        this._notified.delete(authority)
         this._onAuthorityReady(authority)
         continue
       }
+      if (this._permanent.has(authority)) continue
       if (queued.has(authority)) continue
       this._queue.push(authority)
     }
@@ -108,19 +127,33 @@ export class TriggerRemoteKeepAlive {
     const authority = normalizeRemoteAuthority(change.authority)
     if (change.state === 'connected') {
       this._clearRetry(authority)
+      this._permanent.delete(authority)
+      this._notified.delete(authority)
       return
     }
     if (change.state === 'failed') {
-      if (!this._connections?.isUserDisconnected(authority)) {
-        this._scheduleRetry(authority)
+      if (this._connections?.isUserDisconnected(authority)) return
+      const kind = this._connections?.getFailureKind(authority)
+      if (kind !== undefined && isPermanentFailureKind(kind)) {
+        this._stopForPermanent(authority, kind, change.error ?? 'connection failed')
+        return
       }
+      this._scheduleRetry(authority)
       return
     }
-    if (change.state === 'idle' && this._connections?.isUserDisconnected(authority) === true) {
-      this._clearRetry(authority)
-      this._attempts.delete(authority)
-      const index = this._queue.indexOf(authority)
-      if (index >= 0) this._queue.splice(index, 1)
+    if (change.state === 'idle') {
+      if (this._connections?.isUserDisconnected(authority) === true) {
+        this._clearRetry(authority)
+        this._attempts.delete(authority)
+        const index = this._queue.indexOf(authority)
+        if (index >= 0) this._queue.splice(index, 1)
+        return
+      }
+      // An explicit retry/connect/close clears the kind before firing idle.
+      if (this._connections?.getFailureKind(authority) === undefined) {
+        this._permanent.delete(authority)
+        this._notified.delete(authority)
+      }
     }
   }
 
@@ -128,6 +161,8 @@ export class TriggerRemoteKeepAlive {
     if (this._disposed) return
     this._disposed = true
     this._clearAllTimers()
+    this._permanent.clear()
+    this._notified.clear()
     this._queue.length = 0
     this._inflight.clear()
   }
@@ -145,6 +180,10 @@ export class TriggerRemoteKeepAlive {
     while (this._queue.length > 0) {
       const authority = this._queue[0]!
       if (!desired.has(authority)) {
+        this._queue.shift()
+        continue
+      }
+      if (this._permanent.has(authority)) {
         this._queue.shift()
         continue
       }
@@ -176,18 +215,24 @@ export class TriggerRemoteKeepAlive {
   private _start(authority: string): void {
     const connections = this._connections
     if (connections === undefined || this._inflight.has(authority)) return
+    if (this._permanent.has(authority)) return
     if (connections.isUserDisconnected(authority)) {
       this._logger.info(`remote trigger keep-alive: '${authority}' was disconnected by the user`)
       return
     }
+    const attempt = this._attempts.get(authority) ?? 0
     this._running++
     this._lastStartAt = this._clock.now()
-    this._logger.info(`remote trigger keep-alive: connecting '${authority}'`)
+    const connecting = `remote trigger keep-alive: connecting '${authority}'`
+    if (attempt === 0) this._logger.info(connecting)
+    else this._logger.debug(`${connecting} (attempt ${attempt + 1})`)
     let failed = false
     const task = connections
       .getConnection(authority)
       .then(() => {
         this._clearRetry(authority)
+        this._permanent.delete(authority)
+        this._notified.delete(authority)
         this._logger.info(`remote trigger keep-alive: '${authority}' connected`)
         // The connection-state event also reloads the catalog; this call keeps the
         // controller useful with fakes that resolve without firing events.
@@ -196,7 +241,12 @@ export class TriggerRemoteKeepAlive {
       .catch((err: unknown) => {
         failed = true
         if (this._disposed || !this._enabled) return
-        this._logger.warn(`remote trigger keep-alive: '${authority}' failed: ${describeError(err)}`)
+        const kind = connections.getFailureKind(authority)
+        const message = `remote trigger keep-alive: '${authority}' failed: ${describeError(err)}`
+        if (kind !== undefined && isPermanentFailureKind(kind)) {
+          this._stopForPermanent(authority, kind, describeError(err))
+        } else if (attempt === 0) this._logger.warn(message)
+        else this._logger.debug(`${message} (attempt ${attempt + 1})`)
       })
       .finally(() => {
         this._running--
@@ -211,6 +261,7 @@ export class TriggerRemoteKeepAlive {
 
   private _scheduleRetry(authority: string): void {
     if (this._disposed || !this._enabled || this._connections === undefined) return
+    if (this._permanent.has(authority)) return
     if (!this._desired().has(authority)) return
     if (this._connections.isUserDisconnected(authority)) return
     if (this._timers.has(authority) || this._inflight.has(authority)) return
@@ -229,7 +280,39 @@ export class TriggerRemoteKeepAlive {
       }, delay),
     )
     unrefTimer(this._timers.get(authority))
-    this._logger.info(`remote trigger keep-alive: retrying '${authority}' in ${delay}ms`)
+    this._logger.debug(`remote trigger keep-alive: retrying '${authority}' in ${delay}ms`)
+  }
+
+  /**
+   * Credentials / platform / config / protocol failures never fix themselves.
+   * Stop dialing; the user retries (which clears the kind on the connection
+   * entry) or closes the connection. In-memory only: a restart tries once more.
+   */
+  private _stopForPermanent(authority: string, kind: RemoteFailureKind, reason: string): void {
+    if (this._permanent.has(authority)) return
+    this._permanent.add(authority)
+    this._clearRetry(authority)
+    const index = this._queue.indexOf(authority)
+    if (index >= 0) this._queue.splice(index, 1)
+    this._logger.warn(
+      `remote trigger keep-alive: '${authority}' failed permanently (kind=${kind}); automatic retry stopped: ${reason}`,
+    )
+    if (this._notified.has(authority)) return
+    this._notified.add(authority)
+    // A window showing this authority already surfaces a failed toast.
+    if (this._notify === undefined || this._hasWindow?.(authority) === true) return
+    try {
+      this._notify(
+        localize('triggers.notification.remoteKeepAliveFailed.title', 'Remote keep-alive stopped'),
+        localize(
+          'triggers.notification.remoteKeepAliveFailed.body',
+          'Unable to keep the connection to {authority}: {reason}. Automatic retries have stopped; run "Remote-SSH: Retry Connection" after fixing it.',
+          { authority, reason },
+        ),
+      )
+    } catch (err) {
+      this._logger.warn(`remote trigger keep-alive: notification failed: ${describeError(err)}`)
+    }
   }
 
   private _clearRetry(authority: string): void {
@@ -252,5 +335,13 @@ export class TriggerRemoteKeepAlive {
 }
 
 function describeError(err: unknown): string {
-  return err instanceof Error ? err.message : String(err)
+  if (!(err instanceof Error)) return String(err)
+  const code = (err as { code?: unknown }).code
+  const cause = err.cause
+  const parts = [err.message]
+  if (code !== undefined) parts.push(`code=${String(code)}`)
+  if (cause !== undefined) {
+    parts.push(`cause=${cause instanceof Error ? cause.message : String(cause)}`)
+  }
+  return parts.join('; ')
 }

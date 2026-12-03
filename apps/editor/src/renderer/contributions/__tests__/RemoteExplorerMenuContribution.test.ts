@@ -70,10 +70,18 @@ describe('RemoteExplorerMenuContribution', () => {
     ])
   })
 
-  it('shows Retry + Forget for a failed manual ssh target', () => {
+  it('shows Retry + Close + Forget for a failed manual ssh target', () => {
     expect(commandsInMenu(contextKeyService, 'sshTarget', 'failed', true)).toEqual([
       'remote.retryConnection',
+      'remote.closeConnection',
       'remote.removeManualHost',
+    ])
+  })
+
+  it('shows Retry + Close for a failed config ssh target', () => {
+    expect(commandsInMenu(contextKeyService, 'sshTarget', 'failed')).toEqual([
+      'remote.retryConnection',
+      'remote.closeConnection',
     ])
   })
 
@@ -91,9 +99,10 @@ describe('RemoteExplorerMenuContribution', () => {
     ])
   })
 
-  it('shows only Retry for a failed connection', () => {
+  it('shows Retry + Close for a failed connection', () => {
     expect(commandsInMenu(contextKeyService, 'connection', 'failed')).toEqual([
       'remote.retryConnection',
+      'remote.closeConnection',
     ])
   })
 

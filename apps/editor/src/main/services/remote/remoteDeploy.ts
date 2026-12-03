@@ -48,6 +48,13 @@ import {
 } from '@universe-editor/platform'
 import { buildChildEnv } from '../process/env.js'
 import { decodeDiagnostic } from '../process/decode.js'
+import {
+  RemoteConnectionFailure,
+  classifyProbeFailure,
+  classifyRunFailure,
+  describeRunFailure,
+  type RemoteFailureKind,
+} from './remoteFailure.js'
 
 const DATA_DIR = '~/.universe-editor-server'
 const DEFAULT_SERVER_VERSION = '0.0.0'
@@ -331,12 +338,16 @@ function windowsArchFromProbe(processorArch: string): WindowsNodeArch {
   const arch = processorArch.toUpperCase()
   if (arch === 'AMD64') return 'x64'
   if (arch === 'ARM64') return 'arm64'
-  if (arch === 'x86') {
-    throw new Error(
+  if (arch === 'X86') {
+    throw new RemoteConnectionFailure(
       'the remote host is 32-bit Windows (x86), which is not supported. Use a 64-bit Windows host and reconnect.',
+      'platform',
     )
   }
-  throw new Error(`unsupported Windows architecture '${processorArch}' on the remote host`)
+  throw new RemoteConnectionFailure(
+    `unsupported Windows architecture '${processorArch}' on the remote host`,
+    'platform',
+  )
 }
 
 export type NodeArchiveFetcher = (
@@ -741,7 +752,12 @@ export type RemoteCheckResult =
   | { readonly state: 'stale'; readonly deployedBundleHash?: string }
   | { readonly state: 'not-deployed'; readonly reason: string }
   | { readonly state: 'node-missing' }
-  | { readonly state: 'error'; readonly message: string; readonly timedOut?: true }
+  | {
+      readonly state: 'error'
+      readonly message: string
+      readonly timedOut?: true
+      readonly failureKind?: RemoteFailureKind
+    }
 
 /**
  * A bounded control-plane read (platform probe / check) timed out. Distinct from
@@ -750,16 +766,6 @@ export type RemoteCheckResult =
  */
 export class RemoteControlTimeoutError extends Error {
   override readonly name = 'RemoteControlTimeoutError'
-}
-
-/**
- * Human-readable reason for a failed run. Callers must handle `timedOut`
- * themselves first: a killed process usually has no stderr.
- */
-function describeRunFailure(result: RemoteRunResult): string {
-  return (
-    result.stderr.trim() || result.spawnError || `exit ${result.code ?? result.signal ?? 'unknown'}`
-  )
 }
 
 /**
@@ -811,10 +817,11 @@ export function classifyCheckResult(result: RemoteRunResult, transport: string):
   ) {
     return { state: 'not-deployed', reason: result.stderr.trim() || `exit ${result.code}` }
   }
+  const { kind, message } = classifyRunFailure(result, transport)
   return {
     state: 'error',
-    message:
-      result.stderr.trim() || `${transport} check failed (exit ${result.code ?? result.signal})`,
+    message,
+    ...(kind !== 'unknown' ? { failureKind: kind } : {}),
   }
 }
 
@@ -881,32 +888,71 @@ export class RemoteDeployer {
     // windows probe over the same silent transport would just burn another budget.
     if (unameResult.timedOut) {
       throw new RemoteControlTimeoutError(
-        `failed to probe remote platform: uname probe timed out after ${unameResult.timeoutMs}ms`,
+        `SSH connection to '${authority}' failed: uname probe timed out after ${unameResult.timeoutMs}ms`,
+      )
+    }
+    // exit 255 / spawn errors are ssh-client failures: the remote shell never ran,
+    // so the windows probe over the same dead transport cannot answer either.
+    const unameKind = classifyProbeFailure(unameResult)
+    if (
+      unameKind === 'transport' ||
+      unameKind === 'authentication' ||
+      unameKind === 'configuration'
+    ) {
+      throw new RemoteConnectionFailure(
+        `SSH connection to '${authority}' failed: ${describeRunFailure(unameResult)}`,
+        unameKind,
       )
     }
     let resolved: ResolvedRemotePlatform
     if (unameResult.code === 0) {
       const uname = unameResult.stdout.split('\n')[0]?.trim() ?? ''
       const [os] = uname.split(/\s+/)
-      if (os !== undefined && /^(MINGW|MSYS|CYGWIN)/i.test(os)) {
+      if (os === undefined || os === '') {
+        throw new RemoteConnectionFailure(
+          `failed to probe remote platform: uname probe produced no OS name ('${uname}')`,
+          'platform',
+        )
+      }
+      if (/^(MINGW|MSYS|CYGWIN)/i.test(os)) {
         // A Windows host whose sshd DefaultShell is git-bash/MSYS: bash's MSYS
         // runtime rewrites `/d /s /c` argv entries into drive paths (D:/ S:/ C:/)
         // when spawning cmd.exe, so no single command string works under all
         // three shells. vscode remote-ssh has the same restriction.
-        throw new Error(
+        throw new RemoteConnectionFailure(
           `the remote Windows host's ssh shell is git-bash/MSYS ('${uname}'), which is not supported. ` +
             'Set the OpenSSH DefaultShell to cmd.exe or PowerShell on the remote host ' +
             '(registry key HKLM\\SOFTWARE\\OpenSSH, value DefaultShell) and reconnect.',
+          'platform',
         )
       }
       resolved = { platform: 'posix', uname: unameResult.stdout }
       this._logger.info(`[remote:${authority}] remote platform 'posix' (probe: uname '${uname}')`)
     } else {
+      // uname ran but the shell is not POSIX (e.g. cmd's "not recognized"):
+      // only then does the windows probe tell a Windows remote from a broken shell.
       const probe = await this._runner(
         'ssh',
         sshCommandArgs(authority, buildWindowsProbeCommand()),
         { timeoutMs: REMOTE_PROBE_TIMEOUT_MS },
       )
+      if (probe.timedOut) {
+        throw new RemoteControlTimeoutError(
+          `SSH connection to '${authority}' failed: windows platform probe timed out after ` +
+            `${probe.timeoutMs}ms (uname probe: ${describeRunFailure(unameResult)})`,
+        )
+      }
+      const probeKind = classifyProbeFailure(probe)
+      if (
+        probeKind === 'transport' ||
+        probeKind === 'authentication' ||
+        probeKind === 'configuration'
+      ) {
+        throw new RemoteConnectionFailure(
+          `SSH connection to '${authority}' failed: ${describeRunFailure(probe)}`,
+          probeKind,
+        )
+      }
       const match = /UNIVERSE_REMOTE_OS=Windows_NT\.(\S+)/.exec(probe.stdout)
       if (match?.[1]) {
         const arch = windowsArchFromProbe(match[1])
@@ -916,12 +962,12 @@ export class RemoteDeployer {
         )
       } else {
         // The probe result owns the failure reason; uname only supplies context.
-        const unameReason = describeRunFailure(unameResult)
-        const probeReason = probe.timedOut
-          ? `windows probe timed out after ${probe.timeoutMs}ms`
-          : `windows probe did not report UNIVERSE_REMOTE_OS (${describeRunFailure(probe)})`
-        const message = `failed to probe remote platform: uname did not identify the OS (${unameReason}); ${probeReason}`
-        throw probe.timedOut ? new RemoteControlTimeoutError(message) : new Error(message)
+        throw new RemoteConnectionFailure(
+          `failed to probe remote platform: '${authority}' is neither a POSIX host ` +
+            `(uname probe: ${describeRunFailure(unameResult)}) nor a Windows host ` +
+            `(windows probe did not report UNIVERSE_REMOTE_OS (${describeRunFailure(probe)}))`,
+          'platform',
+        )
       }
     }
     this._platformCache.set(authority, resolved)
@@ -1071,7 +1117,7 @@ export class RemoteDeployer {
       `[remote:${authority}] Node.js missing; provisioning private runtime v${NODE_RUNTIME_VERSION}`,
     )
     const resolution = resolveNodeArtifact(uname)
-    if ('error' in resolution) throw new Error(resolution.error)
+    if ('error' in resolution) throw new RemoteConnectionFailure(resolution.error, 'platform')
     log.info(`[remote:${authority}] remote platform '${resolution.platformKey}'`)
     const tmpName = `node-runtime-${randomBytes(6).toString('hex')}.tar.gz`
     const localTgz = join(getTempRoot(), tmpName)

@@ -37,6 +37,7 @@ import type {
   IRemoteConnectionStateChange,
   RemoteConnectionState,
 } from '../../remote/remoteConnectionMainService.js'
+import type { RemoteFailureKind } from '../../remote/remoteFailure.js'
 import {
   TriggerMainService,
   type TriggerClock,
@@ -154,6 +155,7 @@ class FakeConnections {
   channelCalls = 0
   connectionCalls = 0
   userDisconnected = false
+  failureKind: RemoteFailureKind | undefined = undefined
   /** Simulate a successful dial: flip to connected and fire the state event. */
   bringUpOnGetConnection = false
   readonly proxyChannels: string[] = []
@@ -198,6 +200,8 @@ class FakeConnections {
   getState = (_authority: string): RemoteConnectionState | undefined => this.state
 
   isUserDisconnected = (_authority: string): boolean => this.userDisconnected
+
+  getFailureKind = (_authority: string): RemoteFailureKind | undefined => this.failureKind
 
   getConnection = async (authority: string): Promise<IRemoteConnection> => {
     this.connectionCalls++
@@ -279,6 +283,8 @@ interface HarnessOptions {
   readonly bringUpOnGetConnection?: boolean
   /** Start as if the user had explicitly disconnected this authority. */
   readonly userDisconnected?: boolean
+  /** Make the keep-alive dial fail with this failure kind (permanent when set). */
+  readonly failureKind?: RemoteFailureKind
 }
 
 interface Harness {
@@ -379,6 +385,13 @@ async function createHarness(options: HarnessOptions = {}): Promise<Harness> {
   connections.state = options.state ?? 'connected'
   connections.bringUpOnGetConnection = options.bringUpOnGetConnection ?? false
   connections.userDisconnected = options.userDisconnected ?? false
+  if (options.failureKind !== undefined) {
+    connections.failureKind = options.failureKind
+    connections.getConnection = async (_authority: string): Promise<IRemoteConnection> => {
+      connections.connectionCalls++
+      throw new Error('Permission denied')
+    }
+  }
   if (options.pollImpl !== undefined) connections.poll.mockImplementation(options.pollImpl)
   const { logger, lines } = createLogger()
   const requests: TriggerRunRequest[] = []
@@ -1279,6 +1292,28 @@ describe('TriggerMainService remote keep-alive', () => {
     await harness.service.setRemoteKeepAlive(true)
     await waitFor(async () => (await harness.service.listTriggers()).length === 1)
     expect(keepAliveDials(harness)).toBe(0)
+  })
+
+  it('stops dialing an authority that failed permanently', async () => {
+    const harness = await createHarness({
+      remoteKeepAlive: true,
+      registeredWorkspaces: [WORKSPACE],
+      registerWindow: false,
+      config: configText('remote-a'),
+      state: 'idle',
+      failureKind: 'authentication',
+    })
+    await settle()
+    expect(keepAliveDials(harness)).toBe(1)
+
+    await harness.clock.advance(60 * 60_000)
+    await settle()
+    expect(keepAliveDials(harness)).toBe(1)
+
+    // A user retry/connect clears the kind and eventually reports connected.
+    harness.connections.failureKind = undefined
+    harness.connections.setState('connected')
+    await waitFor(async () => (await harness.service.listTriggers()).length === 1)
   })
 
   it('keeps the offline snapshot on disconnect and reloads it without a window on reconnect', async () => {

@@ -403,6 +403,8 @@ export class TriggerMainService extends Disposable implements ITriggerMainServic
       connections: options.remoteConnections,
       desiredAuthorities: () => this._desiredRemoteKeepAliveAuthorities(),
       onAuthorityReady: (authority) => void this._catalog.reloadAuthority(authority),
+      ...(options.notify !== undefined ? { notify: options.notify } : {}),
+      hasWindow: (authority) => this._windowHub.remoteWorkspacesForAuthority(authority).length > 0,
     })
     this._ready = this._initialize()
   }

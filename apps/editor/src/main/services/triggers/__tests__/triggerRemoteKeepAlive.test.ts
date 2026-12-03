@@ -10,6 +10,7 @@ import type {
   IRemoteConnectionService,
   RemoteConnectionState,
 } from '../../remote/remoteConnectionMainService.js'
+import type { RemoteFailureKind } from '../../remote/remoteFailure.js'
 import type { TriggerClock } from '../triggerClock.js'
 import { TriggerRemoteKeepAlive } from '../triggerRemoteKeepAlive.js'
 
@@ -49,6 +50,7 @@ class FakeClock implements TriggerClock {
 class FakeConnections {
   state: RemoteConnectionState | undefined = 'idle'
   userDisconnected = false
+  failureKind: RemoteFailureKind | undefined = undefined
   readonly calls: string[] = []
   readonly getConnection = vi.fn(async (authority: string): Promise<IRemoteConnection> => {
     this.calls.push(authority)
@@ -56,19 +58,30 @@ class FakeConnections {
   })
   readonly getState = (_authority: string): RemoteConnectionState | undefined => this.state
   readonly isUserDisconnected = (_authority: string): boolean => this.userDisconnected
+  readonly getFailureKind = (_authority: string): RemoteFailureKind | undefined => this.failureKind
   readonly onDidChangeState = Event.None
 }
 
-function createLogger(): ILogger {
+interface LogRecord {
+  readonly level: 'trace' | 'debug' | 'info' | 'warn' | 'error'
+  readonly message: string
+}
+
+function createLogger(records: LogRecord[] = []): ILogger {
+  const log =
+    (level: LogRecord['level']) =>
+    (message: unknown): void => {
+      records.push({ level, message: String(message) })
+    }
   return {
     level: 0,
     onDidChangeLogLevel: () => ({ dispose: () => undefined }),
     setLevel: () => undefined,
-    trace: () => undefined,
-    debug: () => undefined,
-    info: () => undefined,
-    warn: () => undefined,
-    error: () => undefined,
+    trace: log('trace'),
+    debug: log('debug'),
+    info: log('info'),
+    warn: log('warn'),
+    error: log('error'),
     flush: () => undefined,
   } as unknown as ILogger
 }
@@ -92,25 +105,32 @@ function createController(
     authorities?: readonly string[]
     connections?: FakeConnections
     clock?: FakeClock
+    records?: LogRecord[]
+    notify?: (title: string, body: string) => void
+    hasWindow?: (authority: string) => boolean
   } = {},
 ): {
   controller: TriggerRemoteKeepAlive
   connections: FakeConnections
   clock: FakeClock
   ready: string[]
+  records: LogRecord[]
 } {
   const connections = options.connections ?? new FakeConnections()
   const clock = options.clock ?? new FakeClock()
+  const records = options.records ?? []
   const authorities = new Set(options.authorities ?? ['dev'])
   const ready: string[] = []
   const controller = new TriggerRemoteKeepAlive({
-    logger: createLogger(),
+    logger: createLogger(records),
     clock,
     connections: connections as unknown as IRemoteConnectionService,
     desiredAuthorities: () => authorities,
     onAuthorityReady: (authority) => ready.push(authority),
+    ...(options.notify !== undefined ? { notify: options.notify } : {}),
+    ...(options.hasWindow !== undefined ? { hasWindow: options.hasWindow } : {}),
   })
-  return { controller, connections, clock, ready }
+  return { controller, connections, clock, ready, records }
 }
 
 describe('TriggerRemoteKeepAlive', () => {
@@ -243,6 +263,123 @@ describe('TriggerRemoteKeepAlive', () => {
     controller.sync()
     await clock.advance(60 * 60_000)
     expect(connections.calls).toHaveLength(1)
+    controller.dispose()
+  })
+
+  it('stops retrying a permanent failure and notifies once', async () => {
+    const connections = new FakeConnections()
+    connections.failureKind = 'authentication'
+    failConnections(connections)
+    const clock = new FakeClock()
+    const notify = vi.fn()
+    const records: LogRecord[] = []
+    const { controller } = createController({ connections, clock, notify, records })
+    controller.setEnabled(true)
+    controller.sync()
+    await settle()
+
+    expect(connections.calls).toHaveLength(1)
+    expect(notify).toHaveBeenCalledTimes(1)
+    expect(records.filter((record) => record.level === 'warn')).toHaveLength(1)
+    expect(records.some((record) => record.message.includes('kind=authentication'))).toBe(true)
+
+    controller.sync()
+    await clock.advance(60 * 60_000)
+    expect(connections.calls).toHaveLength(1)
+    expect(notify).toHaveBeenCalledTimes(1)
+    controller.dispose()
+  })
+
+  it('skips the native notification when a window shows the authority', async () => {
+    const connections = new FakeConnections()
+    connections.failureKind = 'platform'
+    failConnections(connections)
+    const notify = vi.fn()
+    const { controller } = createController({
+      connections,
+      notify,
+      hasWindow: () => true,
+    })
+    controller.setEnabled(true)
+    controller.sync()
+    await settle()
+    expect(connections.calls).toHaveLength(1)
+    expect(notify).not.toHaveBeenCalled()
+    controller.dispose()
+  })
+
+  it('stops retrying on a permanent failed event without dialing', async () => {
+    const connections = new FakeConnections()
+    const clock = new FakeClock()
+    const { controller } = createController({ connections, clock })
+    controller.setEnabled(true)
+    connections.state = 'failed'
+    connections.failureKind = 'authentication'
+    controller.onConnectionStateChange({
+      authority: 'dev',
+      state: 'failed',
+      error: 'Permission denied',
+    })
+    await clock.advance(60 * 60_000)
+    expect(connections.calls).toHaveLength(0)
+    controller.dispose()
+  })
+
+  it('resumes retrying after an explicit user retry clears the failure kind', async () => {
+    const connections = new FakeConnections()
+    connections.failureKind = 'platform'
+    failConnections(connections)
+    const clock = new FakeClock()
+    const { controller } = createController({ connections, clock })
+    controller.setEnabled(true)
+    controller.sync()
+    await settle()
+    expect(connections.calls).toHaveLength(1)
+
+    // Retry/connect/close clear the kind before firing idle.
+    connections.failureKind = undefined
+    controller.onConnectionStateChange({ authority: 'dev', state: 'idle' })
+    controller.sync()
+    await clock.advance(2_000)
+    expect(connections.calls).toHaveLength(2)
+    controller.dispose()
+  })
+
+  it('clears permanent markers when disabled so re-enabling dials again', async () => {
+    const connections = new FakeConnections()
+    connections.failureKind = 'authentication'
+    failConnections(connections)
+    const clock = new FakeClock()
+    const { controller } = createController({ connections, clock })
+    controller.setEnabled(true)
+    controller.sync()
+    await settle()
+    expect(connections.calls).toHaveLength(1)
+
+    controller.setEnabled(false)
+    connections.failureKind = undefined
+    controller.setEnabled(true)
+    controller.sync()
+    await clock.advance(2_000)
+    expect(connections.calls).toHaveLength(2)
+    controller.dispose()
+  })
+
+  it('describes failure code and cause in the log', async () => {
+    const connections = new FakeConnections()
+    connections.getConnection.mockImplementation(async (authority: string) => {
+      connections.calls.push(authority)
+      const cause = new Error('banner exchange')
+      throw Object.assign(new Error('connection closed'), { code: 255, cause })
+    })
+    const records: LogRecord[] = []
+    const { controller } = createController({ connections, records })
+    controller.setEnabled(true)
+    controller.sync()
+    await settle()
+    const warn = records.find((record) => record.level === 'warn')
+    expect(warn?.message).toContain('code=255')
+    expect(warn?.message).toContain('cause=banner exchange')
     controller.dispose()
   })
 })

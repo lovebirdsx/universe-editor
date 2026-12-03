@@ -47,6 +47,11 @@ import {
   type RemoteRunner,
   type RemoteSpawner,
 } from '../remoteDeploy.js'
+import {
+  RemoteConnectionFailure,
+  classifyProbeFailure,
+  classifyRunFailure,
+} from '../remoteFailure.js'
 import { getTempRoot, mkTempDir, removeDirWithRetry } from '@universe-editor/temp-root'
 
 const NODE_BIN_PATH = '$HOME/.universe-editor-server/node/v24.19.0/bin'
@@ -444,6 +449,67 @@ describe('classifyCheckResult node-missing and incomplete install', () => {
   })
 })
 
+describe('classifyCheckResult failure kinds', () => {
+  it('attaches transport/authentication for ssh exit 255', () => {
+    expect(
+      classifyCheckResult(
+        {
+          code: 255,
+          stdout: '',
+          stderr: 'ssh: connect to host x port 22: Connection refused',
+        },
+        'ssh',
+      ),
+    ).toEqual({
+      state: 'error',
+      message: 'ssh: connect to host x port 22: Connection refused',
+      failureKind: 'transport',
+    })
+    expect(
+      classifyCheckResult(
+        { code: 255, stdout: '', stderr: 'Permission denied (publickey).' },
+        'ssh',
+      ),
+    ).toEqual({
+      state: 'error',
+      message: 'Permission denied (publickey).',
+      failureKind: 'authentication',
+    })
+  })
+
+  it('omits failureKind for an unknown non-ssh failure', () => {
+    expect(classifyCheckResult({ code: 1, stdout: '', stderr: '' }, 'ssh')).toEqual({
+      state: 'error',
+      message: 'ssh check failed (exit 1)',
+    })
+  })
+})
+
+describe('failure classification', () => {
+  it('classifies timeouts, spawn errors and ssh exit 255', () => {
+    expect(classifyProbeFailure({ code: null, stderr: '', timedOut: true })).toBe('timeout')
+    expect(classifyProbeFailure({ code: null, stderr: '', spawnError: 'spawn ssh ENOENT' })).toBe(
+      'configuration',
+    )
+    expect(classifyProbeFailure({ code: null, stderr: '', spawnError: 'maxBuffer exceeded' })).toBe(
+      'unknown',
+    )
+    expect(classifyProbeFailure({ code: null, stderr: '' })).toBe('transport')
+    expect(classifyProbeFailure({ code: 255, stderr: 'Permission denied (publickey)' })).toBe(
+      'authentication',
+    )
+    expect(classifyProbeFailure({ code: 255, stderr: 'Connection refused' })).toBe('transport')
+    expect(classifyProbeFailure({ code: 1, stderr: 'oops' })).toBe('unknown')
+  })
+
+  it('labels a check failure with the transport', () => {
+    expect(classifyRunFailure({ code: 1, stderr: '' }, 'ssh')).toEqual({
+      kind: 'unknown',
+      message: 'ssh check failed (exit 1)',
+    })
+  })
+})
+
 describe('resolveNodeArtifact', () => {
   it('maps Linux and Darwin platforms to their node dist filenames', () => {
     expect(resolveNodeArtifact('Linux x86_64\n')).toEqual({
@@ -831,9 +897,10 @@ describe('RemoteDeployer platform probing', () => {
       return Promise.resolve({ code: 3, stdout: '', stderr: '' })
     }
     const deployer = new RemoteDeployer({ runner, serverVersion: '0.0.0' })
-    await expect(deployer.checkRemoteServer('user@host')).rejects.toThrow(
-      /git-bash\/MSYS.*DefaultShell/s,
-    )
+    const failure = deployer.checkRemoteServer('user@host')
+    await expect(failure).rejects.toBeInstanceOf(RemoteConnectionFailure)
+    await expect(failure).rejects.toMatchObject({ kind: 'platform' })
+    await expect(failure).rejects.toThrow(/git-bash\/MSYS.*DefaultShell/s)
   })
 
   it('fails fast on a uname probe timeout with a retryable error, without the windows probe', async () => {
@@ -852,7 +919,7 @@ describe('RemoteDeployer platform probing', () => {
     const failure = deployer.checkRemoteServer('user@host')
     await expect(failure).rejects.toBeInstanceOf(RemoteControlTimeoutError)
     await expect(failure).rejects.toThrow(
-      `failed to probe remote platform: uname probe timed out after ${REMOTE_PROBE_TIMEOUT_MS}ms`,
+      `SSH connection to 'user@host' failed: uname probe timed out after ${REMOTE_PROBE_TIMEOUT_MS}ms`,
     )
     // A fresh ssh over the same stalled tunnel does not help: bring-up retries later.
     expect(commands).toEqual([buildUnameCommand()])
@@ -878,7 +945,7 @@ describe('RemoteDeployer platform probing', () => {
     const failure = deployer.checkRemoteServer('user@host')
     await expect(failure).rejects.toBeInstanceOf(RemoteControlTimeoutError)
     await expect(failure).rejects.toThrow(
-      `failed to probe remote platform: uname did not identify the OS (uname: not found); windows probe timed out after ${REMOTE_PROBE_TIMEOUT_MS}ms`,
+      `SSH connection to 'user@host' failed: windows platform probe timed out after ${REMOTE_PROBE_TIMEOUT_MS}ms (uname probe: uname: not found)`,
     )
     expect(commands).toEqual([buildUnameCommand(), buildWindowsProbeCommand()])
   })
@@ -896,12 +963,109 @@ describe('RemoteDeployer platform probing', () => {
     }
     const deployer = new RemoteDeployer({ runner, serverVersion: '0.0.0' })
     const failure = deployer.checkRemoteServer('user@host')
+    await expect(failure).rejects.toBeInstanceOf(RemoteConnectionFailure)
+    await expect(failure).rejects.toMatchObject({ kind: 'platform' })
     await expect(failure).rejects.toThrow(
-      'failed to probe remote platform: uname did not identify the OS (uname: not found); windows probe did not report UNIVERSE_REMOTE_OS (exit 0)',
+      "failed to probe remote platform: 'user@host' is neither a POSIX host (uname probe: uname: not found) nor a Windows host (windows probe did not report UNIVERSE_REMOTE_OS (exit 0))",
     )
     // A definite answer is not a timeout: bring-up must not retry it.
     await expect(failure).rejects.not.toBeInstanceOf(RemoteControlTimeoutError)
     expect(commands).toEqual([buildUnameCommand(), buildWindowsProbeCommand()])
+  })
+
+  it('reports an ssh transport failure without running the windows probe', async () => {
+    const commands: string[] = []
+    const runner: RemoteRunner = (_command, args) => {
+      commands.push(args[args.length - 1]!)
+      return Promise.resolve({
+        code: 255,
+        stdout: '',
+        stderr: 'ssh: connect to host 127.0.0.1 port 22022: Connection refused',
+      })
+    }
+    const deployer = new RemoteDeployer({ runner, serverVersion: '0.0.0' })
+    const failure = deployer.checkRemoteServer('user@host')
+    await expect(failure).rejects.toBeInstanceOf(RemoteConnectionFailure)
+    await expect(failure).rejects.toMatchObject({ kind: 'transport' })
+    await expect(failure).rejects.toThrow(
+      "SSH connection to 'user@host' failed: ssh: connect to host 127.0.0.1 port 22022: Connection refused",
+    )
+    expect(commands).toEqual([buildUnameCommand()])
+  })
+
+  it('classifies an ssh authentication failure as permanent', async () => {
+    const runner: RemoteRunner = () =>
+      Promise.resolve({
+        code: 255,
+        stdout: '',
+        stderr: 'user@host: Permission denied (publickey,password).',
+      })
+    const deployer = new RemoteDeployer({ runner, serverVersion: '0.0.0' })
+    await expect(deployer.checkRemoteServer('user@host')).rejects.toMatchObject({
+      kind: 'authentication',
+    })
+  })
+
+  it('classifies a host key change as permanent', async () => {
+    const runner: RemoteRunner = () =>
+      Promise.resolve({
+        code: 255,
+        stdout: '',
+        stderr: 'Host key verification failed.',
+      })
+    const deployer = new RemoteDeployer({ runner, serverVersion: '0.0.0' })
+    await expect(deployer.checkRemoteServer('user@host')).rejects.toMatchObject({
+      kind: 'authentication',
+    })
+  })
+
+  it('classifies a missing ssh binary as a configuration failure', async () => {
+    const runner: RemoteRunner = () =>
+      Promise.resolve({ code: null, stdout: '', stderr: '', spawnError: 'spawn ssh ENOENT' })
+    const deployer = new RemoteDeployer({ runner, serverVersion: '0.0.0' })
+    await expect(deployer.checkRemoteServer('user@host')).rejects.toMatchObject({
+      kind: 'configuration',
+    })
+  })
+
+  it('classifies an empty uname output as an unsupported platform', async () => {
+    const runner: RemoteRunner = () => Promise.resolve({ code: 0, stdout: '\n', stderr: '' })
+    const deployer = new RemoteDeployer({ runner, serverVersion: '0.0.0' })
+    await expect(deployer.checkRemoteServer('user@host')).rejects.toMatchObject({
+      kind: 'platform',
+    })
+  })
+
+  it('classifies an unrecognized windows probe as an unsupported platform', async () => {
+    const runner: RemoteRunner = (_command, args) => {
+      const remote = args[args.length - 1]!
+      if (remote === buildUnameCommand()) {
+        return Promise.resolve({ code: 1, stdout: '', stderr: 'uname: not found' })
+      }
+      return Promise.resolve({ code: 127, stdout: '', stderr: 'cmd: not found' })
+    }
+    const deployer = new RemoteDeployer({ runner, serverVersion: '0.0.0' })
+    await expect(deployer.checkRemoteServer('user@host')).rejects.toMatchObject({
+      kind: 'platform',
+    })
+  })
+
+  it('reports a windows probe transport failure as retryable', async () => {
+    const runner: RemoteRunner = (_command, args) => {
+      const remote = args[args.length - 1]!
+      if (remote === buildUnameCommand()) {
+        return Promise.resolve({ code: 1, stdout: '', stderr: 'uname: not found' })
+      }
+      return Promise.resolve({
+        code: 255,
+        stdout: '',
+        stderr: 'ssh: connect to host user@host port 22: Connection refused',
+      })
+    }
+    const deployer = new RemoteDeployer({ runner, serverVersion: '0.0.0' })
+    await expect(deployer.checkRemoteServer('user@host')).rejects.toMatchObject({
+      kind: 'transport',
+    })
   })
 
   it('caches the probe result per authority (no second uname)', async () => {
@@ -1119,6 +1283,9 @@ describe('RemoteDeployer.deployRemoteServer', () => {
     const calls: { command: string; args: readonly string[]; cwd?: string }[] = []
     const runner: RemoteRunner = (command, args, options) => {
       calls.push({ command, args, ...(options?.cwd !== undefined ? { cwd: options.cwd } : {}) })
+      if (args[args.length - 1] === buildUnameCommand()) {
+        return Promise.resolve({ code: 0, stdout: 'Linux x86_64\n', stderr: '' })
+      }
       return Promise.resolve({ code: 0, stdout: '', stderr: '' })
     }
     const deployer = new RemoteDeployer({ runner, serverVersion: '0.0.0', bundleDir })
@@ -1144,11 +1311,13 @@ describe('RemoteDeployer.deployRemoteServer', () => {
   })
 
   it('surfaces the failing step in the thrown error', async () => {
-    const runner: RemoteRunner = (command) =>
+    const runner: RemoteRunner = (command, args) =>
       Promise.resolve(
         command === 'scp'
           ? { code: 1, stdout: '', stderr: 'lost connection' }
-          : { code: 0, stdout: '', stderr: '' },
+          : args[args.length - 1] === buildUnameCommand()
+            ? { code: 0, stdout: 'Linux x86_64\n', stderr: '' }
+            : { code: 0, stdout: '', stderr: '' },
       )
     const deployer = new RemoteDeployer({
       runner,
@@ -1161,7 +1330,12 @@ describe('RemoteDeployer.deployRemoteServer', () => {
   })
 
   it('reports uploading then installing phases to the onPhase callback', async () => {
-    const runner: RemoteRunner = () => Promise.resolve({ code: 0, stdout: '', stderr: '' })
+    const runner: RemoteRunner = (_command, args) =>
+      Promise.resolve(
+        args[args.length - 1] === buildUnameCommand()
+          ? { code: 0, stdout: 'Linux x86_64\n', stderr: '' }
+          : { code: 0, stdout: '', stderr: '' },
+      )
     const deployer = new RemoteDeployer({
       runner,
       serverVersion: '0.0.0',

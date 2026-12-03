@@ -147,15 +147,20 @@ win32 整体 toLowerCase），但**所有拿它做字符串前缀匹配的对侧
 ## 4. Windows 远端主机
 
 **平台探测状态机**（`remoteDeploy.ts` 的 `_ensurePlatform`，per-authority 缓存）：先跑 `uname -sm`
-（`Linux` / `Darwin` → posix；`MINGW` / `MSYS` / `CYGWIN` → 判定为 git-bash 直接拒绝，见下），失败再退到
+（`Linux` / `Darwin` → posix；`MINGW` / `MSYS` / `CYGWIN` → 判定为 git-bash 直接拒绝，见下）。ssh 自身失败
+（exit 255 / spawn 错误，见 `remoteFailure.ts` 的 `RemoteFailureKind`）直接抛
+`SSH connection to '<authority>' failed: ...`，**不再跑 windows probe**——同一个死传输再探测一次只会重复报错。
+只有 uname 真的执行了但 shell 不是 POSIX（如 cmd 的 `'uname' 不是内部或外部命令`）才退到
 `cmd /c "echo UNIVERSE_REMOTE_OS=%OS%.%PROCESSOR_ARCHITECTURE%"`（cmd 与 PowerShell 两种默认 shell 都能执行）；
-`AMD64` → x64、`ARM64` → arm64。
+`AMD64` → x64、`ARM64` → arm64。失败的 kind 随 `RemoteCheckResult.error.failureKind` 一路带到连接状态机，
+供触发器保活区分永久失败（认证 / 平台 / 配置 / 协议）与可重试的传输失败。
 
 **控制面超时重试**：只读的探测 / check（uname、windows probe、`bootstrap check`）超时抛
 `RemoteControlTimeoutError`，由 `remoteConnectionMainService._bringUp` 等 5s 后**整体重跑 bring-up**，最多 2 次，
-期间不报 `failed`；非超时失败不重试。不在命令层立即换新 ssh 进程重试：实测（反向隧道 `-R` 空闲数小时后）卡顿
-发生在共享隧道上，30–60s 内所有新 ssh 会话一起卡住，立即重试无效。代价是传输真正静默时失败最多推迟到约 100s。
-start/stop/deploy 等有副作用的命令永不自动重试。
+期间不报 `failed`；非超时失败不重试。`_bringUp` 的终止失败记录 `lastFailureKind` 并让 `bringUpFailureCount`
+自增：首次打 `error`，连续失败降为 `debug`（`getFailureKind` 供保活读取）。不在命令层立即换新 ssh 进程重试：
+实测（反向隧道 `-R` 空闲数小时后）卡顿发生在共享隧道上，30–60s 内所有新 ssh 会话一起卡住，立即重试无效。
+代价是传输真正静默时失败最多推迟到约 100s。start/stop/deploy 等有副作用的命令永不自动重试。
 
 **命令契约与 git-bash 拒绝**：所有 Windows 远端命令是单条 `cmd /d /s /c "<body>"`，body 禁双引号、禁 `$`、
 禁反引号，行首必须 `cd /d %USERPROFILE%&`（Win32-OpenSSH 对 admin 会话初始 cwd 是 System32，本机非 admin

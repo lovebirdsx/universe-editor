@@ -613,4 +613,52 @@ describe('remoteActions — CloseConnectionAction', () => {
     expect(confirms).toHaveLength(0)
     expect(calls).toEqual(['closeRemoteWorkspace:myhost'])
   })
+
+  it('offers failed connections in the picker with their error message', async () => {
+    disposables.push(registerAction2(CloseConnectionAction))
+    const calls: string[] = []
+    let confirms = 0
+    const remoteStatus = {
+      getConnections: async () => [
+        {
+          authority: 'deadhost',
+          state: 'failed',
+          errorMessage: 'SSH connection failed: Connection refused',
+        },
+      ],
+      closeRemoteWorkspace: async (authority: string) => {
+        calls.push(`closeRemoteWorkspace:${authority}`)
+        return true
+      },
+    }
+    const services = new ServiceCollection()
+    services.set(IRemoteStatusService, remoteStatus as never)
+    services.set(IWorkspaceService, { current: null } as never)
+    services.set(IDialogService, {
+      confirm: async () => {
+        confirms++
+        return { confirmed: true, choice: 'primary' as const }
+      },
+      prompt: () => Promise.resolve(undefined),
+    } as never)
+    services.set(INotificationService, makeNotificationStub() as never)
+    const quickInput = makeQuickInputStub(0)
+    services.set(IQuickInputService, quickInput)
+    const inst = new InstantiationService(services)
+    await inst.invokeFunction(async (accessor) => {
+      const cmd = CommandsRegistry.getCommand(CloseConnectionAction.ID)!
+      await cmd.handler(accessor)
+    })
+
+    const items = quickInput.shownItems[0]!.filter(
+      (item): item is IQuickPickItem => !isSeparator(item),
+    )
+    expect(items.map((item) => item.label)).toEqual(['deadhost'])
+    expect(items.map((item) => item.description)).toEqual([
+      'SSH connection failed: Connection refused',
+    ])
+    // No window is scoped to this authority, so there is nothing to confirm.
+    expect(confirms).toBe(0)
+    expect(calls).toEqual(['closeRemoteWorkspace:deadhost'])
+  })
 })

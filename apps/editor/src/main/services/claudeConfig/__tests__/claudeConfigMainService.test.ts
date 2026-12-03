@@ -349,6 +349,7 @@ describe('ClaudeConfigMainService — remote checkGatewayConnectivity', () => {
     const connService: IRemoteConnectionService = {
       _serviceBrand: undefined,
       getState: () => undefined,
+      getFailureKind: () => undefined,
       isUserDisconnected: () => false,
       getConnection: async () => conn,
       connect: async () => conn,

@@ -76,6 +76,7 @@ import {
   type RemoteCheckResult,
   type RemoteSpawner,
 } from './remoteDeploy.js'
+import { RemoteConnectionFailure, type RemoteFailureKind } from './remoteFailure.js'
 import { WslDeployer } from './wslDeploy.js'
 import { performClientHandshake, type RemoteHandshakeError } from './remoteHandshake.js'
 import {
@@ -131,6 +132,12 @@ export interface IRemoteConnectionService {
    * on `getState(authority) === 'connected'` without dialing SSH by accident.
    */
   getState(authority: string): RemoteConnectionState | undefined
+  /**
+   * Why the last terminal failure happened; `undefined` unless the entry is
+   * `failed`. Background keep-alive uses it to stop retrying permanent
+   * failures (credentials / platform / config / protocol).
+   */
+  getFailureKind(authority: string): RemoteFailureKind | undefined
   /**
    * Whether the user explicitly disconnected `authority`. Background keep-alive
    * must never override that intent (`connect()` clears the flag; `getConnection`
@@ -286,6 +293,10 @@ interface ConnectionEntry {
   reconnectSocket: ISocket | null
   /** Consecutive failed reconnect attempts in the current outage. */
   reconnectAttempt: number
+  /** Kind of the last terminal bring-up failure; undefined while not `failed`. */
+  lastFailureKind: RemoteFailureKind | undefined
+  /** Consecutive terminal bring-up failures; drives log-level downgrade. */
+  bringUpFailureCount: number
   /** When the current outage began (grace-time accounting + probe timing). */
   reconnectionStart: number
   /** Earliest time of the next daemon-generation probe (rate-limits discovery). */
@@ -413,12 +424,25 @@ export class RemoteConnectionMainService extends Disposable implements IRemoteCo
   connect(authority: string): Promise<IRemoteConnection> {
     authority = normalizeRemoteAuthority(authority)
     const entry = this._entries.get(authority)
-    if (entry) entry.userDisconnected = false
+    if (entry) {
+      entry.userDisconnected = false
+      entry.lastFailureKind = undefined
+      entry.bringUpFailureCount = 0
+    }
     return this.getConnection(authority)
   }
 
   getState(authority: string): RemoteConnectionState | undefined {
     return this._entries.get(normalizeRemoteAuthority(authority))?.state
+  }
+
+  /**
+   * Why the last bring-up failed. `undefined` unless the entry is `failed`;
+   * cleared by `connect` / `retryConnection` / `closeConnection` so background
+   * keep-alive can tell an explicit user retry from an implicit reconnect.
+   */
+  getFailureKind(authority: string): RemoteFailureKind | undefined {
+    return this._entries.get(normalizeRemoteAuthority(authority))?.lastFailureKind
   }
 
   isUserDisconnected(authority: string): boolean {
@@ -485,6 +509,8 @@ export class RemoteConnectionMainService extends Disposable implements IRemoteCo
         return
       }
       entry.userDisconnected = false
+      entry.lastFailureKind = undefined
+      entry.bringUpFailureCount = 0
       this._teardownForRetry(entry)
       this._fireState(entry, 'idle')
       void this.getConnection(authority).catch(() => undefined)
@@ -622,6 +648,9 @@ export class RemoteConnectionMainService extends Disposable implements IRemoteCo
     if (entry.promise) return entry.promise
     entry.closedByUser = false
     entry.reconnectionToken = randomUUID()
+    // After getConnection's idle event: keep-alive reads the old kind there to
+    // tell an explicit user retry (kind already cleared) from an implicit one.
+    entry.lastFailureKind = undefined
     const promise = this._bringUp(entry).finally(() => {
       if (entry.promise === promise) entry.promise = null
     })
@@ -634,7 +663,9 @@ export class RemoteConnectionMainService extends Disposable implements IRemoteCo
     let timeoutRetries = 0
     for (;;) {
       try {
-        this._logger.info(`[remote:${entry.authority}] bring-up via ${entry.transport}`)
+        const logMessage = `[remote:${entry.authority}] bring-up via ${entry.transport}`
+        if (entry.bringUpFailureCount === 0) this._logger.info(logMessage)
+        else this._logger.debug(logMessage)
         const connection =
           entry.transport === 'direct'
             ? await this._bringUpDirect(entry)
@@ -643,6 +674,8 @@ export class RemoteConnectionMainService extends Disposable implements IRemoteCo
               : await this._bringUpViaSsh(entry)
         entry.connection = connection
         this._bindProxyRecords(entry)
+        entry.lastFailureKind = undefined
+        entry.bringUpFailureCount = 0
         this._fireState(entry, 'connected')
         return connection
       } catch (err) {
@@ -693,7 +726,13 @@ export class RemoteConnectionMainService extends Disposable implements IRemoteCo
           if (this._disposed || entry.state === 'idle' || entry.state === 'disposed') throw err
           continue
         }
-        this._logger.error(`[remote:${entry.authority}] bring-up failed: ${message}`)
+        entry.lastFailureKind = this._failureKindOf(err)
+        entry.bringUpFailureCount++
+        const logMessage = `[remote:${entry.authority}] bring-up failed: ${message}`
+        // First failure stays visible; the rest are a background loop already
+        // reported once (and may run forever while the network is down).
+        if (entry.bringUpFailureCount === 1) this._logger.error(logMessage)
+        else this._logger.debug(`${logMessage} (attempt ${entry.bringUpFailureCount})`)
         this._teardownConnection(entry)
         this._teardownDirect(entry)
         this._fireState(entry, 'failed', message)
@@ -832,8 +871,9 @@ export class RemoteConnectionMainService extends Disposable implements IRemoteCo
         await orchestrator.provisionNodeRuntime(target, this._logger)
       } catch (err) {
         const reason = err instanceof Error ? err.message : String(err)
-        throw new Error(
+        throw new RemoteConnectionFailure(
           `Automatic Node.js installation failed (${reason}). Install Node.js 20 or later on the remote machine and reconnect. If Node.js is managed by nvm, make sure it is available in non-interactive SSH sessions (e.g. symlink it into /usr/local/bin or export PATH in ~/.bashrc before the interactivity check).`,
+          err instanceof RemoteConnectionFailure ? err.kind : 'unknown',
         )
       }
       this._logger.info(`[remote:${authority}] re-checking after node runtime install`)
@@ -913,13 +953,16 @@ export class RemoteConnectionMainService extends Disposable implements IRemoteCo
         this._logger.warn(
           `[remote:${authority}] Node.js still missing after private runtime install`,
         )
-        throw new Error(
+        throw new RemoteConnectionFailure(
           `Automatic Node.js installation failed: Node.js is still missing on the remote host '${authority}' after installing the private runtime. Install Node.js 20 or later on the remote machine and reconnect. If Node.js is managed by nvm, make sure it is available in non-interactive SSH sessions (e.g. symlink it into /usr/local/bin or export PATH in ~/.bashrc before the interactivity check).`,
+          'platform',
         )
       }
       case 'error': {
         const message = `remote check failed for '${authority}': ${check.message}`
-        throw check.timedOut ? new RemoteControlTimeoutError(message) : new Error(message)
+        throw check.timedOut
+          ? new RemoteControlTimeoutError(message)
+          : new RemoteConnectionFailure(message, check.failureKind ?? 'unknown')
       }
     }
   }
@@ -1163,7 +1206,7 @@ export class RemoteConnectionMainService extends Disposable implements IRemoteCo
         // process is not the one we spawned (or it already died), and spawning a
         // second one against the same data dir cannot help. Keep the historical
         // give-up semantics; the user can Retry.
-        this._giveUp(entry, message)
+        this._giveUp(entry, message, 'protocol')
         return
       }
       this._recoverDaemonGeneration(
@@ -1309,6 +1352,12 @@ export class RemoteConnectionMainService extends Disposable implements IRemoteCo
     return typeof code === 'string' && PERMANENT_RECONNECT_CODES.has(code)
   }
 
+  private _failureKindOf(err: unknown): RemoteFailureKind {
+    if (err instanceof RemoteControlTimeoutError) return 'timeout'
+    if (err instanceof RemoteConnectionFailure) return err.kind
+    return this._isPermanentHandshakeError(err) ? 'protocol' : 'unknown'
+  }
+
   private _onForwardExited(entry: ConnectionEntry, process: ManagedChildProcess): void {
     if (entry.forward?.process !== process) return
     const forward = entry.forward
@@ -1342,11 +1391,17 @@ export class RemoteConnectionMainService extends Disposable implements IRemoteCo
     this._giveUp(entry, `direct daemon exited (code=${exit.code ?? 'unknown'})`)
   }
 
-  private _giveUp(entry: ConnectionEntry, reason: string): void {
+  private _giveUp(
+    entry: ConnectionEntry,
+    reason: string,
+    kind: RemoteFailureKind = 'unknown',
+  ): void {
     if (entry.state === 'failed' || entry.state === 'disposed') return
     this._logger.error(`remote '${entry.authority}' giving up: ${reason}`)
     entry.connection?.fireClose()
     this._teardownConnection(entry)
+    // Set before _fireState so state listeners read it synchronously.
+    entry.lastFailureKind = kind
     // Ext-host tunnels stay open here: closing them would make the renderer
     // restart the host, whose getConnection silently reconnects a failed entry.
     // retryConnection closes them once the user asks for a new bring-up.
@@ -1387,6 +1442,8 @@ export class RemoteConnectionMainService extends Disposable implements IRemoteCo
       }
     }
     entry.closedByUser = false
+    entry.lastFailureKind = undefined
+    entry.bringUpFailureCount = 0
     this._fireState(entry, 'idle')
   }
 
@@ -1509,6 +1566,8 @@ export class RemoteConnectionMainService extends Disposable implements IRemoteCo
         reconnectTimer: null,
         reconnectSocket: null,
         reconnectAttempt: 0,
+        lastFailureKind: undefined,
+        bringUpFailureCount: 0,
         reconnectionStart: 0,
         nextDaemonProbeAt: 0,
         daemonGenerationRecoveries: 0,

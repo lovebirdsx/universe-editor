@@ -45,6 +45,7 @@ import {
   type RemoteRunner,
   type RemoteSpawner,
 } from './remoteDeploy.js'
+import { RemoteConnectionFailure } from './remoteFailure.js'
 import { getWslExePath } from './wslTargets.js'
 
 export function wslCommandArgs(distro: string, command: string): string[] {
@@ -107,7 +108,10 @@ export class WslDeployer {
   private _wslExe(): string {
     const wslPath = this._wslExePath ?? getWslExePath()
     if (!wslPath) {
-      throw new Error('wsl.exe not found — WSL is not installed or this is not Windows')
+      throw new RemoteConnectionFailure(
+        'wsl.exe not found — WSL is not installed or this is not Windows',
+        'configuration',
+      )
     }
     return wslPath
   }

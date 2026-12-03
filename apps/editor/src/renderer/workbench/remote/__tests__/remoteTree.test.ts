@@ -110,6 +110,20 @@ describe('buildRemoteTree', () => {
     expect(tree.groups[0]?.targets.map((t) => t.label)).toEqual(['alpha', 'zeta'])
   })
 
+  it('carries the failure reason onto failed target rows', () => {
+    const tree = buildRemoteTree({
+      sshTargets: [{ host: 'prod', manual: false }],
+      wslDistros: [distro('Ubuntu-24.04')],
+      connections: [
+        { authority: 'prod', state: 'failed', errorMessage: 'SSH connection failed' },
+        { authority: 'wsl+Ubuntu-24.04', state: 'failed', errorMessage: 'wsl.exe missing' },
+      ],
+      recents: [],
+    })
+    expect(tree.groups[0]?.targets[0]?.errorMessage).toBe('SSH connection failed')
+    expect(tree.groups[1]?.targets[0]?.errorMessage).toBe('wsl.exe missing')
+  })
+
   it('renders Windows remote recent descriptions as display paths', () => {
     const tree = buildRemoteTree({
       sshTargets: [{ host: 'winbox', manual: false }],

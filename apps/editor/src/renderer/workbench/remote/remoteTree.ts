@@ -40,6 +40,8 @@ export interface RemoteTreeTarget {
   readonly authority: string
   readonly label: string
   readonly state: RemoteConnectionStateDto | undefined
+  /** Why the connection failed (tooltip only; undefined unless `failed`). */
+  readonly errorMessage?: string
   readonly manual: boolean
   /** WSL only: the distro is the WSL default. */
   readonly isDefault?: boolean
@@ -83,9 +85,9 @@ function wslDistroLabel(authority: string): string {
 export function buildRemoteTree(input: BuildRemoteTreeInput): RemoteTree {
   const { sshTargets, wslDistros, connections, recents } = input
 
-  const connectionByAuthority = new Map<string, RemoteConnectionStateDto>()
+  const connectionByAuthority = new Map<string, RemoteConnectionStatusDto>()
   for (const c of connections) {
-    connectionByAuthority.set(normalizeRemoteAuthority(c.authority), c.state)
+    connectionByAuthority.set(normalizeRemoteAuthority(c.authority), c)
   }
 
   const recentsByAuthority = new Map<string, RemoteTreeRecent[]>()
@@ -116,11 +118,13 @@ export function buildRemoteTree(input: BuildRemoteTreeInput): RemoteTree {
   for (const t of sshTargets) {
     const authority = normalizeRemoteAuthority(t.host)
     covered.add(authority)
+    const connection = connectionByAuthority.get(authority)
     sshTargetRows.push({
       kind: 'sshTarget',
       authority,
       label: t.host,
-      state: connectionByAuthority.get(authority),
+      state: connection?.state,
+      ...(connection?.errorMessage !== undefined ? { errorMessage: connection.errorMessage } : {}),
       manual: t.manual,
       recents: recentsFor(authority),
     })
@@ -129,11 +133,13 @@ export function buildRemoteTree(input: BuildRemoteTreeInput): RemoteTree {
   for (const d of wslDistros) {
     const authority = wslAuthorityForDistro(d.name)
     covered.add(authority)
+    const connection = connectionByAuthority.get(authority)
     wslTargetRows.push({
       kind: 'wslTarget',
       authority,
       label: d.name,
-      state: connectionByAuthority.get(authority),
+      state: connection?.state,
+      ...(connection?.errorMessage !== undefined ? { errorMessage: connection.errorMessage } : {}),
       manual: false,
       ...(d.isDefault ? { isDefault: true } : {}),
       ...(d.isRunning ? { isRunning: true } : {}),
@@ -146,14 +152,15 @@ export function buildRemoteTree(input: BuildRemoteTreeInput): RemoteTree {
   // E2E direct-mode authorities).
   const syntheticAuthorities = new Set<string>()
   for (const authority of connectionByAuthority.keys()) {
-    const state = connectionByAuthority.get(authority)
+    const state = connectionByAuthority.get(authority)?.state
     if (state !== undefined && isActiveConnection(state)) syntheticAuthorities.add(authority)
   }
   for (const authority of recentsByAuthority.keys()) syntheticAuthorities.add(authority)
 
   for (const authority of syntheticAuthorities) {
     if (covered.has(authority)) continue
-    const state = connectionByAuthority.get(authority)
+    const connection = connectionByAuthority.get(authority)
+    const state = connection?.state
     const hasActive = state !== undefined && isActiveConnection(state)
     const hasRecents = (recentsByAuthority.get(authority)?.length ?? 0) > 0
     if (!hasActive && !hasRecents) continue
@@ -164,6 +171,7 @@ export function buildRemoteTree(input: BuildRemoteTreeInput): RemoteTree {
       authority,
       label: wsl ? wslDistroLabel(authority) : authority,
       state,
+      ...(connection?.errorMessage !== undefined ? { errorMessage: connection.errorMessage } : {}),
       manual: false,
       recents: recentsFor(authority),
     }

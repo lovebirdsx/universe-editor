@@ -34,6 +34,7 @@ import {
 } from '@universe-editor/platform'
 import { NodeSocket } from '@universe-editor/node-services'
 import { RemoteControlTimeoutError, findFreePort, type RemoteDeployPhase } from '../remoteDeploy.js'
+import { RemoteConnectionFailure } from '../remoteFailure.js'
 import {
   RemoteConnectionMainService,
   type IRemoteConnectionStateChange,
@@ -372,6 +373,7 @@ describe('RemoteConnectionMainService direct mode', () => {
     await vi.waitFor(() => expect(made!.states.at(-1)?.state).toBe('failed'), { timeout: 5000 })
     expect(closed).toBe(true)
     expect(made.states.at(-1)?.error).toContain('nope')
+    expect(made.svc.getFailureKind('host')).toBe('protocol')
   })
 
   it('destroying the service while a reconnect is hung closes the in-flight socket', async () => {
@@ -1151,6 +1153,35 @@ describe('RemoteConnectionMainService wsl mode', () => {
       await expect(flaky.svc.getConnection('wsl+ubuntu')).rejects.toThrow('permission denied')
       expect(flaky.checks()).toBe(1)
       expect(flaky.states.at(-1)?.state).toBe('failed')
+    })
+
+    it('exposes the failure kind until an explicit retry clears it', async () => {
+      const daemon = await startDaemon()
+      const auth = new RemoteConnectionFailure('permission denied', 'authentication')
+      const flaky = makeFlakyCheckService(daemon, [auth])
+      made = flaky
+
+      await expect(flaky.svc.getConnection('wsl+ubuntu')).rejects.toBe(auth)
+      expect(flaky.svc.getFailureKind('wsl+ubuntu')).toBe('authentication')
+
+      flaky.svc.retryConnection('wsl+ubuntu')
+      expect(flaky.svc.getFailureKind('wsl+ubuntu')).toBeUndefined()
+      await vi.waitFor(() => expect(flaky.states.at(-1)?.state).toBe('connected'), {
+        timeout: 5000,
+      })
+    })
+
+    it('clears the failure kind on close', async () => {
+      const daemon = await startDaemon()
+      const auth = new RemoteConnectionFailure('permission denied', 'authentication')
+      const flaky = makeFlakyCheckService(daemon, [auth])
+      made = flaky
+
+      await expect(flaky.svc.getConnection('wsl+ubuntu')).rejects.toBe(auth)
+      expect(flaky.svc.getFailureKind('wsl+ubuntu')).toBe('authentication')
+
+      await flaky.svc.closeConnection('wsl+ubuntu')
+      expect(flaky.svc.getFailureKind('wsl+ubuntu')).toBeUndefined()
     })
   })
 

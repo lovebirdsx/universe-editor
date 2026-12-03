@@ -371,18 +371,23 @@ export class CloseConnectionAction extends Action2 {
     let authority: string | undefined = authorityArg
     if (authority === undefined) {
       const connections = (await remoteStatus.getConnections()).filter(
-        (c) => c.state === 'connected' || c.state === 'reconnecting',
+        (c) => c.state === 'connected' || c.state === 'reconnecting' || c.state === 'failed',
       )
       if (connections.length === 0) {
         notification.notify({
           severity: Severity.Info,
-          message: localize('remote.closeConnection.none', 'No connected host to close.'),
+          message: localize('remote.closeConnection.none', 'No connected or failed host to close.'),
         })
         return
       }
       authority = await pickAuthority(
         quickInput,
-        connections.map((c) => ({ id: c.authority, label: c.authority, authority: c.authority })),
+        connections.map((c) => ({
+          id: c.authority,
+          label: c.authority,
+          ...(c.errorMessage !== undefined ? { description: c.errorMessage } : {}),
+          authority: c.authority,
+        })),
         localize('remote.closeConnection.placeholder', 'Select a connection to close'),
         false,
       )
