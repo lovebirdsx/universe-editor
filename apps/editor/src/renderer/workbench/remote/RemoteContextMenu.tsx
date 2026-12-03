@@ -27,6 +27,8 @@ export interface RemoteMenuState {
   readonly target: {
     readonly kind: RemoteRowMenuKind
     readonly state: RemoteConnectionStateDto | undefined
+    /** The host is explicitly paused; menu shows Resume instead of connect actions. */
+    readonly ignored: boolean
     readonly manual: boolean
     /** ssh/wsl/connection rows: the authority; recent rows: the folder URI string. */
     readonly arg: string
@@ -41,11 +43,12 @@ interface Props {
 export function RemoteContextMenu({ state, onClose }: Props) {
   const commandService = useService(ICommandService)
   const contextKeyService = useService(IContextKeyService)
-  const { kind, state: rowState, manual } = state.target
+  const { kind, state: rowState, ignored, manual } = state.target
 
   const scoped = useScopedContextKey(contextKeyService, {
     remoteRowKind: kind,
     remoteRowState: rowState ?? '',
+    remoteRowIgnored: ignored,
     remoteRowManual: manual,
   })
 

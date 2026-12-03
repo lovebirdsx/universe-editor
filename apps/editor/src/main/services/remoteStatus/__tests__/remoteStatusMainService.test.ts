@@ -10,14 +10,39 @@ import { RemoteStatusMainService } from '../remoteStatusMainService.js'
 function makeService() {
   const stopServer = vi.fn().mockResolvedValue(undefined)
   const closeConnection = vi.fn().mockResolvedValue(undefined)
+  const retryConnection = vi.fn().mockResolvedValue(undefined)
+  const clearIgnoredAuthority = vi.fn().mockResolvedValue(undefined)
+  const getIgnoredAuthorities = vi.fn(() => ['paused-host'] as readonly string[])
+  const ignoredEmitter = new Emitter<readonly string[]>()
+  let resolveReady: (() => void) | undefined
+  const whenIgnoredReady = vi.fn(
+    () =>
+      new Promise<void>((resolve) => {
+        resolveReady = resolve
+      }),
+  )
   const remote = {
     onDidChangeState: new Emitter<never>().event,
+    onDidChangeIgnored: ignoredEmitter.event,
     stopServer,
     closeConnection,
+    retryConnection,
+    whenIgnoredReady,
+    getIgnoredAuthorities,
+    clearIgnoredAuthority,
   }
   const environment = { isE2E: false }
   const svc = new RemoteStatusMainService(remote as never, environment as never)
-  return { svc, stopServer, closeConnection }
+  return {
+    svc,
+    stopServer,
+    closeConnection,
+    retryConnection,
+    getIgnoredAuthorities,
+    clearIgnoredAuthority,
+    fireIgnored: (authorities: readonly string[]) => ignoredEmitter.fire(authorities),
+    resolveReady: () => resolveReady?.(),
+  }
 }
 
 describe('RemoteStatusMainService — stopServer', () => {
@@ -81,5 +106,43 @@ describe('RemoteStatusMainService — closeRemoteWorkspace', () => {
     await expect(svc.closeRemoteWorkspace('myhost')).resolves.toBe(false)
 
     expect(closeConnection).not.toHaveBeenCalled()
+  })
+})
+
+describe('RemoteStatusMainService — persisted pause', () => {
+  it('waits for the pause list to load before returning it', async () => {
+    const { svc, getIgnoredAuthorities, resolveReady } = makeService()
+    let resolved: readonly string[] | undefined
+    const pending = svc.getIgnoredAuthorities().then((list) => {
+      resolved = list
+      return list
+    })
+    await Promise.resolve()
+    expect(resolved).toBeUndefined()
+    expect(getIgnoredAuthorities).not.toHaveBeenCalled()
+
+    resolveReady()
+    await expect(pending).resolves.toEqual(['paused-host'])
+    expect(getIgnoredAuthorities).toHaveBeenCalledTimes(1)
+  })
+
+  it('forwards the ignore-change event to the renderer', () => {
+    const { svc, fireIgnored } = makeService()
+    const seen: (readonly string[])[] = []
+    svc.onDidChangeIgnored((authorities) => seen.push(authorities))
+    fireIgnored(['a', 'b'])
+    expect(seen).toEqual([['a', 'b']])
+  })
+
+  it('forwards clearIgnoredAuthority without connecting', async () => {
+    const { svc, clearIgnoredAuthority } = makeService()
+    await svc.clearIgnoredAuthority('myhost')
+    expect(clearIgnoredAuthority).toHaveBeenCalledWith('myhost')
+  })
+
+  it('awaits an explicit retry so a renderer host restart sees the new bring-up', async () => {
+    const { svc, retryConnection } = makeService()
+    await svc.retryConnection('myhost')
+    expect(retryConnection).toHaveBeenCalledWith('myhost')
   })
 })

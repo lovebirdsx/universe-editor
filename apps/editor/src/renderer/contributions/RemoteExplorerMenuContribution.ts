@@ -5,6 +5,7 @@
  *    remoteRowKind   'sshTarget' | 'wslTarget' | 'connection' | 'recent'
  *    remoteRowState  connection state ('' for a target with no live connection)
  *    remoteRowManual manually-added SSH host (forgettable)
+ *    remoteRowIgnored persisted pause (only Resume / Forget survive)
  *--------------------------------------------------------------------------------------------*/
 
 import {
@@ -18,6 +19,7 @@ import {
   ConnectToHostAction,
   OpenFolderOnHostAction,
   RemoveManualHostAction,
+  ResumeConnectionAction,
   RetryConnectionAction,
   StopRemoteServerAction,
 } from '../actions/remoteActions.js'
@@ -37,7 +39,7 @@ export class RemoteExplorerMenuContribution extends Disposable implements IWorkb
         MenuRegistry.addMenuItem(MenuId.RemoteExplorerContext, {
           command: ConnectToHostAction.ID,
           icon: 'connect',
-          when: `remoteRowKind == '${kind}' && !remoteRowState`,
+          when: `remoteRowKind == '${kind}' && !remoteRowState && !remoteRowIgnored`,
           group: '1_connect',
           order: 1,
         }),
@@ -48,7 +50,7 @@ export class RemoteExplorerMenuContribution extends Disposable implements IWorkb
       MenuRegistry.addMenuItem(MenuId.RemoteExplorerContext, {
         command: OpenFolderOnHostAction.ID,
         icon: 'folder-opened',
-        when: "remoteRowState == 'connected'",
+        when: "remoteRowState == 'connected' && !remoteRowIgnored",
         group: '1_connect',
         order: 2,
       }),
@@ -57,9 +59,19 @@ export class RemoteExplorerMenuContribution extends Disposable implements IWorkb
       MenuRegistry.addMenuItem(MenuId.RemoteExplorerContext, {
         command: RetryConnectionAction.ID,
         icon: 'retry',
-        when: "remoteRowState == 'failed'",
+        when: "remoteRowState == 'failed' && !remoteRowIgnored",
         group: '1_connect',
         order: 3,
+      }),
+    )
+    // A paused host keeps its row (persisted), but only offers Resume.
+    this._register(
+      MenuRegistry.addMenuItem(MenuId.RemoteExplorerContext, {
+        command: ResumeConnectionAction.ID,
+        icon: 'connect',
+        when: 'remoteRowIgnored',
+        group: '1_connect',
+        order: 0,
       }),
     )
 
@@ -70,7 +82,7 @@ export class RemoteExplorerMenuContribution extends Disposable implements IWorkb
       MenuRegistry.addMenuItem(MenuId.RemoteExplorerContext, {
         command: CloseConnectionAction.ID,
         icon: 'disconnect',
-        when: "remoteRowState == 'failed'",
+        when: "remoteRowState == 'failed' && !remoteRowIgnored",
         group: '2_connection',
         order: 1,
       }),
@@ -80,7 +92,7 @@ export class RemoteExplorerMenuContribution extends Disposable implements IWorkb
         MenuRegistry.addMenuItem(MenuId.RemoteExplorerContext, {
           command: CloseConnectionAction.ID,
           icon: 'disconnect',
-          when: `remoteRowKind == 'connection' && remoteRowState == '${state}'`,
+          when: `remoteRowKind == 'connection' && remoteRowState == '${state}' && !remoteRowIgnored`,
           group: '2_connection',
           order: 1,
         }),
@@ -90,7 +102,7 @@ export class RemoteExplorerMenuContribution extends Disposable implements IWorkb
       MenuRegistry.addMenuItem(MenuId.RemoteExplorerContext, {
         command: StopRemoteServerAction.ID,
         icon: 'stop-server',
-        when: "remoteRowKind == 'connection' && remoteRowState == 'connected'",
+        when: "remoteRowKind == 'connection' && remoteRowState == 'connected' && !remoteRowIgnored",
         group: '2_connection',
         order: 2,
       }),

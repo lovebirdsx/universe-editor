@@ -239,7 +239,9 @@ export function TriggerListPanel({
             </div>
           )}
           {model.groups.map((group) => {
-            const groupOffline = group.triggers.some((summary) => summary.offline === true)
+            const groupOffline = group.triggers.some(
+              (summary) => summary.offline === true && summary.hostIgnored !== true,
+            )
             const collapsed = collapsedGroups.has(group.workspace)
             const statusKind = groupStatusKind(group.triggers)
             return (
@@ -429,17 +431,23 @@ function RowPauseToggle({
   readonly pausedAll: boolean
   readonly actions: TriggerManagerActions
 }) {
-  const disabled = pausedAll || summary.status === 'invalid'
-  const label = disabled
-    ? localize('trigger.manager.toggle.disabled', 'The trigger cannot be paused or resumed here')
-    : summary.paused
-      ? localize('trigger.manager.toggle.resume', 'Resume trigger "{name}"', {
-          name: summary.name,
-        })
-      : localize('trigger.manager.toggle.pause', 'Pause trigger "{name}"', { name: summary.name })
+  const hostIgnored = summary.hostIgnored === true
+  const disabled = pausedAll || summary.status === 'invalid' || hostIgnored
+  const label = hostIgnored
+    ? localize(
+        'trigger.manager.toggle.hostIgnored',
+        'The remote host is paused; resume the connection in the Remote Explorer',
+      )
+    : disabled
+      ? localize('trigger.manager.toggle.disabled', 'The trigger cannot be paused or resumed here')
+      : summary.paused
+        ? localize('trigger.manager.toggle.resume', 'Resume trigger "{name}"', {
+            name: summary.name,
+          })
+        : localize('trigger.manager.toggle.pause', 'Pause trigger "{name}"', { name: summary.name })
   return (
     <Toggle
-      checked={!summary.paused}
+      checked={!summary.paused && !hostIgnored}
       disabled={disabled}
       aria-label={label}
       onChange={(next) => void actions.setPaused(summary, !next)}
@@ -472,6 +480,7 @@ function dotClass(kind: ReturnType<typeof triggerStatusBadge>['kind']): string {
       return styles['dotError'] ?? ''
     case 'queued':
     case 'paused':
+    case 'host-ignored':
     case 'disabled':
     case 'idle':
       return styles['dotMuted'] ?? ''

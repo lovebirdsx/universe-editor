@@ -131,6 +131,12 @@ win32 整体 toLowerCase），但**所有拿它做字符串前缀匹配的对侧
 红线与已知不完美：
 
 - **`userDisconnected` 绝不恢复**（用户点了 Stop / Close 后，即使探测到换代也不重建）。
+- **暂停状态跨会话持久化**：`closeConnection` / `stopServer` 先把归一化后的 authority 写进
+  `<userData>/remote/ignoredAuthorities.json`（`RemoteConnectionIgnoreStore`，tmp + rename、0600），再置会话内
+  `userDisconnected`；`isUserDisconnected()` = 内存标志 ∪ 持久化集合。`getConnection` / `getIgnoredAuthorities`
+  先等 `whenIgnoredReady()`，重启后不会先拨一次被暂停的主机。**只有**显式 `connect` / `retryConnection` /
+  `clearIgnoredAuthority`（恢复连接 / 重试 / 忘记主机）会清；后台 keep-alive 只读不写，断网永远不会自动暂停。
+  窗口 veto 的关闭 facade 在 veto 时不会走到连接 service，因此不会写暂停。
 - **direct 模式不适用**：daemon 由编辑器自己 spawn（`UNIVERSE_REMOTE_SERVER_CMD`），子进程退出即 `failed`
   （用户 Retry），也不会为了恢复再 spawn 第二个 daemon（同一 data-dir 的 `daemon.lock` 会撞车）。
 - 旧连接上的有状态服务随旧 daemon 一起消失：fs 流拒绝、下次调用按新连接重建；远端 watcher 以 `onExit` 通知上层

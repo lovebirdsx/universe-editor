@@ -128,4 +128,13 @@ describe('TriggerOverviewPanel', () => {
     renderPanel(summary({ lastError: '' }))
     expect(screen.queryByTestId('trigger-manager-errors')).toBeNull()
   })
+
+  it('explains a paused host and disables both Run now and the trigger pause toggle', () => {
+    renderPanel(summary({ hostIgnored: true, status: 'paused', offline: true }))
+
+    expect(screen.getByTestId('trigger-manager-gate-host-ignored')).toBeDefined()
+    expect(screen.queryByTestId('trigger-manager-gate-offline')).toBeNull()
+    expect(runNowDisabled()).toBe(true)
+    expect((screen.getByTestId('trigger-manager-pause') as HTMLButtonElement).disabled).toBe(true)
+  })
 })

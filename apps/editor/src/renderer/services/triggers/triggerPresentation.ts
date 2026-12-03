@@ -323,6 +323,7 @@ export function triggerSourceFacts(
 
 export type TriggerBadgeKind =
   | 'invalid'
+  | 'host-ignored'
   | 'offline'
   | 'needs-confirmation'
   | 'auto-paused'
@@ -348,6 +349,12 @@ export function triggerStatusBadge(summary: TriggerSummary): TriggerStatusBadge 
   })
   if (summary.status === 'invalid') {
     return badge('invalid', triggerStatusLabel('invalid'), true)
+  }
+  if (summary.hostIgnored === true) {
+    return badge(
+      'host-ignored',
+      localize('trigger.manager.badge.hostIgnored', 'Paused (host ignored)'),
+    )
   }
   if (summary.offline === true) {
     return badge('offline', localize('trigger.manager.badge.offline', 'Offline'), true)
@@ -377,6 +384,8 @@ export function triggerStatusBadge(summary: TriggerSummary): TriggerStatusBadge 
 }
 
 function triggerNeedsAttention(summary: TriggerSummary): boolean {
+  // A host the user deliberately paused is not a problem to fix.
+  if (summary.hostIgnored === true) return false
   return (
     triggerNeedsConfirmation(summary) ||
     summary.autoPaused ||
@@ -405,6 +414,7 @@ export function triggerDisplayRank(summary: TriggerSummary): number {
     case 'idle':
       return 2
     case 'paused':
+    case 'host-ignored':
     case 'disabled':
       return 3
   }
@@ -438,7 +448,7 @@ export function triggerMatchesListFilter(
       return kind === 'running' || kind === 'queued' || kind === 'idle'
     }
     case 'paused':
-      return summary.paused
+      return summary.paused || summary.hostIgnored === true
   }
 }
 
@@ -472,6 +482,7 @@ export function triggerCanRun(summary: TriggerSummary): boolean {
     summary.status !== 'invalid' &&
     summary.activationConfirmed &&
     !summary.pausedAll &&
+    summary.hostIgnored !== true &&
     summary.offline !== true
   )
 }
@@ -502,7 +513,9 @@ export function summarizeTriggerCounts(
   const running = list.reduce((total, summary) => total + summary.running, 0)
   const needsConfirmation = list.filter(triggerNeedsConfirmation).length
   const autoPaused = list.filter((summary) => summary.autoPaused).length
-  const offline = list.filter((summary) => summary.offline === true).length
+  const offline = list.filter(
+    (summary) => summary.offline === true && summary.hostIgnored !== true,
+  ).length
   const errors = list.filter(
     (summary) =>
       summary.status !== 'invalid' &&

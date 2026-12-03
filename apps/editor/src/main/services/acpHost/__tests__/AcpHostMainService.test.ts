@@ -602,6 +602,11 @@ function makeRemoteFixture(opts?: { leakSafe?: boolean }): RemoteFixture {
     getState: () => undefined,
     getFailureKind: () => undefined,
     isUserDisconnected: () => false,
+    isIgnored: () => false,
+    getIgnoredAuthorities: () => [],
+    whenIgnoredReady: async () => undefined,
+    clearIgnoredAuthority: async () => undefined,
+    onDidChangeIgnored: Event.None,
     getConnection: async () => {
       connectionCalls++
       await gate
@@ -612,7 +617,7 @@ function makeRemoteFixture(opts?: { leakSafe?: boolean }): RemoteFixture {
       throw new Error('not used')
     },
     onDidChangeState: Event.None,
-    retryConnection: () => undefined,
+    retryConnection: async () => undefined,
     stopServer: async () => undefined,
     closeConnection: async () => undefined,
     dropSocketForTesting: () => undefined,

@@ -92,6 +92,10 @@ export class RemoteStatusMainService extends Disposable implements IRemoteStatus
     )
   }
 
+  get onDidChangeIgnored(): Event<readonly string[]> {
+    return this._remote.onDidChangeIgnored
+  }
+
   async getConnections(): Promise<readonly RemoteConnectionStatusDto[]> {
     return [...this._states.values()]
   }
@@ -126,11 +130,20 @@ export class RemoteStatusMainService extends Disposable implements IRemoteStatus
   }
 
   async retryConnection(authority: string): Promise<void> {
-    this._remote.retryConnection(authority)
+    await this._remote.retryConnection(authority)
   }
 
   async closeConnection(authority: string): Promise<void> {
     await this._remote.closeConnection(authority)
+  }
+
+  async getIgnoredAuthorities(): Promise<readonly string[]> {
+    await this._remote.whenIgnoredReady()
+    return this._remote.getIgnoredAuthorities()
+  }
+
+  async clearIgnoredAuthority(authority: string): Promise<void> {
+    await this._remote.clearIgnoredAuthority(authority)
   }
 
   async closeRemoteWorkspace(authority: string): Promise<boolean> {

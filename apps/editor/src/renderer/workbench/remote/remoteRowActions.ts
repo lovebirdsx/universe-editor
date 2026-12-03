@@ -7,9 +7,13 @@
 
 import type { RemoteConnectionStateDto } from '../../../shared/ipc/remoteStatusService.js'
 
-export type RemoteDotState = 'connected' | 'connecting' | 'failed' | 'idle'
+export type RemoteDotState = 'connected' | 'connecting' | 'failed' | 'paused' | 'idle'
 
-export function dotStateOf(state: RemoteConnectionStateDto | undefined): RemoteDotState {
+export function dotStateOf(
+  state: RemoteConnectionStateDto | undefined,
+  ignored = false,
+): RemoteDotState {
+  if (ignored) return 'paused'
   switch (state) {
     case 'connected':
       return 'connected'
@@ -32,7 +36,10 @@ export function dotStateOf(state: RemoteConnectionStateDto | undefined): RemoteD
  */
 export function remoteRowPrimaryAction(
   state: RemoteConnectionStateDto | undefined,
+  ignored = false,
 ): 'remote.connectToHost' | 'remote.openFolder' | 'remote.retryConnection' | null {
+  // A paused host only resumes through the explicit button / menu command.
+  if (ignored) return null
   if (state === 'connected') return 'remote.openFolder'
   if (state === 'failed') return 'remote.retryConnection'
   if (

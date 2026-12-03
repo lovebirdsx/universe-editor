@@ -52,6 +52,7 @@ function setup(
     sshTargets: observableValue<readonly RemoteSshTarget[]>('t.ssh', sshTargets),
     wslDistros: observableValue<readonly WslDistroDto[]>('t.wsl', []),
     connections: observableValue<readonly RemoteConnectionStatusDto[]>('t.conn', connections),
+    ignoredAuthorities: observableValue<readonly string[]>('t.ignored', []),
     refresh: vi.fn(() => Promise.resolve()),
     addManualHost: vi.fn(() => Promise.resolve()),
     removeManualHost: vi.fn(() => Promise.resolve()),

@@ -23,6 +23,7 @@ const dotStyles = {
   connected: styles['dotConnected'],
   connecting: styles['dotConnecting'],
   failed: styles['dotFailed'],
+  paused: styles['dotPaused'],
   idle: styles['dotIdle'],
 } as const
 
@@ -44,6 +45,8 @@ export interface RemoteRowProps {
   readonly rowKey?: string | undefined
   /** When set, renders the 8px connection-status dot for this state. */
   readonly dot?: RemoteConnectionStateDto | undefined
+  /** The host is explicitly paused; the dot shows the paused style regardless of state. */
+  readonly ignored?: boolean | undefined
   readonly label: string
   readonly tooltip: string
   /** Muted suffix after the label (e.g. the WSL "default" badge). */
@@ -78,6 +81,7 @@ export function RemoteRow({
   testId,
   rowKey,
   dot,
+  ignored,
   label,
   tooltip,
   description,
@@ -129,7 +133,10 @@ export function RemoteRow({
         </button>
       )}
       {dot !== undefined && (
-        <span className={cx(styles['dot'], dotStyles[dotStateOf(dot)])} aria-hidden="true" />
+        <span
+          className={cx(styles['dot'], dotStyles[dotStateOf(dot, ignored === true)])}
+          aria-hidden="true"
+        />
       )}
       <span
         className={cx(

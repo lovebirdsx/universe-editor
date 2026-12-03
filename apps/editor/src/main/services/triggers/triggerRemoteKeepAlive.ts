@@ -122,6 +122,24 @@ export class TriggerRemoteKeepAlive {
     this._pump()
   }
 
+  /**
+   * The persisted pause set changed. Newly ignored authorities drop every retry
+   * artifact (including the in-memory permanent stop and its "already notified"
+   * marker, so a later resume + permanent failure can notify again); unignored
+   * ones re-enter the normal queue via sync.
+   */
+  onIgnoredChanged(ignored: ReadonlySet<string>): void {
+    if (this._disposed || !this._enabled) return
+    for (const authority of ignored) {
+      this._clearRetry(authority)
+      this._permanent.delete(authority)
+      this._notified.delete(authority)
+      const index = this._queue.indexOf(authority)
+      if (index >= 0) this._queue.splice(index, 1)
+    }
+    this.sync()
+  }
+
   onConnectionStateChange(change: IRemoteConnectionStateChange): void {
     if (this._disposed || !this._enabled) return
     const authority = normalizeRemoteAuthority(change.authority)
@@ -306,7 +324,7 @@ export class TriggerRemoteKeepAlive {
         localize('triggers.notification.remoteKeepAliveFailed.title', 'Remote keep-alive stopped'),
         localize(
           'triggers.notification.remoteKeepAliveFailed.body',
-          'Unable to keep the connection to {authority}: {reason}. Automatic retries have stopped; run "Remote-SSH: Retry Connection" after fixing it.',
+          'Unable to keep the connection to {authority}: {reason}. Automatic retries have stopped; run "Remote-SSH: Retry Connection" after fixing it, or close the connection in the Remote Explorer to pause this host.',
           { authority, reason },
         ),
       )

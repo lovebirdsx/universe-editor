@@ -109,6 +109,11 @@ function makeFixture(): Fixture {
     getState: () => undefined,
     getFailureKind: () => undefined,
     isUserDisconnected: () => false,
+    isIgnored: () => false,
+    getIgnoredAuthorities: () => [],
+    whenIgnoredReady: async () => undefined,
+    clearIgnoredAuthority: async () => undefined,
+    onDidChangeIgnored: Event.None,
     getConnection: async () => {
       throw new Error('getConnection must not be used')
     },
@@ -119,7 +124,7 @@ function makeFixture(): Fixture {
       throw new Error('not used')
     },
     onDidChangeState: Event.None,
-    retryConnection: () => undefined,
+    retryConnection: async () => undefined,
     stopServer: async () => undefined,
     closeConnection: async () => undefined,
     dropSocketForTesting: () => undefined,

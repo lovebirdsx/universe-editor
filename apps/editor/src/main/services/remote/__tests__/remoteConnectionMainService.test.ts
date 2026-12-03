@@ -8,7 +8,7 @@
 
 import { EventEmitter } from 'node:events'
 import { createServer, type AddressInfo, type Server, type Socket as NetSocket } from 'node:net'
-import { writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -227,7 +227,7 @@ interface Made {
   states: IRemoteConnectionStateChange[]
 }
 
-function makeDirectService(daemon: FakeDaemon): Made {
+function makeDirectService(daemon: FakeDaemon, userDataDir = mkTempDir('ue-remote-conn-')): Made {
   const procs: FakeProc[] = []
   const spawner: RemoteSpawner = (_command, _args, _options) => {
     const proc = new FakeProc()
@@ -240,7 +240,7 @@ function makeDirectService(daemon: FakeDaemon): Made {
     {
       spawner,
       remoteServerCmd: JSON.stringify(['node', '/fake/bootstrap.js']),
-      getUserDataDir: () => '/tmp/ue-test',
+      getUserDataDir: () => userDataDir,
     },
     undefined,
   )
@@ -327,7 +327,7 @@ describe('RemoteConnectionMainService direct mode', () => {
     expect(made.states.at(-1)?.error).toContain('bad token')
 
     daemon.handshakeResponse = null
-    made.svc.retryConnection('host')
+    await made.svc.retryConnection('host')
     await vi.waitFor(() => expect(made!.states.at(-1)?.state).toBe('connected'))
     expect(made.states.some((s) => s.state === 'idle')).toBe(true)
   })
@@ -510,7 +510,7 @@ describe('RemoteConnectionMainService direct mode', () => {
     await expect(made.svc.getConnection('host')).rejects.toThrow(/disconnected by user/)
     expect(made.svc.isUserDisconnected('host')).toBe(true)
 
-    made.svc.retryConnection('host')
+    await made.svc.retryConnection('host')
     expect(made.svc.isUserDisconnected('host')).toBe(false)
     await vi.waitFor(() => expect(made!.states.at(-1)?.state).toBe('connected'), {
       timeout: 5000,
@@ -541,7 +541,7 @@ describe('RemoteConnectionMainService direct mode', () => {
     // Closing the tunnel on give-up would let a host restart reconnect implicitly.
     expect(tunnel.closeForConnectionLoss).not.toHaveBeenCalled()
 
-    made.svc.retryConnection('host')
+    await made.svc.retryConnection('host')
     expect(tunnel.closeForConnectionLoss).toHaveBeenCalledTimes(1)
     expect(tunnels.size).toBe(0)
     await vi.waitFor(() => expect(made!.states.at(-1)?.state).toBe('connected'), {
@@ -644,7 +644,7 @@ function makeWslService(daemon: FakeDaemon, opts: FakeDeployerOptions = {}): Mad
   const { deployer, calls } = makeFakeWslDeployer(daemon, opts)
   const states: IRemoteConnectionStateChange[] = []
   const svc = new RemoteConnectionMainService(
-    { wslDeployer: deployer, getUserDataDir: () => '/tmp/ue-test' },
+    { wslDeployer: deployer, getUserDataDir: () => mkTempDir('ue-remote-conn-') },
     undefined,
   )
   svc.onDidChangeState((s) => states.push(s))
@@ -1013,7 +1013,11 @@ describe('RemoteConnectionMainService wsl mode', () => {
     })
     const states: IRemoteConnectionStateChange[] = []
     const svc = new RemoteConnectionMainService(
-      { wslDeployer: deployer, skipDeployCheck: true, getUserDataDir: () => '/tmp/ue-test' },
+      {
+        wslDeployer: deployer,
+        skipDeployCheck: true,
+        getUserDataDir: () => mkTempDir('ue-remote-conn-'),
+      },
       undefined,
     )
     svc.onDidChangeState((s) => states.push(s))
@@ -1070,7 +1074,7 @@ describe('RemoteConnectionMainService wsl mode', () => {
         spawner,
         remoteServerCmd: JSON.stringify(['node', '/fake/bootstrap.js']),
         wslDeployer: wsl.deployer,
-        getUserDataDir: () => '/tmp/ue-test',
+        getUserDataDir: () => mkTempDir('ue-remote-conn-'),
       },
       undefined,
     )
@@ -1114,7 +1118,7 @@ describe('RemoteConnectionMainService wsl mode', () => {
         {
           wslDeployer: deployer,
           bringUpTimeoutRetryDelayMs: 0,
-          getUserDataDir: () => '/tmp/ue-test',
+          getUserDataDir: () => mkTempDir('ue-remote-conn-'),
         },
         undefined,
       )
@@ -1164,7 +1168,7 @@ describe('RemoteConnectionMainService wsl mode', () => {
       await expect(flaky.svc.getConnection('wsl+ubuntu')).rejects.toBe(auth)
       expect(flaky.svc.getFailureKind('wsl+ubuntu')).toBe('authentication')
 
-      flaky.svc.retryConnection('wsl+ubuntu')
+      await flaky.svc.retryConnection('wsl+ubuntu')
       expect(flaky.svc.getFailureKind('wsl+ubuntu')).toBeUndefined()
       await vi.waitFor(() => expect(flaky.states.at(-1)?.state).toBe('connected'), {
         timeout: 5000,
@@ -1192,7 +1196,7 @@ describe('RemoteConnectionMainService wsl mode', () => {
       const svc = new RemoteConnectionMainService(
         {
           deployerOptions: { serverVersion: '9.9.9', bundleDir },
-          getUserDataDir: () => '/tmp/ue-test',
+          getUserDataDir: () => mkTempDir('ue-remote-conn-'),
         },
         undefined,
       )
@@ -1514,5 +1518,141 @@ describe('RemoteConnectionMainService getServiceProxy', () => {
 
     made.svc.dispose()
     await expect(proxy.ping()).rejects.toThrow(/disposed/)
+  })
+})
+
+describe('RemoteConnectionMainService persisted pause', () => {
+  let made: Made | undefined
+
+  afterEach(() => {
+    made?.svc.dispose()
+    made = undefined
+  })
+
+  function ignoredFile(dir: string): string {
+    return join(dir, 'remote', 'ignoredAuthorities.json')
+  }
+
+  function seedIgnored(dir: string, authorities: readonly string[]): void {
+    mkdirSync(join(dir, 'remote'), { recursive: true })
+    writeFileSync(ignoredFile(dir), JSON.stringify({ version: 1, authorities }), 'utf8')
+  }
+
+  function persistedAuthorities(dir: string): readonly string[] {
+    return JSON.parse(readFileSync(ignoredFile(dir), 'utf8')).authorities
+  }
+
+  it('persists closeConnection across a restart and suppresses the next dial', async () => {
+    const daemon = await startDaemon()
+    const dir = mkTempDir('ue-remote-ignore-')
+    made = makeDirectService(daemon, dir)
+
+    await made.svc.getConnection('host')
+    await made.svc.closeConnection('host')
+    expect(persistedAuthorities(dir)).toEqual(['host'])
+
+    made.svc.dispose()
+    made = makeDirectService(daemon, dir)
+    await made.svc.whenIgnoredReady()
+
+    expect(made.svc.isIgnored('host')).toBe(true)
+    expect(made.svc.isUserDisconnected('host')).toBe(true)
+    expect(made.svc.getIgnoredAuthorities()).toEqual(['host'])
+    await expect(made.svc.getConnection('host')).rejects.toThrow(/disconnected by user/)
+    expect(made.procs).toHaveLength(0)
+  })
+
+  it('does not dial a persisted host before the pause list finishes loading', async () => {
+    const daemon = await startDaemon()
+    const dir = mkTempDir('ue-remote-ignore-')
+    seedIgnored(dir, ['host'])
+    made = makeDirectService(daemon, dir)
+
+    // No explicit whenIgnoredReady(): getConnection itself must wait.
+    await expect(made.svc.getConnection('host')).rejects.toThrow(/disconnected by user/)
+    expect(made.procs).toHaveLength(0)
+  })
+
+  it('records closeConnection and stopServer even when no entry exists', async () => {
+    const daemon = await startDaemon()
+    const dir = mkTempDir('ue-remote-ignore-')
+    made = makeDirectService(daemon, dir)
+
+    await made.svc.closeConnection('closed-only')
+    await made.svc.stopServer('stopped-only')
+
+    expect(made.svc.getIgnoredAuthorities()).toEqual(['closed-only', 'stopped-only'])
+    expect(persistedAuthorities(dir)).toEqual(['closed-only', 'stopped-only'])
+    expect(made.procs).toHaveLength(0)
+  })
+
+  it('connect clears the persisted pause and dials', async () => {
+    const daemon = await startDaemon()
+    const dir = mkTempDir('ue-remote-ignore-')
+    made = makeDirectService(daemon, dir)
+
+    await made.svc.closeConnection('host')
+    expect(made.svc.isIgnored('host')).toBe(true)
+
+    await made.svc.connect('host')
+    expect(made.svc.isIgnored('host')).toBe(false)
+    expect(made.svc.getIgnoredAuthorities()).toEqual([])
+    expect(persistedAuthorities(dir)).toEqual([])
+    expect(made.procs).toHaveLength(1)
+  })
+
+  it('retryConnection clears the persisted pause even without an entry', async () => {
+    const daemon = await startDaemon()
+    const dir = mkTempDir('ue-remote-ignore-')
+    seedIgnored(dir, ['host'])
+    made = makeDirectService(daemon, dir)
+    await made.svc.whenIgnoredReady()
+
+    await made.svc.retryConnection('host')
+    expect(made.svc.isIgnored('host')).toBe(false)
+    expect(made.procs).toHaveLength(1)
+  })
+
+  it('a failed resume leaves the pause cleared so the row can be closed again', async () => {
+    const daemon = await startDaemon()
+    const dir = mkTempDir('ue-remote-ignore-')
+    seedIgnored(dir, ['host'])
+    daemon.handshakeResponse = () => ({
+      type: 'error',
+      code: RemoteConnectionErrorCode.InvalidToken,
+      message: 'bad token',
+    })
+    made = makeDirectService(daemon, dir)
+    await made.svc.whenIgnoredReady()
+
+    await expect(made.svc.connect('host')).rejects.toThrow(/bad token/)
+    expect(made.svc.isIgnored('host')).toBe(false)
+  })
+
+  it('restartRemoteDaemonForTesting clears the pause so E2E recovery can dial', async () => {
+    const daemon = await startDaemon()
+    const dir = mkTempDir('ue-remote-ignore-')
+    made = makeDirectService(daemon, dir)
+
+    await made.svc.closeConnection('host')
+    await made.svc.restartRemoteDaemonForTesting('host')
+
+    expect(made.svc.isIgnored('host')).toBe(false)
+  })
+
+  it('fires onDidChangeIgnored with the full snapshot only when the set changes', async () => {
+    const daemon = await startDaemon()
+    const dir = mkTempDir('ue-remote-ignore-')
+    made = makeDirectService(daemon, dir)
+    const events: (readonly string[])[] = []
+    made.svc.onDidChangeIgnored((list) => events.push(list))
+
+    await made.svc.closeConnection('a')
+    await made.svc.closeConnection('b')
+    await made.svc.closeConnection('a')
+    await made.svc.clearIgnoredAuthority('a')
+
+    expect(events).toEqual([['a'], ['a', 'b'], ['b']])
+    expect(made.procs).toHaveLength(0)
   })
 })

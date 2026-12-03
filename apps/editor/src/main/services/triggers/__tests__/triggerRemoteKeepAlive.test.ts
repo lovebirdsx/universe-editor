@@ -280,6 +280,7 @@ describe('TriggerRemoteKeepAlive', () => {
 
     expect(connections.calls).toHaveLength(1)
     expect(notify).toHaveBeenCalledTimes(1)
+    expect(notify.mock.calls[0]?.[1]).toContain('close the connection in the Remote Explorer')
     expect(records.filter((record) => record.level === 'warn')).toHaveLength(1)
     expect(records.some((record) => record.message.includes('kind=authentication'))).toBe(true)
 
@@ -362,6 +363,73 @@ describe('TriggerRemoteKeepAlive', () => {
     controller.sync()
     await clock.advance(2_000)
     expect(connections.calls).toHaveLength(2)
+    controller.dispose()
+  })
+
+  it('cancels a scheduled retry when the host joins the ignored set and dials again on resume', async () => {
+    const connections = new FakeConnections()
+    failConnections(connections)
+    const clock = new FakeClock()
+    const { controller, records } = createController({ connections, clock })
+    controller.setEnabled(true)
+    controller.sync()
+    await settle()
+    expect(connections.calls).toHaveLength(1)
+
+    // The persisted pause is already visible through isUserDisconnected().
+    connections.userDisconnected = true
+    controller.onIgnoredChanged(new Set(['dev']))
+    await clock.advance(60 * 60_000)
+    expect(connections.calls).toHaveLength(1)
+    expect(records.some((record) => record.message.includes('disconnected by the user'))).toBe(true)
+
+    connections.userDisconnected = false
+    controller.onIgnoredChanged(new Set())
+    await settle()
+    expect(connections.calls).toHaveLength(2)
+    controller.dispose()
+  })
+
+  it('clears the permanent + notified markers when a host is ignored, so a resume can notify again', async () => {
+    const connections = new FakeConnections()
+    connections.failureKind = 'authentication'
+    failConnections(connections)
+    const clock = new FakeClock()
+    const notify = vi.fn()
+    const { controller } = createController({ connections, clock, notify })
+    controller.setEnabled(true)
+    controller.sync()
+    await settle()
+    expect(connections.calls).toHaveLength(1)
+    expect(notify).toHaveBeenCalledTimes(1)
+
+    connections.userDisconnected = true
+    controller.onIgnoredChanged(new Set(['dev']))
+    await clock.advance(60 * 60_000)
+    expect(connections.calls).toHaveLength(1)
+
+    connections.userDisconnected = false
+    controller.onIgnoredChanged(new Set())
+    await settle()
+    expect(connections.calls).toHaveLength(2)
+    expect(notify).toHaveBeenCalledTimes(2)
+    controller.dispose()
+  })
+
+  it('keeps retrying a transient outage instead of treating it as a pause', async () => {
+    const connections = new FakeConnections()
+    failConnections(connections)
+    const clock = new FakeClock()
+    const { controller, records } = createController({ connections, clock })
+    controller.setEnabled(true)
+    controller.sync()
+    await settle()
+
+    await clock.advance(60_000)
+    await clock.advance(120_000)
+    expect(connections.calls).toHaveLength(3)
+    expect(records.some((record) => record.message.includes('failed permanently'))).toBe(false)
+    expect(controller.enabledFor('dev')).toBe(true)
     controller.dispose()
   })
 

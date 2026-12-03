@@ -402,7 +402,7 @@ export class CloseConnectionAction extends Action2 {
         type: 'warning',
         message: localize(
           'remote.closeConnection.confirm',
-          "Close the connection to '{authority}'? This closes the remote workspace.",
+          "Close the connection to '{authority}'? This closes the remote workspace and pauses the host, so it will not auto-reconnect after a restart.",
           { authority },
         ),
         primaryButton: localize('remote.closeConnection.confirmButton', 'Close'),
@@ -461,6 +461,63 @@ export class RetryConnectionAction extends Action2 {
 }
 
 /**
+ * Clear a persisted pause (Close Connection) and reconnect. Without an argument
+ * it offers the ignored authorities; with one it resumes that host directly.
+ */
+export class ResumeConnectionAction extends Action2 {
+  static readonly ID = 'remote.resumeConnection'
+  constructor() {
+    super({
+      id: ResumeConnectionAction.ID,
+      title: localize2('action.remote.resumeConnection.title', 'Resume Connection'),
+      category: CATEGORY,
+      f1: true,
+    })
+  }
+
+  override async run(accessor: ServicesAccessor, authorityArg?: string): Promise<void> {
+    const remoteStatus = accessor.get(IRemoteStatusService)
+    const notification = accessor.get(INotificationService)
+    const quickInput = accessor.get(IQuickInputService)
+
+    let authority: string | undefined = authorityArg
+    if (authority === undefined) {
+      const ignored = await remoteStatus.getIgnoredAuthorities()
+      if (ignored.length === 0) {
+        notification.notify({
+          severity: Severity.Info,
+          message: localize('remote.resumeConnection.none', 'No paused host to resume.'),
+        })
+        return
+      }
+      authority = await pickAuthority(
+        quickInput,
+        ignored.map((value) => ({ id: value, label: value, authority: value })),
+        localize('remote.resumeConnection.placeholder', 'Select a paused host to resume'),
+        false,
+      )
+      if (!authority) return
+    }
+
+    try {
+      await remoteStatus.connect(authority)
+    } catch (err) {
+      notification.notify({
+        severity: Severity.Error,
+        message: localize(
+          'remote.resumeConnection.failed',
+          "Could not resume the connection to '{authority}': {error}",
+          {
+            authority,
+            error: err instanceof Error ? err.message : String(err),
+          },
+        ),
+      })
+    }
+  }
+}
+
+/**
  * Forget a manually-added SSH host from the Remote Explorer targets list.
  * Driven by the explorer row button and the row context menu — hosts coming
  * from ~/.ssh/config cannot be forgotten here (they are not `manual`).
@@ -479,7 +536,9 @@ export class RemoveManualHostAction extends Action2 {
   override async run(accessor: ServicesAccessor, host?: string): Promise<void> {
     if (host === undefined || host.trim() === '') return
     const explorer = accessor.get(IRemoteExplorerService)
+    const remoteStatus = accessor.get(IRemoteStatusService)
     await explorer.removeManualHost(host)
+    await remoteStatus.clearIgnoredAuthority(host)
   }
 }
 
@@ -526,10 +585,13 @@ export class StopRemoteServerAction extends Action2 {
     const related = (await windows.getWindows()).filter((w) => w.remoteAuthority === normalized)
     const detail =
       related.length === 0
-        ? localize('remote.stopServer.detail.none', 'The connection will be torn down.')
+        ? localize(
+            'remote.stopServer.detail.none',
+            'The connection will be torn down and the host will be paused, so it will not auto-reconnect after a restart.',
+          )
         : localize(
             'remote.stopServer.detail.windows',
-            'The connection will be torn down and {count} related workspace window(s) will be closed: {names}',
+            'The connection will be torn down, the host will be paused, and {count} related workspace window(s) will be closed: {names}',
             {
               count: related.length,
               names: related

@@ -528,6 +528,7 @@ import {
   ConnectToWslAction,
   OpenFolderOnHostAction,
   RemoveManualHostAction,
+  ResumeConnectionAction,
   RetryConnectionAction,
   StopRemoteServerAction,
 } from './remoteActions.js'
@@ -1097,6 +1098,7 @@ registerAction2(ConnectToWslAction)
 registerAction2(OpenFolderOnHostAction)
 registerAction2(CloseConnectionAction)
 registerAction2(RetryConnectionAction)
+registerAction2(ResumeConnectionAction)
 registerAction2(StopRemoteServerAction)
 registerAction2(RemoveManualHostAction)
 

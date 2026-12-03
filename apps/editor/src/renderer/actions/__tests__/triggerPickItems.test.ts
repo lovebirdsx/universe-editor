@@ -103,6 +103,16 @@ describe('buildTriggerPickItems', () => {
     expect(item?.detail).toContain('The remote host is disconnected')
   })
 
+  it('prefers the paused-host wording over offline in the description and detail', () => {
+    const [item] = buildTriggerPickItems([
+      summary({ hostIgnored: true, status: 'paused', offline: true }),
+    ])
+    expect(item?.description).toContain('Paused (host ignored)')
+    expect(item?.description).not.toContain('Remote host not connected')
+    expect(item?.detail).toContain('The remote host was paused (ignored)')
+    expect(item?.detail).not.toContain('The remote host is disconnected')
+  })
+
   it('renders the last run relatively and the next run as clock time', () => {
     const now = Date.now()
     const next = new Date(2026, 0, 1, 9, 5).getTime()

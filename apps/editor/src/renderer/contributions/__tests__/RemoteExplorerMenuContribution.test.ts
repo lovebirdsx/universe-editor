@@ -20,11 +20,13 @@ function commandsInMenu(
   kind: RemoteRowMenuKind,
   state: RemoteConnectionStateDto | undefined,
   manual = false,
+  ignored = false,
 ): string[] {
   const scoped = contextKeyService.createScoped({
     remoteRowKind: kind,
     remoteRowState: state ?? '',
     remoteRowManual: manual,
+    remoteRowIgnored: ignored,
   })
   return MenuRegistry.getMenuItems(MenuId.RemoteExplorerContext, scoped)
     .filter((i): i is { command: string } => 'command' in i)
@@ -118,6 +120,28 @@ describe('RemoteExplorerMenuContribution', () => {
     for (const state of ['deploying', 'forwarding', 'handshaking'] as const) {
       expect(commandsInMenu(contextKeyService, 'connection', state)).toEqual([])
     }
+  })
+
+  it('replaces every connect action with Resume on a paused host', () => {
+    expect(commandsInMenu(contextKeyService, 'connection', 'connected', false, true)).toEqual([
+      'remote.resumeConnection',
+    ])
+    expect(commandsInMenu(contextKeyService, 'connection', 'failed', false, true)).toEqual([
+      'remote.resumeConnection',
+    ])
+    expect(commandsInMenu(contextKeyService, 'sshTarget', undefined, false, true)).toEqual([
+      'remote.resumeConnection',
+    ])
+    expect(commandsInMenu(contextKeyService, 'wslTarget', 'failed', false, true)).toEqual([
+      'remote.resumeConnection',
+    ])
+  })
+
+  it('keeps Forget next to Resume for a paused forgettable host', () => {
+    expect(commandsInMenu(contextKeyService, 'sshTarget', undefined, true, true)).toEqual([
+      'remote.resumeConnection',
+      'remote.removeManualHost',
+    ])
   })
 
   it('retracts all items once the contribution is disposed', () => {

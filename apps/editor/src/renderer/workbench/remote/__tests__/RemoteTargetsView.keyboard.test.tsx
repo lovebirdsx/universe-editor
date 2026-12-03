@@ -41,6 +41,7 @@ interface SetupInput {
   readonly sshTargets?: readonly RemoteSshTarget[]
   readonly wslDistros?: readonly WslDistroDto[]
   readonly connections?: readonly RemoteConnectionStatusDto[]
+  readonly ignoredAuthorities?: readonly string[]
   readonly recents?: readonly IRecentWorkspace[]
 }
 
@@ -68,6 +69,10 @@ function setup(input: SetupInput = {}) {
     connections: observableValue<readonly RemoteConnectionStatusDto[]>(
       't.conn',
       input.connections ?? [],
+    ),
+    ignoredAuthorities: observableValue<readonly string[]>(
+      't.ignored',
+      input.ignoredAuthorities ?? [],
     ),
     refresh: vi.fn(() => Promise.resolve()),
     addManualHost: vi.fn(() => Promise.resolve()),

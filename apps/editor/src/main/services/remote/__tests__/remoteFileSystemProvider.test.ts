@@ -93,6 +93,11 @@ function makeHarness(channels: Record<string, unknown>): {
     getState: () => undefined,
     getFailureKind: () => undefined,
     isUserDisconnected: () => false,
+    isIgnored: () => false,
+    getIgnoredAuthorities: () => [],
+    whenIgnoredReady: async () => undefined,
+    clearIgnoredAuthority: async () => undefined,
+    onDidChangeIgnored: Event.None,
     getConnection: async () => {
       calls++
       return conn
@@ -102,7 +107,7 @@ function makeHarness(channels: Record<string, unknown>): {
       throw new Error('not used in this test')
     },
     onDidChangeState: Event.None,
-    retryConnection: () => undefined,
+    retryConnection: async () => undefined,
     stopServer: async () => undefined,
     closeConnection: async () => undefined,
     dropSocketForTesting: () => undefined,

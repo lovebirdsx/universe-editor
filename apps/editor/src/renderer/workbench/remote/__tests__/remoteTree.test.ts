@@ -144,4 +144,80 @@ describe('buildRemoteTree', () => {
     expect(byLabel.get('posix')).toBe('/home/x')
     expect(byLabel.get('slashroot')).toBe('/')
   })
+
+  it('marks ssh and WSL targets whose authority is persisted as paused', () => {
+    const tree = buildRemoteTree({
+      sshTargets: [{ host: 'prod', manual: false }],
+      wslDistros: [distro('Ubuntu-24.04')],
+      connections: [],
+      recents: [],
+      ignoredAuthorities: ['prod', 'wsl+Ubuntu-24.04'],
+    })
+    expect(tree.groups[0]?.targets[0]).toMatchObject({
+      authority: 'prod',
+      ignored: true,
+      manual: false,
+    })
+    expect(tree.groups[1]?.targets[0]).toMatchObject({
+      authority: 'wsl+ubuntu-24.04',
+      ignored: true,
+      manual: false,
+    })
+  })
+
+  it('synthesizes a forgettable row for an ignored authority known by no other source', () => {
+    const tree = buildRemoteTree({
+      sshTargets: [],
+      wslDistros: [],
+      connections: [],
+      recents: [],
+      ignoredAuthorities: ['forgotten-host', 'wsl+Debian'],
+    })
+
+    const ssh = tree.groups[0]!
+    expect(ssh.targets).toHaveLength(1)
+    expect(ssh.targets[0]).toMatchObject({
+      kind: 'sshTarget',
+      authority: 'forgotten-host',
+      ignored: true,
+      manual: true,
+    })
+
+    const wsl = tree.groups[1]!
+    expect(wsl.targets).toHaveLength(1)
+    expect(wsl.targets[0]).toMatchObject({
+      kind: 'wslTarget',
+      authority: 'wsl+debian',
+      label: 'debian',
+      ignored: true,
+      manual: true,
+    })
+  })
+
+  it('does not duplicate a target that is both configured and paused', () => {
+    const tree = buildRemoteTree({
+      sshTargets: [{ host: 'prod', manual: false }],
+      wslDistros: [],
+      connections: [{ authority: 'prod', state: 'failed' }],
+      recents: [{ folder: remoteUri('prod', '/srv/app'), name: 'app', lastOpened: 1 }],
+      ignoredAuthorities: ['prod'],
+    })
+    expect(tree.groups[0]?.targets).toHaveLength(1)
+    expect(tree.groups[0]?.targets[0]).toMatchObject({
+      kind: 'sshTarget',
+      manual: false,
+      ignored: true,
+    })
+  })
+
+  it('keeps the configured manual flag on a paused manual host', () => {
+    const tree = buildRemoteTree({
+      sshTargets: [{ host: 'by-hand', manual: true }],
+      wslDistros: [],
+      connections: [],
+      recents: [],
+      ignoredAuthorities: ['by-hand'],
+    })
+    expect(tree.groups[0]?.targets[0]).toMatchObject({ ignored: true, manual: true })
+  })
 })

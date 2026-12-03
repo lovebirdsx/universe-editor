@@ -42,6 +42,11 @@ export interface RemoteTreeTarget {
   readonly state: RemoteConnectionStateDto | undefined
   /** Why the connection failed (tooltip only; undefined unless `failed`). */
   readonly errorMessage?: string
+  /**
+   * The user explicitly paused this host (Close Connection / Stop Remote
+   * Server). Persisted across restarts; keep-alive does not dial it.
+   */
+  readonly ignored?: boolean
   readonly manual: boolean
   /** WSL only: the distro is the WSL default. */
   readonly isDefault?: boolean
@@ -64,6 +69,8 @@ export interface BuildRemoteTreeInput {
   readonly wslDistros: readonly WslDistroDto[]
   readonly connections: readonly RemoteConnectionStatusDto[]
   readonly recents: readonly IRecentWorkspace[]
+  /** Persisted user pause list; authoritative even without an ssh/WSL target. */
+  readonly ignoredAuthorities?: readonly string[]
 }
 
 /** Connections the old ConnectionsView surfaced: anything but idle/disposed. */
@@ -84,6 +91,10 @@ function wslDistroLabel(authority: string): string {
 
 export function buildRemoteTree(input: BuildRemoteTreeInput): RemoteTree {
   const { sshTargets, wslDistros, connections, recents } = input
+  const ignored = new Set<string>()
+  for (const authority of input.ignoredAuthorities ?? []) {
+    ignored.add(normalizeRemoteAuthority(authority))
+  }
 
   const connectionByAuthority = new Map<string, RemoteConnectionStatusDto>()
   for (const c of connections) {
@@ -125,6 +136,7 @@ export function buildRemoteTree(input: BuildRemoteTreeInput): RemoteTree {
       label: t.host,
       state: connection?.state,
       ...(connection?.errorMessage !== undefined ? { errorMessage: connection.errorMessage } : {}),
+      ...(ignored.has(authority) ? { ignored: true } : {}),
       manual: t.manual,
       recents: recentsFor(authority),
     })
@@ -140,6 +152,7 @@ export function buildRemoteTree(input: BuildRemoteTreeInput): RemoteTree {
       label: d.name,
       state: connection?.state,
       ...(connection?.errorMessage !== undefined ? { errorMessage: connection.errorMessage } : {}),
+      ...(ignored.has(authority) ? { ignored: true } : {}),
       manual: false,
       ...(d.isDefault ? { isDefault: true } : {}),
       ...(d.isRunning ? { isRunning: true } : {}),
@@ -147,15 +160,16 @@ export function buildRemoteTree(input: BuildRemoteTreeInput): RemoteTree {
     })
   }
 
-  // Synthesize a target for authorities known only via an active connection or
-  // a remote recent workspace (so the old Connections view loses nothing, incl.
-  // E2E direct-mode authorities).
+  // Synthesize a target for authorities known only via an active connection,
+  // a remote recent workspace, or the persisted pause list (so a host closed
+  // from the connection view stays visible + resumable).
   const syntheticAuthorities = new Set<string>()
   for (const authority of connectionByAuthority.keys()) {
     const state = connectionByAuthority.get(authority)?.state
     if (state !== undefined && isActiveConnection(state)) syntheticAuthorities.add(authority)
   }
   for (const authority of recentsByAuthority.keys()) syntheticAuthorities.add(authority)
+  for (const authority of ignored) syntheticAuthorities.add(authority)
 
   for (const authority of syntheticAuthorities) {
     if (covered.has(authority)) continue
@@ -163,8 +177,13 @@ export function buildRemoteTree(input: BuildRemoteTreeInput): RemoteTree {
     const state = connection?.state
     const hasActive = state !== undefined && isActiveConnection(state)
     const hasRecents = (recentsByAuthority.get(authority)?.length ?? 0) > 0
-    if (!hasActive && !hasRecents) continue
+    const isIgnored = ignored.has(authority)
+    if (!hasActive && !hasRecents && !isIgnored) continue
+    covered.add(authority)
     const wsl = isWslAuthority(authority)
+    // An ignored-only row has no other source left; expose Forget so the pause
+    // entry can be removed without a successful reconnect.
+    const ignoredOnly = !hasActive && !hasRecents
     const kind: RemoteTargetKind = hasActive ? 'connection' : wsl ? 'wslTarget' : 'sshTarget'
     const target: RemoteTreeTarget = {
       kind,
@@ -172,7 +191,8 @@ export function buildRemoteTree(input: BuildRemoteTreeInput): RemoteTree {
       label: wsl ? wslDistroLabel(authority) : authority,
       state,
       ...(connection?.errorMessage !== undefined ? { errorMessage: connection.errorMessage } : {}),
-      manual: false,
+      ...(isIgnored ? { ignored: true } : {}),
+      manual: ignoredOnly,
       recents: recentsFor(authority),
     }
     if (wsl) wslTargetRows.push(target)

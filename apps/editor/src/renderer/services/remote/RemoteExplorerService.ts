@@ -13,6 +13,7 @@ import {
   StorageScope,
   createDecorator,
   isValidWslDistroName,
+  normalizeRemoteAuthority,
   observableValue,
   type IObservable,
 } from '@universe-editor/platform'
@@ -35,6 +36,8 @@ export interface IRemoteExplorerService {
   readonly sshTargets: IObservable<readonly RemoteSshTarget[]>
   readonly wslDistros: IObservable<readonly WslDistroDto[]>
   readonly connections: IObservable<readonly RemoteConnectionStatusDto[]>
+  /** Authorities explicitly paused by the user (persisted; keep-alive skips them). */
+  readonly ignoredAuthorities: IObservable<readonly string[]>
   refresh(): Promise<void>
   addManualHost(host: string): Promise<void>
   removeManualHost(host: string): Promise<void>
@@ -58,10 +61,16 @@ export class RemoteExplorerService extends Disposable implements IRemoteExplorer
     'RemoteExplorerService.connections',
     [],
   )
+  readonly ignoredAuthorities = observableValue<readonly string[]>(
+    'RemoteExplorerService.ignoredAuthorities',
+    [],
+  )
 
   private readonly _connections = new Map<string, RemoteConnectionStatusDto>()
   private readonly _configHosts = new Set<string>()
   private readonly _manualHosts = new Set<string>()
+  /** Guards against a slow refresh overwriting a newer ignored event snapshot. */
+  private _ignoredRevision = 0
 
   constructor(
     @IRemoteStatusService private readonly _remoteStatus: IRemoteStatusService,
@@ -74,14 +83,22 @@ export class RemoteExplorerService extends Disposable implements IRemoteExplorer
         this._publishConnections()
       }),
     )
+    this._register(
+      this._remoteStatus.onDidChangeIgnored((authorities) => {
+        this._ignoredRevision++
+        this.ignoredAuthorities.set(normalizeAuthorities(authorities), undefined)
+      }),
+    )
   }
 
   async refresh(): Promise<void> {
-    const [hosts, connections, manualHosts, wslDistros] = await Promise.all([
+    const ignoredRevision = this._ignoredRevision
+    const [hosts, connections, manualHosts, wslDistros, ignored] = await Promise.all([
       this._remoteStatus.listSshHosts(),
       this._remoteStatus.getConnections(),
       this._storage.get<string[]>(MANUAL_HOSTS_STORAGE_KEY, StorageScope.GLOBAL),
       this._remoteStatus.listWslDistros().catch((): readonly WslDistroDto[] => []),
+      this._remoteStatus.getIgnoredAuthorities().catch((): readonly string[] => []),
     ])
     this._configHosts.clear()
     for (const host of hosts) this._configHosts.add(host)
@@ -95,6 +112,9 @@ export class RemoteExplorerService extends Disposable implements IRemoteExplorer
       wslDistros.filter((d) => isValidWslDistroName(d.name)),
       undefined,
     )
+    if (ignoredRevision === this._ignoredRevision) {
+      this.ignoredAuthorities.set(normalizeAuthorities(ignored), undefined)
+    }
     this._publishConnections()
     this._publishTargets()
   }
@@ -131,4 +151,15 @@ export class RemoteExplorerService extends Disposable implements IRemoteExplorer
     }
     this.sshTargets.set(targets, undefined)
   }
+}
+
+function normalizeAuthorities(authorities: readonly string[]): readonly string[] {
+  const result: string[] = []
+  for (const authority of authorities) {
+    if (typeof authority !== 'string') continue
+    const normalized = normalizeRemoteAuthority(authority)
+    if (normalized === '' || result.includes(normalized)) continue
+    result.push(normalized)
+  }
+  return result
 }

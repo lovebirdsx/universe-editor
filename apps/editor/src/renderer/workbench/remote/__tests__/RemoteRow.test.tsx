@@ -81,6 +81,17 @@ describe('RemoteRow', () => {
     expect(screen.getByText('default')).toBeDefined()
   })
 
+  it('switches the dot to the paused style when the host is ignored', () => {
+    const { container, rerender } = render(
+      <RemoteRow testId="remote-target-row" dot="connected" label="h" tooltip="h" />,
+    )
+    const live = container.querySelector('[aria-hidden="true"]')?.className
+    rerender(<RemoteRow testId="remote-target-row" dot="connected" ignored label="h" tooltip="h" />)
+    const paused = container.querySelector('[aria-hidden="true"]')?.className
+    expect(paused).toBeDefined()
+    expect(paused).not.toBe(live)
+  })
+
   it('toggles via chevron without firing the row click', () => {
     const onClick = vi.fn()
     const onToggle = vi.fn()

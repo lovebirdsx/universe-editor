@@ -46,6 +46,7 @@ import {
   ConnectToHostAction,
   ConnectToWslAction,
   RemoveManualHostAction,
+  ResumeConnectionAction,
   StopRemoteServerAction,
 } from '../remoteActions.js'
 import {
@@ -71,13 +72,16 @@ interface RemoteStatusStub extends IRemoteStatusServiceType {
   readonly connectCalls: string[]
 }
 
-function makeRemoteStatusStub(cfg: {
-  hosts?: readonly string[]
-  wslDistros?: readonly WslDistroDto[]
-  wslError?: Error
-  connectError?: Error
-  onConnect?: (authority: string) => void
-}): RemoteStatusStub {
+function makeRemoteStatusStub(
+  cfg: {
+    hosts?: readonly string[]
+    wslDistros?: readonly WslDistroDto[]
+    wslError?: Error
+    connectError?: Error
+    ignoredAuthorities?: readonly string[]
+    onConnect?: (authority: string) => void
+  } = {},
+): RemoteStatusStub {
   const emitter = new Emitter<RemoteConnectionStatusDto>()
   const connectCalls: string[] = []
   return {
@@ -86,6 +90,7 @@ function makeRemoteStatusStub(cfg: {
     listWslDistros: () =>
       cfg.wslError ? Promise.reject(cfg.wslError) : Promise.resolve(cfg.wslDistros ?? []),
     getConnections: () => Promise.resolve([]),
+    getIgnoredAuthorities: () => Promise.resolve([...(cfg.ignoredAuthorities ?? [])]),
     connect: (authority: string) => {
       connectCalls.push(authority)
       cfg.onConnect?.(authority)
@@ -93,6 +98,7 @@ function makeRemoteStatusStub(cfg: {
         ? Promise.reject(cfg.connectError)
         : Promise.resolve(ENV)
     },
+    clearIgnoredAuthority: () => Promise.resolve(),
     onDidChangeState: emitter.event,
   } as unknown as RemoteStatusStub
 }
@@ -397,6 +403,79 @@ describe('remoteActions — WSL command surface', () => {
   })
 })
 
+describe('remoteActions — ResumeConnectionAction', () => {
+  const disposables: IDisposable[] = []
+  afterEach(() => {
+    while (disposables.length > 0) disposables.pop()?.dispose()
+  })
+
+  it('registers in the command palette', () => {
+    disposables.push(registerAction2(ResumeConnectionAction))
+    expect(CommandsRegistry.getCommand(ResumeConnectionAction.ID)).toBeDefined()
+    expect(
+      MenuRegistry.getMenuItems(MenuId.CommandPalette).some(
+        (i) => 'command' in i && i.command === ResumeConnectionAction.ID,
+      ),
+    ).toBe(true)
+  })
+
+  it('resumes the authority passed as an argument without a picker', async () => {
+    disposables.push(registerAction2(ResumeConnectionAction))
+    const remoteStatus = makeRemoteStatusStub()
+    const quickInput = makeQuickInputStub()
+    await runCommand(
+      ResumeConnectionAction.ID,
+      { remoteStatus, notification: makeNotificationStub(), quickInput },
+      'paused-host',
+    )
+    expect(remoteStatus.connectCalls).toEqual(['paused-host'])
+    expect(quickInput.shownItems).toHaveLength(0)
+  })
+
+  it('informs and stops when no host is paused', async () => {
+    disposables.push(registerAction2(ResumeConnectionAction))
+    const remoteStatus = makeRemoteStatusStub({ ignoredAuthorities: [] })
+    const notification = makeNotificationStub()
+    await runCommand(ResumeConnectionAction.ID, {
+      remoteStatus,
+      notification,
+      quickInput: makeQuickInputStub(),
+    })
+    expect(notification.notified).toHaveLength(1)
+    expect(notification.notified[0]?.message).toBe('No paused host to resume.')
+    expect(remoteStatus.connectCalls).toEqual([])
+  })
+
+  it('offers the persisted pause list and connects the accepted host', async () => {
+    disposables.push(registerAction2(ResumeConnectionAction))
+    const remoteStatus = makeRemoteStatusStub({ ignoredAuthorities: ['alpha', 'beta'] })
+    const quickInput = makeQuickInputStub(1)
+    await runCommand(ResumeConnectionAction.ID, {
+      remoteStatus,
+      notification: makeNotificationStub(),
+      quickInput,
+    })
+    expect(quickInput.shownItems[0]?.map((item) => (isSeparator(item) ? '—' : item.label))).toEqual(
+      ['alpha', 'beta'],
+    )
+    expect(remoteStatus.connectCalls).toEqual(['beta'])
+  })
+
+  it('reports a failed resume; the pause stays cleared so the row can be closed again', async () => {
+    disposables.push(registerAction2(ResumeConnectionAction))
+    const remoteStatus = makeRemoteStatusStub({ connectError: new Error('unreachable') })
+    const notification = makeNotificationStub()
+    await runCommand(
+      ResumeConnectionAction.ID,
+      { remoteStatus, notification, quickInput: makeQuickInputStub() },
+      'alpha',
+    )
+    expect(notification.notified).toHaveLength(1)
+    expect(notification.notified[0]?.message).toContain('alpha')
+    expect(notification.notified[0]?.message).toContain('unreachable')
+  })
+})
+
 describe('remoteActions — RemoveManualHostAction', () => {
   const disposables: IDisposable[] = []
   afterEach(() => {
@@ -413,16 +492,22 @@ describe('remoteActions — RemoveManualHostAction', () => {
     }
   }
 
-  async function invokeHandler(host?: string): Promise<{ removed: string[] }> {
+  async function invokeHandler(host?: string): Promise<{ removed: string[]; cleared: string[] }> {
     const explorer = makeExplorerStub()
+    const cleared: string[] = []
     const services = new ServiceCollection()
     services.set(IRemoteExplorerService, explorer as unknown as IRemoteExplorerService)
+    services.set(IRemoteStatusService, {
+      clearIgnoredAuthority: async (authority: string) => {
+        cleared.push(authority)
+      },
+    } as unknown as IRemoteStatusServiceType)
     const inst = new InstantiationService(services)
     await inst.invokeFunction(async (accessor) => {
       const cmd = CommandsRegistry.getCommand(RemoveManualHostAction.ID)!
       await cmd.handler(accessor, host)
     })
-    return explorer
+    return { removed: explorer.removed, cleared }
   }
 
   it('registers outside the command palette (menu-only command)', () => {
@@ -437,8 +522,9 @@ describe('remoteActions — RemoveManualHostAction', () => {
 
   it('removes the manual host passed as argument', async () => {
     disposables.push(registerAction2(RemoveManualHostAction))
-    const explorer = await invokeHandler('alice@host')
-    expect(explorer.removed).toEqual(['alice@host'])
+    const { removed, cleared } = await invokeHandler('alice@host')
+    expect(removed).toEqual(['alice@host'])
+    expect(cleared).toEqual(['alice@host'])
   })
 
   it('is a no-op without a host argument or with a blank one', async () => {
@@ -524,11 +610,13 @@ describe('remoteActions — StopRemoteServerAction', () => {
     expect(confirms[0]?.detail).toContain('Empty Window')
   })
 
-  it('keeps a plain teardown message when no window uses the host', async () => {
+  it('keeps a plain teardown message (with the persisted pause) when no window uses the host', async () => {
     disposables.push(registerAction2(StopRemoteServerAction))
     const { calls, confirms } = await invoke('myhost', [])
     expect(calls).toEqual(['stopServer:myhost'])
-    expect(confirms[0]?.detail).toBe('The connection will be torn down.')
+    expect(confirms[0]?.detail).toBe(
+      'The connection will be torn down and the host will be paused, so it will not auto-reconnect after a restart.',
+    )
   })
 
   it('does not stop the server when the confirmation is cancelled', async () => {

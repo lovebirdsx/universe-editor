@@ -40,7 +40,9 @@ export function buildTriggerPickItems(summaries: readonly TriggerSummary[]): Tri
       triggerStatusLabel(summary.status),
       triggerSourceLabel(summary.sourceType),
     ]
-    if (summary.offline === true) {
+    if (summary.hostIgnored === true) {
+      description.push(localize('triggers.item.hostIgnored', 'Paused (host ignored)'))
+    } else if (summary.offline === true) {
       description.push(localize('triggers.item.offline', 'Remote host not connected'))
     }
     if (summary.running > 0) {
@@ -69,7 +71,14 @@ export function buildTriggerPickItems(summaries: readonly TriggerSummary[]): Tri
     }
 
     const detail: string[] = []
-    if (summary.offline === true) {
+    if (summary.hostIgnored === true) {
+      detail.push(
+        localize(
+          'triggers.item.hostIgnoredDetail',
+          'The remote host was paused (ignored). Triggers resume after you use "Resume Connection" in the Remote Explorer; keep-alive will not dial this host meanwhile.',
+        ),
+      )
+    } else if (summary.offline === true) {
       detail.push(
         localize(
           'triggers.item.offlineDetail',

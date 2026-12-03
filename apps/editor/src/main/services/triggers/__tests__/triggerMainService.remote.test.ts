@@ -29,6 +29,7 @@ import {
   MAX_TRIGGER_REPORT_BYTES,
   type TriggerConfig,
   type TriggerRunRequest,
+  type TriggerSummary,
   type TriggersConfig,
 } from '../../../../shared/triggers/types.js'
 import type {
@@ -178,6 +179,26 @@ class FakeConnections {
   private readonly _onDidChangeState = new Emitter<IRemoteConnectionStateChange>()
   readonly onDidChangeState = this._onDidChangeState.event
 
+  private readonly _onDidChangeIgnored = new Emitter<readonly string[]>()
+  readonly onDidChangeIgnored = this._onDidChangeIgnored.event
+  readonly ignored = new Set<string>()
+
+  isIgnored = (authority: string): boolean => this.ignored.has(authority)
+
+  getIgnoredAuthorities = (): readonly string[] => [...this.ignored]
+
+  whenIgnoredReady = async (): Promise<void> => undefined
+
+  clearIgnoredAuthority = async (authority: string): Promise<void> => {
+    this.setIgnored([...this.ignored].filter((entry) => entry !== authority))
+  }
+
+  setIgnored(authorities: readonly string[]): void {
+    this.ignored.clear()
+    for (const authority of authorities) this.ignored.add(authority)
+    this._onDidChangeIgnored.fire([...this.ignored])
+  }
+
   private readonly _connection: IRemoteConnection = {
     authority: AUTHORITY,
     env: {} as IRemoteEnvironment,
@@ -199,7 +220,8 @@ class FakeConnections {
 
   getState = (_authority: string): RemoteConnectionState | undefined => this.state
 
-  isUserDisconnected = (_authority: string): boolean => this.userDisconnected
+  isUserDisconnected = (authority: string): boolean =>
+    this.userDisconnected || this.ignored.has(authority)
 
   getFailureKind = (_authority: string): RemoteFailureKind | undefined => this.failureKind
 
@@ -283,6 +305,8 @@ interface HarnessOptions {
   readonly bringUpOnGetConnection?: boolean
   /** Start as if the user had explicitly disconnected this authority. */
   readonly userDisconnected?: boolean
+  /** Seed the persisted pause set (independent of the session flag). */
+  readonly ignored?: readonly string[]
   /** Make the keep-alive dial fail with this failure kind (permanent when set). */
   readonly failureKind?: RemoteFailureKind
 }
@@ -385,6 +409,7 @@ async function createHarness(options: HarnessOptions = {}): Promise<Harness> {
   connections.state = options.state ?? 'connected'
   connections.bringUpOnGetConnection = options.bringUpOnGetConnection ?? false
   connections.userDisconnected = options.userDisconnected ?? false
+  for (const authority of options.ignored ?? []) connections.ignored.add(authority)
   if (options.failureKind !== undefined) {
     connections.failureKind = options.failureKind
     connections.getConnection = async (_authority: string): Promise<IRemoteConnection> => {
@@ -1335,5 +1360,82 @@ describe('TriggerMainService remote keep-alive', () => {
       return summary?.id === 'remote-b' && summary.offline === false
     })
     expect(keepAliveDials(harness)).toBe(0)
+  })
+})
+
+describe('TriggerMainService persisted host pause', () => {
+  it('marks triggers on a paused host as paused (host ignored) without touching paused', async () => {
+    const harness = await createHarness({
+      config: configText('remote-a'),
+      ignored: [AUTHORITY],
+    })
+    await waitFor(async () => (await harness.service.listTriggers()).length === 1)
+    await confirmAll(harness.service)
+
+    const [summary] = await harness.service.listTriggers()
+    expect(summary?.hostIgnored).toBe(true)
+    expect(summary?.status).toBe('paused')
+    expect(summary?.paused).toBe(false)
+    expect(summary?.offline).toBe(false)
+    expect(summary?.nextRunAt).toBeUndefined()
+  })
+
+  it('does not dirty the persisted pause flag when the host pause is derived', async () => {
+    const harness = await createHarness({
+      config: configText('remote-a'),
+      ignored: [AUTHORITY],
+    })
+    await waitFor(async () => (await harness.service.listTriggers()).length === 1)
+    await confirmAll(harness.service)
+
+    const [summary] = await harness.service.listTriggers()
+    await harness.service.setPaused(summary!.key, false)
+    const [after] = await harness.service.listTriggers()
+    expect(after?.paused).toBe(false)
+    expect(after?.hostIgnored).toBe(true)
+    expect(after?.status).toBe('paused')
+  })
+
+  it('republishes summaries when the persisted pause set changes', async () => {
+    const harness = await createHarness({ config: configText('remote-a') })
+    await waitFor(async () => (await harness.service.listTriggers()).length === 1)
+    const baseline = (await harness.service.listTriggers())[0]
+    const seen: (readonly TriggerSummary[])[] = []
+    harness.service.onDidChangeTriggers((summaries) => seen.push(summaries))
+
+    harness.connections.setIgnored([AUTHORITY])
+    await settle()
+    expect(seen.at(-1)?.[0]?.hostIgnored).toBe(true)
+    expect(seen.at(-1)?.[0]?.status).toBe('paused')
+
+    harness.connections.setIgnored([])
+    await settle()
+    expect(seen.at(-1)?.[0]?.hostIgnored).toBeUndefined()
+    expect(seen.at(-1)?.[0]?.status).toBe(baseline?.status)
+  })
+
+  it('does not dial a persisted-ignored windowless host on startup', async () => {
+    const harness = await createHarness({
+      remoteKeepAlive: true,
+      registeredWorkspaces: [WORKSPACE],
+      registerWindow: false,
+      config: configText('remote-a'),
+      state: 'idle',
+      ignored: [AUTHORITY],
+    })
+    await settle()
+    expect(keepAliveDials(harness)).toBe(0)
+    expect(harness.connections.connectionCalls).toBe(0)
+    expect(await harness.service.listTriggers()).toEqual([])
+
+    // Resume: the store clears the pause before connecting; the state event
+    // then re-attaches the catalog with hostIgnored gone.
+    harness.connections.setIgnored([])
+    harness.connections.setState('connected')
+    await waitFor(async () => (await harness.service.listTriggers()).length === 1)
+    await confirmAll(harness.service)
+    const [summary] = await harness.service.listTriggers()
+    expect(summary?.hostIgnored).toBeUndefined()
+    expect(summary?.status).not.toBe('paused')
   })
 })

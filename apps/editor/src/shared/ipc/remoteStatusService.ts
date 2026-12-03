@@ -83,7 +83,17 @@ export interface IRemoteStatusService {
   /** Locally-detected WSL distros; [] on non-Windows or when WSL is absent. */
   listWslDistros(): Promise<readonly WslDistroDto[]>
   retryConnection(authority: string): Promise<void>
+  /** Explicitly pause an authority for future sessions (same as Close Connection). */
   closeConnection(authority: string): Promise<void>
+  /**
+   * Authorities the user explicitly disconnected (persisted across restarts).
+   * Background keep-alive must not dial them until one of the resume paths runs.
+   */
+  getIgnoredAuthorities(): Promise<readonly string[]>
+  /** Clear the persisted pause without connecting (used when forgetting a host). */
+  clearIgnoredAuthority(authority: string): Promise<void>
+  /** Full ignored-authority snapshot; fires only when the set changes. */
+  readonly onDidChangeIgnored: Event<readonly string[]>
   /**
    * Close every window scoped to `authority` (each runs its shutdown veto
    * chain, e.g. the running-session guard), then disconnect the connection so

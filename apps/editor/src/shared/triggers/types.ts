@@ -375,6 +375,12 @@ export interface TriggerSummary {
   readonly offline?: boolean
   readonly enabled: boolean
   readonly paused: boolean
+  /**
+   * The owning remote host was explicitly paused (Close Connection / Stop
+   * Remote Server). Triggers stay listed from the last snapshot but never
+   * schedule and keep-alive does not dial the host.
+   */
+  readonly hostIgnored?: boolean
   /** Machine-wide pause (`pausedAll`); every trigger row is paused regardless of `paused`. */
   readonly pausedAll: boolean
   /** Paused automatically after repeated failures (persisted, not derived). */

@@ -110,6 +110,7 @@ describe('sortTriggersForDisplay', () => {
     expect(triggerDisplayRank(summary({ running: 1 }))).toBe(1)
     expect(triggerDisplayRank(summary())).toBe(2)
     expect(triggerDisplayRank(summary({ paused: true, status: 'paused' }))).toBe(3)
+    expect(triggerDisplayRank(summary({ hostIgnored: true, status: 'paused' }))).toBe(3)
   })
 
   it('moves a group whose best trigger needs attention above earlier groups', () => {
@@ -157,6 +158,13 @@ describe('triggerMatchesListFilter', () => {
     expect(triggerMatchesListFilter(disabled, 'active')).toBe(false)
     expect(triggerMatchesListFilter(disabled, 'paused')).toBe(false)
   })
+
+  it('counts a host-paused trigger as paused but not as needing attention', () => {
+    const hostPaused = summary({ hostIgnored: true, status: 'paused', offline: true })
+    expect(triggerMatchesListFilter(hostPaused, 'paused')).toBe(true)
+    expect(triggerMatchesListFilter(hostPaused, 'active')).toBe(false)
+    expect(triggerMatchesListFilter(hostPaused, 'attention')).toBe(false)
+  })
 })
 
 describe('triggerMatchesSearch', () => {
@@ -199,6 +207,7 @@ describe('triggerCanRun', () => {
     expect(triggerCanRun(summary({ activationConfirmed: false }))).toBe(false)
     expect(triggerCanRun(summary({ pausedAll: true }))).toBe(false)
     expect(triggerCanRun(summary({ offline: true }))).toBe(false)
+    expect(triggerCanRun(summary({ hostIgnored: true, status: 'paused' }))).toBe(false)
   })
 })
 
@@ -263,6 +272,9 @@ describe('triggerSourceFacts', () => {
 describe('triggerStatusBadge', () => {
   it('prioritises the conditions that block a run', () => {
     expect(triggerStatusBadge(summary({ status: 'invalid', offline: true })).kind).toBe('invalid')
+    expect(triggerStatusBadge(summary({ hostIgnored: true, status: 'invalid' })).kind).toBe(
+      'invalid',
+    )
     expect(triggerStatusBadge(summary({ offline: true, autoPaused: true })).kind).toBe('offline')
     expect(triggerStatusBadge(summary({ activationConfirmed: false })).kind).toBe(
       'needs-confirmation',
@@ -276,6 +288,15 @@ describe('triggerStatusBadge', () => {
       'disabled',
     )
     expect(triggerStatusBadge(summary()).kind).toBe('idle')
+  })
+
+  it('shows the host-paused badge above offline and without attention', () => {
+    const badge = triggerStatusBadge(
+      summary({ hostIgnored: true, status: 'paused', offline: true }),
+    )
+    expect(badge.kind).toBe('host-ignored')
+    expect(badge.label).toBe('Paused (host ignored)')
+    expect(badge.attention).toBe(false)
   })
 
   it('marks only states the user has to act on as attention', () => {
@@ -342,6 +363,16 @@ describe('summarizeTriggerCounts', () => {
     )
     expect(counts.nextRunAt).toBe(now + 5 * 60_000)
     expect(counts.tooltip).toContain('Next run in 5m')
+  })
+
+  it('does not count a host-paused trigger as offline or as needing attention', () => {
+    const counts = summarizeTriggerCounts(
+      [summary({ hostIgnored: true, status: 'paused', offline: true })],
+      now,
+    )
+    expect(counts.offline).toBe(0)
+    expect(counts.needsAttention).toBe(0)
+    expect(counts.total).toBe(1)
   })
 })
 

@@ -254,6 +254,12 @@ export class TriggerMainService extends Disposable implements ITriggerMainServic
           this._remoteKeepAlive?.onConnectionStateChange(change)
         }),
       )
+      this._register(
+        options.remoteConnections.onDidChangeIgnored((authorities) => {
+          this._remoteKeepAlive?.onIgnoredChanged(new Set(authorities))
+          this._fireChange()
+        }),
+      )
     }
     if (options.configDirChanged !== undefined) {
       this._register(
@@ -1033,6 +1039,9 @@ export class TriggerMainService extends Disposable implements ITriggerMainServic
       this._logger.warn(`trigger state load failed; starting empty: ${describeError(err)}`)
     }
     await this._reloadMaxConcurrentRuns()
+    // A persisted pause list must be known before keep-alive decides what to
+    // dial: otherwise a restart would reconnect every ignored host once.
+    await this._remoteConnections?.whenIgnoredReady()
     await this._reloadRemoteKeepAlive()
     let registered: readonly string[] = []
     try {
@@ -1059,6 +1068,9 @@ export class TriggerMainService extends Disposable implements ITriggerMainServic
     }
     this._scheduler.armStartupGate()
     if (this._remoteKeepAlive.enabled) this._remoteKeepAlive.sync()
+    // The summaries computed before readiness may have missed the persisted
+    // pause set; emit the corrected snapshot once initialization settles.
+    this._fireChange()
   }
 
   private async _reloadMaxConcurrentRuns(): Promise<void> {
@@ -1073,6 +1085,7 @@ export class TriggerMainService extends Disposable implements ITriggerMainServic
   }
 
   private async _reloadRemoteKeepAlive(): Promise<void> {
+    await this._remoteConnections?.whenIgnoredReady()
     let enabled: boolean = TRIGGER_DEFAULTS.remoteKeepAlive
     try {
       enabled = await this._readRemoteKeepAlive()
@@ -1297,6 +1310,9 @@ export class TriggerMainService extends Disposable implements ITriggerMainServic
       const fingerprint = trigger.fingerprint
       const activationConfirmed = state.activationConfirmed === fingerprint
       const paused = state.paused || this._stateRepo.state.pausedAll
+      const authority = workspaceAuthorityOf(trigger.workspaceUri)
+      const hostIgnored =
+        authority !== undefined && this._remoteConnections?.isIgnored(authority) === true
       const needsConfirmation = !activationConfirmed
       const session: TriggerSessionSurface = {
         ...(trigger.session.agent === undefined ? {} : { agent: trigger.session.agent }),
@@ -1306,16 +1322,17 @@ export class TriggerMainService extends Disposable implements ITriggerMainServic
           ? {}
           : { mcpServers: trigger.session.mcpServers }),
       }
-      const status: TriggerStatus = paused
-        ? 'paused'
-        : needsConfirmation
-          ? 'needs-confirmation'
-          : stats.running > 0
-            ? 'running'
-            : !trigger.enabled
-              ? 'disabled'
-              : 'idle'
-      const nextRunAt = this._scheduler.nextRunAt(trigger, paused)
+      const status: TriggerStatus =
+        paused || hostIgnored
+          ? 'paused'
+          : needsConfirmation
+            ? 'needs-confirmation'
+            : stats.running > 0
+              ? 'running'
+              : !trigger.enabled
+                ? 'disabled'
+                : 'idle'
+      const nextRunAt = this._scheduler.nextRunAt(trigger, paused || hostIgnored)
       summaries.push({
         key: trigger.key,
         id: trigger.id,
@@ -1328,6 +1345,7 @@ export class TriggerMainService extends Disposable implements ITriggerMainServic
         offline: this._catalog.isWorkspaceOffline(trigger),
         enabled: trigger.enabled,
         paused,
+        ...(hostIgnored ? { hostIgnored: true } : {}),
         pausedAll: this._stateRepo.state.pausedAll,
         autoPaused: state.autoPaused === true,
         source: trigger.source,

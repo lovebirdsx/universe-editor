@@ -17,6 +17,13 @@ describe('dotStateOf', () => {
     expect(dotStateOf('idle')).toBe('idle')
     expect(dotStateOf('disposed')).toBe('idle')
   })
+
+  it('shows the paused bucket regardless of the last connection state', () => {
+    expect(dotStateOf('connected', true)).toBe('paused')
+    expect(dotStateOf('failed', true)).toBe('paused')
+    expect(dotStateOf(undefined, true)).toBe('paused')
+    expect(dotStateOf('connected', false)).toBe('connected')
+  })
 })
 
 describe('remoteRowPrimaryAction', () => {
@@ -39,5 +46,11 @@ describe('remoteRowPrimaryAction', () => {
     expect(remoteRowPrimaryAction('deploying')).toBeNull()
     expect(remoteRowPrimaryAction('forwarding')).toBeNull()
     expect(remoteRowPrimaryAction('handshaking')).toBeNull()
+  })
+
+  it('never resumes a paused host through click or Enter', () => {
+    expect(remoteRowPrimaryAction('connected', true)).toBeNull()
+    expect(remoteRowPrimaryAction('failed', true)).toBeNull()
+    expect(remoteRowPrimaryAction(undefined, true)).toBeNull()
   })
 })

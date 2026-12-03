@@ -64,7 +64,15 @@ export function TriggerOverviewPanel({ summary, actions }: TriggerOverviewPanelP
           )}
         </div>
       )}
-      {summary.offline === true && (
+      {summary.hostIgnored === true && (
+        <div className={styles['notice']} data-testid="trigger-manager-gate-host-ignored">
+          {localize(
+            'trigger.manager.overview.gate.hostIgnored',
+            'The remote host is paused (ignored); this trigger will not run until you resume the connection in the Remote Explorer.',
+          )}
+        </div>
+      )}
+      {summary.offline === true && summary.hostIgnored !== true && (
         <div className={styles['notice']} data-testid="trigger-manager-gate-offline">
           {localize(
             'trigger.manager.overview.gate.offline',
@@ -105,7 +113,7 @@ export function TriggerOverviewPanel({ summary, actions }: TriggerOverviewPanelP
           </Button>
           <Button
             size="sm"
-            disabled={invalid || pausedAll}
+            disabled={invalid || pausedAll || summary.hostIgnored === true}
             onClick={() => void actions.setPaused(summary, !summary.paused)}
             data-testid={summary.paused ? 'trigger-manager-resume' : 'trigger-manager-pause'}
           >

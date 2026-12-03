@@ -77,6 +77,7 @@ import {
   type RemoteSpawner,
 } from './remoteDeploy.js'
 import { RemoteConnectionFailure, type RemoteFailureKind } from './remoteFailure.js'
+import { RemoteConnectionIgnoreStore } from './remoteConnectionIgnoreStore.js'
 import { WslDeployer } from './wslDeploy.js'
 import { performClientHandshake, type RemoteHandshakeError } from './remoteHandshake.js'
 import {
@@ -139,11 +140,21 @@ export interface IRemoteConnectionService {
    */
   getFailureKind(authority: string): RemoteFailureKind | undefined
   /**
-   * Whether the user explicitly disconnected `authority`. Background keep-alive
-   * must never override that intent (`connect()` clears the flag; `getConnection`
+   * Whether the user explicitly disconnected `authority` for this session or in
+   * a previous one (persisted pause). Background keep-alive must never override
+   * that intent (`connect()` / `retryConnection()` clear it; `getConnection`
    * rejects while it is set).
    */
   isUserDisconnected(authority: string): boolean
+  /** Persisted pause state, independent of whether an entry exists. */
+  isIgnored(authority: string): boolean
+  getIgnoredAuthorities(): readonly string[]
+  /** Resolves once the persisted pause list has been loaded; never rejects. */
+  whenIgnoredReady(): Promise<void>
+  /** Forgetting an ignored authority without connecting (manual-host removal). */
+  clearIgnoredAuthority(authority: string): Promise<void>
+  /** Full ignored-authority snapshot; fires only when the set changes. */
+  readonly onDidChangeIgnored: Event<readonly string[]>
   /** Stable per-(authority, channel) service proxy. Calls always route to the
    *  current live connection (implicit bring-up); events survive stop/reconnect. */
   getServiceProxy<T extends object>(authority: string, channelName: string): T
@@ -152,7 +163,7 @@ export interface IRemoteConnectionService {
     args?: IRemoteExtensionHostStartArgs,
   ): Promise<IRemoteExtensionHostTunnel>
   readonly onDidChangeState: Event<IRemoteConnectionStateChange>
-  retryConnection(authority: string): void
+  retryConnection(authority: string): Promise<void>
   stopServer(authority: string): Promise<void>
   closeConnection(authority: string): Promise<void>
   dropSocketForTesting(authority: string): void
@@ -316,6 +327,8 @@ export interface RemoteConnectionMainServiceOptions {
   /** Forwarded into the internally-built WslDeployer (packaged app injects bundleDir/serverVersion). */
   readonly deployerOptions?: { bundleDir?: string; serverVersion?: string }
   readonly getUserDataDir?: () => string
+  /** Test seam; production builds it from {@link getUserDataDir}. */
+  readonly ignoreStore?: RemoteConnectionIgnoreStore
   readonly skipDeployCheck?: boolean
   readonly bringUpTimeoutRetryDelayMs?: number
 }
@@ -330,6 +343,8 @@ export class RemoteConnectionMainService extends Disposable implements IRemoteCo
   private _wslDeployer: WslDeployer | undefined
   private readonly _deployerOptions: { bundleDir?: string; serverVersion?: string } | undefined
   private readonly _getUserDataDir: () => string
+  private readonly _ignore: RemoteConnectionIgnoreStore
+  private readonly _ownsIgnore: boolean
   private readonly _skipDeployCheck: boolean
   private readonly _bringUpTimeoutRetryDelayMs: number
   private readonly _entries = new Map<string, ConnectionEntry>()
@@ -359,6 +374,13 @@ export class RemoteConnectionMainService extends Disposable implements IRemoteCo
     this._wslDeployer = options.wslDeployer
     this._deployerOptions = options.deployerOptions
     this._getUserDataDir = options.getUserDataDir ?? (() => '')
+    this._ignore =
+      options.ignoreStore ??
+      new RemoteConnectionIgnoreStore({
+        getUserDataDir: this._getUserDataDir,
+        logger: this._logger,
+      })
+    this._ownsIgnore = options.ignoreStore === undefined
     this._skipDeployCheck = options.skipDeployCheck ?? false
     this._bringUpTimeoutRetryDelayMs =
       options.bringUpTimeoutRetryDelayMs ?? BRING_UP_TIMEOUT_RETRY_DELAY_MS
@@ -391,28 +413,29 @@ export class RemoteConnectionMainService extends Disposable implements IRemoteCo
 
   // ------------------------- public surface -------------------------
 
-  getConnection(authority: string): Promise<IRemoteConnection> {
+  async getConnection(authority: string): Promise<IRemoteConnection> {
     authority = normalizeRemoteAuthority(authority)
     try {
       this._validateAuthority(authority)
     } catch (err) {
-      return Promise.reject(err instanceof Error ? err : new Error(String(err)))
+      throw err instanceof Error ? err : new Error(String(err))
     }
+    // The persisted pause list is read from disk asynchronously; never dial an
+    // ignored authority just because the load has not finished yet.
+    await this.whenIgnoredReady()
     const entry = this._entry(authority)
     if (entry.state === 'disposed') {
-      return Promise.reject(new Error('remote connection service is disposed'))
+      throw new Error('remote connection service is disposed')
     }
-    if (entry.userDisconnected) {
+    if (this.isUserDisconnected(authority)) {
       this._logger.info(
         `[remote:${authority}] implicit getConnection suppressed (user disconnected)`,
       )
-      return Promise.reject(
-        new Error(
-          `remote connection to '${authority}' was disconnected by user; reconnect explicitly`,
-        ),
+      throw new Error(
+        `remote connection to '${authority}' was disconnected by user; reconnect explicitly`,
       )
     }
-    if (entry.connection) return Promise.resolve(entry.connection)
+    if (entry.connection) return entry.connection
     if (entry.promise) return entry.promise
     if (entry.state === 'failed') {
       // A subsequent getConnection after a permanent failure starts fresh.
@@ -421,8 +444,9 @@ export class RemoteConnectionMainService extends Disposable implements IRemoteCo
     return this._startBringUp(entry)
   }
 
-  connect(authority: string): Promise<IRemoteConnection> {
+  async connect(authority: string): Promise<IRemoteConnection> {
     authority = normalizeRemoteAuthority(authority)
+    await this._ignore.remove(authority)
     const entry = this._entries.get(authority)
     if (entry) {
       entry.userDisconnected = false
@@ -446,7 +470,28 @@ export class RemoteConnectionMainService extends Disposable implements IRemoteCo
   }
 
   isUserDisconnected(authority: string): boolean {
-    return this._entries.get(normalizeRemoteAuthority(authority))?.userDisconnected === true
+    return this.isIgnored(authority)
+  }
+
+  isIgnored(authority: string): boolean {
+    const normalized = normalizeRemoteAuthority(authority)
+    return this._entries.get(normalized)?.userDisconnected === true || this._ignore.has(normalized)
+  }
+
+  getIgnoredAuthorities(): readonly string[] {
+    return this._ignore.list()
+  }
+
+  whenIgnoredReady(): Promise<void> {
+    return this._ignore.whenReady()
+  }
+
+  async clearIgnoredAuthority(authority: string): Promise<void> {
+    await this._ignore.remove(authority)
+  }
+
+  get onDidChangeIgnored(): Event<readonly string[]> {
+    return this._ignore.onDidChange
   }
 
   getServiceProxy<T extends object>(authority: string, channelName: string): T {
@@ -500,12 +545,13 @@ export class RemoteConnectionMainService extends Disposable implements IRemoteCo
     return record.service as T
   }
 
-  retryConnection(authority: string): void {
+  async retryConnection(authority: string): Promise<void> {
     authority = normalizeRemoteAuthority(authority)
     try {
+      await this._ignore.remove(authority)
       const entry = this._entries.get(authority)
       if (!entry) {
-        void this.getConnection(authority).catch(() => undefined)
+        await this.getConnection(authority).catch(() => undefined)
         return
       }
       entry.userDisconnected = false
@@ -513,7 +559,7 @@ export class RemoteConnectionMainService extends Disposable implements IRemoteCo
       entry.bringUpFailureCount = 0
       this._teardownForRetry(entry)
       this._fireState(entry, 'idle')
-      void this.getConnection(authority).catch(() => undefined)
+      await this.getConnection(authority).catch(() => undefined)
       // After getConnection so a renderer host restart awaits the new bring-up.
       this._closeExtensionHostTunnels(authority)
     } catch {
@@ -572,14 +618,18 @@ export class RemoteConnectionMainService extends Disposable implements IRemoteCo
   }
 
   async stopServer(authority: string): Promise<void> {
-    const entry = this._entries.get(normalizeRemoteAuthority(authority))
+    authority = normalizeRemoteAuthority(authority)
+    await this._ignore.add(authority)
+    const entry = this._entries.get(authority)
     if (!entry) return
     entry.userDisconnected = true
     await this._closeEntry(entry, true)
   }
 
   async closeConnection(authority: string): Promise<void> {
-    const entry = this._entries.get(normalizeRemoteAuthority(authority))
+    authority = normalizeRemoteAuthority(authority)
+    await this._ignore.add(authority)
+    const entry = this._entries.get(authority)
     if (!entry) return
     entry.userDisconnected = true
     await this._closeEntry(entry, false)
@@ -601,6 +651,7 @@ export class RemoteConnectionMainService extends Disposable implements IRemoteCo
 
   async restartRemoteDaemonForTesting(authority: string): Promise<void> {
     authority = normalizeRemoteAuthority(authority)
+    await this._ignore.remove(authority)
     const entry = this._entries.get(authority)
     // Only a live connection has a daemon to replace; idle/failed entries are
     // brought up by getConnection/retry instead.
@@ -1150,10 +1201,10 @@ export class RemoteConnectionMainService extends Disposable implements IRemoteCo
       if (entry.transport === 'ssh') {
         await this._ensureForward(entry)
       }
-      if (entry.closedByUser || this._disposed || entry.userDisconnected) return
+      if (entry.closedByUser || this._disposed || this.isUserDisconnected(entry.authority)) return
       const localPort = entry.transport === 'ssh' ? entry.forward!.localPort : entry.daemonPort
       const socket = await connectNodeSocket(localPort, '127.0.0.1')
-      if (entry.closedByUser || this._disposed || entry.userDisconnected) {
+      if (entry.closedByUser || this._disposed || this.isUserDisconnected(entry.authority)) {
         socket.dispose()
         return
       }
@@ -1166,7 +1217,7 @@ export class RemoteConnectionMainService extends Disposable implements IRemoteCo
         socket.dispose()
         throw err
       }
-      if (entry.closedByUser || this._disposed || entry.userDisconnected) {
+      if (entry.closedByUser || this._disposed || this.isUserDisconnected(entry.authority)) {
         entry.reconnectSocket = null
         socket.dispose()
         return
@@ -1197,7 +1248,7 @@ export class RemoteConnectionMainService extends Disposable implements IRemoteCo
    * transparent path (old reconnection token, replay queue); different → rebuild.
    */
   private async _handleReconnectFailure(entry: ConnectionEntry, err: unknown): Promise<void> {
-    if (entry.closedByUser || this._disposed || entry.userDisconnected) return
+    if (entry.closedByUser || this._disposed || this.isUserDisconnected(entry.authority)) return
     const message = err instanceof Error ? err.message : String(err)
     entry.reconnectAttempt++
     if (this._isPermanentHandshakeError(err)) {
@@ -1218,7 +1269,7 @@ export class RemoteConnectionMainService extends Disposable implements IRemoteCo
     if (entry.transport !== 'direct' && this._shouldProbeDaemon(entry)) {
       entry.nextDaemonProbeAt = Date.now() + RECONNECT_DAEMON_PROBE_INTERVAL_MS
       const generation = await this._probeDaemonGeneration(entry)
-      if (entry.closedByUser || this._disposed || entry.userDisconnected) return
+      if (entry.closedByUser || this._disposed || this.isUserDisconnected(entry.authority)) return
       if (entry.state !== 'reconnecting') return
       if (generation === 'replaced') {
         this._recoverDaemonGeneration(entry, `the remote daemon was replaced (${message})`)
@@ -1297,7 +1348,7 @@ export class RemoteConnectionMainService extends Disposable implements IRemoteCo
    */
   private _recoverDaemonGeneration(entry: ConnectionEntry, reason: string): void {
     if (entry.closedByUser || this._disposed) return
-    if (entry.userDisconnected) {
+    if (this.isUserDisconnected(entry.authority)) {
       // The user stopped the connection while a reconnect was in flight; never
       // resurrect it behind their back.
       this._logger.info(
@@ -1623,6 +1674,7 @@ export class RemoteConnectionMainService extends Disposable implements IRemoteCo
       this._disposeProxyRelays(entry)
     }
     this._entries.clear()
+    if (this._ownsIgnore) this._ignore.dispose()
     super.dispose()
   }
 }

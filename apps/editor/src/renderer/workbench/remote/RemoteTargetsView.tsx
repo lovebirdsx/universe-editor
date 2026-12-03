@@ -18,7 +18,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { useCallback, useEffect, useMemo, useRef } from 'react'
-import { FolderOpen, Plug, RefreshCw, Square, X } from 'lucide-react'
+import { FolderOpen, Play, Plug, RefreshCw, Square, X } from 'lucide-react'
 import {
   ICommandService,
   IWorkspaceService,
@@ -42,6 +42,7 @@ import {
   ConnectToHostAction,
   OpenFolderOnHostAction,
   RemoveManualHostAction,
+  ResumeConnectionAction,
   RetryConnectionAction,
   StopRemoteServerAction,
 } from '../../actions/remoteActions.js'
@@ -85,6 +86,7 @@ export function RemoteTargetsView() {
   const sshTargets = useObservable(explorer.sshTargets)
   const wslDistros = useObservable(explorer.wslDistros)
   const connections = useObservable(explorer.connections)
+  const ignoredAuthorities = useObservable(explorer.ignoredAuthorities)
   const recents = useEventValue(
     workspace.onDidChangeRecent,
     useCallback(() => workspace.recent, [workspace]),
@@ -104,10 +106,16 @@ export function RemoteTargetsView() {
   const snapshot = useMemo(
     () =>
       buildRemoteTreeSnapshot(
-        buildRemoteTree({ sshTargets, wslDistros, connections, recents }),
+        buildRemoteTree({
+          sshTargets,
+          wslDistros,
+          connections,
+          recents,
+          ignoredAuthorities,
+        }),
         emptySshMessage,
       ),
-    [sshTargets, wslDistros, connections, recents, emptySshMessage],
+    [sshTargets, wslDistros, connections, recents, ignoredAuthorities, emptySshMessage],
   )
 
   // The data source reads the latest snapshot through a ref so the model built
@@ -165,7 +173,7 @@ export function RemoteTargetsView() {
   const runPrimaryAction = useCallback(
     (node: RemoteNode, modifiers: { ctrlKey: boolean; metaKey: boolean }) => {
       if (node.kind === 'target') {
-        const primary = remoteRowPrimaryAction(node.target.state)
+        const primary = remoteRowPrimaryAction(node.target.state, node.target.ignored === true)
         if (primary !== null) void commands.executeCommand(primary, node.target.authority)
         return
       }
@@ -185,6 +193,7 @@ export function RemoteTargetsView() {
       return {
         kind: node.target.kind,
         state: node.target.state,
+        ignored: node.target.ignored === true,
         manual: node.target.manual,
         arg: node.target.authority,
       }
@@ -193,6 +202,7 @@ export function RemoteTargetsView() {
       return {
         kind: 'recent',
         state: undefined,
+        ignored: false,
         manual: false,
         arg: node.recent.folder.toString(),
       }
@@ -247,6 +257,7 @@ export function RemoteTargetsView() {
               {...shared}
               testId={ROW_TEST_IDS.target}
               dot={node.target.state}
+              ignored={node.target.ignored === true}
               label={node.target.label}
               tooltip={targetTooltip(node.target)}
               description={
@@ -313,6 +324,11 @@ export function RemoteTargetsView() {
 const NO_MODIFIERS = { ctrlKey: false, metaKey: false } as const
 
 function targetTooltip(target: RemoteTreeTarget): string {
+  if (target.ignored === true) {
+    return localize('remote.target.ignoredTooltip', '{label} (paused — host ignored)', {
+      label: target.label,
+    })
+  }
   if (target.state === 'failed' && target.errorMessage !== undefined) {
     return localize('remote.target.failedTooltip', '{label} (connection failed)\n{error}', {
       label: target.label,
@@ -329,10 +345,19 @@ function TargetActions({ target }: { target: RemoteTreeTarget }) {
   const connected = target.state === 'connected'
   const failed = target.state === 'failed'
   const reconnecting = target.state === 'reconnecting'
+  const ignored = target.ignored === true
 
   return (
     <>
-      {connected && (
+      {ignored && (
+        <IconButton
+          label={localize('remote.connection.resume', 'Resume Connection')}
+          onClick={() => void commands.executeCommand(ResumeConnectionAction.ID, target.authority)}
+        >
+          <Play size={14} strokeWidth={1.75} />
+        </IconButton>
+      )}
+      {connected && !ignored && (
         <IconButton
           label={localize('remote.target.openFolder', 'Open Folder on Host...')}
           onClick={() => void commands.executeCommand(OpenFolderOnHostAction.ID, target.authority)}
@@ -340,7 +365,7 @@ function TargetActions({ target }: { target: RemoteTreeTarget }) {
           <FolderOpen size={14} strokeWidth={1.75} />
         </IconButton>
       )}
-      {failed && (
+      {failed && !ignored && (
         <IconButton
           label={localize('remote.connection.retry', 'Retry Connection')}
           onClick={() => void commands.executeCommand(RetryConnectionAction.ID, target.authority)}
@@ -348,7 +373,7 @@ function TargetActions({ target }: { target: RemoteTreeTarget }) {
           <RefreshCw size={14} strokeWidth={1.75} />
         </IconButton>
       )}
-      {!connected && !failed && !reconnecting && (
+      {!connected && !failed && !reconnecting && !ignored && (
         <IconButton
           label={
             isWslAuthority(target.authority)
@@ -360,7 +385,7 @@ function TargetActions({ target }: { target: RemoteTreeTarget }) {
           <Plug size={14} strokeWidth={1.75} />
         </IconButton>
       )}
-      {(connected || reconnecting || failed) && (
+      {!ignored && (connected || reconnecting || failed) && (
         <IconButton
           label={localize('remote.connection.close', 'Close Connection')}
           onClick={() => void commands.executeCommand(CloseConnectionAction.ID, target.authority)}
@@ -368,7 +393,7 @@ function TargetActions({ target }: { target: RemoteTreeTarget }) {
           <X size={14} strokeWidth={1.75} />
         </IconButton>
       )}
-      {connected && (
+      {connected && !ignored && (
         <IconButton
           label={localize('remote.connection.stopServer', 'Stop Remote Server')}
           onClick={() => void commands.executeCommand(StopRemoteServerAction.ID, target.authority)}

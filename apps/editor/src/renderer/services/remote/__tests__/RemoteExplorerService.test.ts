@@ -20,16 +20,22 @@ interface RemoteStatusStubConfig {
   connections?: readonly RemoteConnectionStatusDto[]
   wslDistros?: readonly WslDistroDto[]
   wslError?: Error
+  ignoredAuthorities?: readonly string[]
 }
 
 function makeRemoteStatusStub(cfg: RemoteStatusStubConfig = {}): IRemoteStatusService {
   const emitter = new Emitter<RemoteConnectionStatusDto>()
+  const ignoredEmitter = new Emitter<readonly string[]>()
   return {
     listSshHosts: () => Promise.resolve([...(cfg.hosts ?? [])]),
     getConnections: () => Promise.resolve(cfg.connections ?? []),
     listWslDistros: () =>
       cfg.wslError ? Promise.reject(cfg.wslError) : Promise.resolve(cfg.wslDistros ?? []),
+    getIgnoredAuthorities: () => Promise.resolve(cfg.ignoredAuthorities ?? []),
     onDidChangeState: emitter.event,
+    onDidChangeIgnored: ignoredEmitter.event,
+    /** Test-only handle for firing the ignore event. */
+    fireIgnored: (authorities: readonly string[]) => ignoredEmitter.fire(authorities),
   } as unknown as IRemoteStatusService
 }
 
@@ -88,5 +94,48 @@ describe('RemoteExplorerService', () => {
     ).listWslDistros = () => Promise.resolve([])
     await service.refresh()
     expect(service.wslDistros.get()).toEqual([])
+  })
+
+  it('refresh publishes ignored authorities normalized and deduplicated', async () => {
+    const service = new RemoteExplorerService(
+      makeRemoteStatusStub({ ignoredAuthorities: ['wsl+Ubuntu', 'wsl+ubuntu', 'alpha'] }),
+      makeStorageStub(),
+    )
+    await service.refresh()
+    expect(service.ignoredAuthorities.get()).toEqual(['wsl+ubuntu', 'alpha'])
+  })
+
+  it('a refresh whose ignored read started earlier does not overwrite a newer event', async () => {
+    let resolveIgnored: ((authorities: readonly string[]) => void) | undefined
+    const remoteStatus = makeRemoteStatusStub()
+    ;(
+      remoteStatus as unknown as {
+        getIgnoredAuthorities: () => Promise<readonly string[]>
+      }
+    ).getIgnoredAuthorities = () =>
+      new Promise((resolve) => {
+        resolveIgnored = resolve
+      })
+    const service = new RemoteExplorerService(remoteStatus, makeStorageStub())
+    const pending = service.refresh()
+
+    ;(remoteStatus as unknown as { fireIgnored: (a: readonly string[]) => void }).fireIgnored([
+      'beta',
+    ])
+    expect(service.ignoredAuthorities.get()).toEqual(['beta'])
+
+    resolveIgnored?.(['alpha'])
+    await pending
+    expect(service.ignoredAuthorities.get()).toEqual(['beta'])
+  })
+
+  it('disposing the service stops applying ignored events', async () => {
+    const remoteStatus = makeRemoteStatusStub()
+    const service = new RemoteExplorerService(remoteStatus, makeStorageStub())
+    service.dispose()
+    ;(remoteStatus as unknown as { fireIgnored: (a: readonly string[]) => void }).fireIgnored([
+      'alpha',
+    ])
+    expect(service.ignoredAuthorities.get()).toEqual([])
   })
 })
