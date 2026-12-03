@@ -18,7 +18,21 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { CircleAlert, Gauge, RefreshCw, TimerReset, Wallet } from 'lucide-react'
-import { cancelOwnerFrame, isNodeLike, requestOwnerFrame } from '@universe-editor/workbench-ui'
+import {
+  AccountUsageDetails,
+  cancelOwnerFrame,
+  formatUsagePrimaryAmount,
+  formatUsageRemaining as formatRemainingPercent,
+  formatUsageTime as formatAbsolute,
+  isNodeLike,
+  requestOwnerFrame,
+  SubscriptionUsageDetails,
+  UsageDetailsActionRow,
+  UsageDetailsNote,
+  UsageDetailsSurface,
+  type UsageAmounts,
+  type UsageResetLabels,
+} from '@universe-editor/workbench-ui'
 import {
   constObservable,
   generateUuid,
@@ -40,7 +54,6 @@ import {
   resolveUsageDisplay,
   type AccountUsageState,
   type SubscriptionUsageSnapshot,
-  type SubscriptionUsageWindow,
 } from '../../services/usage/subscriptionUsage.js'
 import type { IAcpSession } from '../../services/acp/session/acpSessionService.js'
 import styles from './agents.module.css'
@@ -52,35 +65,13 @@ const NO_ACCOUNT = constObservable<AccountUsageState>({ hasSource: false })
 /** How often the component re-evaluates staleness while nothing else changes. */
 const STALE_RECHECK_MS = 30_000
 
-function formatPercent(value: number): string {
-  return `${Math.round(value)}%`
-}
-
-function formatRemainingPercent(usedPercent: number): string {
-  return formatPercent(100 - usedPercent)
-}
-
-function formatAbsolute(epochMs: number): string {
-  return new Date(epochMs).toLocaleString()
-}
-
-function accountSymbol(usage: AiAccountUsage): string {
-  return usage.currency === 'CNY' ? '¥' : '$'
-}
-
-function accountMoney(value: number, usage: AiAccountUsage): string {
-  return `${accountSymbol(usage)}${value.toFixed(2)}`
-}
-
-/** The single collapsed figure: remaining when reported, else used (over limit). */
-function accountPrimaryLabel(usage: AiAccountUsage): string {
-  if (usage.remainingUSD !== undefined) return accountMoney(usage.remainingUSD, usage)
-  if (usage.usedUSD !== undefined) {
-    return usage.limitUSD !== undefined
-      ? `${accountMoney(usage.usedUSD, usage)} / ${accountMoney(usage.limitUSD, usage)}`
-      : accountMoney(usage.usedUSD, usage)
+function accountAmounts(usage: AiAccountUsage): UsageAmounts {
+  return {
+    currency: usage.currency,
+    used: usage.usedUSD,
+    limit: usage.limitUSD,
+    remaining: usage.remainingUSD,
   }
-  return '—'
 }
 
 function accountKindLabel(usage: AiAccountUsage): string {
@@ -94,26 +85,20 @@ function accountKindLabel(usage: AiAccountUsage): string {
   }
 }
 
-/** "in 3h 20m" / "in 12m" while the window is still open, an absolute time once it is far out. */
-function formatResetsAt(epochMs: number, now: number): string {
-  const deltaMs = epochMs - now
-  if (deltaMs <= 0) return localize('acp.subscriptionUsage.resetsNow', 'resetting now')
-  const minutes = Math.round(deltaMs / 60_000)
-  if (minutes < 1) return localize('acp.subscriptionUsage.resetsNow', 'resetting now')
-  if (minutes < 60) {
-    return localize('acp.subscriptionUsage.resetsInMinutes', 'resets in {minutes}m', { minutes })
+function usageResetLabels(): UsageResetLabels {
+  return {
+    now: localize('acp.subscriptionUsage.resetsNow', 'resetting now'),
+    minutes: (minutes) =>
+      localize('acp.subscriptionUsage.resetsInMinutes', 'resets in {minutes}m', { minutes }),
+    hours: (hours) =>
+      localize('acp.subscriptionUsage.resetsInHours', 'resets in {hours}h', { hours }),
+    hoursMinutes: (hours, minutes) =>
+      localize('acp.subscriptionUsage.resetsInHoursMinutes', 'resets in {hours}h {minutes}m', {
+        hours,
+        minutes,
+      }),
+    absolute: (at) => localize('acp.subscriptionUsage.resetsAt', 'resets {at}', { at }),
   }
-  const hours = Math.floor(minutes / 60)
-  if (hours < 24) {
-    const rest = minutes % 60
-    return rest === 0
-      ? localize('acp.subscriptionUsage.resetsInHours', 'resets in {hours}h', { hours })
-      : localize('acp.subscriptionUsage.resetsInHoursMinutes', 'resets in {hours}h {minutes}m', {
-          hours,
-          minutes: rest,
-        })
-  }
-  return localize('acp.subscriptionUsage.resetsAt', 'resets {at}', { at: formatAbsolute(epochMs) })
 }
 
 /** "expires in 30m" / "expires in 2h 15m" / "expires in 3d" once far out / "expired". */
@@ -317,7 +302,9 @@ function AccountIndicator({
         data-testid="acp-usage-indicator"
       >
         <Wallet size={13} strokeWidth={1.75} aria-hidden="true" />
-        <span className={styles['usageIndicatorText']}>{accountPrimaryLabel(usage)}</span>
+        <span className={styles['usageIndicatorText']}>
+          {formatUsagePrimaryAmount(accountAmounts(usage))}
+        </span>
       </button>
       {open ? (
         <AccountUsagePopover
@@ -378,64 +365,38 @@ function AccountUsagePopover({
   }, [account, agentId, authority])
 
   return (
-    <div
-      ref={containerRef}
-      className={styles['sessionCostPopover']}
-      data-testid="acp-usage-popover"
-      role="dialog"
-      aria-label={localize('acp.accountUsage.popover', 'Account usage')}
+    <UsageDetailsSurface
+      surfaceRef={containerRef}
+      className={styles['usagePopoverPosition']}
+      label={localize('acp.accountUsage.popover', 'Account usage')}
     >
-      <div className={styles['sessionCostHeader']}>
-        <span>{accountKindLabel(usage)}</span>
-        <span className={styles['sessionCostTotal']}>{accountPrimaryLabel(usage)}</span>
-      </div>
-
-      {usage.usedUSD !== undefined ? (
-        <div className={styles['sessionCostFooter']} style={{ marginTop: 0, borderTop: 'none' }}>
-          {localize('acp.accountUsage.used', 'Used: {amount}', {
-            amount: accountMoney(usage.usedUSD, usage),
-          })}
-        </div>
-      ) : null}
-      {usage.limitUSD !== undefined ? (
-        <div className={styles['sessionCostFooter']} style={{ marginTop: 0, borderTop: 'none' }}>
-          {localize('acp.accountUsage.limit', 'Limit: {amount}', {
-            amount: accountMoney(usage.limitUSD, usage),
-          })}
-        </div>
-      ) : null}
-      {usage.remainingUSD !== undefined ? (
-        <div className={styles['sessionCostFooter']} style={{ marginTop: 0, borderTop: 'none' }}>
-          {localize('acp.accountUsage.remaining', 'Remaining: {amount}', {
-            amount: accountMoney(usage.remainingUSD, usage),
-          })}
-        </div>
-      ) : null}
-
-      {usage.windows !== undefined && usage.windows.length > 0
-        ? usage.windows.map((window) => (
-            <UsageWindowRow key={window.id} window={window} now={now} />
-          ))
-        : null}
-
-      <div className={styles['usageResetRow']}>
-        <span>
-          {localize('acp.accountUsage.fetchedAt', 'Updated {at}', {
-            at: formatAbsolute(usage.fetchedAt),
-          })}
-        </span>
-        <button
-          type="button"
-          className={styles['usageResetButton']}
-          disabled={refreshing}
-          onClick={() => void refreshNow()}
-          data-testid="acp-account-refresh"
-        >
-          <RefreshCw size={12} strokeWidth={1.75} aria-hidden="true" />
-          {localize('acp.accountUsage.refresh', 'Refresh')}
-        </button>
-      </div>
-    </div>
+      <AccountUsageDetails
+        title={accountKindLabel(usage)}
+        amounts={accountAmounts(usage)}
+        labels={{
+          used: (amount) => localize('acp.accountUsage.used', 'Used: {amount}', { amount }),
+          limit: (amount) => localize('acp.accountUsage.limit', 'Limit: {amount}', { amount }),
+          remaining: (amount) =>
+            localize('acp.accountUsage.remaining', 'Remaining: {amount}', { amount }),
+        }}
+        windows={usage.windows}
+        now={now}
+        resetLabels={usageResetLabels()}
+        footer={
+          <UsageDetailsActionRow
+            action={localize('acp.accountUsage.refresh', 'Refresh')}
+            disabled={refreshing}
+            onAction={() => void refreshNow()}
+            testId="acp-account-refresh"
+            icon={<RefreshCw size={12} strokeWidth={1.75} aria-hidden="true" />}
+          >
+            {localize('acp.accountUsage.fetchedAt', 'Updated {at}', {
+              at: formatAbsolute(usage.fetchedAt),
+            })}
+          </UsageDetailsActionRow>
+        }
+      />
+    </UsageDetailsSurface>
   )
 }
 
@@ -489,115 +450,78 @@ function SubscriptionUsagePopover({
   }, [agentId, authority, availableCredits, dialog, notification, subscription])
 
   return (
-    <div
-      ref={containerRef}
-      className={styles['sessionCostPopover']}
-      data-testid="acp-usage-popover"
-      role="dialog"
-      aria-label={localize('acp.subscriptionUsage.popover', 'Subscription usage breakdown')}
+    <UsageDetailsSurface
+      surfaceRef={containerRef}
+      className={styles['usagePopoverPosition']}
+      label={localize('acp.subscriptionUsage.popover', 'Subscription usage breakdown')}
     >
-      <div className={styles['sessionCostHeader']}>
-        <span>
-          {snapshot.planLabel === undefined
+      <SubscriptionUsageDetails
+        title={
+          snapshot.planLabel === undefined
             ? localize('acp.subscriptionUsage.popover.title', 'Subscription usage')
             : localize('acp.subscriptionUsage.popover.titlePlan', 'Subscription usage · {plan}', {
                 plan: snapshot.planLabel,
-              })}
-        </span>
-      </div>
+              })
+        }
+        empty={localize('acp.subscriptionUsage.noWindows', 'No rate-limit windows reported.')}
+        windows={snapshot.windows}
+        now={now}
+        resetLabels={usageResetLabels()}
+        extra={
+          <>
+            {snapshot.extraUsage?.enabled === true ? (
+              <UsageDetailsNote>
+                {snapshot.extraUsage.usedCredits === undefined
+                  ? localize('acp.subscriptionUsage.extraUsage', 'Extra usage: on')
+                  : localize(
+                      'acp.subscriptionUsage.extraUsageSpend',
+                      'Extra usage: {used} / {limit} {currency}',
+                      {
+                        used: snapshot.extraUsage.usedCredits,
+                        limit: snapshot.extraUsage.monthlyLimit ?? '—',
+                        currency: snapshot.extraUsage.currency ?? '',
+                      },
+                    )}
+              </UsageDetailsNote>
+            ) : null}
 
-      {snapshot.windows.length === 0 ? (
-        <div className={styles['sessionCostEmpty']}>
-          {localize('acp.subscriptionUsage.noWindows', 'No rate-limit windows reported.')}
-        </div>
-      ) : (
-        snapshot.windows.map((window) => (
-          <UsageWindowRow key={window.id} window={window} now={now} />
-        ))
-      )}
-
-      {snapshot.extraUsage?.enabled === true ? (
-        <div className={styles['sessionCostFooter']} style={{ marginTop: 6 }}>
-          {snapshot.extraUsage.usedCredits === undefined
-            ? localize('acp.subscriptionUsage.extraUsage', 'Extra usage: on')
-            : localize(
-                'acp.subscriptionUsage.extraUsageSpend',
-                'Extra usage: {used} / {limit} {currency}',
-                {
-                  used: snapshot.extraUsage.usedCredits,
-                  limit: snapshot.extraUsage.monthlyLimit ?? '—',
-                  currency: snapshot.extraUsage.currency ?? '',
-                },
-              )}
-        </div>
-      ) : null}
-
-      {snapshot.resetCredits !== undefined ? (
-        <div className={styles['usageResetRow']}>
-          <span>
-            {snapshot.resetCredits.earliestExpiresAt === undefined
-              ? localize('acp.subscriptionUsage.resetCredits', 'Reset credits: {count}', {
-                  count: availableCredits,
+            {snapshot.resetCredits !== undefined ? (
+              <UsageDetailsActionRow
+                action={localize('acp.subscriptionUsage.reset.action', 'Reset limit')}
+                disabled={availableCredits <= 0 || redeeming}
+                onAction={() => void redeem()}
+                testId="acp-usage-reset-credit"
+                icon={<TimerReset size={12} strokeWidth={1.75} aria-hidden="true" />}
+              >
+                {snapshot.resetCredits.earliestExpiresAt === undefined
+                  ? localize('acp.subscriptionUsage.resetCredits', 'Reset credits: {count}', {
+                      count: availableCredits,
+                    })
+                  : localize(
+                      'acp.subscriptionUsage.resetCreditsExpiring',
+                      'Reset credits: {count} · {when}',
+                      {
+                        count: availableCredits,
+                        when: formatExpiresAt(snapshot.resetCredits.earliestExpiresAt, now),
+                      },
+                    )}
+              </UsageDetailsActionRow>
+            ) : null}
+          </>
+        }
+        footer={
+          <UsageDetailsNote stale={stale}>
+            {stale
+              ? localize('acp.subscriptionUsage.staleFooter', 'Data as of {at} (no live session)', {
+                  at: formatAbsolute(snapshot.fetchedAt),
                 })
-              : localize(
-                  'acp.subscriptionUsage.resetCreditsExpiring',
-                  'Reset credits: {count} · {when}',
-                  {
-                    count: availableCredits,
-                    when: formatExpiresAt(snapshot.resetCredits.earliestExpiresAt, now),
-                  },
-                )}
-          </span>
-          <button
-            type="button"
-            className={styles['usageResetButton']}
-            disabled={availableCredits <= 0 || redeeming}
-            onClick={() => void redeem()}
-            data-testid="acp-usage-reset-credit"
-          >
-            <TimerReset size={12} strokeWidth={1.75} aria-hidden="true" />
-            {localize('acp.subscriptionUsage.reset.action', 'Reset limit')}
-          </button>
-        </div>
-      ) : null}
-
-      <div className={styles['sessionCostFooter']} data-stale={stale ? 'true' : undefined}>
-        {stale
-          ? localize('acp.subscriptionUsage.staleFooter', 'Data as of {at} (no live session)', {
-              at: formatAbsolute(snapshot.fetchedAt),
-            })
-          : localize('acp.subscriptionUsage.freshFooter', 'Updated {at}', {
-              at: formatAbsolute(snapshot.fetchedAt),
-            })}
-      </div>
-    </div>
-  )
-}
-
-function UsageWindowRow({ window, now }: { window: SubscriptionUsageWindow; now: number }) {
-  // Past its reset the bucket has rolled over: the old percentage describes a
-  // window that is gone, so neither the number nor the bar is shown.
-  const rolledOver = hasWindowRolledOver(window, now)
-  return (
-    <div className={styles['usageWindowRow']} data-testid="acp-usage-window">
-      <div className={styles['usageWindowHead']}>
-        <span className={styles['usageWindowLabel']}>{window.label}</span>
-        <span className={styles['sessionCostTotal']}>
-          {rolledOver ? '—' : formatRemainingPercent(window.usedPercent)}
-        </span>
-      </div>
-      <div className={styles['compactionProgress']} style={{ width: '100%', marginLeft: 0 }}>
-        <span
-          className={styles['compactionProgressFill']}
-          style={{
-            width: rolledOver ? '0%' : `${Math.min(100, Math.max(0, 100 - window.usedPercent))}%`,
-          }}
-        />
-      </div>
-      {window.resetsAt === undefined ? null : (
-        <div className={styles['usageWindowReset']}>{formatResetsAt(window.resetsAt, now)}</div>
-      )}
-    </div>
+              : localize('acp.subscriptionUsage.freshFooter', 'Updated {at}', {
+                  at: formatAbsolute(snapshot.fetchedAt),
+                })}
+          </UsageDetailsNote>
+        }
+      />
+    </UsageDetailsSurface>
   )
 }
 

@@ -28,8 +28,13 @@ import {
   type CancellationToken,
 } from '@universe-editor/platform'
 import {
+  accountUsageKey,
   clampText,
   DEFAULT_COMMIT_PROMPT_REFS,
+  MAX_ACCOUNT_USAGE_ENTRIES,
+  type GetAccountUsagePayload,
+  type MobileAccountUsageEntry,
+  type MobileAccountUsageResult,
   isPreviewableImageMimeType,
   MAX_HISTORY_PROMPT_LENGTH,
   MAX_ID_LENGTH,
@@ -137,6 +142,11 @@ import { mergeModelCandidates, sessionModelCandidates } from '../acp/acpModelCan
 import { filterPoolForSession, resolveMcpServerSelection } from '../acp/acpMcpServers.js'
 import { IClaudeConfigService } from '../../../shared/ipc/claudeConfigService.js'
 import { deleteSessionPlan, planSessionRemoval } from '../acp/session/sessionRemoval.js'
+import { currentRemoteAuthority } from '../remote/windowRemoteAuthority.js'
+import { IAcpSessionProviderContext } from '../acp/session/acpSessionProviderContext.js'
+import { IAccountUsageService } from '../usage/AccountUsageService.js'
+import { ISubscriptionUsageService } from '../usage/SubscriptionUsageService.js'
+import { isAccountUsageKeyPart, projectAccountUsage, type UsageTarget } from './usageProjection.js'
 import { deleteSideTasks } from '../acp/session/sideTaskRemoval.js'
 import { ISessionDeliveryService } from '../delivery/sessionDeliveryService.js'
 import {
@@ -289,6 +299,9 @@ export class MobileBridgeService extends Disposable implements IMobileBridgeServ
     @ICommandService private readonly _commands: ICommandService,
     @IChatContextService private readonly _chatContext: IChatContextService,
     @IClaudeConfigService private readonly _claude: IClaudeConfigService,
+    @IAcpSessionProviderContext private readonly _providerContext: IAcpSessionProviderContext,
+    @IAccountUsageService private readonly _accountUsage: IAccountUsageService,
+    @ISubscriptionUsageService private readonly _subscriptionUsage: ISubscriptionUsageService,
     @ILoggerService loggerService: ILoggerService,
   ) {
     super()
@@ -2010,6 +2023,60 @@ export class MobileBridgeService extends Disposable implements IMobileBridgeServ
       name: agent.name,
       isDefault: agent.id === defaultId,
     }))
+  }
+
+  async getAccountUsage(
+    { force = false }: GetAccountUsagePayload,
+    token?: CancellationToken,
+  ): Promise<MobileAccountUsageResult> {
+    await this._userSettings.whenInitialized
+    if (token?.isCancellationRequested) return { entries: [], complete: false }
+
+    const targets = new Map<string, UsageTarget>()
+    const addTarget = (agentId: string, agentName: string, authority: string | undefined): void => {
+      if (targets.size >= MAX_ACCOUNT_USAGE_ENTRIES || !isAccountUsageKeyPart(agentId)) return
+      if (authority !== undefined && !isAccountUsageKeyPart(authority)) return
+      const key = accountUsageKey(agentId, authority)
+      if (!targets.has(key)) {
+        targets.set(key, { agentId, agentName, ...(authority !== undefined ? { authority } : {}) })
+      }
+    }
+    for (const session of this._sessions.sessions.get()) {
+      if (session.readOnly || !isResidentLive(session)) continue
+      addTarget(
+        session.agentId,
+        this._agentNameFor(session.agentId) ?? session.agentId,
+        session.authority,
+      )
+    }
+    const authority = currentRemoteAuthority(this._workspace.current)
+    for (const agent of this._agents.list()) addTarget(agent.id, agent.name, authority)
+
+    const allTargets = [...targets.values()]
+    for (const target of allTargets) {
+      this._providerContext.getProviderContext(target.agentId, target.authority)
+    }
+    if (allTargets.length > 0) await this._providerContext.refresh()
+    if (token?.isCancellationRequested) return { entries: [], complete: false }
+
+    const entries = await Promise.all(
+      allTargets.map(async (target): Promise<MobileAccountUsageEntry | undefined> => {
+        const { agentId, authority } = target
+        const account = this._accountUsage.stateFor(agentId, authority)
+        await Promise.allSettled([
+          this._subscriptionUsage.refresh(agentId, authority, { force }),
+          this._accountUsage.refresh(agentId, authority, { force }),
+        ])
+        return projectAccountUsage(
+          target,
+          this._subscriptionUsage.snapshotFor(agentId, authority).get(),
+          account.get(),
+          this._subscriptionUsage.staleAfterMs(),
+        )
+      }),
+    )
+    if (token?.isCancellationRequested) return { entries: [], complete: false }
+    return { entries: entries.filter((entry) => entry !== undefined), complete: true }
   }
 
   dispose(): void {

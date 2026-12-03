@@ -134,6 +134,8 @@ function createClient(
   const socketStore = new Store<'connected'>('connected')
   const diagnosisStore = new Store<undefined>(undefined)
   return {
+    ensureAccountUsage: vi.fn(),
+    refreshAccountUsage: vi.fn(),
     getInboxStore: () => inboxStore,
     getSocketStateStore: () => socketStore,
     getConnectionDiagnosisStore: () => diagnosisStore,
@@ -179,6 +181,18 @@ function swipeRow(): void {
   fireEvent.pointerMove(row, { clientX: 100, clientY: 22, pointerId: 1 })
   fireEvent.pointerUp(row, { clientX: 100, clientY: 22, pointerId: 1 })
 }
+
+describe('InboxPage account usage', () => {
+  it('does not expose or request account usage', () => {
+    const client = createClient([sessionSummary('s1')])
+    renderPage(client)
+
+    expect(screen.getByTestId('inbox-session-row')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /额度/u })).toBeNull()
+    expect(client.ensureAccountUsage).not.toHaveBeenCalled()
+    expect(client.refreshAccountUsage).not.toHaveBeenCalled()
+  })
+})
 
 describe('InboxPage session confirmations', () => {
   it('confirms removal from the swipe action by default', () => {

@@ -78,6 +78,7 @@ export interface ISubscriptionUsageService {
   refresh(agentId: string, authority?: string, options?: { force?: boolean }): Promise<void>
   /** Whether a snapshot is past the configured freshness window, or its windows rolled over. */
   isStale(snapshot: SubscriptionUsageSnapshot | undefined, now?: number): boolean
+  staleAfterMs(): number
   /**
    * Redeem the next available rate-limit reset credit (codex) on `authority`'s
    * account. `idempotencyKey` identifies ONE user-confirmed attempt: retrying a
@@ -209,7 +210,7 @@ export class SubscriptionUsageService extends Disposable implements ISubscriptio
   }
 
   isStale(snapshot: SubscriptionUsageSnapshot | undefined, now = Date.now()): boolean {
-    return isSnapshotStale(snapshot, now, this._staleAfterMs())
+    return isSnapshotStale(snapshot, now, this.staleAfterMs())
   }
 
   async refresh(agentId: string, authority?: string, options?: { force?: boolean }): Promise<void> {
@@ -330,7 +331,7 @@ export class SubscriptionUsageService extends Disposable implements ISubscriptio
     }
   }
 
-  private _staleAfterMs(): number {
+  staleAfterMs(): number {
     const value = this._configuration.get<number>(STALE_AFTER_KEY)
     return typeof value === 'number' && value > 0 ? value : DEFAULT_STALE_AFTER_MS
   }

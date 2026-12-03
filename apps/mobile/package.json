@@ -15,7 +15,9 @@
   "dependencies": {
     "@universe-editor/acp-view-model": "workspace:*",
     "@universe-editor/mobile-protocol": "workspace:*",
+    "@universe-editor/workbench-ui": "workspace:*",
     "html-to-image": "catalog:",
+    "lucide-react": "catalog:",
     "react": "catalog:",
     "react-dom": "catalog:"
   },

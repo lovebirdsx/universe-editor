@@ -85,6 +85,7 @@ function renderIndicator(options: {
     snapshotFor: () => snapshotObs,
     refresh,
     isStale: () => options.stale === true,
+    staleAfterMs: () => 600_000,
     consumeResetCredit,
   } as unknown as ISubscriptionUsageServiceType
 

@@ -10,6 +10,8 @@
 import { createDecorator, type CancellationToken, type Event } from '@universe-editor/platform'
 import type { TriggerRunOutcome, TriggerVerdictKind } from '../triggers/types.js'
 import type {
+  GetAccountUsagePayload,
+  MobileAccountUsageResult,
   MobileAgentCandidate,
   MobileAttentionKind,
   MobileDeliveryDetail,
@@ -901,6 +903,11 @@ export interface IMobileBridgeService {
 
   /** Agents this window can start a session with. */
   listAgents(token?: CancellationToken): Promise<readonly MobileAgentCandidate[]>
+
+  getAccountUsage(
+    payload: GetAccountUsagePayload,
+    token?: CancellationToken,
+  ): Promise<MobileAccountUsageResult>
 
   /**
    * Inbox deltas and per-session delta batches. Per-session text is coalesced

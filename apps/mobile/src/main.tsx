@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client'
 import { App } from './App.js'
 import { registerServiceWorker } from './pwa.js'
 import { initTheme } from './theme.js'
+import '@universe-editor/workbench-ui/tokens.css'
 import './styles.css'
 
 const container = document.getElementById('root')

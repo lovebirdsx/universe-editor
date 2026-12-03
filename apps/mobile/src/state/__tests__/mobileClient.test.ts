@@ -1,4 +1,9 @@
-import { MOBILE_PROTOCOL_VERSION, type HelloOkFrame } from '@universe-editor/mobile-protocol'
+import {
+  MOBILE_PROTOCOL_VERSION,
+  accountUsageKey,
+  type CommandFrame,
+  type HelloOkFrame,
+} from '@universe-editor/mobile-protocol'
 import { describe, expect, it, vi } from 'vitest'
 import type { StoredCredentials } from '../../credentials.js'
 import { RECONNECT_BASE_MS } from '../../socket/mobileSocket.js'
@@ -87,6 +92,117 @@ function frameTypes(socket: FakeWebSocket): string[] {
       : '',
   )
 }
+
+describe('MobileClient account usage', () => {
+  function getUsageCommands(socket: FakeWebSocket): CommandFrame[] {
+    return (sentFrames(socket) as CommandFrame[]).filter(
+      (frame) => frame.type === 'command' && frame.kind === 'getAccountUsage',
+    )
+  }
+
+  const result = {
+    complete: true,
+    entries: [{ agentId: 'codex', agentName: 'Codex', kind: 'unavailable' }],
+  }
+
+  it('deduplicates reads, keeps the prior result on disconnect and never sends offline', async () => {
+    const { client, sockets } = createHarness()
+    const socket = sockets[0]!
+    const pending = client.refreshAccountUsage()
+    await client.refreshAccountUsage()
+    const [command] = getUsageCommands(socket)
+    expect(getUsageCommands(socket)).toHaveLength(1)
+    expect(command?.payload).toEqual({})
+    expect(command?.idempotencyKey).toBeUndefined()
+    socket.serverSend({ type: 'command_result', requestId: command!.requestId, ok: true, result })
+    await pending
+    socket.serverClose(1006)
+    await client.refreshAccountUsage()
+    expect(getUsageCommands(socket)).toHaveLength(1)
+    expect(client.getAccountUsageStore().getState()).toEqual({
+      result,
+      loading: false,
+      failed: false,
+    })
+  })
+
+  it('reuses a fresh reading and throttles automatic reads across different accounts', async () => {
+    const { client, sockets, timers } = createHarness()
+    const socket = sockets[0]!
+    const local = accountUsageKey('codex')
+    const remote = accountUsageKey('codex', 'ssh-remote+dev')
+    client.ensureAccountUsage(local)
+    const [command] = getUsageCommands(socket)
+    expect(command?.payload).toEqual({})
+    client.ensureAccountUsage(remote)
+    expect(getUsageCommands(socket)).toHaveLength(1)
+    socket.serverSend({
+      type: 'command_result',
+      requestId: command!.requestId,
+      ok: true,
+      result: {
+        complete: true,
+        entries: [
+          {
+            agentId: 'codex',
+            agentName: 'Codex',
+            kind: 'subscription',
+            source: 'official',
+            fetchedAt: 1,
+            staleAt: 60_000,
+            windows: [{ label: '5-hour', usedPercent: 20 }],
+          },
+        ],
+      },
+    })
+    await Promise.resolve()
+    client.ensureAccountUsage(remote)
+    expect(getUsageCommands(socket)).toHaveLength(1)
+    timers.advance(30_000)
+    expect(getUsageCommands(socket)).toHaveLength(1)
+    client.ensureAccountUsage(local)
+    expect(getUsageCommands(socket)).toHaveLength(1)
+    client.ensureAccountUsage(remote)
+    expect(getUsageCommands(socket)).toHaveLength(2)
+    expect(getUsageCommands(socket)[1]?.payload).toEqual({})
+  })
+
+  it('can read a missing entry after reconnect even during the previous cooldown', async () => {
+    const { client, sockets, timers } = createHarness()
+    const first = sockets[0]!
+    const key = accountUsageKey('codex')
+    client.ensureAccountUsage(key)
+    const [command] = getUsageCommands(first)
+    first.serverSend({ type: 'command_result', requestId: command!.requestId, ok: true, result })
+    await Promise.resolve()
+    first.serverClose(1006)
+    client.ensureAccountUsage(key)
+    expect(getUsageCommands(first)).toHaveLength(1)
+    timers.advance(RECONNECT_BASE_MS)
+    const second = sockets[1]!
+    second.serverOpen()
+    second.serverSend(helloOkFrame())
+    client.ensureAccountUsage(key)
+    expect(getUsageCommands(second)).toHaveLength(1)
+    expect(getUsageCommands(second)[0]?.payload).toEqual({})
+  })
+
+  it('does not restore a pending result after the paired client is stopped', async () => {
+    const { client, sockets } = createHarness()
+    const socket = sockets[0]!
+    const pending = client.refreshAccountUsage()
+    const [command] = getUsageCommands(socket)
+    expect(command?.payload).toEqual({})
+    socket.serverSend({ type: 'command_result', requestId: command!.requestId, ok: true, result })
+    client.stop()
+    await pending
+    expect(client.getAccountUsageStore().getState()).toEqual({
+      result: undefined,
+      loading: false,
+      failed: false,
+    })
+  })
+})
 
 describe('MobileClient web build id', () => {
   it('reports a mismatch when the PC serves a different entry script', () => {

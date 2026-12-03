@@ -49,6 +49,25 @@ describe('AnchoredSurface', () => {
     expect(onClose).not.toHaveBeenCalled()
   })
 
+  it('uses the anchor as an inside target for touch dismissal', () => {
+    const onClose = vi.fn()
+    const { getByRole, rerender } = render(<button type="button">Anchor</button>)
+    const anchor = getByRole('button')
+    rerender(
+      <>
+        <button type="button">Anchor</button>
+        <AnchoredSurface anchor={anchor} outsidePressEvent="pointerdown" onClose={onClose}>
+          <div data-testid="touch-content">Details</div>
+        </AnchoredSurface>
+      </>,
+    )
+    fireEvent.pointerDown(anchor)
+    fireEvent.pointerDown(screen.getByTestId('touch-content'))
+    expect(onClose).not.toHaveBeenCalled()
+    fireEvent.pointerDown(document.body)
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
   it('forwards surfaceProps onto the floating element', () => {
     render(
       <AnchoredSurface x={0} y={0} surfaceProps={{ role: 'menu', 'aria-label': 'surface' }}>

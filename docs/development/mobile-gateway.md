@@ -162,7 +162,7 @@ main 侧不直接读 `AcpSession`。
 - 不放 `packages/primitives`：primitives 有零依赖红线与 URI 内核定位，塞协议会污染其职责。
 - 不放 `packages/platform`：PWA 不应依赖编辑器内核，也不应把 Electron/Node 语义带进浏览器。
 
-**版本与握手**：`MOBILE_PROTOCOL_VERSION = 28`（v2 增加会话镜像帧；v3 增加交互命令、`requestId`、
+**版本与握手**：`MOBILE_PROTOCOL_VERSION = 29`（v2 增加会话镜像帧；v3 增加交互命令、`requestId`、
 `allowedOnMobile`、`permission_cleared` 元数据与命令幂等；v4 增加 `notification` 边沿、Web Push
 订阅、`client_state` 可见性与通知偏好；v5 增加工具卡的 `subagent` / `requiresUserDecision` 标记，
 供手机端「仅消息」过滤对齐桌面语义；v6 增加附件（`sendPrompt.attachmentIds`、消息
@@ -216,6 +216,7 @@ v27 增加子 Agent 卡片的 `subagentTail?`：运行中子 Agent 的最近一�
 避免多个并行子 Agent 卡片随 tail 变化反复增减高度而抖动；桌面 `getSubagentHiddenActivity` 与手机同语义，
 并额外用 `subagentRunStartedAt` 锚点覆盖「spawn 卡已 settle、子 Agent 仍在运行」的场景。
 v28 增加会话重建帧 `session_restarting { ref }` / `session_replaced { ref, next }`（MCP 变更的「关闭+替换」不再被手机当成会话关闭，见 §4「会话重建」）。
+v29 增加只读命令 `getAccountUsage`，供手机会话状态行使用。PC 按 Agent 和主机汇总各窗口的读数，同一组优先选官方订阅，同来源取最新读数；不下发凭据，也不从会话上下文用量推算。返回 `complete` 标记登记窗口是否全部应答，不代表每个 Agent 都有额度。网关共用 20 秒预算：非强制读取不唤醒休眠 Agent，收到首个实际读数后最多再等 2 秒；协议的 `force: true` 使用完整预算。手机只发非强制请求，并按当前会话的 Agent 和主机筛选，收件箱不读取额度。会话处于前台时，页面进入、重连、回到前台、打开详情、回合结束或额度到期会触发按需读取，共用 30 秒自动请求间隔和在途去重。手机不做固定间隔轮询，不持久化额度结果。
 WS 建立后第一帧必须是
 `hello { protocolVersion, token, clientVersion, capabilities }`，服务端回
 `hello_ok { ..., serverTime, capabilities, webBuildId?, vapidPublicKey?, notificationPrefs? }`；
@@ -273,6 +274,7 @@ Referer。
 | 侧边任务    | `deleteSideTask`                         | `{ ref, sideTaskId }`                                                           | 级联删除该任务及其子树（含历史行）                                                                                                                        |
 | 枚举        | `listWorkspaces`                         | `{}`                                                                            | 打开窗口 ∪ 最近工作区，带 `isOpen`；打开候选带 `windowId`，前 20 个候选尽力探测 `gitDirty`（见 §6）                                                       |
 | 枚举        | `listAgents`                             | `{}`                                                                            | 由第一个已注册窗口桥返回                                                                                                                                  |
+| 额度        | `getAccountUsage`                        | `{ force?: boolean }`                                                           | 只读汇总各窗口，返回 `{ entries, complete }`；部分窗口未应答时保留已读取的结果                                                                              |
 | 枚举        | `listDirectory`                          | `{ folder, authority?, relativePath? }`                                         | 只读列出工作区内一层子目录；`relativePath` 省略/空 = 根；只返回目录，超出预算带 `truncated: true`（见 §6f）                                               |
 | 枚举        | `getNewSessionOptions`                   | `{ folder, authority? }`                                                        | 只读读取该工作区上次创建会话的相对目录与配置的项目根（均工作区内，见 §6g）                                                                                |
 | 会话目录    | `listSessionHistory`                     | `{}`                                                                            | 已打开窗口 + 最近工作区（前 N 个，N 可配、默认 20）的可恢复历史行，只读；已排除侧边任务、归档、无消息与跨工作区行                                         |
@@ -1494,7 +1496,7 @@ TLS 阶段失败 → SW 返回旧 shell → 页面看起来正常但永远离线
 1. `runtime:stage` 先跑 `pnpm --filter @universe-editor/mobile build`，产出 `apps/mobile/dist`
    （`apps/mobile` 用 `vite build --watch` 供开发）。`pnpm dev` / `pnpm dev:run` 启动前还会跑
    `scripts/dev/ensure-mobile-assets-build.mjs`：按输入指纹（mobile 自身 + 经 dist 解析的
-   mobile-protocol / acp-view-model 源码）自检，过期时用 turbo 重建。否则 bump
+   mobile-protocol / acp-view-model / workbench-ui 源码）自检，过期时用 turbo 重建。否则 bump
    `MOBILE_PROTOCOL_VERSION` 后，网关（main 走 src alias，立即是新版）仍托管旧 PWA，
    手机握手一律 4400「版本不一致」，且刷新页面也拿不到新文件。设置了
    `UNIVERSE_MOBILE_ASSETS_DIR` 时该自检跳过（自定义资源目录由使用者负责）。
@@ -1511,7 +1513,7 @@ TLS 阶段失败 → SW 返回旧 shell → 页面看起来正常但永远离线
 **样式**：`packages/workbench-ui` 的原子组件目前经 `Spinner` 传递依赖 `@universe-editor/platform`，
 直接引主入口或 `./atoms` 都会把编辑器内核带进 PWA。M1 手机侧自写少量控件（按钮 / 输入 / 加载态）
 并使用自带 `mobile.css`（触控目标 44px、正文 15–16px），**不改桌面 token**；待 atoms 剥离 platform
-依赖后再评估复用。
+依赖后再评估复用。Session 的额度浮层从不依赖平台的 `@universe-editor/workbench-ui/usage` 子入口复用桌面视图，并从 `tokens.css` 加载共享尺寸令牌；不要改用包的主入口。
 
 **环境变量**
 

@@ -60,6 +60,10 @@ import type {
 } from '../../acp/session/acpSessionHistory.js'
 import type { AutomationOrigin } from '../../../../shared/triggers/types.js'
 import type { IAcpAgentRegistry } from '../../acp/acpAgentRegistry.js'
+import type { IAcpSessionProviderContext } from '../../acp/session/acpSessionProviderContext.js'
+import type { IAccountUsageService } from '../../usage/AccountUsageService.js'
+import type { ISubscriptionUsageService } from '../../usage/SubscriptionUsageService.js'
+import type { AccountUsageState, SubscriptionUsageSnapshot } from '../../usage/subscriptionUsage.js'
 import type { IUserSettingsSyncService } from '../../configuration/UserSettingsSync.js'
 import type { IScmService, IScmSourceControlModel } from '../../extensions/ScmService.js'
 import type { IChatContextService } from '../../extensions/ChatContextService.js'
@@ -287,6 +291,8 @@ function makeHarness(filesOverrides: Partial<IFileService> = {}): {
   forkSideTask: ReturnType<typeof vi.fn>
   resumeSession: ReturnType<typeof vi.fn>
   workspace: { current: { folder: URI; name: string } | null }
+  accountUsage: IAccountUsageService
+  subscriptionUsage: ISubscriptionUsageService
   userSettings: { whenInitialized: Promise<void> }
   scmSourceControls: ISettableObservable<readonly IScmSourceControlModel[]>
   files: IFileService
@@ -452,6 +458,27 @@ function makeHarness(filesOverrides: Partial<IFileService> = {}): {
     resolveItem: vi.fn(async () => undefined),
     resolveItemOrThrow: vi.fn(async () => undefined),
   } as unknown as IChatContextService
+  const providerContext: IAcpSessionProviderContext = {
+    _serviceBrand: undefined,
+    onDidChangeContext: Event.None,
+    getProviderContext: vi.fn(() => undefined),
+    refresh: vi.fn(async () => {}),
+  }
+  const accountUsage: IAccountUsageService = {
+    _serviceBrand: undefined,
+    stateFor: vi.fn(() => observableValue<AccountUsageState>('test.account', { hasSource: false })),
+    refresh: vi.fn(async () => {}),
+  }
+  const subscriptionUsage: ISubscriptionUsageService = {
+    _serviceBrand: undefined,
+    snapshotFor: vi.fn(() =>
+      observableValue<SubscriptionUsageSnapshot | undefined>('test.sub', undefined),
+    ),
+    refresh: vi.fn(async () => {}),
+    isStale: () => false,
+    staleAfterMs: () => 600_000,
+    consumeResetCredit: async () => 'unavailable',
+  }
   const service = new MobileBridgeService(
     sessionService,
     historyService,
@@ -471,6 +498,9 @@ function makeHarness(filesOverrides: Partial<IFileService> = {}): {
     commands,
     chatContext,
     claudeConfig,
+    providerContext,
+    accountUsage,
+    subscriptionUsage,
     loggerService,
   )
   const events: MobileBridgeEvent[] = []
@@ -488,6 +518,8 @@ function makeHarness(filesOverrides: Partial<IFileService> = {}): {
     forkSideTask,
     resumeSession,
     workspace: workspace as unknown as { current: { folder: URI; name: string } | null },
+    accountUsage,
+    subscriptionUsage,
     userSettings,
     scmSourceControls,
     files,
@@ -2694,6 +2726,46 @@ describe('MobileBridgeService commands', () => {
       { id: 'fake', name: 'Fake Agent', isDefault: true },
       { id: 'other', name: 'Other Agent', isDefault: false },
     ])
+  })
+})
+
+describe('MobileBridgeService account usage', () => {
+  it('includes configured agents without opening a chat and only forces explicit refreshes', async () => {
+    const { service, accountUsage, subscriptionUsage } = makeHarness()
+    const fetchedAt = 1_780_000_000_000
+    vi.mocked(accountUsage.stateFor).mockImplementation((agentId) =>
+      observableValue<AccountUsageState>(
+        'account',
+        agentId === 'fake'
+          ? { hasSource: true, usage: { kind: 'balance', fetchedAt, remainingUSD: 12.4 } }
+          : { hasSource: false },
+      ),
+    )
+    try {
+      await expect(service.getAccountUsage({})).resolves.toEqual({
+        complete: true,
+        entries: [
+          {
+            agentId: 'fake',
+            agentName: 'Fake Agent',
+            kind: 'balance',
+            source: 'provider',
+            currency: 'USD',
+            remaining: 12.4,
+            fetchedAt,
+            staleAt: fetchedAt + 300_000,
+            windows: [],
+          },
+        ],
+      })
+      expect(subscriptionUsage.refresh).toHaveBeenCalledWith('fake', undefined, { force: false })
+      expect(accountUsage.refresh).toHaveBeenCalledWith('fake', undefined, { force: false })
+      await service.getAccountUsage({ force: true })
+      expect(subscriptionUsage.refresh).toHaveBeenCalledWith('fake', undefined, { force: true })
+      expect(accountUsage.refresh).toHaveBeenCalledWith('fake', undefined, { force: true })
+    } finally {
+      service.dispose()
+    }
   })
 })
 

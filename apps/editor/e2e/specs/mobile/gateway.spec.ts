@@ -374,6 +374,70 @@ test.describe('mobile gateway', () => {
     }
   })
 
+  test('shows account usage only inside the session on a narrow phone @p1', async ({
+    page,
+    workbench,
+  }) => {
+    await startEchoSession(page, workbench, {
+      ECHO_AGENT_ACCOUNT_USAGE: '1',
+      ECHO_AGENT_COMMANDS: '1',
+    })
+    const { browser, context, phone } = await pairPhone(page, workbench)
+    try {
+      await phone.setViewportSize({ width: 320, height: 600 })
+      for (const label of ['会话', '设置']) {
+        await expect(phone.getByRole('button', { name: label, exact: true })).toBeInViewport({
+          ratio: 1,
+        })
+      }
+      await expect(phone.getByRole('button', { name: /额度/u })).toHaveCount(0)
+      await openFirstPhoneSession(phone)
+      await expect(phone.getByTestId('composer-quick-entry')).toBeVisible()
+      const sessionUrl = phone.url()
+      const header = phone.getByRole('banner')
+      const usage = header.getByRole('button', { name: /^账号额度：/u })
+      await expect(usage).toBeInViewport({ ratio: 1, timeout: 25_000 })
+      await expect(usage).toHaveAccessibleName(/剩余 62%$/u, { timeout: 25_000 })
+      await expect(usage).toHaveText('62%')
+      await expect(usage.locator('svg.lucide-gauge')).toBeInViewport({ ratio: 1 })
+      await expect(usage).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+      const status = header.getByText('已完成', { exact: true })
+      await expect(status).toBeInViewport({ ratio: 1 })
+      const statusColor = await status.evaluate((element) => getComputedStyle(element).color)
+      await expect(usage).toHaveCSS('color', statusColor)
+      const input = phone.getByTestId('composer-input')
+      await input.fill('draft text')
+      await usage.click()
+      const details = phone.getByRole('dialog', { name: '订阅用量详情' })
+      await expect(details).toBeInViewport({ ratio: 1 })
+      await expect(details.getByText('62%', { exact: true })).toBeVisible()
+      await expect(details.getByText('81%', { exact: true })).toBeVisible()
+      const buttonRect = await usage.boundingBox()
+      const detailsRect = await details.boundingBox()
+      expect(detailsRect?.y).toBeGreaterThanOrEqual(
+        (buttonRect?.y ?? 0) + (buttonRect?.height ?? 0),
+      )
+      await usage.tap()
+      await expect(details).toHaveCount(0)
+      await usage.tap()
+      await expect(details).toBeInViewport({ ratio: 1 })
+      await input.tap()
+      await expect(details).toHaveCount(0)
+      await expect(phone).toHaveURL(sessionUrl)
+      await expect(input).toHaveValue('draft text')
+
+      await phone.clock.setFixedTime(Date.now() + 60 * 60_000)
+      await usage.tap()
+      await expect(usage).toHaveAccessibleName(/数据已过期/u)
+      await expect(usage).toHaveCSS('color', statusColor)
+      await expect(usage).toHaveCSS('opacity', '1')
+      await expect(details.getByText(/数据已过期/u)).toBeVisible()
+    } finally {
+      await context.close()
+      await browser.close()
+    }
+  })
+
   test('@p1 pairs from the unpaired inbox guide page', async ({ page, workbench }) => {
     await openSettings(page, workbench)
     const origin = await waitForRunning(page)

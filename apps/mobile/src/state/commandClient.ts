@@ -44,6 +44,7 @@ export const COMMAND_TIMEOUT_MS: Readonly<Record<MobileCommandKind, number>> = {
   listDirectory: 25_000,
   getNewSessionOptions: 25_000,
   listAgents: 10_000,
+  getAccountUsage: 25_000,
   listSessionHistory: 20_000,
   openSession: 120_000,
   previewDelivery: 120_000,

@@ -1,13 +1,14 @@
-import type {
-  MobileSessionRef,
-  MobileSessionSettings,
-  MobileTimelineMessageItem,
+import {
+  accountUsageKey,
+  type MobileSessionRef,
+  type MobileSessionSettings,
+  type MobileTimelineMessageItem,
 } from '@universe-editor/mobile-protocol'
 import { useEffect, useRef, useState } from 'react'
 import { BottomSheet } from '../components/BottomSheet.js'
 import { Spinner } from '../components/Spinner.js'
 import type { MobileClient } from '../state/mobileClient.js'
-import { parseSessionRouteKey, sessionRouteKey } from '../state/refs.js'
+import { localRefKey, parseSessionRouteKey, sessionRouteKey } from '../state/refs.js'
 import type { PermissionClearedInfo } from '../state/sessionStore.js'
 import { useStore } from '../state/useStore.js'
 import { commandErrorText, strings } from '../strings.js'
@@ -43,6 +44,7 @@ import { isSessionWorking } from './sessionStatus.js'
 import { SideTasksSheet } from './SideTasksSheet.js'
 import { SubagentModelSheet } from './SubagentModelSheet.js'
 import { hasCopyableContent, Timeline } from './Timeline.js'
+import { useSessionAccountUsage } from './useSessionAccountUsage.js'
 import { useVisualViewportHeight } from './useVisualViewport.js'
 
 const TOAST_MS = 3_000
@@ -108,10 +110,33 @@ export function SessionPage({
   const viewportHeight = useVisualViewportHeight()
   const online = socketState === 'connected'
   const activeSessionKey = state.ref === undefined ? sessionKey : sessionRouteKey(state.ref)
+  const accountSummary =
+    state.removed ||
+    state.ref === undefined ||
+    state.summary === undefined ||
+    (sessionKey !== activeSessionKey && sessionKey !== localRefKey(state.ref)) ||
+    localRefKey(state.ref) !== localRefKey(state.summary.ref)
+      ? undefined
+      : state.summary
+  const accountKey =
+    accountSummary === undefined
+      ? undefined
+      : accountUsageKey(accountSummary.agentId, accountSummary.authority)
   const [displayMode] = useState<SessionDisplayPreference>(() => readSessionDisplayPreference())
 
   const [toast, setToast] = useState<string | undefined>(undefined)
   const [menuOpen, setMenuOpen] = useState(false)
+  const [accountUsageOpenFor, setAccountUsageOpenFor] = useState<string | undefined>(undefined)
+  const accountUsageOpen = accountKey !== undefined && accountUsageOpenFor === accountKey
+  const accountUsage = useSessionAccountUsage(
+    client,
+    activeSessionKey,
+    accountKey,
+    accountSummary?.status,
+    online,
+    accountUsageOpen,
+  )
+  useEffect(() => setAccountUsageOpenFor(undefined), [sessionKey, accountKey])
   const [pushOpen, setPushOpen] = useState(false)
   const [configSheetId, setConfigSheetId] = useState<string | undefined>(undefined)
   const [busyConfigId, setBusyConfigId] = useState<string | undefined>(undefined)
@@ -435,6 +460,26 @@ export function SessionPage({
         summary={state.summary}
         configOptions={state.configOptions}
         usage={state.usage}
+        accountUsage={
+          accountKey === undefined
+            ? undefined
+            : {
+                now: accountUsage.now,
+                entry: accountUsage.entry,
+                online,
+                onOpen: () => setAccountUsageOpenFor(accountKey),
+                ...(accountUsageOpen
+                  ? {
+                      details: {
+                        loading: accountUsage.loading,
+                        failed: accountUsage.failed,
+                        onRefresh: () => void client.refreshAccountUsage(),
+                        onClose: () => setAccountUsageOpenFor(undefined),
+                      },
+                    }
+                  : {}),
+              }
+        }
         socketState={socketState}
         online={online}
         busyConfigId={busyConfigId}

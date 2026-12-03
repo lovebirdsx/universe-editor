@@ -1392,6 +1392,19 @@ function handle(msg) {
       return forkSession(msg.id, msg.params || {})
     case 'universe-editor/rewind_session':
       return rewindSession(msg.id, msg.params || {})
+    case 'universe-editor/subscription_usage': {
+      if (process.env.ECHO_AGENT_ACCOUNT_USAGE !== '1') {
+        return fail(msg.id, -32601, 'Method not found: ' + msg.method)
+      }
+      return reply(msg.id, {
+        vendor: 'codex',
+        supported: true,
+        rateLimits: {
+          primary: { usedPercent: 38, windowDurationMins: 300 },
+          secondary: { usedPercent: 19, windowDurationMins: 10080 },
+        },
+      })
+    }
     default:
       return fail(msg.id, -32601, 'Method not found: ' + msg.method)
   }

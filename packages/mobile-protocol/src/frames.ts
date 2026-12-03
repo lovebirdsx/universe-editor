@@ -441,6 +441,7 @@ export const MOBILE_COMMAND_KINDS = [
   'listDirectory',
   'getNewSessionOptions',
   'listAgents',
+  'getAccountUsage',
   'listSessionHistory',
   'openSession',
   'previewDelivery',

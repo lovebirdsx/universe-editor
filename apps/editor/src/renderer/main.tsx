@@ -1067,6 +1067,13 @@ async function bootstrapWorkbench(): Promise<void> {
     workbenchStore.add(instantiation.createInstance(ChatContextService)),
   )
 
+  // Official-subscription usage (Claude plan windows / Codex rate limits).
+  // The mobile bridge also reads the same snapshots.
+  const subscriptionUsageService = workbenchStore.add(
+    instantiation.createInstance(SubscriptionUsageService),
+  )
+  services.set(ISubscriptionUsageService, subscriptionUsageService)
+
   // Reverse channel: main's mobile gateway calls into this window (M2 projects
   // ACP sessions through it). Created through DI so it can observe the session
   // service and history; it does no work until a phone subscribes.
@@ -1166,14 +1173,6 @@ async function bootstrapWorkbench(): Promise<void> {
     instantiation.createInstance(ExtensionsUpdateService),
   )
   services.set(IExtensionsUpdateService, extensionsUpdateService)
-
-  // Official-subscription usage (Claude plan windows / Codex rate limits). Reads
-  // over an ACP ext-method on whatever session connection is already open, so it
-  // must come after IAcpSessionService is registered.
-  const subscriptionUsageService = workbenchStore.add(
-    instantiation.createInstance(SubscriptionUsageService),
-  )
-  services.set(ISubscriptionUsageService, subscriptionUsageService)
 
   // MCP tool replay debugger: opens a tab per (session, server) and drives
   // IMcpClientService. Injects IAcpSessionService (layered config) and the

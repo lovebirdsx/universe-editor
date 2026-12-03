@@ -21,6 +21,7 @@ import type {
   MobileDraftState,
 } from './draft.js'
 import { MOBILE_DRAFT_SOURCES } from './draft.js'
+import type { GetAccountUsagePayload } from './usage.js'
 import { isMobileErrorCode } from './errors.js'
 import {
   MAX_IMAGES_PER_MESSAGE,
@@ -932,6 +933,15 @@ function parseCommandPayload(kind: string, value: unknown): Result<unknown> {
       return parseListDirectoryPayload(value)
     case 'getNewSessionOptions':
       return parseGetNewSessionOptionsPayload(value)
+    case 'getAccountUsage': {
+      if (value === undefined) return ok({} satisfies GetAccountUsagePayload)
+      if (!isRecord(value)) return fail('bad_request', 'getAccountUsage.payload must be an object')
+      const force = value.force
+      if (force !== undefined && typeof force !== 'boolean') {
+        return fail('bad_request', 'getAccountUsage.force must be a boolean')
+      }
+      return ok(force === undefined ? {} : ({ force } satisfies GetAccountUsagePayload))
+    }
     case 'listWorkspaces':
     case 'listAgents':
     case 'listSessionHistory':

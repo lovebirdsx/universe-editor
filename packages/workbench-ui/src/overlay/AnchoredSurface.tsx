@@ -27,10 +27,11 @@ import {
 import { AnchoredSurfacePositionedContext } from './anchoredSurfaceContext.js'
 import { useOwnerDocument } from './ownerDocumentContext.js'
 
-export interface AnchoredSurfaceProps {
-  /** Viewport point the surface is anchored to (e.g. click / caret coordinates). */
-  readonly x: number
-  readonly y: number
+type SurfaceAnchor =
+  | { readonly x: number; readonly y: number; readonly anchor?: never }
+  | { readonly anchor: HTMLElement; readonly x?: never; readonly y?: never }
+
+export type AnchoredSurfaceProps = SurfaceAnchor & {
   /** Preferred side/alignment; Floating UI flips it when there isn't room. */
   readonly placement?: Placement
   /** Gap in px between the anchor point and the surface. */
@@ -39,6 +40,9 @@ export interface AnchoredSurfaceProps {
   readonly padding?: number
   /** Called on click-outside or Escape. Omit to disable auto-dismissal. */
   readonly onClose?: () => void
+  readonly outsidePressEvent?: 'mousedown' | 'pointerdown'
+  /** Use the visual viewport (e.g. when a phone keyboard is open). */
+  readonly fitVisualViewport?: boolean
   /**
    * Lets the content consume Escape first — return `true` when it handled the
    * key (e.g. a menu closing its innermost submenu) to keep the surface open.
@@ -58,11 +62,14 @@ export interface AnchoredSurfaceProps {
 export function AnchoredSurface({
   x,
   y,
+  anchor,
   placement = 'bottom-start',
   offset: offsetPx = 0,
   padding = 8,
   onClose,
   onEscape,
+  outsidePressEvent = 'mousedown',
+  fitVisualViewport = false,
   surfaceProps,
   targetDocument,
   children,
@@ -86,7 +93,10 @@ export function AnchoredSurface({
       size({
         padding,
         apply({ availableHeight, elements }) {
-          const viewportHeight = elements.floating.ownerDocument.documentElement.clientHeight
+          const viewportHeight =
+            (fitVisualViewport
+              ? elements.floating.ownerDocument.defaultView?.visualViewport?.height
+              : undefined) ?? elements.floating.ownerDocument.documentElement.clientHeight
           const cap = viewportHeight > 0 ? viewportHeight - 2 * padding : availableHeight
           Object.assign(elements.floating.style, {
             maxHeight: `${Math.max(0, cap)}px`,
@@ -103,23 +113,28 @@ export function AnchoredSurface({
 
   // Anchor to a zero-size virtual point at (x, y) in viewport coordinates.
   useEffect(() => {
+    if (anchor !== undefined) {
+      refs.setReference(anchor)
+      return () => refs.setReference(null)
+    }
     refs.setPositionReference({
       getBoundingClientRect: () => ({
-        x,
-        y,
+        x: x ?? 0,
+        y: y ?? 0,
         width: 0,
         height: 0,
-        top: y,
-        left: x,
-        right: x,
-        bottom: y,
+        top: y ?? 0,
+        left: x ?? 0,
+        right: x ?? 0,
+        bottom: y ?? 0,
       }),
     })
-  }, [refs, x, y])
+  }, [refs, anchor, x, y])
 
   const dismiss = useDismiss(context, {
     enabled: onClose !== undefined,
-    outsidePressEvent: 'mousedown',
+    outsidePressEvent,
+    referencePress: false,
   })
 
   // Escape dismissal on WINDOW capture. Floating UI's own escape handling waits

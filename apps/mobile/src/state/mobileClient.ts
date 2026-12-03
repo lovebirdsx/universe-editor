@@ -1,6 +1,7 @@
 import type {
   ClientFrame,
   CommandFrame,
+  MobileAccountUsageResult,
   MobileAgentCandidate,
   MobileAttachmentKind,
   MobileAttachmentUploadResult,
@@ -60,6 +61,12 @@ import {
 } from './commandClient.js'
 import { AttachmentClient, httpOriginForSocketUrl } from './attachmentClient.js'
 import {
+  AccountUsageStore,
+  findAccountUsageEntry,
+  hasAccountUsageWindowReset,
+} from './accountUsageStore.js'
+import {
+  isMobileAccountUsageResult,
   isMobileDeliveryDetail,
   isMobileDeliveryPreview,
   isMobileDeliveryStartResult,
@@ -99,6 +106,7 @@ export interface MobileClientOptions {
 /** The gateway treats a broken transport and a bad handshake as the same close. */
 export const DIAGNOSE_AFTER_ATTEMPTS = 3
 export const DIAGNOSIS_MIN_INTERVAL_MS = 15_000
+const ACCOUNT_USAGE_MIN_INTERVAL_MS = 30_000
 
 /**
  * Owns the one WebSocket the phone uses for both the inbox and the currently
@@ -113,6 +121,9 @@ export class MobileClient {
   private readonly _socketState = new Store<SocketState>('connecting')
   private readonly _inbox = new InboxStore()
   private readonly _session = new SessionStore()
+  private readonly _accountUsage = new AccountUsageStore()
+  private _accountUsageGeneration = 0
+  private _lastAccountUsageRequestAt = Number.NEGATIVE_INFINITY
   private readonly _commands: CommandClient
   private readonly _attachments: AttachmentClient
   private readonly _detail: ToolCallDetailClient
@@ -162,11 +173,15 @@ export class MobileClient {
       send: (frame) => this._sendCommand(frame),
       timers: options.timers,
     })
+    const onCredentialsInvalid = (): void => {
+      this._resetAccountUsage()
+      options.onCredentialsInvalid?.()
+    }
     this._attachments = new AttachmentClient({
       origin: this._origin,
       token: options.credentials.token,
       fetchImpl: options.fetchImpl,
-      onUnauthorized: options.onCredentialsInvalid,
+      onUnauthorized: onCredentialsInvalid,
     })
     this._detail = new ToolCallDetailClient(this._commands)
     this._socket = new MobileSocket({
@@ -197,7 +212,7 @@ export class MobileClient {
         this._webBuildMismatch.setState(undefined)
         this._inbox.reset()
         this._session.reset()
-        options.onCredentialsInvalid?.()
+        onCredentialsInvalid()
       },
       onProtocolMismatch: options.onProtocolMismatch,
       onReconnectAttempt: (attempt) => this._handleReconnectAttempt(attempt),
@@ -206,6 +221,10 @@ export class MobileClient {
 
   getInboxStore(): InboxStore {
     return this._inbox
+  }
+
+  getAccountUsageStore(): AccountUsageStore {
+    return this._accountUsage
   }
 
   getSessionStore(): SessionStore {
@@ -315,6 +334,7 @@ export class MobileClient {
   }
 
   stop(): void {
+    this._resetAccountUsage()
     this._socket.stop()
     this._commands.clear()
     this._detail.clear()
@@ -804,6 +824,52 @@ export class MobileClient {
     )
   }
 
+  /** Returns the remaining cooldown if an automatic read would otherwise run. */
+  ensureAccountUsage(accountKey: string, options?: { afterTurn: boolean }): number | undefined {
+    if (this._socket.state !== 'connected') return
+    const { result, loading } = this._accountUsage.getState()
+    const entry = findAccountUsageEntry(result, accountKey)
+    const now = this.serverNow()
+    if (
+      options?.afterTurn !== true &&
+      entry !== undefined &&
+      entry.kind !== 'unavailable' &&
+      entry.staleAt > now &&
+      !entry.windows.some((window) => hasAccountUsageWindowReset(window, now))
+    ) {
+      return
+    }
+
+    // The command reads all accounts, not just this session's account.
+    const requestTime = this._timers?.now() ?? Date.now()
+    const cooldown = this._lastAccountUsageRequestAt + ACCOUNT_USAGE_MIN_INTERVAL_MS - requestTime
+    if (cooldown > 0) return cooldown
+    if (!loading) void this.refreshAccountUsage()
+  }
+
+  async refreshAccountUsage(): Promise<void> {
+    if (this._socket.state !== 'connected' || this._accountUsage.getState().loading) return
+    const generation = this._accountUsageGeneration
+    this._lastAccountUsageRequestAt = this._timers?.now() ?? Date.now()
+    this._accountUsage.start()
+    try {
+      const result = await this._commands.request<MobileAccountUsageResult>(
+        'getAccountUsage',
+        {},
+        { validateResult: isMobileAccountUsageResult },
+      )
+      if (generation === this._accountUsageGeneration) this._accountUsage.apply(result)
+    } catch {
+      if (generation === this._accountUsageGeneration) this._accountUsage.fail()
+    }
+  }
+
+  private _resetAccountUsage(): void {
+    this._accountUsageGeneration += 1
+    this._lastAccountUsageRequestAt = Number.NEGATIVE_INFINITY
+    this._accountUsage.reset()
+  }
+
   async listWorkspaces(): Promise<readonly MobileWorkspaceCandidate[]> {
     return this._commands.request<readonly MobileWorkspaceCandidate[]>(
       'listWorkspaces',
@@ -902,6 +968,7 @@ export class MobileClient {
   }
 
   private _handleState(state: SocketState): void {
+    if (state === 'connected') this._lastAccountUsageRequestAt = Number.NEGATIVE_INFINITY
     this._socketState.setState(state)
     if (state === 'connected') {
       this._connectionEpoch += 1

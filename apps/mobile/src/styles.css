@@ -1155,6 +1155,53 @@ input:focus-visible {
   stroke: var(--danger);
 }
 
+.session-header__meta:has(.session-account-usage) .session-header__agent {
+  max-width: 40%;
+}
+
+.session-account-usage {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-width: 44px;
+  min-height: 44px;
+  max-width: 100%;
+  padding: 0 4px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+}
+
+.session-account-usage > svg {
+  flex: none;
+}
+
+.session-account-usage__value {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session-usage-surface {
+  width: min(300px, calc(100vw - 16px));
+  overflow: auto;
+}
+
+.session-usage-details {
+  --usage-surface: var(--surface);
+  --usage-border: var(--border);
+  --usage-text: var(--text);
+  --usage-muted: var(--muted);
+  --usage-hover: var(--surface-muted);
+  --usage-shadow: var(--shadow);
+  --usage-track: var(--border);
+  --usage-fill: var(--accent);
+}
+
 .session-parent-chip {
   max-width: 100%;
   padding: 1px 8px;

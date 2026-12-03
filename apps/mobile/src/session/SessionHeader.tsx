@@ -8,11 +8,13 @@ import type { SocketState } from '../socket/mobileSocket.js'
 import { statusText } from '../components/StatusBar.js'
 import { strings } from '../strings.js'
 import { ContextUsageMeter } from './ContextUsageMeter.js'
+import { SessionAccountUsage, type SessionAccountUsageProps } from './SessionAccountUsage.js'
 
 export interface SessionHeaderProps {
   readonly summary: MobileSessionSummary | undefined
   readonly configOptions?: readonly MobileConfigOption[] | undefined
   readonly usage?: MobileUsage | undefined
+  readonly accountUsage?: SessionAccountUsageProps | undefined
   readonly socketState: SocketState
   readonly online: boolean
   readonly busyConfigId?: string | undefined
@@ -37,6 +39,7 @@ export function SessionHeader({
   summary,
   configOptions,
   usage,
+  accountUsage,
   socketState,
   online,
   busyConfigId,
@@ -92,6 +95,7 @@ export function SessionHeader({
                 <span className="session-header__status">{bucketText(summary)}</span>
               )}
               <ContextUsageMeter usage={usage} />
+              {accountUsage !== undefined && <SessionAccountUsage {...accountUsage} />}
               {summary.readOnly && (
                 <span className="session-header__badge">{strings.badgeReadOnly}</span>
               )}

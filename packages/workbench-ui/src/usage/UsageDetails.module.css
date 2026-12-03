@@ -1,0 +1,116 @@
+.surface {
+  background: var(--usage-surface, var(--vscode-agent-messageBackground));
+  border: 1px solid var(--usage-border, var(--vscode-workbench-border));
+  border-radius: var(--radius-sm);
+  box-shadow: var(--usage-shadow, 0 var(--spacing-2) var(--spacing-5) var(--vscode-widget-shadow));
+  padding: var(--spacing-4) calc(var(--spacing-4) + var(--spacing-1));
+  font-size: calc(var(--agent-font-size, var(--font-size-sm)) * 0.92);
+  color: var(--usage-text, var(--vscode-foreground));
+}
+
+.header,
+.windowHead,
+.actionRow {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: calc(var(--spacing-4) + var(--spacing-1));
+}
+
+.header {
+  font-weight: var(--font-weight-bold);
+  margin-bottom: var(--spacing-3);
+}
+
+.number {
+  font-variant-numeric: tabular-nums;
+}
+
+.window,
+.empty {
+  padding: var(--spacing-2) 0;
+}
+
+.windowHead {
+  margin-bottom: calc(var(--spacing-3) / 2);
+}
+
+.windowLabel {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.progress {
+  height: var(--spacing-2);
+  border-radius: var(--radius-xs);
+  overflow: hidden;
+  background: var(--usage-track, var(--vscode-progressBar-trackBackground));
+}
+
+.progressFill {
+  display: block;
+  height: 100%;
+  border-radius: var(--radius-xs);
+  background: var(--usage-fill, var(--vscode-progressBar-background));
+  transition: width 0.9s linear;
+}
+
+.muted,
+.amount,
+.footerNote {
+  color: var(--usage-muted, var(--vscode-agent-messageRoleForeground));
+  font-size: calc(var(--agent-font-size, var(--font-size-sm)) * 0.85);
+}
+
+.empty {
+  color: var(--usage-muted, var(--vscode-agent-messageRoleForeground));
+}
+
+.muted {
+  margin-top: calc(var(--spacing-3) / 2);
+}
+
+.amount,
+.footerNote,
+.actionRow {
+  padding-top: var(--spacing-3);
+}
+
+.footerNote,
+.actionRow {
+  margin-top: var(--spacing-3);
+  border-top: 1px solid var(--usage-border, var(--vscode-workbench-border));
+}
+
+.footerNote[data-stale='true'] {
+  font-style: italic;
+}
+
+.actionRow {
+  align-items: center;
+}
+
+.actionButton {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--spacing-2);
+  min-height: 0;
+  padding: var(--spacing-1) var(--spacing-4);
+  border: 1px solid var(--usage-border, var(--vscode-workbench-border));
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font-size: inherit;
+}
+
+.actionButton:hover:not(:disabled) {
+  background: var(--usage-hover, var(--vscode-list-hoverBackground));
+}
+
+.actionButton:disabled {
+  opacity: 0.45;
+  cursor: default;
+}

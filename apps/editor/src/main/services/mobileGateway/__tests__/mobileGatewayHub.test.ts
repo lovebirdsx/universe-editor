@@ -4,6 +4,8 @@ import {
   DEFAULT_PROMPT_REF_SUGGESTIONS,
   MAX_SERVER_FRAME_BYTES,
   MAX_WORKSPACE_NAME_LENGTH,
+  type GetAccountUsagePayload,
+  type MobileAccountUsageResult,
   type MobileAgentCandidate,
   type MobileDeliveryDetail,
   type MobileDeliveryPreview,
@@ -85,7 +87,7 @@ class FakeBridge implements IMobileBridgeService {
   readonly getAutomationRunRef = vi.fn(
     async (): Promise<MobileBridgeAutomationRunRef | undefined> => undefined,
   )
-  readonly ping = vi.fn(async () => 'pong' as const)
+  readonly ping = vi.fn(async (_token?: CancellationToken) => 'pong' as const)
   readonly getWorkspaceGitDirty = vi.fn(async (): Promise<boolean | undefined> => undefined)
   // Mirror the renderer cache: a phone draft applied to PromptInput is visible
   // in the next getSnapshot, exactly as MobileBridgeService.applyDraft does.
@@ -241,6 +243,12 @@ class FakeBridge implements IMobileBridgeService {
   )
   readonly listWorkspaces = vi.fn(async () => [])
   readonly listAgents = vi.fn(async (): Promise<readonly MobileAgentCandidate[]> => [])
+  readonly getAccountUsage = vi.fn(
+    async (
+      _payload: GetAccountUsagePayload,
+      _token?: CancellationToken,
+    ): Promise<MobileAccountUsageResult> => ({ entries: [], complete: true }),
+  )
 
   sessions: MobileBridgeSessionSummary[] = []
   history: MobileBridgeSessionHistoryEntry[] = []
@@ -3727,6 +3735,198 @@ describe('MobileGatewayHub commands', () => {
       ok: true,
       result: [{ id: 'fake', name: 'Fake', isDefault: true }],
     })
+  })
+
+  it('merges account usage by agent and host even when another window fails', async () => {
+    const hub = new MobileGatewayHub(NULL_LOGGER)
+    const connection = makeConnection()
+    const local = new FakeBridge()
+    const remote = new FakeBridge()
+    const failing = new FakeBridge()
+    const entry = {
+      agentId: 'fake',
+      agentName: 'Fake',
+      kind: 'balance',
+      source: 'provider',
+      currency: 'USD',
+      remaining: 12.4,
+      fetchedAt: 1_780_000_000_000,
+      staleAt: 1_780_000_300_000,
+      windows: [],
+    } as const
+    const remoteEntry = { ...entry, authority: 'ssh-remote+dev' }
+    local.getAccountUsage.mockResolvedValue({ entries: [entry], complete: true })
+    remote.getAccountUsage.mockResolvedValue({
+      entries: [{ agentId: 'fake', agentName: 'Fake', kind: 'unavailable' }, remoteEntry],
+      complete: true,
+    })
+    failing.getAccountUsage.mockRejectedValue(new Error('renderer reloading'))
+    hub.registerWindow(1, local)
+    hub.registerWindow(2, remote)
+    hub.registerWindow(3, failing)
+    hub.addConnection(connection)
+
+    await hub.handleCommand(connection, {
+      type: 'command',
+      requestId: 'usage',
+      kind: 'getAccountUsage',
+      payload: { force: true },
+    })
+    expect(local.getAccountUsage).toHaveBeenCalledWith({ force: true }, expect.anything())
+    expect(connection.frames.at(-1)).toEqual({
+      type: 'command_result',
+      requestId: 'usage',
+      ok: true,
+      result: { entries: [entry, remoteEntry], complete: false },
+    })
+  })
+
+  it.each(['reading', 'probing'] as const)(
+    'returns a passive partial result and cancels the slow window while %s',
+    async (phase) => {
+      vi.useFakeTimers()
+      const hub = new MobileGatewayHub(NULL_LOGGER)
+      try {
+        const connection = makeConnection()
+        const fast = new FakeBridge()
+        const slow = new FakeBridge()
+        const entry = {
+          agentId: 'fake',
+          agentName: 'Fake',
+          kind: 'balance',
+          source: 'provider',
+          remaining: 12.4,
+          currency: 'USD',
+          fetchedAt: Date.now(),
+          staleAt: Date.now() + 300_000,
+          windows: [],
+        } as const
+        fast.getAccountUsage.mockResolvedValue({ entries: [entry], complete: true })
+        const seen: CancellationToken[] = []
+        if (phase === 'reading') {
+          slow.getAccountUsage.mockImplementation((_payload, token) => {
+            if (token !== undefined) seen.push(token)
+            return new Promise(() => {})
+          })
+        } else {
+          slow.ping.mockImplementation((token) => {
+            if (token !== undefined) seen.push(token)
+            return new Promise(() => {})
+          })
+        }
+        hub.registerWindow(1, fast)
+        hub.registerWindow(2, slow)
+        hub.addConnection(connection)
+        const pending = hub.handleCommand(connection, {
+          type: 'command',
+          requestId: 'usage',
+          kind: 'getAccountUsage',
+          payload: {},
+        })
+        await vi.advanceTimersByTimeAsync(1999)
+        expect(connection.frames).toEqual([])
+        await vi.advanceTimersByTimeAsync(1)
+        expect(connection.frames).toEqual([
+          {
+            type: 'command_result',
+            requestId: 'usage',
+            ok: true,
+            result: { entries: [entry], complete: false },
+          },
+        ])
+        await pending
+        expect(seen.length).toBeGreaterThan(0)
+        expect(seen.every((token) => token.isCancellationRequested)).toBe(true)
+        const pings = slow.ping.mock.calls.length
+        await vi.advanceTimersByTimeAsync(21_000)
+        expect(slow.ping).toHaveBeenCalledTimes(pings)
+        expect(connection.frames).toHaveLength(1)
+      } finally {
+        hub.dispose()
+        vi.useRealTimers()
+      }
+    },
+  )
+
+  it.each(['force', 'empty', 'unavailable'] as const)(
+    'waits for a later reading when the first result is %s',
+    async (scenario) => {
+      vi.useFakeTimers()
+      const hub = new MobileGatewayHub(NULL_LOGGER)
+      try {
+        const connection = makeConnection()
+        const fast = new FakeBridge()
+        const slow = new FakeBridge()
+        const entry = {
+          agentId: 'fake',
+          agentName: 'Fake',
+          kind: 'balance',
+          source: 'provider',
+          remaining: 12.4,
+          currency: 'USD',
+          fetchedAt: Date.now(),
+          staleAt: Date.now() + 300_000,
+          windows: [],
+        } as const
+        const unavailable = { agentId: 'fake', agentName: 'Fake', kind: 'unavailable' } as const
+        fast.getAccountUsage.mockResolvedValue({
+          entries: scenario === 'force' ? [entry] : scenario === 'unavailable' ? [unavailable] : [],
+          complete: true,
+        })
+        const later = { ...entry, fetchedAt: entry.fetchedAt + 3000 }
+        slow.getAccountUsage.mockImplementation(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 3000))
+          return { entries: [later], complete: true }
+        })
+        hub.registerWindow(1, fast)
+        hub.registerWindow(2, slow)
+        hub.addConnection(connection)
+        const pending = hub.handleCommand(connection, {
+          type: 'command',
+          requestId: 'usage',
+          kind: 'getAccountUsage',
+          payload: { force: scenario === 'force' },
+        })
+        await vi.advanceTimersByTimeAsync(2500)
+        expect(connection.frames).toEqual([])
+        await vi.advanceTimersByTimeAsync(500)
+        await pending
+        expect(connection.frames).toEqual([
+          {
+            type: 'command_result',
+            requestId: 'usage',
+            ok: true,
+            result: { entries: [later], complete: true },
+          },
+        ])
+      } finally {
+        hub.dispose()
+        vi.useRealTimers()
+      }
+    },
+  )
+
+  it('distinguishes no windows, a partial empty answer and no answer', async () => {
+    const hub = new MobileGatewayHub(NULL_LOGGER)
+    const connection = makeConnection()
+    hub.addConnection(connection)
+    const read = async () => {
+      await hub.handleCommand(connection, {
+        type: 'command',
+        requestId: 'usage',
+        kind: 'getAccountUsage',
+        payload: {},
+      })
+      return connection.frames.at(-1)
+    }
+    expect(await read()).toMatchObject({ ok: true, result: { entries: [], complete: true } })
+    const failing = new FakeBridge()
+    failing.getAccountUsage.mockRejectedValue(new Error('renderer reloading'))
+    hub.registerWindow(1, failing)
+    expect(await read()).toMatchObject({ ok: false, error: 'internal' })
+    hub.registerWindow(2, new FakeBridge())
+    expect(await read()).toMatchObject({ ok: true, result: { entries: [], complete: false } })
+    hub.dispose()
   })
 
   it('audits mutating commands without prompt or feedback bodies', async () => {

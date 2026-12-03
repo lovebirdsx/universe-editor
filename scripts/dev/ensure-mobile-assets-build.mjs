@@ -13,8 +13,8 @@
  *
  *  Fast path: input fingerprint (mtime+size) matches the stamp and all artifacts exist →
  *  a few fs stats. Slow path: turbo build `@universe-editor/mobile...`, which builds the
- *  PWA plus its dist-resolved workspace deps (mobile-protocol / acp-view-model) in
- *  topological order (`build` dependsOn `^build` in turbo.json).
+ *  PWA plus its dist-resolved workspace deps in topological order
+ *  (`build` dependsOn `^build` in turbo.json).
  *
  *  Bypass: `UNIVERSE_MOBILE_ASSETS_DIR` means the developer serves a custom directory, so
  *  there is nothing for us to build. `--force` / `UNIVERSE_MOBILE_ASSETS_FORCE=1` rebuilds
@@ -33,8 +33,7 @@ const STAMP_FILE = resolve(repoRoot, 'node_modules/.cache/ensure-mobile-assets-b
 const STAMP_VERSION = 1
 
 // Wider than the true build graph on purpose: a missed input means a stale bundle, which
-// is worse than one extra rebuild. mobile-protocol / acp-view-model are consumed through
-// their dist/ (package exports), so their sources belong here too.
+// is worse than one extra rebuild. Include the sources of workspace deps consumed via dist/.
 const INPUTS = [
   'apps/mobile/src',
   'apps/mobile/index.html',
@@ -46,6 +45,8 @@ const INPUTS = [
   'packages/mobile-protocol/package.json',
   'packages/acp-view-model/src',
   'packages/acp-view-model/package.json',
+  'packages/workbench-ui/src',
+  'packages/workbench-ui/package.json',
   'pnpm-lock.yaml',
 ]
 
@@ -53,6 +54,9 @@ const ARTIFACTS = [
   'apps/mobile/dist/index.html',
   'packages/mobile-protocol/dist/index.js',
   'packages/acp-view-model/dist/index.js',
+  'packages/workbench-ui/dist/usage/index.js',
+  'packages/workbench-ui/dist/usage/UsageDetails.module.css',
+  'packages/workbench-ui/dist/theme/tokens.css',
 ]
 
 const SKIP_DIRS = new Set(['node_modules', '.git', '__tests__'])

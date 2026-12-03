@@ -1,5 +1,10 @@
 import {
+  accountUsageKey,
   isValidCommitHash,
+  MAX_ACCOUNT_USAGE_ENTRIES,
+  MAX_ACCOUNT_USAGE_KEY_LENGTH,
+  MAX_ACCOUNT_USAGE_LABEL_LENGTH,
+  MAX_ACCOUNT_USAGE_WINDOWS,
   MAX_COMMIT_PROMPT_REFS,
   MAX_ID_LENGTH,
   MAX_MCP_SERVERS,
@@ -19,6 +24,7 @@ import {
   MOBILE_MCP_TRANSPORTS,
   MOBILE_PROMPT_REF_KINDS,
   parseWorkspaceRelativePath,
+  type MobileAccountUsageResult,
   type MobileDeliveryDetail,
   type MobileDeliveryPreview,
   type MobileDeliveryStartResult,
@@ -73,6 +79,59 @@ function isBoundedNonEmptyString(value: unknown, max: number): value is string {
 
 function isFiniteNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value)
+}
+
+function isUsageKeyPart(value: unknown): value is string {
+  return isBoundedNonEmptyString(value, MAX_ACCOUNT_USAGE_KEY_LENGTH) && !value.includes('\0')
+}
+
+function isUsageTime(value: unknown): value is number {
+  return isPositiveInteger(value) && value <= 8.64e15
+}
+
+export function isMobileAccountUsageResult(value: unknown): value is MobileAccountUsageResult {
+  if (!isRecord(value) || typeof value['complete'] !== 'boolean') return false
+  const entries = value['entries']
+  if (!Array.isArray(entries) || entries.length > MAX_ACCOUNT_USAGE_ENTRIES) return false
+  const keys = new Set<string>()
+  for (const entry of entries as unknown[]) {
+    if (!isRecord(entry)) return false
+    const { agentId, agentName, authority, kind } = entry
+    if (!isUsageKeyPart(agentId) || (authority !== undefined && !isUsageKeyPart(authority))) {
+      return false
+    }
+    if (!isBoundedNonEmptyString(agentName, MAX_ACCOUNT_USAGE_LABEL_LENGTH)) return false
+    const key = accountUsageKey(agentId, authority)
+    if (keys.has(key)) return false
+    keys.add(key)
+    if (kind === 'unavailable') continue
+    if (kind !== 'subscription' && kind !== 'balance' && kind !== 'quota') return false
+    const { source, fetchedAt, staleAt, planLabel, currency, used, limit, remaining, windows } =
+      entry
+    if (source !== 'provider' && (source !== 'official' || kind !== 'subscription')) return false
+    if (!isUsageTime(fetchedAt) || !isUsageTime(staleAt) || staleAt < fetchedAt) return false
+    if (
+      planLabel !== undefined &&
+      !isBoundedNonEmptyString(planLabel, MAX_ACCOUNT_USAGE_LABEL_LENGTH)
+    ) {
+      return false
+    }
+    if (currency !== undefined && currency !== 'USD' && currency !== 'CNY') return false
+    const amounts = [used, limit, remaining]
+    if (!amounts.every((amount) => amount === undefined || isFiniteNumber(amount))) return false
+    if (!Array.isArray(windows) || windows.length > MAX_ACCOUNT_USAGE_WINDOWS) return false
+    const hasAmount = amounts.some(isFiniteNumber)
+    if (hasAmount && currency === undefined) return false
+    if (windows.length === 0 && !hasAmount) return false
+    for (const window of windows as unknown[]) {
+      if (!isRecord(window)) return false
+      const { label, usedPercent, resetsAt } = window
+      if (!isBoundedNonEmptyString(label, MAX_ACCOUNT_USAGE_LABEL_LENGTH)) return false
+      if (!isFiniteNumber(usedPercent) || usedPercent < 0 || usedPercent > 100) return false
+      if (resetsAt !== undefined && !isUsageTime(resetsAt)) return false
+    }
+  }
+  return true
 }
 
 export function isMobileSessionRef(value: unknown): value is MobileSessionRef {

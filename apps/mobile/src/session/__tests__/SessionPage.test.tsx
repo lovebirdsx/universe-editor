@@ -1,6 +1,8 @@
 import {
   MOBILE_PROTOCOL_VERSION,
+  type CommandFrame,
   type HelloOkFrame,
+  type MobileAccountUsageResult,
   type ServerFrame,
 } from '@universe-editor/mobile-protocol'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
@@ -129,6 +131,301 @@ function openPage(
   )
   return { harness, onBack, onFinished }
 }
+
+describe('SessionPage account usage', () => {
+  function usageCommands(socket: FakeWebSocket): CommandFrame[] {
+    return (sentFrames(socket) as CommandFrame[]).filter(
+      (frame) => frame.type === 'command' && frame.kind === 'getAccountUsage',
+    )
+  }
+
+  it('reads on entry and opens only the matching account without losing the draft', async () => {
+    const { harness } = openPage()
+    const { client, socket } = harness
+    const button = () => screen.getByRole('button', { name: /^账号额度：/u })
+    expect(screen.queryByRole('button', { name: /^账号额度：/u })).toBeNull()
+    expect(usageCommands(socket)).toHaveLength(0)
+
+    feed(
+      socket,
+      sessionSnapshotFrame(1, {
+        summary: sessionSummary('s1', { agentId: 'codex', authority: 'ssh-remote+dev' }),
+        usage: { used: 1, size: 10 },
+      }),
+    )
+    expect(button().textContent).toBe('—')
+    expect(screen.getByTestId('context-usage').textContent).toBe('10%')
+    const [command] = usageCommands(socket)
+    expect(command?.payload).toEqual({})
+    const now = Math.max(1, Math.floor(client.serverNow()))
+    const result: MobileAccountUsageResult = {
+      complete: true,
+      entries: [
+        {
+          agentId: 'codex',
+          agentName: 'Codex',
+          kind: 'subscription',
+          source: 'official',
+          fetchedAt: now,
+          staleAt: now + 60_000,
+          windows: [{ label: '5-hour', usedPercent: 90 }],
+        },
+        {
+          agentId: 'codex',
+          agentName: 'Codex',
+          authority: 'ssh-remote+dev',
+          kind: 'subscription',
+          source: 'official',
+          fetchedAt: now,
+          staleAt: now + 60_000,
+          windows: [
+            { label: '5 小时', usedPercent: 38 },
+            { label: '每周', usedPercent: 81 },
+          ],
+        },
+      ],
+    }
+    await act(async () => {
+      socket.serverSend({ type: 'command_result', requestId: command!.requestId, ok: true, result })
+    })
+    expect(button().textContent).toBe('19%')
+    expect(button().getAttribute('aria-label')).toBe('账号额度：每周 剩余 19%')
+    const input = screen.getByTestId<HTMLTextAreaElement>('composer-input')
+    fireEvent.change(input, { target: { value: 'draft text' } })
+    fireEvent.click(button())
+    const dialog = screen.getByRole('dialog', {
+      name: strings.sessionAccountUsageSubscriptionDetails,
+    })
+    const details = within(dialog)
+    expect(details.getByText('62%', { exact: true })).toBeTruthy()
+    expect(details.getByText('19%', { exact: true })).toBeTruthy()
+    expect(details.queryByText('10%', { exact: true })).toBeNull()
+    expect(details.queryByRole('button', { name: strings.accountUsageRefresh })).toBeNull()
+    expect(usageCommands(socket)).toHaveLength(1)
+    fireEvent.click(button())
+    expect(
+      screen.queryByRole('dialog', { name: strings.sessionAccountUsageSubscriptionDetails }),
+    ).toBeNull()
+    expect(input.value).toBe('draft text')
+  })
+
+  function subscription(staleAt: number, resetsAt?: number): MobileAccountUsageResult {
+    return {
+      complete: true,
+      entries: [
+        {
+          agentId: 'echo',
+          agentName: 'Echo',
+          kind: 'subscription',
+          source: 'official',
+          fetchedAt: 1,
+          staleAt,
+          windows: [
+            { label: '5-hour', usedPercent: 38, ...(resetsAt === undefined ? {} : { resetsAt }) },
+          ],
+        },
+      ],
+    }
+  }
+
+  async function reply(socket: FakeWebSocket, result: MobileAccountUsageResult): Promise<void> {
+    const command = usageCommands(socket).at(-1)!
+    await act(async () => {
+      socket.serverSend({ type: 'command_result', requestId: command.requestId, ok: true, result })
+    })
+  }
+
+  function advance(timers: FakeTimers, ms: number): void {
+    act(() => {
+      timers.advance(ms)
+      vi.advanceTimersByTime(ms)
+    })
+  }
+
+  it('shows PC quota rows for the interface reading and refreshes without force', async () => {
+    const {
+      harness: { socket, client },
+    } = openPage()
+    feed(socket, sessionSnapshotFrame(1))
+    const now = Math.floor(client.serverNow())
+    const reading = {
+      agentId: 'echo',
+      agentName: 'Echo',
+      source: 'provider',
+      kind: 'quota',
+      currency: 'CNY',
+      fetchedAt: Math.max(1, now),
+      staleAt: now + 60_000,
+      used: 497.13,
+      limit: 1500,
+      remaining: 1002.87,
+      windows: [],
+    } as const
+    await reply(socket, { complete: true, entries: [reading] })
+    fireEvent.click(screen.getByRole('button', { name: /^账号额度：/u }))
+    const details = within(
+      screen.getByRole('dialog', { name: strings.sessionAccountUsageAccountDetails }),
+    )
+    expect(details.getByText('配额')).toBeTruthy()
+    expect(details.getByText('¥1002.87', { exact: true })).toBeTruthy()
+    expect(details.getByText('已用：¥497.13')).toBeTruthy()
+    expect(details.getByText('额度上限：¥1500.00')).toBeTruthy()
+    expect(details.getByText('剩余：¥1002.87')).toBeTruthy()
+    expect(details.getByText(/^更新于/u)).toBeTruthy()
+    expect(details.queryByText('API 接口额度')).toBeNull()
+    fireEvent.click(details.getByRole('button', { name: strings.accountUsageRefresh }))
+    expect(usageCommands(socket).map((frame) => frame.payload)).toEqual([{}, {}])
+    await reply(socket, {
+      complete: true,
+      entries: [{ ...reading, kind: 'subscription', limit: 1500, remaining: 1000 }],
+    })
+    expect(details.getByText('订阅', { exact: true })).toBeTruthy()
+    expect(details.queryByText(strings.sessionAccountUsageSubscription)).toBeNull()
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(
+      screen.queryByRole('dialog', { name: strings.sessionAccountUsageAccountDetails }),
+    ).toBeNull()
+  })
+
+  it('refreshes after a turn even with fresh data, but coalesces completions during cooldown', async () => {
+    vi.useFakeTimers()
+    try {
+      const {
+        harness: { socket, timers },
+      } = openPage()
+      feed(socket, sessionSnapshotFrame(1))
+      await reply(socket, subscription(90_001))
+      advance(timers, 5000)
+      feed(socket, sessionSnapshotFrame(2, { summary: sessionSummary('s1', { status: 'idle' }) }))
+      feed(socket, sessionSnapshotFrame(3))
+      feed(socket, sessionSnapshotFrame(4, { summary: sessionSummary('s1', { status: 'idle' }) }))
+      advance(timers, 24_999)
+      expect(usageCommands(socket)).toHaveLength(1)
+      advance(timers, 1)
+      expect(usageCommands(socket).map((frame) => frame.payload)).toEqual([{}, {}])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('rechecks once at reset without looping if the gateway returns the same old window', async () => {
+    vi.useFakeTimers()
+    try {
+      const {
+        harness: { socket, timers },
+      } = openPage()
+      const usageButton = () => screen.getByRole('button', { name: /^账号额度：/u })
+      feed(socket, sessionSnapshotFrame(1))
+      const result = subscription(90_001, 5_001)
+      await reply(socket, result)
+      expect(usageButton().textContent).toBe('62%')
+      advance(timers, 5000)
+      expect(usageButton().textContent).toBe('—')
+      expect(usageCommands(socket)).toHaveLength(1)
+      advance(timers, 25_000)
+      expect(usageCommands(socket).map((frame) => frame.payload)).toEqual([{}, {}])
+      await reply(socket, result)
+      advance(timers, 30_000)
+      expect(usageCommands(socket)).toHaveLength(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('skips automatic requests while hidden and rechecks on foreground or details open', async () => {
+    vi.useFakeTimers()
+    let visibility: DocumentVisibilityState = 'visible'
+    const visibilityState = vi
+      .spyOn(document, 'visibilityState', 'get')
+      .mockImplementation(() => visibility)
+    const show = (next: DocumentVisibilityState): void => {
+      visibility = next
+      act(() => document.dispatchEvent(new Event('visibilitychange')))
+    }
+    try {
+      const {
+        harness: { socket, timers },
+      } = openPage()
+      feed(socket, sessionSnapshotFrame(1))
+      await reply(socket, subscription(5_001))
+      show('hidden')
+      advance(timers, 30_000)
+      expect(usageCommands(socket)).toHaveLength(1)
+      show('visible')
+      expect(usageCommands(socket).map((frame) => frame.payload)).toEqual([{}, {}])
+      await reply(socket, { complete: true, entries: [] })
+      feed(socket, { type: 'pong', t: timers.now() })
+      advance(timers, 30_000)
+      expect(usageCommands(socket)).toHaveLength(2)
+      fireEvent.click(screen.getByRole('button', { name: /^账号额度：/u }))
+      expect(usageCommands(socket).map((frame) => frame.payload)).toEqual([{}, {}, {}])
+    } finally {
+      visibilityState.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
+  it.each(['disconnect', 'remove'] as const)(
+    'cancels a queued post-turn read on %s',
+    async (event) => {
+      vi.useFakeTimers()
+      try {
+        const {
+          harness: { socket, timers },
+        } = openPage()
+        feed(socket, sessionSnapshotFrame(1))
+        await reply(socket, subscription(90_001))
+        feed(socket, sessionSnapshotFrame(2, { summary: sessionSummary('s1', { status: 'idle' }) }))
+        if (event === 'remove') feed(socket, { type: 'session_removed', ref: sessionRef() })
+        else act(() => socket.serverClose(1006))
+        advance(timers, 30_000)
+        expect(usageCommands(socket)).toHaveLength(1)
+      } finally {
+        vi.useRealTimers()
+      }
+    },
+  )
+
+  it('does not show another host’s reading when this session has no match', () => {
+    const {
+      harness: { client, socket },
+    } = openPage()
+    const now = Math.max(1, Math.floor(client.serverNow()))
+    act(() =>
+      client.getAccountUsageStore().apply({
+        complete: true,
+        entries: [
+          {
+            agentId: 'echo',
+            agentName: 'Echo',
+            authority: 'ssh-remote+dev',
+            kind: 'balance',
+            source: 'provider',
+            fetchedAt: now,
+            staleAt: now + 60_000,
+            currency: 'USD',
+            remaining: 12.4,
+            windows: [],
+          },
+        ],
+      }),
+    )
+    feed(socket, sessionSnapshotFrame(1))
+    const button = screen.getByRole('button', { name: /^账号额度：/u })
+    expect(button.textContent).toBe('—')
+    fireEvent.click(button)
+    const details = within(
+      screen.getByRole('dialog', { name: strings.sessionAccountUsageAccountDetails }),
+    )
+    expect(details.getByRole('status').textContent).toBe(strings.accountUsageLoading)
+    expect(details.queryByText('$12.40')).toBeNull()
+    feed(socket, { type: 'session_removed', ref: sessionRef() })
+    expect(
+      screen.queryByRole('dialog', { name: strings.sessionAccountUsageAccountDetails }),
+    ).toBeNull()
+    expect(screen.queryByRole('button', { name: /^账号额度：/u })).toBeNull()
+  })
+})
 
 describe('SessionPage snapshot rendering', () => {
   it('renders the header, user message and markdown reply', () => {
@@ -343,9 +640,9 @@ describe('SessionPage snapshot rendering', () => {
     expect(rows).toHaveLength(3)
     fireEvent.click(within(rows[0]!).getByRole('button'))
 
-    const command = sentFrames(harness.socket).find((frame) => frameType(frame) === 'command') as
-      | { type: 'command'; requestId: string; kind: string; payload: unknown }
-      | undefined
+    const command = (sentFrames(harness.socket) as CommandFrame[]).find(
+      (frame) => frame.type === 'command' && frame.kind === 'getToolCallDetail',
+    )
     expect(command).toMatchObject({
       kind: 'getToolCallDetail',
       payload: { toolCallId: 't1' },
@@ -373,7 +670,9 @@ describe('SessionPage snapshot rendering', () => {
     fireEvent.click(within(rows[0]!).getByRole('button'))
     await waitFor(() => expect(screen.getByText('hello')).toBeTruthy())
     expect(
-      sentFrames(harness.socket).filter((frame) => frameType(frame) === 'command'),
+      (sentFrames(harness.socket) as CommandFrame[]).filter(
+        (frame) => frame.type === 'command' && frame.kind === 'getToolCallDetail',
+      ),
     ).toHaveLength(1)
   })
 
@@ -414,9 +713,9 @@ describe('SessionPage snapshot rendering', () => {
     feed(harness.socket, sessionSnapshotFrame(1, { pendingPermission: pendingPermission() }))
 
     fireEvent.click(screen.getAllByTestId('permission-option')[0]!)
-    const command = sentFrames(harness.socket).find((frame) => frameType(frame) === 'command') as
-      | { requestId: string; kind: string; payload: unknown }
-      | undefined
+    const command = (sentFrames(harness.socket) as CommandFrame[]).find(
+      (frame) => frame.type === 'command' && frame.kind === 'resolvePermission',
+    )
     expect(command).toMatchObject({ kind: 'resolvePermission', payload: { requestId: 'req-1' } })
     expect(screen.getByText(strings.pendingSubmitting)).toBeTruthy()
 
@@ -484,9 +783,9 @@ describe('SessionPage snapshot rendering', () => {
       feed(harness.socket, sessionSnapshotFrame(1, { pendingPermission: pendingPermission() }))
 
       fireEvent.click(screen.getAllByTestId('permission-option')[0]!)
-      const command = sentFrames(harness.socket).find((frame) => frameType(frame) === 'command') as
-        | { requestId: string }
-        | undefined
+      const command = (sentFrames(harness.socket) as CommandFrame[]).find(
+        (frame) => frame.type === 'command' && frame.kind === 'resolvePermission',
+      )
       feed(harness.socket, {
         type: 'command_result',
         requestId: command!.requestId,
@@ -587,6 +886,7 @@ describe('SessionPage snapshot rendering', () => {
     })
     expect(screen.queryByText(strings.sessionRemovedTitle)).toBeNull()
     expect(screen.getByText('hello')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /^账号额度：/u })).toBeNull()
 
     feed(
       harness.socket,
@@ -1568,7 +1868,9 @@ describe('SessionPage session settings', () => {
 
   it('queries settings only after a chip is opened', async () => {
     const harness = openSessionPage()
-    expect(commands(harness.socket)).toHaveLength(0)
+    expect(
+      commands(harness.socket).filter((command) => command.kind === 'getSessionSettings'),
+    ).toHaveLength(0)
 
     fireEvent.click(screen.getByTestId('mcp-chip'))
     const command = commands(harness.socket).at(-1)!

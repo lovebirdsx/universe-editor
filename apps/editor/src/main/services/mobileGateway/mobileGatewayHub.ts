@@ -7,7 +7,9 @@
  *--------------------------------------------------------------------------------------------*/
 
 import {
+  CancellationError,
   CancellationTokenSource,
+  DeferredPromise,
   normalizePlatform,
   relativePathUnder,
   URI,
@@ -40,12 +42,14 @@ import {
   serializeFrame,
   type CommandFrame,
   type DraftUpdateFrame,
+  type GetAccountUsagePayload,
   type GetNewSessionOptionsPayload,
   type GetSessionSettingsPayload,
   type ListDirectoryPayload,
   type RestartAgentProcessPayload,
   type SetSessionMcpServersPayload,
   type SetSubagentModelPayload,
+  type MobileAccountUsageResult,
   type MobileAgentCandidate,
   type MobileAttentionKind,
   type MobileDeliveryExpectation,
@@ -99,6 +103,7 @@ import { isSameWorkspace } from '../window/workspaceWindowRouting.js'
 export { isSameWorkspace } from '../window/workspaceWindowRouting.js'
 import { MobileDraftRegistry, isDraftEmpty } from './mobileDraftRegistry.js'
 import { WorkspaceDirectoryBrowseError } from './workspaceDirectoryBrowser.js'
+import { mergeAccountUsage } from './usageAggregation.js'
 import { describeFsError } from '../../../shared/mobileGateway/workspaceFsErrors.js'
 
 /** Once a socket has this much queued we drop deltas and ask the phone to resync. */
@@ -309,6 +314,8 @@ const INBOX_LIST_TIMEOUT_MS = 5_000
 const SESSION_READY_TIMEOUT_MS = 10_000
 /** List agents: also bound by the phone's own 10s command timeout. */
 const LIST_AGENTS_TIMEOUT_MS = 10_000
+const ACCOUNT_USAGE_TIMEOUT_MS = 20_000
+const ACCOUNT_USAGE_PARTIAL_GRACE_MS = 2_000
 /** Fork / rewind / side-task commands wait on an agent fork RPC plus a resume. */
 const LONG_COMMAND_TIMEOUT_MS = 120_000
 /**
@@ -1468,6 +1475,8 @@ export class MobileGatewayHub {
         return this._getNewSessionOptions(frame.payload as GetNewSessionOptionsPayload)
       case 'listAgents':
         return this._listAgents()
+      case 'getAccountUsage':
+        return this._getAccountUsage(frame.payload as GetAccountUsagePayload)
       case 'listSessionHistory':
         return this._listSessionHistory()
       case 'openSession': {
@@ -1888,21 +1897,27 @@ export class MobileGatewayHub {
    * `rendererReady`: a reload kills the old renderer's wiring, and the next
    * successful ping must rebuild it. Retries stop at the shared deadline.
    */
-  private async _waitForBridgeReady(entry: WindowEntry, deadline: number): Promise<boolean> {
-    while (Date.now() < deadline) {
+  private async _waitForBridgeReady(
+    entry: WindowEntry,
+    deadline: number,
+    token?: CancellationToken,
+  ): Promise<boolean> {
+    while (!token?.isCancellationRequested && Date.now() < deadline) {
       if (this._windows.get(entry.windowId) !== entry) return false
       try {
         await callWithToken(
-          (token) => entry.bridge.ping(token),
+          (probeToken) => entry.bridge.ping(probeToken),
           Math.max(1, Math.min(BRIDGE_PING_TIMEOUT_MS, deadline - Date.now())),
+          token,
         )
-        return true
+        return !token?.isCancellationRequested
       } catch {
+        if (token?.isCancellationRequested) return false
         // Transport drop, ChannelNotFound, channel disposed, or timeout: retry.
         if (this._windows.get(entry.windowId) === entry) this._markRendererLost(entry)
       }
       const sleepMs = Math.min(BRIDGE_PING_INTERVAL_MS, deadline - Date.now())
-      if (sleepMs > 0) await new Promise<void>((resolve) => setTimeout(resolve, sleepMs))
+      if (sleepMs > 0) await waitForBridgeRetry(sleepMs, token)
     }
     return false
   }
@@ -1911,12 +1926,16 @@ export class MobileGatewayHub {
    * Probe until the renderer channel answers, then run the deferred wiring on
    * the first success. Used by both the command path and the background sync.
    */
-  private async _ensureWindowReady(entry: WindowEntry, deadline: number): Promise<boolean> {
-    if (!(await this._waitForBridgeReady(entry, deadline))) {
-      this._scheduleReprobe(entry)
+  private async _ensureWindowReady(
+    entry: WindowEntry,
+    deadline: number,
+    token?: CancellationToken,
+  ): Promise<boolean> {
+    if (!(await this._waitForBridgeReady(entry, deadline, token))) {
+      if (!token?.isCancellationRequested) this._scheduleReprobe(entry)
       return false
     }
-    if (this._windows.get(entry.windowId) !== entry) return false
+    if (token?.isCancellationRequested || this._windows.get(entry.windowId) !== entry) return false
     if (!entry.rendererReady) {
       entry.rendererReady = true
       this._syncWindow(entry)
@@ -2129,6 +2148,64 @@ export class MobileGatewayHub {
     } catch (err) {
       this._logger.warn(`mobile listAgents failed: ${String(err)}`)
       return failOutcome('internal')
+    }
+  }
+
+  private async _getAccountUsage(payload: GetAccountUsagePayload): Promise<CommandOutcome> {
+    const windows = [...this._windows.values()]
+    const deadline = Date.now() + ACCOUNT_USAGE_TIMEOUT_MS
+    const request = new CancellationTokenSource()
+    const token = request.token
+    const partial = new DeferredPromise<void>()
+    let graceTimer: ReturnType<typeof setTimeout> | undefined
+    const answers = new Map<WindowEntry, MobileAccountUsageResult>()
+    const allDone = Promise.allSettled(
+      windows.map(async (entry) => {
+        if (!(await this._ensureWindowReady(entry, deadline, token))) return
+        const result = await callWithToken(
+          (bridgeToken) => entry.bridge.getAccountUsage(payload, bridgeToken),
+          Math.max(1, deadline - Date.now()),
+          token,
+        )
+        if (token.isCancellationRequested) return
+        answers.set(entry, result)
+        // Empty and unavailable responses cannot establish that the other windows have no data.
+        if (
+          !payload.force &&
+          graceTimer === undefined &&
+          result.entries.some((item) => item.kind !== 'unavailable')
+        ) {
+          graceTimer = setTimeout(
+            () => partial.complete(undefined),
+            Math.max(0, Math.min(ACCOUNT_USAGE_PARTIAL_GRACE_MS, deadline - Date.now())),
+          )
+        }
+      }),
+    )
+    try {
+      await Promise.race([allDone, partial.p])
+    } finally {
+      if (graceTimer !== undefined) clearTimeout(graceTimer)
+      request.dispose(true)
+    }
+
+    const available = windows.flatMap((entry) => {
+      const result = answers.get(entry)
+      return result === undefined ? [] : [result]
+    })
+    if (available.length < windows.length) {
+      this._logger.debug(
+        `mobile getAccountUsage: ${available.length}/${windows.length} windows answered`,
+      )
+    }
+    if (available.length === 0 && windows.length > 0) return failOutcome('internal')
+    return {
+      ok: true,
+      result: {
+        entries: mergeAccountUsage(available),
+        complete:
+          available.length === windows.length && available.every((result) => result.complete),
+      } satisfies MobileAccountUsageResult,
     }
   }
 
@@ -3194,37 +3271,62 @@ async function mapWithConcurrency<T>(
   await Promise.all(workers)
 }
 
-function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+function waitForBridgeRetry(delayMs: number, token?: CancellationToken): Promise<void> {
+  if (token?.isCancellationRequested) return Promise.resolve()
+  return new Promise((resolve) => {
+    const finish = (): void => {
+      clearTimeout(timer)
+      cancellation?.dispose()
+      resolve()
+    }
+    const timer = setTimeout(finish, delayMs)
+    const cancellation = token?.onCancellationRequested(finish)
+  })
+}
+
+function withTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  token?: CancellationToken,
+): Promise<T> {
   return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(
-      () => reject(new Error(`mobile command timed out after ${timeoutMs}ms`)),
-      timeoutMs,
-    )
+    const cleanup = (): void => {
+      clearTimeout(timer)
+      cancellation?.dispose()
+    }
+    const timer = setTimeout(() => {
+      cleanup()
+      reject(new Error(`mobile command timed out after ${timeoutMs}ms`))
+    }, timeoutMs)
+    const cancellation = token?.onCancellationRequested(() => {
+      cleanup()
+      reject(new CancellationError())
+    })
     promise.then(
       (value) => {
-        clearTimeout(timer)
+        cleanup()
         resolve(value)
       },
       (error: unknown) => {
-        clearTimeout(timer)
+        cleanup()
         reject(error)
       },
     )
   })
 }
 
-/**
- * Bound a bridge call and cancel it on timeout. Cancelling releases the channel
- * client's pending request instead of leaving it until the window closes; a
- * cancel after success is a no-op because the listener is already removed.
- */
-function callWithToken<T>(
+/** Bound a bridge call and release the channel's pending request on timeout or parent cancellation. */
+async function callWithToken<T>(
   call: (token: CancellationToken) => Promise<T>,
   timeoutMs: number,
+  parent?: CancellationToken,
 ): Promise<T> {
-  const cts = new CancellationTokenSource()
-  return withTimeout(call(cts.token), timeoutMs).finally(() => {
-    cts.cancel()
-    cts.dispose()
-  })
+  if (parent?.isCancellationRequested) throw new CancellationError()
+  const cts = new CancellationTokenSource(parent)
+  try {
+    const token = cts.token
+    return await withTimeout(call(token), timeoutMs, token)
+  } finally {
+    cts.dispose(true)
+  }
 }

@@ -1,5 +1,10 @@
+import {
+  MAX_ACCOUNT_USAGE_ENTRIES,
+  MAX_ACCOUNT_USAGE_WINDOWS,
+} from '@universe-editor/mobile-protocol'
 import { describe, expect, it } from 'vitest'
 import {
+  isMobileAccountUsageResult,
   isMobileDirectoryListing,
   isMobileNewSessionOptions,
   isMobilePromptRefSuggestionsResult,
@@ -19,6 +24,59 @@ import {
 } from '../commandResults.js'
 
 describe('command result guards', () => {
+  it('accepts bounded account usage and rejects malformed or duplicate data', () => {
+    const entry = {
+      agentId: 'codex',
+      agentName: 'Codex',
+      kind: 'subscription',
+      source: 'official',
+      fetchedAt: 1_780_000_000_000,
+      staleAt: 1_780_000_600_000,
+      windows: [{ label: 'Weekly', usedPercent: 23.5 }],
+    }
+    expect(
+      isMobileAccountUsageResult({
+        complete: true,
+        entries: [entry, { ...entry, authority: 'ssh-remote+dev', source: 'provider' }],
+      }),
+    ).toBe(true)
+    expect(isMobileAccountUsageResult({ complete: false, entries: [] })).toBe(true)
+    expect(isMobileAccountUsageResult({ entries: [] })).toBe(false)
+    expect(isMobileAccountUsageResult({ complete: 'false', entries: [] })).toBe(false)
+    expect(
+      isMobileAccountUsageResult({ complete: true, entries: [{ ...entry, source: undefined }] }),
+    ).toBe(false)
+    expect(
+      isMobileAccountUsageResult({ complete: true, entries: [{ ...entry, source: 'unknown' }] }),
+    ).toBe(false)
+    expect(
+      isMobileAccountUsageResult({ complete: true, entries: [{ ...entry, kind: 'quota' }] }),
+    ).toBe(false)
+    expect(isMobileAccountUsageResult({ complete: true, entries: [entry, entry] })).toBe(false)
+    expect(
+      isMobileAccountUsageResult({
+        complete: true,
+        entries: [{ ...entry, windows: [{ label: 'Weekly', usedPercent: 101 }] }],
+      }),
+    ).toBe(false)
+    expect(
+      isMobileAccountUsageResult({
+        complete: true,
+        entries: [
+          {
+            ...entry,
+            windows: Array.from({ length: MAX_ACCOUNT_USAGE_WINDOWS + 1 }, () => entry.windows[0]),
+          },
+        ],
+      }),
+    ).toBe(false)
+    expect(
+      isMobileAccountUsageResult({
+        complete: true,
+        entries: Array.from({ length: MAX_ACCOUNT_USAGE_ENTRIES + 1 }, () => entry),
+      }),
+    ).toBe(false)
+  })
   it('accepts a complete session ref and rejects malformed halves', () => {
     expect(isMobileSessionRef({ windowId: 1, localId: 's1' })).toBe(true)
     expect(isMobileSessionRef({ windowId: 1, localId: 's1', durableId: 'durable-1' })).toBe(true)

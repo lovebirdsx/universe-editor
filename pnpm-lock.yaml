@@ -559,9 +559,15 @@ importers:
       '@universe-editor/mobile-protocol':
         specifier: workspace:*
         version: link:../../packages/mobile-protocol
+      '@universe-editor/workbench-ui':
+        specifier: workspace:*
+        version: link:../../packages/workbench-ui
       html-to-image:
         specifier: 'catalog:'
         version: 1.11.13
+      lucide-react:
+        specifier: 'catalog:'
+        version: 0.460.0(react@19.2.5)
       react:
         specifier: 'catalog:'
         version: 19.2.5
