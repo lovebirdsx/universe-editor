@@ -55,6 +55,8 @@
  *                                          local and remote hosts)
  *    - report-reply-image                → emits one ACP image block as the reply
  *    - report-markdown-image             → emits a data-URI markdown image
+ *    - report-mermaid                    → emits a mermaid fence at line start
+ *                                          (the phone renders it as a diagram)
  *    - elicit-form                       → sends elicitation/create (form mode),
  *                                          echoes the user's response
  *    - elicit-url                        → sends elicitation/create (url mode),
@@ -1148,6 +1150,21 @@ async function runPrompt(id, params) {
       update: {
         sessionUpdate: 'agent_message_chunk',
         content: { type: 'text', text: `![demo](data:image/png;base64,${PNG_BASE64})` },
+      },
+    })
+    activeTurns.delete(sessionId)
+    return reply(id, { stopReason: 'end_turn' })
+  }
+
+  // Test directive: "report-mermaid" emits a fenced diagram at line start so
+  // the phone markdown renderer turns it into an SVG. The default echo path
+  // prefixes "echo: ", which keeps the fence inline and unparseable.
+  if (userText === 'report-mermaid') {
+    notify('session/update', {
+      sessionId,
+      update: {
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: '```mermaid\ngraph TD\n  A[Phone] --> B[PC]\n```' },
       },
     })
     activeTurns.delete(sessionId)

@@ -1270,6 +1270,38 @@ test.describe('mobile gateway', () => {
     }
   })
 
+  test('@p1 renders mermaid diagrams in agent replies on the phone', async ({
+    page,
+    workbench,
+  }) => {
+    await startEchoSession(page, workbench)
+    const { browser, context, phone } = await pairPhone(page, workbench)
+    try {
+      await openFirstPhoneSession(phone)
+      const input = phone.getByTestId('composer-input')
+
+      await input.fill('report-mermaid')
+      await phone.getByTestId('composer-send').click()
+
+      // The lazy mermaid chunk is fetched from the gateway on first use.
+      const diagram = phone.getByTestId('mermaid-block').last()
+      await expect(diagram).toBeVisible({ timeout: 20_000 })
+      await expect(diagram.locator('svg').first()).toBeVisible()
+
+      await diagram.click()
+      await expect(phone.getByTestId('mermaid-preview')).toBeVisible()
+      await expect(
+        phone.getByTestId('mermaid-preview-content').locator('svg').first(),
+      ).toBeVisible()
+      await phone.keyboard.press('Escape')
+      await expect(phone.getByTestId('mermaid-preview')).toHaveCount(0)
+      await expect(phone.getByTestId('mermaid-block').last()).toBeVisible()
+    } finally {
+      await context.close()
+      await browser.close()
+    }
+  })
+
   test('@p1 shows a foreground notification for a permission and routes the toast', async ({
     page,
     workbench,

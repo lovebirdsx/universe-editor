@@ -58,7 +58,7 @@ test('src 模式项的 src/index.ts 存在', () => {
   }
 })
 
-test('inputDirsFor: main 吃 8 项、renderer 吃 6 项（含 extension-gallery/dist）', () => {
+test('inputDirsFor: main 吃 8 项、renderer 吃 7 项（含 extension-gallery/dist）', () => {
   assert.deepEqual(
     inputDirsFor('main').map((p) =>
       p
@@ -88,6 +88,7 @@ test('inputDirsFor: main 吃 8 项、renderer 吃 6 项（含 extension-gallery/
       'packages/primitives/src',
       'packages/platform/src',
       'packages/acp-view-model/src',
+      'packages/mermaid-runtime/src',
       'packages/workbench-ui/src',
       'packages/extensions-common/src',
       'packages/extension-gallery/dist',
@@ -114,6 +115,7 @@ test('aliasMapFor / externExcludesFor / optimizeExcludesFor 输出快照', () =>
     '@universe-editor/primitives',
     '@universe-editor/platform',
     '@universe-editor/acp-view-model',
+    '@universe-editor/mermaid-runtime',
     '@universe-editor/workbench-ui',
     '@universe-editor/extensions-common',
   ])
@@ -131,6 +133,7 @@ test('aliasMapFor / externExcludesFor / optimizeExcludesFor 输出快照', () =>
     '@universe-editor/primitives',
     '@universe-editor/platform',
     '@universe-editor/acp-view-model',
+    '@universe-editor/mermaid-runtime',
     '@universe-editor/workbench-ui',
     '@universe-editor/extensions-common',
   ])

@@ -522,7 +522,12 @@ function MessageItem({
   const showActions = onOpenMessageActions !== undefined && !streaming && hasCopyableContent(item)
   return (
     <div className="message message--agent" data-testid="agent-message" ref={rootRef}>
-      <MarkdownView text={item.text} testId="agent-markdown" imageLoader={client} />
+      <MarkdownView
+        text={item.text}
+        testId="agent-markdown"
+        imageLoader={client}
+        streaming={streaming}
+      />
       {item.images !== undefined && item.images.length > 0 && (
         <MessageImages messageId={item.id} images={item.images} client={client} />
       )}
@@ -589,7 +594,11 @@ function ThoughtItem({
       </button>
       {expanded && (
         <div className="thought__body">
-          <MarkdownView text={item.text} imageLoader={client} />
+          <MarkdownView
+            text={item.text}
+            imageLoader={client}
+            streaming={item.streaming && running}
+          />
           {item.images !== undefined && item.images.length > 0 && (
             <MessageImages messageId={item.id} images={item.images} client={client} />
           )}

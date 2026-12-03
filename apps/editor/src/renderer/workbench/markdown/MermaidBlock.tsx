@@ -11,10 +11,10 @@
 
 import { useEffect, useState } from 'react'
 import { IThemeService, isDark as isDarkScheme } from '@universe-editor/platform'
+import { MermaidLoader } from '@universe-editor/mermaid-runtime'
 import { CodeBlock } from '../agents/CodeBlock.js'
 import { useService } from '../useService.js'
 import { MermaidDiagram } from './MermaidDiagram.js'
-import { MermaidLoader } from './mermaidLoader.js'
 import { useMarkdownStreaming } from './markdownStreamingContext.js'
 
 function useIsDarkTheme(): boolean {

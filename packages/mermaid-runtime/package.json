@@ -1,0 +1,35 @@
+{
+  "name": "@universe-editor/mermaid-runtime",
+  "version": "0.0.0",
+  "description": "Lazy-loaded Mermaid render runtime (strict security mode, serialized rendering) shared by the editor renderer and the phone PWA.",
+  "private": true,
+  "type": "module",
+  "sideEffects": false,
+  "files": [
+    "dist"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsgo --build",
+    "typecheck": "tsgo --build",
+    "test": "vitest run",
+    "lint": "eslint src --cache --cache-strategy content",
+    "lint:fix": "eslint --fix src",
+    "dev": "tsgo --build --watch",
+    "clean": "tsgo --build --clean"
+  },
+  "dependencies": {
+    "mermaid": "catalog:"
+  },
+  "devDependencies": {
+    "@universe-editor/config-ts": "workspace:*",
+    "eslint": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}

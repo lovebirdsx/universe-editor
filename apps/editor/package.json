@@ -83,6 +83,7 @@
     "@universe-editor/extensions-common": "workspace:*",
     "@universe-editor/git": "workspace:*",
     "@universe-editor/markdown": "workspace:*",
+    "@universe-editor/mermaid-runtime": "workspace:*",
     "@universe-editor/mobile-protocol": "workspace:*",
     "@universe-editor/node-services": "workspace:*",
     "@universe-editor/parcel-watcher-win32": "workspace:*",

@@ -14,6 +14,7 @@
   },
   "dependencies": {
     "@universe-editor/acp-view-model": "workspace:*",
+    "@universe-editor/mermaid-runtime": "workspace:*",
     "@universe-editor/mobile-protocol": "workspace:*",
     "@universe-editor/workbench-ui": "workspace:*",
     "html-to-image": "catalog:",

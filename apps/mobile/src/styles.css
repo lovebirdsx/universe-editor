@@ -3597,6 +3597,54 @@ input:focus-visible {
   font: inherit;
 }
 
+/* Mermaid diagram: fit-width inline, tap opens the full-screen viewer. */
+.md-mermaid {
+  margin: 10px 0;
+}
+
+.md-mermaid__button {
+  position: relative;
+  display: block;
+  width: 100%;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-muted);
+  color: inherit;
+  font: inherit;
+  text-align: inherit;
+  cursor: zoom-in;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.md-mermaid__canvas {
+  display: block;
+  width: 100%;
+}
+
+.md-mermaid__canvas svg {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+
+.md-mermaid__badge {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--muted);
+  pointer-events: none;
+}
+
 .md-inline-code,
 .md-math-inline {
   padding: 1px 4px;
@@ -3838,9 +3886,9 @@ input:focus-visible {
   font-size: 13px;
 }
 
-/* Full-screen image viewer ------------------------------------------------- */
+/* Full-screen pan/zoom viewer (images + Mermaid previews) ------------------- */
 
-.image-preview {
+.pan-zoom-overlay {
   position: fixed;
   top: 0;
   right: 0;
@@ -3854,7 +3902,7 @@ input:focus-visible {
   -webkit-user-select: none;
 }
 
-.image-preview__stage {
+.pan-zoom-overlay__stage {
   position: absolute;
   top: 0;
   right: 0;
@@ -3880,7 +3928,7 @@ input:focus-visible {
   transition: none;
 }
 
-.image-preview__close {
+.pan-zoom-overlay__close {
   position: absolute;
   top: calc(env(safe-area-inset-top) + 8px);
   right: calc(env(safe-area-inset-right) + 8px);
@@ -3896,7 +3944,7 @@ input:focus-visible {
   line-height: 1;
 }
 
-.image-preview__hint {
+.pan-zoom-overlay__hint {
   position: absolute;
   right: 0;
   bottom: calc(env(safe-area-inset-bottom) + 16px);
@@ -3906,6 +3954,53 @@ input:focus-visible {
   font-size: 12px;
   text-align: center;
   pointer-events: none;
+}
+
+/* Mermaid preview: fit-to-screen SVG on the page background. Must sit above
+   the report overlay (z-index 60) because reports can contain diagrams. */
+.pan-zoom-overlay.mermaid-preview {
+  z-index: 80;
+  background: var(--bg);
+}
+
+.mermaid-preview .pan-zoom-overlay__stage {
+  padding: 12px;
+}
+
+.mermaid-preview .pan-zoom-overlay__close {
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+}
+
+.mermaid-preview .pan-zoom-overlay__hint {
+  color: var(--muted);
+}
+
+.mermaid-preview__content {
+  width: 100%;
+  height: 100%;
+  transform-origin: 50% 50%;
+  will-change: transform;
+  transition: transform 180ms ease-out;
+}
+
+.mermaid-preview__content--dragging {
+  transition: none;
+}
+
+/* width/height 100% + preserveAspectRatio (mermaid's xMidYMid meet) makes
+   identity === fit-to-screen without measuring the SVG. */
+.mermaid-preview__svg {
+  width: 100%;
+  height: 100%;
+}
+
+.mermaid-preview__svg svg {
+  display: block;
+  width: 100% !important;
+  height: 100% !important;
+  max-width: none !important;
 }
 
 /* Copy-as-image fallback ---------------------------------------------------- */

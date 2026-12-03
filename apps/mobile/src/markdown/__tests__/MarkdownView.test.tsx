@@ -1,7 +1,23 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { MarkdownView } from '../MarkdownView.js'
 import { strings } from '../../strings.js'
+
+// mermaid cannot lay out under happy-dom; drive its branch through a mock.
+const { renderMock: mermaidRenderMock } = vi.hoisted(() => ({ renderMock: vi.fn() }))
+vi.mock('@universe-editor/mermaid-runtime', () => ({
+  MermaidLoader: {
+    ensureInitialized: () => Promise.resolve(),
+    render: mermaidRenderMock,
+  },
+}))
+
+beforeEach(() => {
+  mermaidRenderMock.mockReset()
+})
+
+const MERMAID_SVG = '<svg viewBox="0 0 100 50"><g/></svg>'
+const MERMAID_TEXT = '```mermaid\ngraph TD\n  A-->B\n```'
 
 describe('MarkdownView', () => {
   it('renders headings, lists, code fences and inline code', () => {
@@ -136,5 +152,35 @@ describe('MarkdownView', () => {
     await waitFor(() => screen.getByTestId('markdown-image'))
     expect(container.querySelector('a')).toBeNull()
     expect(container.querySelector('.md-link--inert')).toBeTruthy()
+  })
+})
+
+describe('Mermaid fences', () => {
+  it('renders a mermaid fence as an inline diagram', async () => {
+    mermaidRenderMock.mockResolvedValue(MERMAID_SVG)
+    render(<MarkdownView text={MERMAID_TEXT} />)
+
+    const block = await screen.findByTestId('mermaid-block')
+    expect(block.querySelector('svg')).toBeTruthy()
+    expect(mermaidRenderMock).toHaveBeenCalledWith('graph TD\n  A-->B', 'default')
+  })
+
+  it('keeps a streaming tail fence as source until the message seals', async () => {
+    mermaidRenderMock.mockResolvedValue(MERMAID_SVG)
+    const { container, rerender } = render(<MarkdownView text={MERMAID_TEXT} streaming={true} />)
+
+    expect(container.querySelector('.md-code-block__lang')?.textContent).toBe('mermaid')
+    expect(mermaidRenderMock).not.toHaveBeenCalled()
+
+    rerender(<MarkdownView text={MERMAID_TEXT} />)
+    await screen.findByTestId('mermaid-block')
+  })
+
+  it('renders a completed fence before a streaming tail paragraph', async () => {
+    mermaidRenderMock.mockResolvedValue(MERMAID_SVG)
+    render(<MarkdownView text={`${MERMAID_TEXT}\n\nWorking…`} streaming={true} />)
+
+    await screen.findByTestId('mermaid-block')
+    expect(mermaidRenderMock).toHaveBeenCalledTimes(1)
   })
 })

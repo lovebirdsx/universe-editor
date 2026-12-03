@@ -25,7 +25,7 @@ vi.mock('../../editor/monaco/MonacoLoader.js', () => ({
 }))
 
 const { renderMock } = vi.hoisted(() => ({ renderMock: vi.fn() }))
-vi.mock('../mermaidLoader.js', () => ({
+vi.mock('@universe-editor/mermaid-runtime', () => ({
   MermaidLoader: {
     ensureInitialized: () => Promise.resolve({}),
     render: renderMock,

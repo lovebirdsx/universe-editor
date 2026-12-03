@@ -1449,6 +1449,14 @@ localStorage，不走协议。后两个 key 的值为 `ask` / `never`，缺失�
 打开预览浮层（长按 / 分享 / 保存）。捕获库需要把 blob 图片 fetch 成 data URL，因此网关 CSP 的
 `connect-src` 含 `blob:`；不放开远程 `http(s)`，远程图片在截图中保持占位。
 
+**Markdown / Mermaid 渲染**：手机端的 Markdown 由 `apps/mobile/src/markdown/MarkdownView.tsx`
+基于共享 AST（`@universe-editor/acp-view-model`）自行渲染。` ```mermaid ` 围栏走
+`MermaidBlock`，经共享包 `packages/mermaid-runtime` 懒加载 `import('mermaid')`；首次出现图表时
+从网关下载同源动态 chunk（CSP `default-src 'self'` 无需放开 CDN，`style-src 'unsafe-inline'`
+覆盖 mermaid 注入的样式），之后由 Service Worker cache-first 缓存。桌面与手机共用同一个 loader
+与 `securityLevel: 'strict'`（DOMPurify）。流式消息只门控最后一个 AST 节点，已完成的图表可先渲染；
+点击图表进入 `PanZoomOverlay` 全屏查看，与图片预览共用捏合 / 拖动 / 双击 / 下滑手势。
+
 **M4 通知实现位置**：
 
 | 位置                                                                      | 职责                                                                           |
@@ -1496,7 +1504,7 @@ TLS 阶段失败 → SW 返回旧 shell → 页面看起来正常但永远离线
 1. `runtime:stage` 先跑 `pnpm --filter @universe-editor/mobile build`，产出 `apps/mobile/dist`
    （`apps/mobile` 用 `vite build --watch` 供开发）。`pnpm dev` / `pnpm dev:run` 启动前还会跑
    `scripts/dev/ensure-mobile-assets-build.mjs`：按输入指纹（mobile 自身 + 经 dist 解析的
-   mobile-protocol / acp-view-model / workbench-ui 源码）自检，过期时用 turbo 重建。否则 bump
+   mobile-protocol / acp-view-model / mermaid-runtime / workbench-ui 源码）自检，过期时用 turbo 重建。否则 bump
    `MOBILE_PROTOCOL_VERSION` 后，网关（main 走 src alias，立即是新版）仍托管旧 PWA，
    手机握手一律 4400「版本不一致」，且刷新页面也拿不到新文件。设置了
    `UNIVERSE_MOBILE_ASSETS_DIR` 时该自检跳过（自定义资源目录由使用者负责）。

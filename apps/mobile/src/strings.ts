@@ -401,6 +401,8 @@ export const strings = {
   imagePreviewClose: '关闭预览',
   imagePreviewOpen: (name: string): string => `预览图片：${name}`,
   imagePreviewGestureHint: '双指缩放 · 双击放大 · 下滑关闭',
+  mermaidPreviewTitle: 'Mermaid 图表',
+  mermaidPreviewOpen: '查看 Mermaid 图表',
   messageImageAlt: '会话图片',
   messageImageOpen: (index: number): string => `预览第 ${index + 1} 张图片`,
   messageImageUnavailable: '图片不可用',

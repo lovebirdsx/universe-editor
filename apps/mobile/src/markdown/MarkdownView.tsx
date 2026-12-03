@@ -8,7 +8,10 @@ import {
 } from '@universe-editor/acp-view-model'
 import { Fragment, createContext, useContext, useMemo, type ReactNode } from 'react'
 import { strings } from '../strings.js'
+import { CodeFenceBlock } from './CodeFenceBlock.js'
 import { MarkdownImage, type MarkdownImageLoader } from './MarkdownImage.js'
+import { MermaidBlock } from './MermaidBlock.js'
+import { MarkdownStreamingContext } from './markdownStreamingContext.js'
 import { resolveMarkdownImageSource } from './imageSource.js'
 
 export interface MarkdownViewProps {
@@ -20,6 +23,11 @@ export interface MarkdownViewProps {
    * have a gateway to resolve PC paths).
    */
   readonly imageLoader?: MarkdownImageLoader | undefined
+  /**
+   * Marks a growing agent/thought message. Only the last AST node is gated, so
+   * completed diagrams earlier in a long stream render before it seals.
+   */
+  readonly streaming?: boolean | undefined
 }
 
 const ImageLoaderContext = createContext<MarkdownImageLoader | undefined>(undefined)
@@ -30,14 +38,20 @@ const ImageLoaderContext = createContext<MarkdownImageLoader | undefined>(undefi
  * anchors, and file paths stay visible but inert because the phone cannot open
  * files.
  */
-export function MarkdownView({ text, testId, imageLoader }: MarkdownViewProps) {
+export function MarkdownView({ text, testId, imageLoader, streaming }: MarkdownViewProps) {
   const nodes = useMemo(() => parseMarkdown(text), [text])
   return (
     <ImageLoaderContext.Provider value={imageLoader}>
       <div className="md" {...(testId !== undefined ? { 'data-testid': testId } : {})}>
-        {nodes.map((node, index) => (
-          <MarkdownBlock key={index} node={node} />
-        ))}
+        {nodes.map((node, index) =>
+          streaming === true && index === nodes.length - 1 ? (
+            <MarkdownStreamingContext.Provider key={index} value={true}>
+              <MarkdownBlock node={node} />
+            </MarkdownStreamingContext.Provider>
+          ) : (
+            <MarkdownBlock key={index} node={node} />
+          ),
+        )}
       </div>
     </ImageLoaderContext.Provider>
   )
@@ -54,14 +68,10 @@ function MarkdownBlock({ node }: { node: MdNode }): ReactNode {
       )
     }
     case 'code_fence':
-      return (
-        <div className="md-code-block">
-          {node.lang !== '' && <div className="md-code-block__lang">{node.lang}</div>}
-          <pre className="md-pre">
-            <code>{node.code}</code>
-          </pre>
-        </div>
-      )
+      if (node.lang.toLowerCase() === 'mermaid') {
+        return <MermaidBlock code={node.code} />
+      }
+      return <CodeFenceBlock code={node.code} lang={node.lang} />
     case 'list': {
       const items = node.items.map((item, index) => <ListItem key={index} item={item} />)
       if (node.ordered) {
