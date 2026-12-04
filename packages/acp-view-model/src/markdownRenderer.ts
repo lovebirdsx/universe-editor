@@ -1339,11 +1339,16 @@ const EMPTY_ANCHOR_RE = /^<a\s+(?:id|name)\s*=\s*"([^"<]+)"\s*><\/a\s*>/i
 // bracket delimiters <>() — every non-ASCII char (full-width punctuation like
 // （）， CJK prose, emoji) terminates the URL. Chinese prose commonly follows a
 // URL with no intervening space (`http://x.com（备注` / `…下载`), so letting any
-// non-ASCII through would swallow the trailing prose into the link. `file://` is
+// non-ASCII through would swallow the trailing prose into the link. The final
+// char additionally rejects trailing punctuation and closing delimiters
+// (`. , ; : ! ? " ' ` ] }`), so a URL wrapped in quotes/brackets or pasted from
+// a JSON tail (`.../runs/123"}`) does not absorb them; those chars stay allowed
+// *inside* the URL because only the final-char class excludes them. `file://` is
 // included because agents and users write host file URIs bare
 // (`file:///E:/x/a.md`): consuming the whole URI up front also keeps its drive
 // tail from being picked up as a `/x/a.md`-style path right after.
-const BARE_URL_RE = /^((?:https?|file):\/\/[^\s<>()\u007f-\uffff]*[^\s<>().,;:!?\u007f-\uffff])/i
+const BARE_URL_RE =
+  /^((?:https?|file):\/\/[^\s<>()\u007f-\uffff]*[^\s<>().,;:!?"'`\]}\u007f-\uffff])/i
 
 // Also exported for plaintext linkification (user-prompt rendering in
 // MessageContent variant="plain"), so both renderers agree on bare links.
@@ -1352,5 +1357,12 @@ export function matchBareUrl(text: string, i: number): string | null {
   if (i > 0 && /[A-Za-z0-9_/.~%-]/.test(text[i - 1] ?? '')) return null
   const slice = text.slice(i)
   const m = BARE_URL_RE.exec(slice)
-  return m ? (m[1] ?? null) : null
+  if (!m) return null
+  let url = m[1] ?? ''
+  // A trailing `]` normally belongs to the surrounding prose, but it also closes
+  // a bracketed IPv6 host. Restore only that exact shape.
+  if (text[i + url.length] === ']' && /^[a-z][a-z0-9+.-]*:\/\/\[[0-9a-f:.]+\]$/i.test(`${url}]`)) {
+    url += ']'
+  }
+  return url
 }

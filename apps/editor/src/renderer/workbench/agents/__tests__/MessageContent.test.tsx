@@ -504,6 +504,42 @@ describe('MessageContent', () => {
       ])
     })
 
+    it('does not swallow a trailing quote/brace into a bare URL', () => {
+      const url = 'https://github.com/testuser/universe-editor/actions/runs/47256042767'
+      const { container } = renderPlain([{ type: 'text', text: `See ${url}"}` }])
+      expect(screen.getByTestId('acp-plaintext').textContent).toBe(`See ${url}"}`)
+      const links = [...container.querySelectorAll('a')]
+      expect(links).toHaveLength(1)
+      expect(links[0]!.getAttribute('href')).toBe(url)
+      expect(links[0]!.textContent).toBe(url)
+    })
+
+    it('keeps wrapping quotes and brackets outside bare URL links', () => {
+      const { container } = renderPlain([
+        {
+          type: 'text',
+          text: 'see "https://a.example.com/x" and [https://b.example.com/y] now',
+        },
+      ])
+      const links = [...container.querySelectorAll('a')]
+      expect(links.map((l) => l.getAttribute('href'))).toEqual([
+        'https://a.example.com/x',
+        'https://b.example.com/y',
+      ])
+      expect(screen.getByTestId('acp-plaintext').textContent).toBe(
+        'see "https://a.example.com/x" and [https://b.example.com/y] now',
+      )
+    })
+
+    it('keeps ] and } inside a bare URL', () => {
+      const { container } = renderPlain([
+        { type: 'text', text: 'see https://example.com/a]b}c now' },
+      ])
+      const link = container.querySelector('a')!
+      expect(link.getAttribute('href')).toBe('https://example.com/a]b}c')
+      expect(link.textContent).toBe('https://example.com/a]b}c')
+    })
+
     it('linkifies a Unix absolute path with a :line:col suffix', () => {
       renderPlain([{ type: 'text', text: 'check /home/user/src/foo.ts:10:5 please' }])
       const plain = screen.getByTestId('acp-plaintext')

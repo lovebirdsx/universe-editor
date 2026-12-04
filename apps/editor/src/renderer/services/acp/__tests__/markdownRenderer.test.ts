@@ -786,6 +786,56 @@ describe('parseInline — inline layer', () => {
     ])
   })
 
+  it('trims a trailing quote and brace from a bare URL', () => {
+    const url = 'https://github.com/testuser/universe-editor/actions/runs/47256042767'
+    expect(parseInline(`see ${url}"}`)).toEqual<readonly MdInline[]>([
+      text('see '),
+      { type: 'link', href: url, children: [text(url)] },
+      text('"}'),
+    ])
+  })
+
+  it('keeps wrapping quotes and brackets outside a bare URL', () => {
+    const url = 'https://example.com/a'
+    expect(parseInline(`look at "${url}" now`)).toEqual<readonly MdInline[]>([
+      text('look at "'),
+      { type: 'link', href: url, children: [text(url)] },
+      text('" now'),
+    ])
+    expect(parseInline(`'${url}'`)).toEqual<readonly MdInline[]>([
+      text("'"),
+      { type: 'link', href: url, children: [text(url)] },
+      text("'"),
+    ])
+    expect(parseInline(`[${url}]`)).toEqual<readonly MdInline[]>([
+      text('['),
+      { type: 'link', href: url, children: [text(url)] },
+      text(']'),
+    ])
+  })
+
+  it('keeps a trailing ] or } inside a bare URL', () => {
+    const url = 'https://example.com/a]b}c'
+    expect(parseInline(url)).toEqual<readonly MdInline[]>([
+      { type: 'link', href: url, children: [text(url)] },
+    ])
+  })
+
+  it('still strips trailing ASCII punctuation from a bare URL', () => {
+    const url = 'https://example.com/a'
+    expect(parseInline(`${url},;:!?`)).toEqual<readonly MdInline[]>([
+      { type: 'link', href: url, children: [text(url)] },
+      text(',;:!?'),
+    ])
+  })
+
+  it('keeps the closing bracket of a bare IPv6 host', () => {
+    const url = 'http://[::1]'
+    expect(parseInline(url)).toEqual<readonly MdInline[]>([
+      { type: 'link', href: url, children: [text(url)] },
+    ])
+  })
+
   it('stops a bare URL at full-width punctuation and CJK prose', () => {
     // `（每 IP …` is prose after the URL, not part of it.
     expect(parseInline('http://0.0.0.0:8788/gallery/register（每 IP 每小时限 10 次）')).toEqual<

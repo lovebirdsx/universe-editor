@@ -42,6 +42,13 @@ describe('MarkdownView', () => {
     expect(link.getAttribute('target')).toBe('_blank')
   })
 
+  it('does not swallow a trailing quote/brace into a bare URL', () => {
+    const { container } = render(<MarkdownView text={'see https://example.com/a"}'} />)
+    const link = container.querySelector('a')!
+    expect(link.getAttribute('href')).toBe('https://example.com/a')
+    expect(link.textContent).toBe('https://example.com/a')
+  })
+
   it('renders GFM tables', () => {
     render(<MarkdownView text={'| A | B |\n| --- | :-: |\n| 1 | 2 |'} />)
     expect(screen.getByRole('table')).toBeTruthy()
