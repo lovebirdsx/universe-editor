@@ -94,6 +94,9 @@ export function useMarkdownLinkHintsHost<T extends HTMLElement>({
     const onFocusOut = (e: FocusEvent) => {
       const next = e.relatedTarget
       if (isElementLike(next) && el.contains(next)) return
+      // A portal (expanded Mermaid viewer) moves focus outside the reader;
+      // release the keyboard before that dialog handles it.
+      if (linkHintsRef.current.active) linkHintsRef.current.hide()
       availableKey.set(false)
       MarkdownPreviewRegistry.clearActive(controller)
     }

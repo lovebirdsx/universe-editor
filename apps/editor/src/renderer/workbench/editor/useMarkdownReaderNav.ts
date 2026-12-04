@@ -184,6 +184,9 @@ export function useMarkdownReaderNav<T extends HTMLElement>({
     const onFocusOut = (e: FocusEvent) => {
       const next = e.relatedTarget
       if (isElementLike(next) && el.contains(next)) return
+      // Focus entering a portal (the expanded Mermaid viewer) leaves the
+      // reader; hints must stop owning the keyboard before that dialog reads it.
+      if (linkHintsRef.current.active) linkHintsRef.current.hide()
       focusedKey.set(false)
       linkHintsAvailableKey.set(false)
       MarkdownPreviewRegistry.clearActive(controller)

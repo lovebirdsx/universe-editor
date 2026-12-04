@@ -264,4 +264,69 @@ test.describe('mermaid diagram zoom/pan', () => {
       await page.evaluate((key) => window.__E2E__!.updateConfigValue(key, ''), MAX_HEIGHT_KEY)
     }
   })
+
+  test('keyboard hints and fullscreen vim keys @p1', async ({ page, workbench }) => {
+    await workbench.waitForRestored()
+
+    const mdFsPath = writeMermaidMarkdown()
+    await page.evaluate((fsPath) => window.__E2E__!.openFileUri(fsPath), mdFsPath)
+    await expect
+      .poll(() => workbench.getContextKey<string>('activeEditorLanguageId'))
+      .toBe('markdown')
+
+    await workbench.runCommand('workbench.action.markdown.openPreview')
+    await expect
+      .poll(() => page.evaluate(() => window.__E2E__!.getActiveEditorTypeId()), { timeout: 5000 })
+      .toBe('markdown.preview')
+
+    const rendered = async (): Promise<boolean> => {
+      return page.evaluate(
+        ({ contentSel }) => Array.from(document.querySelectorAll(`${contentSel} svg`)).length === 2,
+        { contentSel: CONTENT },
+      )
+    }
+    await expect.poll(rendered, { timeout: 12000 }).toBe(true)
+
+    // Focus the first diagram so only its fixed keys are hinted (the two
+    // diagrams share i/o/r/e; the focused group wins).
+    await page.locator(VIEWPORT).first().click()
+    await page.keyboard.press('f')
+    await expect(page.locator('[data-testid="md-link-hint"]')).toHaveCount(4)
+    await expect(page.locator('[data-testid="md-link-hint"][data-link-label="i"]')).toBeVisible()
+    // The toolbar is revealed while its keys are on show.
+    await expect(page.locator('[data-testid="mermaid-controls-inline"]').first()).toHaveCSS(
+      'opacity',
+      '1',
+    )
+
+    await page.keyboard.press('i')
+    expect((await readTransform(page, CONTENT)).scale).toBeGreaterThan(1)
+
+    // Re-enter hint mode: reset, then expand.
+    await page.keyboard.press('f')
+    await page.keyboard.press('r')
+    expect(await readTransform(page, CONTENT)).toEqual({ x: 0, y: 0, scale: 1 })
+
+    await page.keyboard.press('f')
+    await page.keyboard.press('e')
+    await expect(page.locator(OVERLAY)).toBeVisible()
+    // Move focus into the dialog (the stage click also exercises the modal's
+    // focus retention before the keyboard listener sees a key).
+    await page.locator(OVERLAY_STAGE).click()
+
+    // Fullscreen keys: zoom, reset, pan, count-prefix and close.
+    await page.keyboard.press('i')
+    expect((await readTransform(page, OVERLAY_CONTENT)).scale).toBeGreaterThan(1)
+    await page.keyboard.press('r')
+    expect(await readTransform(page, OVERLAY_CONTENT)).toEqual({ x: 0, y: 0, scale: 1 })
+
+    await page.keyboard.press('j')
+    expect((await readTransform(page, OVERLAY_CONTENT)).y).toBe(40)
+    await page.keyboard.press('3')
+    await page.keyboard.press('j')
+    expect((await readTransform(page, OVERLAY_CONTENT)).y).toBe(160)
+
+    await page.keyboard.press('q')
+    await expect(page.locator(OVERLAY)).toHaveCount(0)
+  })
 })

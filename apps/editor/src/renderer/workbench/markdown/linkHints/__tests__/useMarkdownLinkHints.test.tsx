@@ -12,7 +12,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { Window } from 'happy-dom'
 import { act, cleanup, renderHook } from '@testing-library/react'
-import { collectVisibleLinks, useMarkdownLinkHints } from '../useMarkdownLinkHints.js'
+import { collectHintTargets, useMarkdownLinkHints } from '../useMarkdownLinkHints.js'
 import { DEFAULT_HINT_CHARS, generateHintLabels } from '../markdownLinkHints.js'
 
 function rect(top: number, left: number, right: number, bottom: number): DOMRect {
@@ -31,19 +31,79 @@ function rect(top: number, left: number, right: number, bottom: number): DOMRect
 
 afterEach(() => cleanup())
 
-describe('collectVisibleLinks', () => {
+function press(win: Window, doc: Document, key: string): void {
+  act(() => {
+    doc.dispatchEvent(
+      new win.KeyboardEvent('keydown', {
+        key,
+        bubbles: true,
+        cancelable: true,
+      }) as unknown as Event,
+    )
+  })
+}
+
+describe('collectHintTargets', () => {
   it('collects a foreign-realm anchor by shape', () => {
     const anchor = {
       nodeType: 1,
       tagName: 'A',
+      getAttribute: () => null,
+      hasAttribute: () => false,
       getBoundingClientRect: () => rect(10, 10, 100, 20),
-    } as unknown as HTMLAnchorElement
+    } as unknown as HTMLElement
     const root = {
       getBoundingClientRect: () => rect(0, 0, 1000, 1000),
       querySelectorAll: () => [anchor, { nodeType: 3 }],
     } as unknown as HTMLElement
 
-    expect(collectVisibleLinks(root)).toEqual([anchor])
+    expect(collectHintTargets(root)).toEqual([{ el: anchor, keys: undefined }])
+  })
+
+  it('uses explicit data-hint-keys and skips disabled targets', () => {
+    const win = new Window()
+    const doc = win.document as unknown as Document
+    const root = doc.createElement('div') as HTMLElement
+    root.getBoundingClientRect = () => rect(0, 0, 1000, 1000)
+
+    const button = doc.createElement('button')
+    button.setAttribute('data-hint-keys', 'i, +, =')
+    button.getBoundingClientRect = () => rect(10, 10, 100, 20)
+    const disabled = doc.createElement('button')
+    disabled.setAttribute('data-hint-keys', 'o')
+    disabled.disabled = true
+    disabled.getBoundingClientRect = () => rect(20, 10, 100, 20)
+    root.append(button, disabled)
+
+    expect(collectHintTargets(root)).toEqual([{ el: button, keys: ['i', '+', '='] }])
+  })
+
+  it('limits fixed action keys to the group that holds focus', () => {
+    const win = new Window()
+    const doc = win.document as unknown as Document
+    const root = doc.createElement('div') as HTMLElement
+    root.getBoundingClientRect = () => rect(0, 0, 1000, 1000)
+    doc.body.appendChild(root)
+
+    const firstGroup = doc.createElement('div')
+    firstGroup.setAttribute('data-hint-group', '')
+    firstGroup.getBoundingClientRect = () => rect(0, 0, 1000, 100)
+    const secondGroup = doc.createElement('div')
+    secondGroup.setAttribute('data-hint-group', '')
+    secondGroup.getBoundingClientRect = () => rect(200, 0, 1000, 300)
+
+    const firstButton = doc.createElement('button')
+    firstButton.setAttribute('data-hint-keys', 'i')
+    firstButton.getBoundingClientRect = () => rect(10, 10, 100, 20)
+    const secondButton = doc.createElement('button')
+    secondButton.setAttribute('data-hint-keys', 'i')
+    secondButton.getBoundingClientRect = () => rect(210, 10, 300, 20)
+    firstGroup.appendChild(firstButton)
+    secondGroup.appendChild(secondButton)
+    root.append(firstGroup, secondGroup)
+    secondButton.focus()
+
+    expect(collectHintTargets(root)).toEqual([{ el: secondButton, keys: ['i'] }])
   })
 })
 
@@ -139,6 +199,41 @@ describe('useMarkdownLinkHints — listener scope', () => {
 
     expect(clicks).toEqual(['a'])
     expect(dispatcherSaw).toEqual([])
+  })
+})
+
+describe('useMarkdownLinkHints — action targets', () => {
+  it('activates data-hint-keys targets by primary key or alias', () => {
+    const win = new Window()
+    const doc = win.document as unknown as Document
+    const root = doc.createElement('div') as HTMLElement
+    root.getBoundingClientRect = () => rect(0, 0, 1000, 1000)
+    doc.body.appendChild(root)
+
+    const clicks: string[] = []
+    const button = doc.createElement('button')
+    button.setAttribute('data-hint-keys', 'i,+,=')
+    button.getBoundingClientRect = () => rect(10, 10, 100, 20)
+    button.addEventListener('click', () => clicks.push('zoom-in'))
+    root.appendChild(button)
+
+    const rootRef = { current: root }
+    const { result } = renderHook(() => useMarkdownLinkHints(rootRef), { container: doc.body })
+
+    act(() => result.current.show(false))
+    expect(result.current.markers).toHaveLength(1)
+    expect(result.current.markers[0]?.label).toBe('i')
+    expect(root.hasAttribute('data-hint-mode')).toBe(true)
+
+    press(win, doc, 'i')
+    expect(clicks).toEqual(['zoom-in'])
+    expect(result.current.active).toBe(false)
+    expect(root.hasAttribute('data-hint-mode')).toBe(false)
+
+    // The standard zoom-in shortcut still works as an alias.
+    act(() => result.current.show(false))
+    press(win, doc, '+')
+    expect(clicks).toEqual(['zoom-in', 'zoom-in'])
   })
 })
 

@@ -20,14 +20,21 @@ export function MermaidControls({ variant, zoom, onExpand, onClose }: MermaidCon
     variant === 'overlay'
       ? localize('markdown.mermaid.fitScreen', 'Fit to screen')
       : localize('markdown.mermaid.fitWidth', 'Fit width')
+  const zoomOutLabel = localize('markdown.mermaid.zoomOut', 'Zoom out')
+  const zoomInLabel = localize('markdown.mermaid.zoomIn', 'Zoom in')
+  const expandLabel = localize('markdown.mermaid.expand', 'Expand')
+  const closeLabel = localize('markdown.mermaid.close', 'Close')
+  // Inline buttons also advertise the keys the `f` hint mode overlays on them.
+  const hintKeys = variant === 'inline'
   return (
     <div className={styles['mermaidControls']} data-testid={`mermaid-controls-${variant}`}>
       {variant === 'overlay' && onClose !== undefined ? (
         <button
           type="button"
           className={styles['mermaidControlButton']}
-          data-tooltip={localize('markdown.mermaid.close', 'Close')}
-          aria-label={localize('markdown.mermaid.close', 'Close')}
+          data-tooltip={`${closeLabel} (q)`}
+          aria-label={closeLabel}
+          aria-keyshortcuts="q Escape"
           onClick={onClose}
           data-testid="mermaid-close"
         >
@@ -37,8 +44,10 @@ export function MermaidControls({ variant, zoom, onExpand, onClose }: MermaidCon
       <button
         type="button"
         className={styles['mermaidControlButton']}
-        data-tooltip={localize('markdown.mermaid.zoomOut', 'Zoom out')}
-        aria-label={localize('markdown.mermaid.zoomOut', 'Zoom out')}
+        data-tooltip={`${zoomOutLabel} (o)`}
+        aria-label={zoomOutLabel}
+        aria-keyshortcuts="o -"
+        data-hint-keys={hintKeys ? 'o,-' : undefined}
         onClick={zoom.zoomOut}
         disabled={!zoom.canZoomOut}
         data-testid={`mermaid-zoom-out-${variant}`}
@@ -48,8 +57,10 @@ export function MermaidControls({ variant, zoom, onExpand, onClose }: MermaidCon
       <button
         type="button"
         className={styles['mermaidControlButton']}
-        data-tooltip={localize('markdown.mermaid.zoomIn', 'Zoom in')}
-        aria-label={localize('markdown.mermaid.zoomIn', 'Zoom in')}
+        data-tooltip={`${zoomInLabel} (i)`}
+        aria-label={zoomInLabel}
+        aria-keyshortcuts="i + ="
+        data-hint-keys={hintKeys ? 'i,+,=' : undefined}
         onClick={zoom.zoomIn}
         disabled={!zoom.canZoomIn}
         data-testid={`mermaid-zoom-in-${variant}`}
@@ -59,8 +70,10 @@ export function MermaidControls({ variant, zoom, onExpand, onClose }: MermaidCon
       <button
         type="button"
         className={styles['mermaidControlButton']}
-        data-tooltip={resetLabel}
+        data-tooltip={`${resetLabel} (r)`}
         aria-label={resetLabel}
+        aria-keyshortcuts="r 0"
+        data-hint-keys={hintKeys ? 'r,0' : undefined}
         onClick={zoom.reset}
         data-testid={`mermaid-reset-${variant}`}
       >
@@ -70,8 +83,10 @@ export function MermaidControls({ variant, zoom, onExpand, onClose }: MermaidCon
         <button
           type="button"
           className={styles['mermaidControlButton']}
-          data-tooltip={localize('markdown.mermaid.expand', 'Expand')}
-          aria-label={localize('markdown.mermaid.expand', 'Expand')}
+          data-tooltip={`${expandLabel} (e)`}
+          aria-label={expandLabel}
+          aria-keyshortcuts="e"
+          data-hint-keys="e"
           onClick={onExpand}
           data-testid="mermaid-expand"
         >

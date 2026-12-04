@@ -291,6 +291,13 @@
   pointer-events: auto;
 }
 
+/* Link-hint mode (`f`) overlays keys on these buttons; keep the toolbar
+   visible so the keys sit on the controls they describe. */
+:global([data-hint-mode]) .mermaidControls {
+  opacity: 1;
+  pointer-events: auto;
+}
+
 /* The overlay is portaled to <body>, so it is not a descendant of
    .mermaidBlock and the hover rules above never match; keep its controls
    visible and clickable. */

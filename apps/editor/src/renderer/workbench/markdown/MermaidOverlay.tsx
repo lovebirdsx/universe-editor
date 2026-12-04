@@ -16,6 +16,7 @@ import {
   useZoomPan,
 } from '@universe-editor/workbench-ui'
 import { MermaidControls } from './MermaidControls.js'
+import { useMermaidOverlayKeyboard } from './useMermaidOverlayKeyboard.js'
 import styles from './markdown.module.css'
 
 export function MermaidOverlay({
@@ -43,8 +44,10 @@ function MermaidOverlayBody({
   readonly targetDocument: Document
 }) {
   const stageRef = useRef<HTMLDivElement | null>(null)
+  const panelRef = useRef<HTMLDivElement | null>(null)
   const contentRef = useRef<HTMLDivElement | null>(null)
   const zoom = useZoomPan({ viewportRef: stageRef, contentRef, wheelZoom: 'always' })
+  useMermaidOverlayKeyboard({ panelRef, stageRef, zoom, onClose })
   const backdropHandlers = useBackdropDismiss(onClose)
   const closeOnContextMenu = (event: ReactMouseEvent<HTMLElement>): void => {
     event.preventDefault()
@@ -60,12 +63,15 @@ function MermaidOverlayBody({
         {...backdropHandlers}
       />
       <div
+        ref={panelRef}
         className={styles['mermaidOverlayPanel']}
         role="dialog"
         aria-modal="true"
         aria-label={localize('markdown.mermaid.diagram', 'Mermaid diagram')}
         data-renderer-dialog=""
         data-testid="mermaid-overlay"
+        tabIndex={-1}
+        onPointerDownCapture={() => panelRef.current?.focus({ preventScroll: true })}
         onContextMenu={closeOnContextMenu}
       >
         <div

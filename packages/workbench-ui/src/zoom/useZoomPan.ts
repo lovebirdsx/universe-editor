@@ -44,6 +44,7 @@ export interface UseZoomPanResult {
   readonly zoomIn: () => void
   readonly zoomOut: () => void
   readonly zoomBy: (factor: number) => void
+  readonly panBy: (dx: number, dy: number) => void
 }
 
 const PAN_THRESHOLD_PX = 3
@@ -191,6 +192,9 @@ export function useZoomPan({
   const reset = useCallback((): void => setTransform(IDENTITY_ZOOM), [])
   const zoomIn = useCallback((): void => zoomBy(ZOOM_IN_FACTOR), [zoomBy])
   const zoomOut = useCallback((): void => zoomBy(ZOOM_OUT_FACTOR), [zoomBy])
+  const panBy = useCallback((dx: number, dy: number): void => {
+    setTransform((prev) => ({ ...prev, x: prev.x + dx, y: prev.y + dy }))
+  }, [])
 
   return {
     transform,
@@ -202,5 +206,6 @@ export function useZoomPan({
     zoomIn,
     zoomOut,
     zoomBy,
+    panBy,
   }
 }

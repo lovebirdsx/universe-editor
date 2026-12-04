@@ -111,6 +111,12 @@ describe('MermaidBlock interactions', () => {
     expect(screen.getByTestId('mermaid-viewport')).toBeTruthy()
     expect(screen.getByTestId('mermaid-zoom-in-inline')).toBeTruthy()
     expect(screen.getByTestId('mermaid-expand')).toBeTruthy()
+    expect(screen.getByTestId('mermaid-zoom-in-inline').getAttribute('data-hint-keys')).toBe(
+      'i,+,=',
+    )
+    expect(screen.getByTestId('mermaid-zoom-out-inline').getAttribute('data-hint-keys')).toBe('o,-')
+    expect(screen.getByTestId('mermaid-reset-inline').getAttribute('data-hint-keys')).toBe('r,0')
+    expect(screen.getByTestId('mermaid-expand').getAttribute('data-hint-keys')).toBe('e')
   })
 
   it('zooms only when a modifier is held and resets on double-click', async () => {
@@ -205,6 +211,41 @@ describe('MermaidBlock expanded overlay', () => {
 
     fireEvent.doubleClick(stage)
     expect(transformOf('mermaid-overlay-content')).toBe('translate(0px, 0px) scale(1)')
+  })
+
+  it('supports vim-style keyboard zoom, pan and close in the overlay', async () => {
+    renderMock.mockResolvedValue('<svg viewBox="0 0 100 50"><g/></svg>')
+    renderBlock()
+    await screen.findByTestId('mermaid-diagram')
+
+    fireEvent.click(screen.getByTestId('mermaid-expand'))
+    const overlay = await screen.findByTestId('mermaid-overlay')
+
+    fireEvent.keyDown(overlay, { key: 'i' })
+    expect(transformOf('mermaid-overlay-content')).toBe('translate(0px, 0px) scale(1.25)')
+
+    fireEvent.keyDown(overlay, { key: 'o' })
+    expect(transformOf('mermaid-overlay-content')).toBe('translate(0px, 0px) scale(1)')
+
+    fireEvent.keyDown(overlay, { key: '3' })
+    fireEvent.keyDown(overlay, { key: 'i' })
+    expect(transformOf('mermaid-overlay-content')).toBe('translate(0px, 0px) scale(1.953125)')
+
+    fireEvent.keyDown(overlay, { key: 'r' })
+    expect(transformOf('mermaid-overlay-content')).toBe('translate(0px, 0px) scale(1)')
+
+    fireEvent.keyDown(overlay, { key: 'j' })
+    expect(transformOf('mermaid-overlay-content')).toBe('translate(0px, 40px) scale(1)')
+
+    fireEvent.keyDown(overlay, { key: '2' })
+    fireEvent.keyDown(overlay, { key: 'k' })
+    expect(transformOf('mermaid-overlay-content')).toBe('translate(0px, -40px) scale(1)')
+
+    fireEvent.keyDown(overlay, { key: '0' })
+    expect(transformOf('mermaid-overlay-content')).toBe('translate(0px, 0px) scale(1)')
+
+    fireEvent.keyDown(overlay, { key: 'q' })
+    await waitFor(() => expect(screen.queryByTestId('mermaid-overlay')).toBeNull())
   })
 
   it('closes the overlay when the block falls back to streaming', async () => {

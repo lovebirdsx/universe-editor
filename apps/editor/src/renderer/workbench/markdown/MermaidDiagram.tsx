@@ -21,7 +21,7 @@ export function MermaidDiagram({ svg }: { readonly svg: string }) {
   const [expanded, setExpanded] = useState(false)
 
   return (
-    <div className={styles['mermaidBlock']} data-testid="mermaid-diagram">
+    <div className={styles['mermaidBlock']} data-testid="mermaid-diagram" data-hint-group="">
       <div
         ref={viewportRef}
         className={styles['mermaidViewport']}

@@ -1,16 +1,18 @@
 /*---------------------------------------------------------------------------------------------
  *  Copyright (c) Universe Editor Authors. All rights reserved.
- *  useMarkdownLinkHints — vimium-style keyboard link navigation for the markdown
- *  preview. Press the trigger key, every visible link gets a short overlaid
- *  label; type the label to follow that link. `inNewTab` (Shift+F) follows it to
- *  the side, mirroring a Ctrl/Cmd+click.
+ *  useMarkdownLinkHints — vimium-style keyboard navigation for markdown readers.
+ *  Press the trigger key, every visible link gets a short overlaid label; type
+ *  the label to follow that link. `inNewTab` (Shift+F) follows it to the side,
+ *  mirroring a Ctrl/Cmd+click.
  *
- *  Activation re-dispatches a synthetic `click` on the target <a>, so all of the
- *  preview's existing link routing (external URL / file: / file-path / inline
- *  code) is reused verbatim — no opening logic is duplicated here. While hints
- *  are showing the hook owns the keyboard at the window capture phase (ahead of
- *  the workbench keybinding dispatcher), so letters filter labels instead of
- *  reaching the page.
+ *  Elements carrying `data-hint-keys` (comma-separated, first = displayed) join
+ *  the same hint mode with their own fixed keys — e.g. Mermaid controls expose
+ *  i / o / r / e. Activation re-dispatches a synthetic `click` on the target, so
+ *  every target reuses its existing click behaviour verbatim.
+ *
+ *  While hints are showing the hook owns the keyboard at the window capture
+ *  phase (ahead of the workbench keybinding dispatcher), so letters filter labels
+ *  instead of reaching the page.
  *--------------------------------------------------------------------------------------------*/
 
 import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react'
@@ -18,11 +20,14 @@ import { isElementLike } from '@universe-editor/workbench-ui'
 import { DEFAULT_HINT_CHARS, generateHintLabels } from './markdownLinkHints.js'
 
 export interface LinkHintMarker {
+  /** Label rendered over the target (the first key). */
   readonly label: string
+  /** All keys that select this target; aliases keep standard shortcuts working. */
+  readonly keys: readonly string[]
   /** Viewport coordinates (the overlay is position:fixed). */
   readonly left: number
   readonly top: number
-  readonly el: HTMLAnchorElement
+  readonly el: HTMLElement
 }
 
 export interface MarkdownLinkHintsState {
@@ -34,19 +39,44 @@ export interface MarkdownLinkHintsState {
   hide(): void
 }
 
-/** Exported for tests: the shape check also accepts anchors from an auxiliary
- *  window's realm, where `instanceof HTMLAnchorElement` would be false. */
-export function collectVisibleLinks(root: HTMLElement): HTMLAnchorElement[] {
+interface HintTarget {
+  readonly el: HTMLElement
+  /** Explicit keys; undefined means "generate a vimium label". */
+  readonly keys: readonly string[] | undefined
+}
+
+const HINT_TARGET_SELECTOR = 'a[href], [data-hint-keys]'
+
+function parseExplicitKeys(el: Element): readonly string[] | undefined {
+  const raw = el.getAttribute('data-hint-keys')
+  if (raw === null) return undefined
+  const keys = raw
+    .split(',')
+    .map((key) => key.trim())
+    .filter((key) => key.length > 0)
+  return keys.length > 0 ? keys : undefined
+}
+
+function isDisabled(el: HTMLElement): boolean {
+  return (el as unknown as { disabled?: unknown }).disabled === true
+}
+
+/** Exported for tests: the shape check also accepts elements from an auxiliary
+ *  window's realm, where `instanceof` would be false. */
+export function collectHintTargets(root: HTMLElement): HintTarget[] {
   const containerRect = root.getBoundingClientRect()
-  const out: HTMLAnchorElement[] = []
-  for (const a of root.querySelectorAll('a[href]')) {
-    if (!isElementLike(a)) continue
-    // The selector already established HTMLAnchorElement; the shape predicate
-    // narrows to Element, so re-assert the static type for the overlay below.
-    const anchor = a as HTMLAnchorElement
-    const r = anchor.getBoundingClientRect()
+  const candidates: HintTarget[] = []
+  for (const node of root.querySelectorAll(HINT_TARGET_SELECTOR)) {
+    if (!isElementLike(node)) continue
+    const el = node as HTMLElement
+    if (isDisabled(el)) continue
+    const keys = parseExplicitKeys(el)
+    // A `[data-hint-keys]` node with no usable key is not a target; an anchor
+    // without the attribute is.
+    if (el.hasAttribute('data-hint-keys') && keys === undefined) continue
+    const r = el.getBoundingClientRect()
     if (r.width <= 0 || r.height <= 0) continue
-    // Keep only links whose box intersects the visible scroll viewport.
+    // Keep only targets whose box intersects the visible scroll viewport.
     if (
       r.bottom <= containerRect.top ||
       r.top >= containerRect.bottom ||
@@ -55,12 +85,56 @@ export function collectVisibleLinks(root: HTMLElement): HTMLAnchorElement[] {
     ) {
       continue
     }
-    out.push(anchor)
+    candidates.push({ el, keys })
   }
-  return out
+  return selectActionTargets(root, candidates)
 }
 
-function activate(el: HTMLAnchorElement, inNewTab: boolean): void {
+/**
+ * Fixed action keys (i / o / r / e) repeat across diagrams, so only the group
+ * the user is looking at may contribute them: the one holding focus, otherwise
+ * the one nearest the reader's viewport centre. Links stay global.
+ */
+function selectActionTargets(root: HTMLElement, candidates: HintTarget[]): HintTarget[] {
+  const anchors = candidates.filter((target) => target.keys === undefined)
+  const actions = candidates.filter((target) => target.keys !== undefined)
+  if (actions.length === 0) return anchors
+  const groups = new Map<Element, HintTarget[]>()
+  for (const target of actions) {
+    const group = target.el.closest('[data-hint-group]') ?? root
+    const list = groups.get(group)
+    if (list === undefined) groups.set(group, [target])
+    else list.push(target)
+  }
+  if (groups.size <= 1) return [...anchors, ...actions]
+
+  const active = root.ownerDocument.activeElement
+  if (active !== null) {
+    for (const [group, list] of groups) {
+      if (group === active || group.contains(active)) return [...anchors, ...list]
+    }
+  }
+
+  const rect = root.getBoundingClientRect()
+  const centerX = (rect.left + rect.right) / 2
+  const centerY = (rect.top + rect.bottom) / 2
+  let nearest: HintTarget[] | undefined
+  let nearestDistance = Number.POSITIVE_INFINITY
+  for (const [group, list] of groups) {
+    const groupRect = group.getBoundingClientRect()
+    const distance = Math.hypot(
+      groupRect.left + groupRect.width / 2 - centerX,
+      groupRect.top + groupRect.height / 2 - centerY,
+    )
+    if (distance < nearestDistance) {
+      nearest = list
+      nearestDistance = distance
+    }
+  }
+  return [...anchors, ...(nearest ?? actions)]
+}
+
+function activate(el: HTMLElement, inNewTab: boolean): void {
   const EventCtor = el.ownerDocument.defaultView?.MouseEvent ?? MouseEvent
   el.dispatchEvent(
     new EventCtor('click', {
@@ -70,6 +144,18 @@ function activate(el: HTMLAnchorElement, inNewTab: boolean): void {
       metaKey: inNewTab,
     }),
   )
+}
+
+/** Keys arriving inside a renderer modal (e.g. the expanded Mermaid viewer)
+ *  belong to that dialog; the reader must stop owning the keyboard. */
+function isInsideRendererDialog(target: EventTarget | null): boolean {
+  let el: Element | null = isElementLike(target) ? target : null
+  while (el) {
+    if (el.getAttribute?.('data-renderer-dialog') !== null) return true
+    const parent = el.parentElement
+    el = isElementLike(parent) ? parent : null
+  }
+  return false
 }
 
 export function useMarkdownLinkHints<T extends HTMLElement>(
@@ -102,19 +188,30 @@ export function useMarkdownLinkHints<T extends HTMLElement>(
     (inNewTab: boolean) => {
       const root = rootRef.current
       if (!root) return
-      const links = collectVisibleLinks(root)
-      if (links.length === 0) return
-      const labels = generateHintLabels(links.length, DEFAULT_HINT_CHARS)
+      const targets = collectHintTargets(root)
+      if (targets.length === 0) return
+      const linkCount = targets.filter((target) => target.keys === undefined).length
+      const labels = generateHintLabels(linkCount, DEFAULT_HINT_CHARS)
       const containerRect = root.getBoundingClientRect()
-      const next: LinkHintMarker[] = links.map((el, i) => {
-        const r = el.getBoundingClientRect()
-        return {
-          label: labels[i] ?? '',
+      let linkIndex = 0
+      const next: LinkHintMarker[] = []
+      for (const target of targets) {
+        const keys =
+          target.keys ??
+          (() => {
+            const label = labels[linkIndex++] ?? ''
+            return label.length > 0 ? [label] : []
+          })()
+        if (keys.length === 0) continue
+        const r = target.el.getBoundingClientRect()
+        next.push({
+          label: keys[0]!,
+          keys,
           left: Math.max(r.left, containerRect.left),
           top: Math.max(r.top, containerRect.top),
-          el,
-        }
-      })
+          el: target.el,
+        })
+      }
       inNewTabRef.current = inNewTab
       allMarkersRef.current = next
       typedRef.current = ''
@@ -131,6 +228,15 @@ export function useMarkdownLinkHints<T extends HTMLElement>(
     if (activeRef.current) hide()
   }, [contentSignature, hide])
 
+  // Let the inline Mermaid toolbar stay visible while its keys are on show.
+  useEffect(() => {
+    const root = rootRef.current
+    if (!root) return
+    if (active) root.setAttribute('data-hint-mode', '')
+    else root.removeAttribute('data-hint-mode')
+    return () => root.removeAttribute('data-hint-mode')
+  }, [active, rootRef])
+
   // Own the keyboard while hints are showing: letters filter, Backspace pops,
   // Escape (and any non-hint key) dismisses. Capture phase so editor keybindings
   // never see these keys.
@@ -140,6 +246,11 @@ export function useMarkdownLinkHints<T extends HTMLElement>(
       // IME composition owns the keystroke; never treat a composed letter as a
       // hint (matches the Vim dispatcher's own composing guard).
       if (e.isComposing) return
+      // A modal opened on top (expanded Mermaid viewer) owns the keyboard.
+      if (isInsideRendererDialog(e.target)) {
+        hide()
+        return
+      }
       if (e.key === 'Escape') {
         e.preventDefault()
         e.stopPropagation()
@@ -156,7 +267,11 @@ export function useMarkdownLinkHints<T extends HTMLElement>(
       }
       if (e.key.length !== 1 || e.ctrlKey || e.metaKey || e.altKey) return
       const ch = e.key.toLowerCase()
-      if (!DEFAULT_HINT_CHARS.includes(ch)) {
+      const next = typedRef.current + ch
+      const matches = allMarkersRef.current.filter((m) =>
+        m.keys.some((key) => key.startsWith(next)),
+      )
+      if (matches.length === 0) {
         // A key outside the hint alphabet cancels the mode (vimium behaviour).
         e.preventDefault()
         e.stopPropagation()
@@ -165,12 +280,6 @@ export function useMarkdownLinkHints<T extends HTMLElement>(
       }
       e.preventDefault()
       e.stopPropagation()
-      const next = typedRef.current + ch
-      const matches = allMarkersRef.current.filter((m) => m.label.startsWith(next))
-      if (matches.length === 0) {
-        hide()
-        return
-      }
       if (matches.length === 1) {
         const target = matches[0]!.el
         const inNewTab = inNewTabRef.current
