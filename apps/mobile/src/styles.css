@@ -3977,16 +3977,15 @@ input:focus-visible {
   color: var(--muted);
 }
 
+/* Keep this box uncomposited: will-change (or translate3d) makes Chromium
+   rasterize the inline SVG at layout scale and magnify that texture on zoom,
+   so the vectors go soft. Without the hint (and without a transform transition,
+   which promotes the layer while it runs) the transform is rasterized at its
+   final scale instead. */
 .mermaid-preview__content {
   width: 100%;
   height: 100%;
   transform-origin: 50% 50%;
-  will-change: transform;
-  transition: transform 180ms ease-out;
-}
-
-.mermaid-preview__content--dragging {
-  transition: none;
 }
 
 /* width/height 100% + preserveAspectRatio (mermaid's xMidYMid meet) makes

@@ -1457,7 +1457,12 @@ localStorage，不走协议。后两个 key 的值为 `ask` / `never`，缺失�
 与 `securityLevel: 'strict'`（DOMPurify）。流式消息只门控最后一个 AST 节点，已完成的图表可先渲染；
 点击图表进入 `PanZoomOverlay` 全屏查看，与图片预览共用捏合 / 拖动 / 双击 / 下滑手势；
 Mermaid 预览按 SVG 的 viewBox 与视口计算缩放上限（`mermaidPreviewScale.ts`，保证每个 SVG 单位
-至少 2 CSS px，4x 起、24x 封顶），图片预览仍保持 4x。
+至少 2 CSS px，4x 起、24x 封顶），图片预览仍保持 4x。全屏 SVG 内容盒刻意保持未合成：不加
+`will-change`、用 2D `translate(...)` 而不是 `translate3d(...)`、也不做 `transform` 过渡。
+否则 Chromium 会按布局尺寸把内联 SVG 光栅化成纹理，放大时只是放大这张位图，矢量就发糊；
+去掉这些提示后每次缩放都按最终尺寸重新光栅化。桌面端 `markdown.module.css` 的
+`.mermaidContent` / `.mermaidOverlayContent` 有同一约束和注释，手机端由
+`apps/editor/e2e/specs/mobile/gateway.spec.ts` 的 Mermaid 用例校验。
 
 **M4 通知实现位置**：
 

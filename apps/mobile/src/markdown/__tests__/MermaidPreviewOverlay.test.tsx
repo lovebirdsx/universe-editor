@@ -22,6 +22,15 @@ describe('MermaidPreviewOverlay', () => {
     expect(content.querySelector('svg')).not.toBeNull()
   })
 
+  it('keeps the zoom transform 2D so the svg re-rasterizes sharply', () => {
+    const content = renderOverlay(SMALL_SVG)
+    expect(content.style.transform).not.toContain('translate3d')
+
+    pinch(content.parentElement as HTMLElement, 100, 600)
+    expect(content.style.transform).toContain('translate(')
+    expect(content.style.transform).not.toContain('translate3d')
+  })
+
   it('lets wide diagrams zoom well past the image ceiling', () => {
     const content = renderOverlay(WIDE_SVG)
     // 6x exceeds the image viewer's 4x ceiling but stays within this diagram's.

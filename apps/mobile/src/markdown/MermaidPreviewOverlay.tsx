@@ -25,12 +25,14 @@ export function MermaidPreviewOverlay({
       maxScale={maxScale}
       onClose={onClose}
     >
-      {({ transform, dragging, dismissOpacity }) => (
+      {({ transform, dismissOpacity }) => (
         <div
-          className={`mermaid-preview__content${dragging ? ' mermaid-preview__content--dragging' : ''}`}
+          className="mermaid-preview__content"
           data-testid="mermaid-preview-content"
           style={{
-            transform: `translate3d(${transform.x}px, ${transform.y}px, 0) scale(${transform.scale})`,
+            // 2D only: translate3d promotes the layer, so zoom magnifies a
+            // texture rasterized at layout scale instead of re-rasterizing vectors.
+            transform: `translate(${transform.x}px, ${transform.y}px) scale(${transform.scale})`,
             opacity: dismissOpacity,
           }}
         >

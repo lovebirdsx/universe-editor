@@ -264,6 +264,29 @@ async function swipeUp(phone: Page, x: number, fromY: number, toY: number): Prom
   }
 }
 
+/** Read compositing hints: a promoted (will-change/3D) box pins the SVG raster scale. */
+async function readPaintHints(
+  phone: Page,
+  selector: string,
+): Promise<{
+  willChange: string
+  is3dTransform: boolean
+  inlineTransform: string
+  transitionDuration: string
+} | null> {
+  return phone.evaluate((sel) => {
+    const el = document.querySelector(sel) as HTMLElement | null
+    if (el === null) return null
+    const style = getComputedStyle(el)
+    return {
+      willChange: style.willChange,
+      is3dTransform: style.transform.startsWith('matrix3d('),
+      inlineTransform: el.style.transform,
+      transitionDuration: style.transitionDuration,
+    }
+  }, selector)
+}
+
 /**
  * Read the bearer token the paired PWA persisted. The token never leaves the
  * phone; e2e uses a second socket on the same device to flip notification prefs
@@ -1290,9 +1313,18 @@ test.describe('mobile gateway', () => {
 
       await diagram.click()
       await expect(phone.getByTestId('mermaid-preview')).toBeVisible()
-      await expect(
-        phone.getByTestId('mermaid-preview-content').locator('svg').first(),
-      ).toBeVisible()
+      const previewContent = phone.getByTestId('mermaid-preview-content')
+      await expect(previewContent.locator('svg').first()).toBeVisible()
+
+      // A promoted (will-change/3D) or animated content box pins the SVG raster
+      // scale, so zoom magnifies a bitmap and the vectors go soft. Pixel
+      // sharpness is checked by hand; this guards the compositing cause.
+      const paintHints = await readPaintHints(phone, '[data-testid="mermaid-preview-content"]')
+      expect(paintHints?.willChange).toBe('auto')
+      expect(paintHints?.is3dTransform).toBe(false)
+      expect(paintHints?.inlineTransform).not.toContain('translate3d(')
+      expect(paintHints?.transitionDuration).toBe('0s')
+
       await phone.keyboard.press('Escape')
       await expect(phone.getByTestId('mermaid-preview')).toHaveCount(0)
       await expect(phone.getByTestId('mermaid-block').last()).toBeVisible()
