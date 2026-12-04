@@ -203,7 +203,8 @@ test.describe('mermaid diagram zoom/pan', () => {
     await page.locator(DIAGRAM).first().hover()
     await page.locator('[data-testid="mermaid-expand"]').first().click()
     await expect(page.locator(OVERLAY)).toBeVisible()
-    expect(await dispatchWheel(page, OVERLAY_STAGE, { deltaY: -120, ctrlKey: true })).toBe(true)
+    // The expanded viewer owns the wheel: a plain wheel zooms without a modifier.
+    expect(await dispatchWheel(page, OVERLAY_STAGE, { deltaY: -120 })).toBe(true)
     expect((await readTransform(page, OVERLAY_CONTENT)).scale).toBeGreaterThan(1)
     expect(await readPaintHints(page, OVERLAY_CONTENT)).toEqual({
       willChange: 'auto',

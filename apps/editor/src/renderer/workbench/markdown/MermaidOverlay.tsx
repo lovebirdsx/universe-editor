@@ -44,7 +44,7 @@ function MermaidOverlayBody({
 }) {
   const stageRef = useRef<HTMLDivElement | null>(null)
   const contentRef = useRef<HTMLDivElement | null>(null)
-  const zoom = useZoomPan({ viewportRef: stageRef, contentRef, wheelZoom: 'modifier' })
+  const zoom = useZoomPan({ viewportRef: stageRef, contentRef, wheelZoom: 'always' })
   const backdropHandlers = useBackdropDismiss(onClose)
   const closeOnContextMenu = (event: ReactMouseEvent<HTMLElement>): void => {
     event.preventDefault()

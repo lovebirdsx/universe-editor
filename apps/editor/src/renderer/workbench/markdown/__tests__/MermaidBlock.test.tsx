@@ -193,14 +193,14 @@ describe('MermaidBlock expanded overlay', () => {
     await waitFor(() => expect(screen.queryByTestId('mermaid-overlay')).toBeNull())
   })
 
-  it('zooms and resets inside the overlay', async () => {
+  it('zooms with a plain wheel and resets inside the overlay', async () => {
     renderMock.mockResolvedValue('<svg viewBox="0 0 100 50"><g/></svg>')
     renderBlock()
     await screen.findByTestId('mermaid-diagram')
 
     fireEvent.click(screen.getByTestId('mermaid-expand'))
     const stage = await screen.findByTestId('mermaid-overlay-stage')
-    wheel(stage, { deltaY: -100, ctrlKey: true })
+    wheel(stage, { deltaY: -100 })
     expect(transformOf('mermaid-overlay-content')).not.toBe('translate(0px, 0px) scale(1)')
 
     fireEvent.doubleClick(stage)
