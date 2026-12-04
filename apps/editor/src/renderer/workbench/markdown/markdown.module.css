@@ -291,6 +291,14 @@
   pointer-events: auto;
 }
 
+/* The overlay is portaled to <body>, so it is not a descendant of
+   .mermaidBlock and the hover rules above never match; keep its controls
+   visible and clickable. */
+.mermaidOverlayPanel .mermaidControls {
+  opacity: 1;
+  pointer-events: auto;
+}
+
 .mermaidControlButton {
   display: inline-flex;
   align-items: center;

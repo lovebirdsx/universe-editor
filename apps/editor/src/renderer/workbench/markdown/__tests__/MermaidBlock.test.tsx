@@ -171,6 +171,28 @@ describe('MermaidBlock expanded overlay', () => {
     await waitFor(() => expect(screen.queryByTestId('mermaid-overlay')).toBeNull())
   })
 
+  it('shows the overlay controls and closes on right-click', async () => {
+    renderMock.mockResolvedValue('<svg viewBox="0 0 100 50"><g/></svg>')
+    renderBlock()
+    await screen.findByTestId('mermaid-diagram')
+
+    fireEvent.click(screen.getByTestId('mermaid-expand'))
+    await screen.findByTestId('mermaid-overlay')
+
+    expect(screen.getByTestId('mermaid-close')).toBeTruthy()
+    expect(screen.getByTestId('mermaid-zoom-in-overlay')).toBeTruthy()
+    expect(screen.getByTestId('mermaid-zoom-out-overlay')).toBeTruthy()
+    expect(screen.getByTestId('mermaid-reset-overlay')).toBeTruthy()
+
+    fireEvent.contextMenu(screen.getByTestId('mermaid-overlay-stage'))
+    await waitFor(() => expect(screen.queryByTestId('mermaid-overlay')).toBeNull())
+
+    fireEvent.click(screen.getByTestId('mermaid-expand'))
+    await screen.findByTestId('mermaid-overlay')
+    fireEvent.contextMenu(screen.getByTestId('mermaid-overlay-backdrop'))
+    await waitFor(() => expect(screen.queryByTestId('mermaid-overlay')).toBeNull())
+  })
+
   it('zooms and resets inside the overlay', async () => {
     renderMock.mockResolvedValue('<svg viewBox="0 0 100 50"><g/></svg>')
     renderBlock()

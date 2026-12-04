@@ -6,7 +6,7 @@
  *  windows keep their own focus trap, listeners and stacking context.
  *--------------------------------------------------------------------------------------------*/
 
-import { useRef } from 'react'
+import { useRef, type MouseEvent as ReactMouseEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { localize } from '@universe-editor/platform'
 import {
@@ -46,11 +46,17 @@ function MermaidOverlayBody({
   const contentRef = useRef<HTMLDivElement | null>(null)
   const zoom = useZoomPan({ viewportRef: stageRef, contentRef, wheelZoom: 'modifier' })
   const backdropHandlers = useBackdropDismiss(onClose)
+  const closeOnContextMenu = (event: ReactMouseEvent<HTMLElement>): void => {
+    event.preventDefault()
+    event.stopPropagation()
+    onClose()
+  }
   return (
     <FocusScopeOverlay visible onEscape={onClose} targetDocument={targetDocument}>
       <div
         className={styles['mermaidOverlayBackdrop']}
         data-testid="mermaid-overlay-backdrop"
+        onContextMenu={closeOnContextMenu}
         {...backdropHandlers}
       />
       <div
@@ -60,6 +66,7 @@ function MermaidOverlayBody({
         aria-label={localize('markdown.mermaid.diagram', 'Mermaid diagram')}
         data-renderer-dialog=""
         data-testid="mermaid-overlay"
+        onContextMenu={closeOnContextMenu}
       >
         <div
           ref={stageRef}

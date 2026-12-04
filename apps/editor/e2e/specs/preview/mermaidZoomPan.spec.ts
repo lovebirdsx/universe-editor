@@ -211,6 +211,21 @@ test.describe('mermaid diagram zoom/pan', () => {
     })
     await page.locator(OVERLAY_STAGE).dblclick()
     expect(await readTransform(page, OVERLAY_CONTENT)).toEqual({ x: 0, y: 0, scale: 1 })
+
+    // Overlay controls are portaled outside .mermaidBlock, so the inline hover
+    // rule never matches; they must stay visible and clickable.
+    await expect(page.locator('[data-testid="mermaid-controls-overlay"]')).toHaveCSS('opacity', '1')
+    await page.locator('[data-testid="mermaid-zoom-in-overlay"]').click()
+    expect((await readTransform(page, OVERLAY_CONTENT)).scale).toBeGreaterThan(1)
+
+    // Right-click anywhere on the viewer closes it.
+    await page.locator(OVERLAY_STAGE).click({ button: 'right' })
+    await expect(page.locator(OVERLAY)).toHaveCount(0)
+
+    // Reopen: backdrop click closes.
+    await page.locator(DIAGRAM).first().hover()
+    await page.locator('[data-testid="mermaid-expand"]').first().click()
+    await expect(page.locator(OVERLAY)).toBeVisible()
     await page.evaluate((sel) => {
       const backdrop = document.querySelector(sel) as HTMLElement
       backdrop.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
