@@ -68,17 +68,19 @@ export function reduceMermaidViewKey(
     case 'r':
       return done({ type: 'reset' })
     case 'h':
-      return done({ type: 'pan', dx: -MERMAID_PAN_STEP * count, dy: 0 })
-    case 'l':
+      // Viewport semantics: h/l move the view left/right, so the content moves
+      // the opposite way. Same for j/k below (j reveals lower content).
       return done({ type: 'pan', dx: MERMAID_PAN_STEP * count, dy: 0 })
+    case 'l':
+      return done({ type: 'pan', dx: -MERMAID_PAN_STEP * count, dy: 0 })
     case 'j':
-      return done({ type: 'pan', dx: 0, dy: MERMAID_PAN_STEP * count })
-    case 'k':
       return done({ type: 'pan', dx: 0, dy: -MERMAID_PAN_STEP * count })
+    case 'k':
+      return done({ type: 'pan', dx: 0, dy: MERMAID_PAN_STEP * count })
     case 'd':
-      return done({ type: 'panHalfViewport', dir: 1, count })
-    case 'u':
       return done({ type: 'panHalfViewport', dir: -1, count })
+    case 'u':
+      return done({ type: 'panHalfViewport', dir: 1, count })
     case 'q':
     case 'Escape':
       return done({ type: 'close' })

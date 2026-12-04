@@ -321,10 +321,10 @@ test.describe('mermaid diagram zoom/pan', () => {
     expect(await readTransform(page, OVERLAY_CONTENT)).toEqual({ x: 0, y: 0, scale: 1 })
 
     await page.keyboard.press('j')
-    expect((await readTransform(page, OVERLAY_CONTENT)).y).toBe(40)
+    expect((await readTransform(page, OVERLAY_CONTENT)).y).toBe(-40)
     await page.keyboard.press('3')
     await page.keyboard.press('j')
-    expect((await readTransform(page, OVERLAY_CONTENT)).y).toBe(160)
+    expect((await readTransform(page, OVERLAY_CONTENT)).y).toBe(-160)
 
     await page.keyboard.press('q')
     await expect(page.locator(OVERLAY)).toHaveCount(0)

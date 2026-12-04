@@ -235,11 +235,11 @@ describe('MermaidBlock expanded overlay', () => {
     expect(transformOf('mermaid-overlay-content')).toBe('translate(0px, 0px) scale(1)')
 
     fireEvent.keyDown(overlay, { key: 'j' })
-    expect(transformOf('mermaid-overlay-content')).toBe('translate(0px, 40px) scale(1)')
+    expect(transformOf('mermaid-overlay-content')).toBe('translate(0px, -40px) scale(1)')
 
     fireEvent.keyDown(overlay, { key: '2' })
     fireEvent.keyDown(overlay, { key: 'k' })
-    expect(transformOf('mermaid-overlay-content')).toBe('translate(0px, -40px) scale(1)')
+    expect(transformOf('mermaid-overlay-content')).toBe('translate(0px, 40px) scale(1)')
 
     fireEvent.keyDown(overlay, { key: '0' })
     expect(transformOf('mermaid-overlay-content')).toBe('translate(0px, 0px) scale(1)')

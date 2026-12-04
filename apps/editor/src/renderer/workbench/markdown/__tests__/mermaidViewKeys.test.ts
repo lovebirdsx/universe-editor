@@ -45,22 +45,22 @@ describe('reduceMermaidViewKey', () => {
 
   it('extends a count with a trailing 0', () => {
     expect(run(['3', '0', 'j']).commands).toEqual([
-      { type: 'pan', dx: 0, dy: MERMAID_PAN_STEP * 30 },
+      { type: 'pan', dx: 0, dy: -MERMAID_PAN_STEP * 30 },
     ])
   })
 
-  it('maps h/j/k/l to pan steps', () => {
-    expect(run(['h']).commands).toEqual([{ type: 'pan', dx: -MERMAID_PAN_STEP, dy: 0 }])
-    expect(run(['j']).commands).toEqual([{ type: 'pan', dx: 0, dy: MERMAID_PAN_STEP }])
-    expect(run(['k']).commands).toEqual([{ type: 'pan', dx: 0, dy: -MERMAID_PAN_STEP }])
-    expect(run(['l']).commands).toEqual([{ type: 'pan', dx: MERMAID_PAN_STEP, dy: 0 }])
-    expect(run(['2', 'l']).commands).toEqual([{ type: 'pan', dx: MERMAID_PAN_STEP * 2, dy: 0 }])
+  it('maps h/j/k/l to viewport pan steps', () => {
+    expect(run(['h']).commands).toEqual([{ type: 'pan', dx: MERMAID_PAN_STEP, dy: 0 }])
+    expect(run(['j']).commands).toEqual([{ type: 'pan', dx: 0, dy: -MERMAID_PAN_STEP }])
+    expect(run(['k']).commands).toEqual([{ type: 'pan', dx: 0, dy: MERMAID_PAN_STEP }])
+    expect(run(['l']).commands).toEqual([{ type: 'pan', dx: -MERMAID_PAN_STEP, dy: 0 }])
+    expect(run(['2', 'l']).commands).toEqual([{ type: 'pan', dx: -MERMAID_PAN_STEP * 2, dy: 0 }])
   })
 
   it('maps d/u to half-viewport pan', () => {
-    expect(run(['d']).commands).toEqual([{ type: 'panHalfViewport', dir: 1, count: 1 }])
-    expect(run(['u']).commands).toEqual([{ type: 'panHalfViewport', dir: -1, count: 1 }])
-    expect(run(['4', 'd']).commands).toEqual([{ type: 'panHalfViewport', dir: 1, count: 4 }])
+    expect(run(['d']).commands).toEqual([{ type: 'panHalfViewport', dir: -1, count: 1 }])
+    expect(run(['u']).commands).toEqual([{ type: 'panHalfViewport', dir: 1, count: 1 }])
+    expect(run(['4', 'd']).commands).toEqual([{ type: 'panHalfViewport', dir: -1, count: 4 }])
   })
 
   it('closes with q or Escape', () => {
@@ -70,12 +70,12 @@ describe('reduceMermaidViewKey', () => {
 
   it('normalizes uppercase letters', () => {
     expect(run(['I']).commands).toEqual([{ type: 'zoomIn', count: 1 }])
-    expect(run(['J']).commands).toEqual([{ type: 'pan', dx: 0, dy: MERMAID_PAN_STEP }])
+    expect(run(['J']).commands).toEqual([{ type: 'pan', dx: 0, dy: -MERMAID_PAN_STEP }])
   })
 
   it('resets an unfinished count on an unhandled key', () => {
     const { commands, handled } = run(['3', 'x', 'j'])
     expect(handled).toEqual([true, false, true])
-    expect(commands).toEqual([{ type: 'pan', dx: 0, dy: MERMAID_PAN_STEP }])
+    expect(commands).toEqual([{ type: 'pan', dx: 0, dy: -MERMAID_PAN_STEP }])
   })
 })
