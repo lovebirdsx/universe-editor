@@ -1587,7 +1587,7 @@ export const ZH_CN_MESSAGES: MessageMap = {
   'settings.vim.flash.find.enabled.description':
     '`f`、`F`、`t`、`T` 在可视区内有多处命中时给所有命中打标签，可输入标签跳到任意一处；`vim.flash.find.jumpToFirst` 控制是否同时立即跳到第一处。单命中、带计数或多光标场景保持原行为。',
   'settings.vim.flash.find.jumpToFirst.description':
-    '`f`、`F`、`t`、`T` 命中多处并显示标签时，立即跳到运动方向上的第一处。继续输入标签仍可跳到对应命中；输入其他可打印键会关闭标签并交给 Vim 正常执行。关闭后光标保持不动，直到选择标签或按 Enter。',
+    '`f`、`F`、`t`、`T` 命中多处并显示标签时，立即跳到运动方向上的第一处，落地处移出标签，其余命中重新计算标签。继续输入标签可跳到其他命中；输入其他可打印键会关闭标签并交给 Vim 正常执行，Enter / Esc 只关闭标签。关闭后光标保持不动，直到选择标签或按 Enter。',
   'settings.vim.flash.search.enabled.description':
     '为 `/`、`?`、`*`、`#` 的匹配显示 flash 标签。搜索框中按 Tab 进入标签选择；`*` / `#` 在多命中时直接显示标签。',
   'settings.vim.flash.crossSplit.description':

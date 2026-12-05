@@ -8,6 +8,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { localize } from '@universe-editor/platform'
+import { generateHintLabels, sanitizeHintChars } from '@universe-editor/workbench-ui'
 import { resolveVimSearchPattern } from '../vimSearch.js'
 import { collectFlashTargets } from './flashTargets.js'
 import { completeFlashLabel, flashLabelMatches } from './flashLabelState.js'
@@ -20,7 +21,7 @@ import type {
   FlashStage,
   FlashTarget,
 } from './flashTypes.js'
-import type { VimEditor } from '../vimTypes.js'
+import type { VimEditor, VimPosition } from '../vimTypes.js'
 
 export interface FlashSessionOptions {
   readonly source: VimEditor
@@ -40,6 +41,8 @@ export interface FlashSession {
   /** True when find labels started together with a jump to the first match. */
   readonly autoJumped: boolean
   readonly targets: readonly FlashTarget[]
+  /** Remove the target the auto-jump landed on and regenerate the labels for the rest. */
+  dropLandedTarget(position: VimPosition): void
   /** True while the editor (not an input) must own the next keys. */
   capturesKeys(): boolean
   /** True while the pattern box owns the keyboard, so the window dispatcher leaves keys to it. */
@@ -208,6 +211,26 @@ export function createFlashSession(options: FlashSessionOptions): FlashSession {
     refresh()
   }
 
+  function dropLandedTarget(position: VimPosition): void {
+    if (!active() || mode !== 'find' || !autoJumped || typed !== '') return
+    const index = targets.findIndex(
+      (target) =>
+        target.editorIndex === 0 &&
+        target.line === position.line &&
+        target.landingColumn === position.column,
+    )
+    if (index < 0) return
+    // Rebuild the labels for what is left: the pre-drop set is never painted, and
+    // the canonical set for N-1 targets reads better than one with gaps.
+    const remaining = [...targets.slice(0, index), ...targets.slice(index + 1)]
+    const labels = generateHintLabels(
+      remaining.length,
+      sanitizeHintChars(options.config().labelChars),
+    )
+    targets = remaining.map((target, i) => ({ ...target, label: labels[i] ?? '' }))
+    host?.render(targets, typed)
+  }
+
   function feedLabel(char: string): void {
     if (!active()) return
     if (Array.from(char).length !== 1) {
@@ -321,7 +344,8 @@ export function createFlashSession(options: FlashSessionOptions): FlashSession {
     }
     if (event.key === 'Enter') {
       swallow(event)
-      pickFirst(1)
+      if (autoJumped) cancelForKeyboard()
+      else pickFirst(1)
       return true
     }
     if (isPrintable(event)) {
@@ -456,6 +480,7 @@ export function createFlashSession(options: FlashSessionOptions): FlashSession {
     get targets() {
       return targets
     },
+    dropLandedTarget,
     capturesKeys: () => active() && (mode === 'find' || mode === 'word'),
     inputFocused: () => active() && prompt !== null,
     handleDirectKey,

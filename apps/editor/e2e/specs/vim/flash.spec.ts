@@ -90,8 +90,9 @@ test.describe('@p1 vim flash', () => {
     await page.keyboard.press('f')
     await page.keyboard.press('o')
     // `foo bar foo` has four o's at 1:2, 1:3, 1:10, 1:11; the first one is the
-    // automatic landing, labels a, d, f, s still allow picking another.
+    // automatic landing, and the rest take the fresh labels a/d/s.
     await expect.poll(() => cursor(page)).toEqual({ lineNumber: 1, column: 2 })
+    await expect(page.locator('.vim-flash-label')).toHaveCount(3)
     await page.keyboard.press('s')
     await expect.poll(() => cursor(page)).toEqual({ lineNumber: 1, column: 11 })
   })

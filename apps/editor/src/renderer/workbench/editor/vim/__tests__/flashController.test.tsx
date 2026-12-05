@@ -94,7 +94,7 @@ describe('flash in the Vim controller', () => {
     keys('fa')
 
     expect(fake.cursor()).toEqual({ line: 1, column: 5 })
-    keys('s')
+    keys('a')
     expect(fake.cursor()).toEqual({ line: 1, column: 9 })
     keys(';')
     expect(fake.cursor()).toEqual({ line: 1, column: 9 })
@@ -240,6 +240,19 @@ describe('flash in the Vim controller', () => {
     keys('<Esc>')
   })
 
+  it('recalculates the labels for the remaining matches', () => {
+    const { fake, keys } = createVimHarness(['a x a x a'], { controller: flashOptions() })
+    keys('fa')
+
+    const container = fake.editor.getContainerDomNode()
+    expect(container.querySelectorAll('.vim-flash-label').length).toBe(1)
+    expect(container.querySelector('.vim-flash-label')?.textContent).toBe('a')
+
+    // The single remaining match takes the canonical first label, so `a` picks it.
+    keys('a')
+    expect(fake.cursor()).toEqual({ line: 1, column: 9 })
+  })
+
   it('passes ; to Vim so the find repeats right away', () => {
     const { fake, keys } = createVimHarness(['a x a x a'], { controller: flashOptions() })
     keys('fa')
@@ -259,12 +272,14 @@ describe('flash in the Vim controller', () => {
   })
 
   it('still swallows an invalid key after a label prefix was typed', () => {
-    const { fake, keys, vim } = createVimHarness(['a x a x a x a'], {
+    const { fake, keys, vim } = createVimHarness(['a x a x a x a x a'], {
       controller: flashOptions(),
       config: { 'vim.flash.labelChars': 'ab' },
     })
     keys('fa')
     expect(fake.cursor()).toEqual({ line: 1, column: 5 })
+    // The landed target is gone; the three alternatives get fresh labels and `a`
+    // is only a prefix of some of them.
     expect(fake.editor.getContainerDomNode().querySelectorAll('.vim-flash-label').length).toBe(3)
 
     keys('a')

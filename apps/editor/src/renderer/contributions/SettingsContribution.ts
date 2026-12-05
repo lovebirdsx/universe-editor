@@ -429,7 +429,7 @@ export class SettingsContribution extends Disposable implements IWorkbenchContri
             default: true,
             description: localize(
               'settings.vim.flash.find.jumpToFirst.description',
-              'When `f`, `F`, `t` or `T` labels several matches, also move to the first match in the motion direction. A label key still picks its match; any other printable key closes the labels and runs normally in Vim. Turn this off to keep the cursor in place until a label or Enter is pressed.',
+              'When `f`, `F`, `t` or `T` labels several matches, also move to the first match in the motion direction; that match drops out of the labels and the remaining labels are recalculated. A label key still picks another match, any other printable key closes the labels and runs normally in Vim, and Enter or Escape just closes them. Turn this off to keep the cursor in place until a label or Enter is pressed.',
             ),
           },
           'vim.flash.search.enabled': {

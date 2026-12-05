@@ -981,6 +981,8 @@ export function createVimEditorController(
       )
       if (target === null) return
       moveCursor(target)
+      // The target under the cursor no longer needs a label; rebuild the labels for the rest.
+      if (findFlash === 'jump') flash.dropLandedTarget(getCursor())
       if (visual !== null) {
         const eol = visualEolAfterMotion(visual.eol === true, command.motion)
         if (eol !== (visual.eol === true)) {
