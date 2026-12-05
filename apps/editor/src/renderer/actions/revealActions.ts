@@ -5,7 +5,8 @@
  *  F1 command palette entry and shares the same implementation.
  *  RevealInOSExplorerAction — opens the OS file manager with the file selected.
  *  Resolution order: explicit command arg (URI / context object / SCM resource)
- *  → active file editor → current Explorer selection → workspace folder fallback.
+ *  → active editor's backing file (previews resolve to their source file)
+ *  → current Explorer selection → workspace folder fallback.
  *--------------------------------------------------------------------------------------------*/
 
 import {
@@ -25,7 +26,7 @@ import {
   type ServicesAccessor,
   type UriComponents,
 } from '@universe-editor/platform'
-import { FileEditorInput } from '../services/editor/FileEditorInput.js'
+import { getEditorFileResource } from '../services/editor/editorResourceAccessor.js'
 import { IExplorerTreeService } from '../services/explorer/ExplorerTreeService.js'
 import { isFileSystemUri } from '../services/files/fileSystemScheme.js'
 import { RESOURCE_FILE_OR_REMOTE_WHEN } from './fileActionsCommon.js'
@@ -57,9 +58,12 @@ function resourceFromArg(arg: unknown): URI | null {
 }
 
 function activeFileResource(accessor: ServicesAccessor): URI | null {
-  const groups = accessor.get(IEditorGroupsService)
-  const active = groups.activeGroup.activeEditor
-  return active instanceof FileEditorInput ? active.resource : null
+  const active = accessor.get(IEditorGroupsService).activeGroup.activeEditor
+  const resource = getEditorFileResource(active)
+  // Keep virtual editors (untitled, settings, docs) out: the OS reveal path
+  // must fall through to the Explorer selection instead of reporting a remote
+  // file it cannot open locally.
+  return resource && isFileSystemUri(resource) ? resource : null
 }
 
 async function revealInExplorer(accessor: ServicesAccessor, ...args: unknown[]): Promise<void> {

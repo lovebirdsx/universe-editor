@@ -38,6 +38,8 @@ import {
   type ExplorerTreeService,
 } from '../../services/explorer/ExplorerTreeService.js'
 import { FileEditorInput } from '../../services/editor/FileEditorInput.js'
+import { HtmlPreviewInput } from '../../services/editor/HtmlPreviewInput.js'
+import { MarkdownPreviewInput } from '../../services/editor/MarkdownPreviewInput.js'
 import { UntitledEditorInput } from '../../services/editor/UntitledEditorInput.js'
 
 function makeFileInput(uri: URI): FileEditorInput {
@@ -265,6 +267,30 @@ describe('RevealActiveFileInExplorerAction', () => {
     expect(h.tree.revealed).toEqual([target.toString()])
   })
 
+  it('reveals the source file when the active editor is a markdown preview', async () => {
+    const target = URI.file('/ws/docs/note.md')
+    const h = makeHarness(new MarkdownPreviewInput(target))
+
+    await run(h.inst, RevealActiveFileInExplorerAction.ID)
+
+    expect(h.layout.focusView).toHaveBeenCalledWith('workbench.view.explorer.tree', {
+      source: 'command',
+    })
+    expect(h.tree.revealed).toEqual([target.toString()])
+  })
+
+  it('reveals the source file when the active editor is an html preview', async () => {
+    const target = URI.file('/ws/site/index.html')
+    const h = makeHarness(new HtmlPreviewInput(target))
+
+    await run(h.inst, RevealActiveFileInExplorerAction.ID)
+
+    expect(h.layout.focusView).toHaveBeenCalledWith('workbench.view.explorer.tree', {
+      source: 'command',
+    })
+    expect(h.tree.revealed).toEqual([target.toString()])
+  })
+
   it('does nothing when the active editor is untitled', async () => {
     const untitled = new UntitledEditorInput()
     const h = makeHarness(untitled)
@@ -300,6 +326,16 @@ describe('RevealInOSExplorerAction', () => {
     await run(h.inst, RevealInOSExplorerAction.ID)
 
     expect(h.host.shownItems).toEqual([active.fsPath])
+  })
+
+  it('opens the containing folder of a preview source file when a preview is active', async () => {
+    const target = URI.file('/ws/docs/note.md')
+    const selected = URI.file('/ws/src/stale.ts')
+    const h = makeHarness(new MarkdownPreviewInput(target), selected)
+
+    await run(h.inst, RevealInOSExplorerAction.ID)
+
+    expect(h.host.shownItems).toEqual([target.fsPath])
   })
 
   it('falls back to the Explorer selection when there is no active file editor', async () => {
