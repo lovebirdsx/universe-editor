@@ -129,6 +129,8 @@ export interface IVimEditorController extends IDisposable {
   handleKeyDown(event: KeyboardEvent): boolean
   /** The next key is consumed as the argument of `f`/`t`/`r`/`"`/`i`/`a` (a leader key must not steal it). */
   isAwaitingCharArg(): boolean
+  /** The shared engine is about to take a leader / chord stroke: drop flash labels the core only overlays. */
+  releaseForEngine(): void
   /** A Vim-owned text input (flash prompt, search box) holds the keyboard. */
   isTextInputFocused(): boolean
   /** Count typed before a workbench chord the engine takes over; undefined keeps the stroke in the core. */
@@ -1661,7 +1663,12 @@ export function createVimEditorController(
     hasTextFocus: () => textFocused,
     handleKeyDown,
     isAwaitingCharArg: () =>
-      active() && textFocused && (isAwaitingCharArg(state) || flash.capturesKeys()),
+      active() &&
+      textFocused &&
+      (isAwaitingCharArg(state) || (flash.capturesKeys() && !flash.yieldsToSequence())),
+    releaseForEngine: () => {
+      if (flash.yieldsToSequence()) flash.cancel()
+    },
     isTextInputFocused: () => active() && (flash.inputFocused() || search.isInputFocused()),
     takeCount,
     getPendingHint,

@@ -45,6 +45,11 @@ export interface FlashSession {
   dropLandedTarget(position: VimPosition): void
   /** True while the editor (not an input) must own the next keys. */
   capturesKeys(): boolean
+  /**
+   * True after the automatic jump while no label was typed: the stroke may be the
+   * user's next Vim / workbench command, so the leader and mapped chords go first.
+   */
+  yieldsToSequence(): boolean
   /** True while the pattern box owns the keyboard, so the window dispatcher leaves keys to it. */
   inputFocused(): boolean
   handleDirectKey(event: KeyboardEvent): boolean
@@ -482,6 +487,7 @@ export function createFlashSession(options: FlashSessionOptions): FlashSession {
     },
     dropLandedTarget,
     capturesKeys: () => active() && (mode === 'find' || mode === 'word'),
+    yieldsToSequence: () => active() && mode === 'find' && autoJumped && typed === '',
     inputFocused: () => active() && prompt !== null,
     handleDirectKey,
     handlePromptInput,

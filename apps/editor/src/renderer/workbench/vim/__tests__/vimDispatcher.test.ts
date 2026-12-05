@@ -1053,6 +1053,20 @@ describe('VimDispatcher editor strokes', () => {
       expect(commands).toHaveBeenCalledWith('workbench.view.explorer', { count: 1 })
     })
 
+    it('releases core-owned overlays when the engine takes the leader', () => {
+      const releaseForEngine = vi.fn()
+      const handleStroke = vi.fn(() => true)
+      editorSurface({ handleStroke, isAwaitingCharArg: () => false, releaseForEngine })
+      const vim = createVim({ getEffectiveKeymap: () => leaderKeymap })
+      const { dispatcher, commands } = createDispatcher({ vim })
+
+      dispatcher.handleKeyDown(doc, press(' '))
+      expect(releaseForEngine).toHaveBeenCalledTimes(1)
+      dispatcher.handleKeyDown(doc, press('e'))
+      expect(commands).toHaveBeenCalledWith('workbench.view.explorer', { count: 1 })
+      expect(handleStroke).not.toHaveBeenCalled()
+    })
+
     it('reads the flag on every stroke', () => {
       let awaiting = true
       const handleStroke = vi.fn(() => true)

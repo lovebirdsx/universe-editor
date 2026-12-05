@@ -271,6 +271,36 @@ describe('flash in the Vim controller', () => {
     expect(fake.editor.getContainerDomNode().querySelector('.vim-flash-overlay')).toBeNull()
   })
 
+  it('lets the workbench engine take a leader stroke after the automatic jump', () => {
+    const { fake, keys, controller } = createVimHarness(['a x a x a'], {
+      controller: flashOptions(),
+    })
+    keys('fa')
+    // The land happened and no label was typed: the next stroke may be a command.
+    expect(controller.isAwaitingCharArg()).toBe(false)
+
+    controller.releaseForEngine()
+    expect(fake.cursor()).toEqual({ line: 1, column: 5 })
+    expect(fake.editor.getContainerDomNode().querySelector('.vim-flash-overlay')).toBeNull()
+  })
+
+  it('keeps the keys when the jump is off or a label was typed', () => {
+    const waiting = createVimHarness(['a x a x a'], {
+      controller: flashOptions(),
+      config: { 'vim.flash.find.jumpToFirst': false },
+    })
+    waiting.keys('fa')
+    expect(waiting.controller.isAwaitingCharArg()).toBe(true)
+
+    const typing = createVimHarness(['a x a x a x a x a'], {
+      controller: flashOptions(),
+      config: { 'vim.flash.labelChars': 'ab' },
+    })
+    typing.keys('fa')
+    typing.keys('a')
+    expect(typing.controller.isAwaitingCharArg()).toBe(true)
+  })
+
   it('still swallows an invalid key after a label prefix was typed', () => {
     const { fake, keys, vim } = createVimHarness(['a x a x a x a x a'], {
       controller: flashOptions(),

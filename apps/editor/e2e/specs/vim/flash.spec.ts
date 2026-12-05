@@ -115,6 +115,31 @@ test.describe('@p1 vim flash', () => {
     await expect.poll(() => text(page)).toBe('fXoo bar foo\nbaz foo\n')
   })
 
+  test('a leader stroke after f releases the labels and opens the sequence', async ({
+    page,
+    workbench,
+  }) => {
+    await workbench.waitForRestored()
+    await workbench.waitForBootstrapFocusSettled()
+    await openTextEditor(page, workbench, BODY)
+    await setVimEnabled(page, true)
+    await page.evaluate(() => window.__E2E__!.setActiveEditorCursor(1, 1))
+
+    await page.keyboard.press('f')
+    await page.keyboard.press('o')
+    await expect(page.locator('.vim-flash-label')).toHaveCount(3)
+
+    // The landed match still has labels, but Space is the leader and must win.
+    await page.keyboard.press('Space')
+    await page.keyboard.press('p')
+    await workbench.quickInput.waitForVisible()
+    await expect(workbench.quickInput.input).toBeFocused()
+    await expect(page.locator('.vim-flash-label')).toHaveCount(0)
+
+    await page.keyboard.press('Escape')
+    await workbench.quickInput.waitForHidden()
+  })
+
   test('vim.flash.find.jumpToFirst=false keeps the cursor until a label is picked', async ({
     page,
     workbench,

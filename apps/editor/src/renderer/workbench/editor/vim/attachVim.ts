@@ -50,6 +50,7 @@ export function attachVim(options: AttachVimOptions): VimAttachment {
     actions: {
       handleStroke: (event) => controller.handleKeyDown(event),
       isAwaitingCharArg: () => controller.isAwaitingCharArg(),
+      releaseForEngine: () => controller.releaseForEngine(),
       isVimTextInputFocused: () => controller.isTextInputFocused(),
       takeCount: () => controller.takeCount(),
       getPendingHint: () => controller.getPendingHint(),

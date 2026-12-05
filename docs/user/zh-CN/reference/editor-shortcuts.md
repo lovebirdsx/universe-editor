@@ -231,7 +231,7 @@
 **flash 标签跳转**（默认开启，`vim.flash.enabled`）：把光标处到可见匹配之间的选择变成「输入标签直达」，标签只覆盖当前视口；Normal `s` 与搜索标签可跨分屏。
 - `s`：输入 pattern，实时给可见匹配打标签；`Tab` 进入标签阶段，输入标签跳到命中处，`Enter` 跳到搜索方向上最近的命中，`Esc` 取消。Visual 下 `s` 同样按标签扩展选区。
 - 操作符后 `r`：`dr` / `yr` / `cr` / `>r` / `<r` 等先输入 pattern，再选标签，把操作符应用到「光标 → 命中」的范围；`r` 在操作符待定态不与 surround 的 `ys/cs/ds` 冲突。
-- `f/F/t/T`：当前行内命中多于一处时自动打标签，并立即跳到运动方向上的第一处（与原生落点一致；`t/T` 的相邻命中按原生语义保持不动）。落地处移出标签，其余命中重新计算标签；继续输入标签可改选。按其他可打印键会关闭标签并把该键交给 Vim，`Enter` / `Esc` 只关闭标签并停在第一处。把 `vim.flash.find.jumpToFirst` 设为 `false` 可恢复「只显示标签、光标不动」的旧行为。
+- `f/F/t/T`：当前行内命中多于一处时自动打标签，并立即跳到运动方向上的第一处（与原生落点一致；`t/T` 的相邻命中按原生语义保持不动）。落地处移出标签，其余命中重新计算标签；继续输入标签可改选。按其他可打印键会关闭标签并把该键交给 Vim（leader / 工作台快捷键也先关闭标签再执行），`Enter` / `Esc` 只关闭标签并停在第一处。把 `vim.flash.find.jumpToFirst` 设为 `false` 可恢复「只显示标签、光标不动」的旧行为。
 - 搜索：`/` / `?` 输入时匹配处会显示标签，`Tab` 进入标签阶段后输入标签直达并提交搜索；`*` / `#` 在可见匹配多于一处时直接打标签。
 - 标签字符集默认 `asdfghjkl`，可用 `vim.flash.labelChars` 修改；`vim.flash.find.enabled` / `vim.flash.find.jumpToFirst` / `vim.flash.search.enabled` / `vim.flash.crossSplit` 分别控制 f/t 标签、自动跳到第一处、搜索标签与跨分屏；单次最多 `vim.flash.maxTargets`（默认 300）个目标。关闭 `vim.flash.enabled` 后 `s` 恢复替换字符的旧行为。
 - `.` 不重放 flash 选择（目标由用户临时挑选，无法可靠重放）。

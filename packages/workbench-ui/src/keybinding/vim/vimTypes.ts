@@ -132,6 +132,12 @@ export interface IVimSurfaceActions {
    */
   readonly isAwaitingCharArg?: () => boolean
   /**
+   * Editor surfaces only. Called when the shared engine takes a leader / mapped
+   * chord stroke: drop core overlays that only decorate the buffer (flash labels)
+   * so they do not outlive the stroke.
+   */
+  readonly releaseForEngine?: () => void
+  /**
    * Editor surfaces only. True while one of Vim's own text inputs (the flash
    * pattern box, the search box) owns the keyboard. The dispatcher yields before
    * the leader / chord logic so spaces and every other key reach the input.
