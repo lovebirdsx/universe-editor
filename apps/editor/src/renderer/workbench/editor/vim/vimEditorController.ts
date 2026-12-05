@@ -108,6 +108,7 @@ const FOCUS_EDITOR_TABS_COMMAND = 'workbench.action.focusEditorTabs'
 const FLASH_CONFIG_KEYS = [
   'vim.flash.enabled',
   'vim.flash.find.enabled',
+  'vim.flash.find.jumpToFirst',
   'vim.flash.search.enabled',
   'vim.flash.crossSplit',
   'vim.flash.labelChars',
@@ -361,6 +362,7 @@ export function createVimEditorController(
       enabled:
         flashOptions !== undefined && configService.get<boolean>('vim.flash.enabled') !== false,
       findEnabled: configService.get<boolean>('vim.flash.find.enabled') !== false,
+      findJumpToFirst: configService.get<boolean>('vim.flash.find.jumpToFirst') !== false,
       searchEnabled: configService.get<boolean>('vim.flash.search.enabled') !== false,
       crossSplit: configService.get<boolean>('vim.flash.crossSplit') !== false,
       labelChars: configService.get<string>('vim.flash.labelChars') ?? 'asdfghjkl',
@@ -893,18 +895,23 @@ export function createVimEditorController(
 
   const FIND_MOTIONS: ReadonlySet<VimMotion> = new Set(['f', 'F', 't', 'T'])
 
-  /** `f/F/t/T` with several visible hits become a label pick; everything else keeps the motion. */
+  type FindFlashStart = 'none' | 'labels' | 'jump'
+
+  /**
+   * `f/F/t/T` with several visible hits become a label pick. When jumpToFirst is
+   * on the caller keeps running the native motion after the labels are up.
+   */
   function maybeStartFindFlash(command: {
     readonly motion: VimMotion
     readonly count: number
     readonly char?: string
-  }): boolean {
+  }): FindFlashStart {
     const config = readFlashConfig()
-    if (!config.enabled || !config.findEnabled) return false
+    if (!config.enabled || !config.findEnabled) return 'none'
     // No typed count is 0; only `3fa` opts out of labels.
-    if (command.count > 1 || command.char === undefined) return false
-    if (!FIND_MOTIONS.has(command.motion)) return false
-    if (readMultiCursorKind() !== 'none') return false
+    if (command.count > 1 || command.char === undefined) return 'none'
+    if (!FIND_MOTIONS.has(command.motion)) return 'none'
+    if (readMultiCursorKind() !== 'none') return 'none'
     const started = flash.start({
       mode: 'find',
       origin: getCursor(),
@@ -912,9 +919,8 @@ export function createVimEditorController(
       find: { motion: command.motion as 'f' | 'F' | 't' | 'T', char: command.char },
       ...(visual === null ? {} : { visual: true }),
     })
-    // Recorded even if the user cancels: `;` repeats the `f` they just typed.
-    if (started) recordFind(command.motion, command.char)
-    return started
+    if (!started) return 'none'
+    return flash.autoJumped ? 'jump' : 'labels'
   }
 
   /** `* / #` with several visible hits become a label pick; otherwise the search controller runs. */
@@ -946,8 +952,11 @@ export function createVimEditorController(
     motion(command) {
       const model = editor.getModel()
       if (model === null) return
-      if (maybeStartFindFlash(command)) return
+      const findFlash = maybeStartFindFlash(command)
+      // Recorded even if the user cancels: `;` repeats the `f` they just typed.
       recordFind(command.motion, command.char)
+      // `jump` keeps running the native motion below; labels only overlay it.
+      if (findFlash === 'labels') return
       const baseArgs = motionArgs(command.char)
       if (readMultiCursorKind() !== 'none') {
         setCursors(

@@ -77,7 +77,10 @@ test.describe('@p0 vim flash', () => {
 })
 
 test.describe('@p1 vim flash', () => {
-  test('f labels the matches on the current line', async ({ page, workbench }) => {
+  test('f labels the matches on the current line and jumps to the first', async ({
+    page,
+    workbench,
+  }) => {
     await workbench.waitForRestored()
     await workbench.waitForBootstrapFocusSettled()
     await openTextEditor(page, workbench, BODY)
@@ -86,9 +89,50 @@ test.describe('@p1 vim flash', () => {
 
     await page.keyboard.press('f')
     await page.keyboard.press('o')
-    // `foo bar foo` has four o's at 1:2, 1:3, 1:10, 1:11; labels a, d, f, s pick the last.
+    // `foo bar foo` has four o's at 1:2, 1:3, 1:10, 1:11; the first one is the
+    // automatic landing, labels a, d, f, s still allow picking another.
+    await expect.poll(() => cursor(page)).toEqual({ lineNumber: 1, column: 2 })
     await page.keyboard.press('s')
     await expect.poll(() => cursor(page)).toEqual({ lineNumber: 1, column: 11 })
+  })
+
+  test('a non-label key after f runs normally in Vim', async ({ page, workbench }) => {
+    await workbench.waitForRestored()
+    await workbench.waitForBootstrapFocusSettled()
+    await openTextEditor(page, workbench, BODY)
+    await setVimEnabled(page, true)
+    await page.evaluate(() => window.__E2E__!.setActiveEditorCursor(1, 1))
+
+    await page.keyboard.press('f')
+    await page.keyboard.press('o')
+    await expect.poll(() => cursor(page)).toEqual({ lineNumber: 1, column: 2 })
+
+    await page.keyboard.press('i')
+    await expect.poll(() => statusIcon(page)).toBe('vim-insert')
+    await page.keyboard.type('X')
+    await page.keyboard.press('Escape')
+    await expect.poll(() => text(page)).toBe('fXoo bar foo\nbaz foo\n')
+  })
+
+  test('vim.flash.find.jumpToFirst=false keeps the cursor until a label is picked', async ({
+    page,
+    workbench,
+  }) => {
+    await workbench.waitForRestored()
+    await workbench.waitForBootstrapFocusSettled()
+    await openTextEditor(page, workbench, BODY)
+    await setVimEnabled(page, true)
+    await setVimConfig(page, 'vim.flash.find.jumpToFirst', false)
+    await page.evaluate(() => window.__E2E__!.setActiveEditorCursor(1, 1))
+
+    await page.keyboard.press('f')
+    await page.keyboard.press('o')
+    await expect(page.locator('.vim-flash-label')).toHaveCount(4)
+    await expect.poll(() => cursor(page)).toEqual({ lineNumber: 1, column: 1 })
+    await page.keyboard.press('Escape')
+    await expect.poll(() => cursor(page)).toEqual({ lineNumber: 1, column: 1 })
+    await page.keyboard.press(';')
+    await expect.poll(() => cursor(page)).toEqual({ lineNumber: 1, column: 2 })
   })
 
   test('remote operator and search labels apply to the picked match', async ({

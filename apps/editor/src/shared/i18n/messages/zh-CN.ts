@@ -1585,7 +1585,9 @@ export const ZH_CN_MESSAGES: MessageMap = {
   'settings.vim.flash.enabled.description':
     '启用 flash 式标签跳转。Normal/Visual 模式按 `s` 输入搜索串后，在可视区命中上叠加标签，输入标签即可跳转；operator-pending 下的 `r` 以标签目标作为 operator 范围。替换字符改用 `cl`。关闭后恢复原有 `s` 行为并停用全部 flash 功能。',
   'settings.vim.flash.find.enabled.description':
-    '`f`、`F`、`t`、`T` 在可视区内有多处命中时给所有命中打标签，而不是直接跳到最近一处。单命中、带计数或多光标场景保持原行为。',
+    '`f`、`F`、`t`、`T` 在可视区内有多处命中时给所有命中打标签，可输入标签跳到任意一处；`vim.flash.find.jumpToFirst` 控制是否同时立即跳到第一处。单命中、带计数或多光标场景保持原行为。',
+  'settings.vim.flash.find.jumpToFirst.description':
+    '`f`、`F`、`t`、`T` 命中多处并显示标签时，立即跳到运动方向上的第一处。继续输入标签仍可跳到对应命中；输入其他可打印键会关闭标签并交给 Vim 正常执行。关闭后光标保持不动，直到选择标签或按 Enter。',
   'settings.vim.flash.search.enabled.description':
     '为 `/`、`?`、`*`、`#` 的匹配显示 flash 标签。搜索框中按 Tab 进入标签选择；`*` / `#` 在多命中时直接显示标签。',
   'settings.vim.flash.crossSplit.description':

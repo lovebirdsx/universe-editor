@@ -9,7 +9,21 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { createTextEditor, createVimHarness } from './fakeVimEditor.js'
 import { resetVimSessionForTests } from '../vimSession.js'
+import type { VimEditorSelection } from '../vimTypes.js'
 import type { FlashEditorEntry } from '../flash/flashHost.js'
+
+function caret(line: number, column: number): VimEditorSelection {
+  return {
+    startLineNumber: line,
+    startColumn: column,
+    endLineNumber: line,
+    endColumn: column,
+    selectionStartLineNumber: line,
+    selectionStartColumn: column,
+    positionLineNumber: line,
+    positionColumn: column,
+  }
+}
 
 function flashOptions(): {
   flash: { getEditors: () => readonly FlashEditorEntry[] }
@@ -75,11 +89,12 @@ describe('flash in the Vim controller', () => {
     expect(fake.lines()).toEqual(['', 'x'])
   })
 
-  it('labels f when several matches are visible and leaves ; repeatable', () => {
+  it('labels f when several matches are visible, jumping to the first', () => {
     const { fake, keys } = createVimHarness(['a x a x a'], { controller: flashOptions() })
     keys('fa')
-    keys('s')
 
+    expect(fake.cursor()).toEqual({ line: 1, column: 5 })
+    keys('s')
     expect(fake.cursor()).toEqual({ line: 1, column: 9 })
     keys(';')
     expect(fake.cursor()).toEqual({ line: 1, column: 9 })
@@ -88,16 +103,19 @@ describe('flash in the Vim controller', () => {
   it('records f even when the label session is cancelled, so ; still repeats it', () => {
     const { fake, keys } = createVimHarness(['a x a x a'], { controller: flashOptions() })
     keys('fa')
+    expect(fake.cursor()).toEqual({ line: 1, column: 5 })
     keys('<Esc>')
+    expect(fake.cursor()).toEqual({ line: 1, column: 5 })
     keys(';')
 
-    expect(fake.cursor()).toEqual({ line: 1, column: 5 })
+    expect(fake.cursor()).toEqual({ line: 1, column: 9 })
   })
 
-  it('Enter picks the nearest target in the motion direction', () => {
+  it('Enter keeps the first target after the automatic jump', () => {
     const { fake, keys } = createVimHarness(['axxaxxa'], { controller: flashOptions() })
     keys('$')
     keys('Fa')
+    expect(fake.cursor()).toEqual({ line: 1, column: 4 })
     keys('<CR>')
 
     expect(fake.cursor()).toEqual({ line: 1, column: 4 })
@@ -199,10 +217,165 @@ describe('flash in the Vim controller', () => {
     const { fake, keys } = createVimHarness(['xa xa xa'], { controller: flashOptions() })
     keys('ta')
 
+    // The nearest match is adjacent to the cursor, so native `t` is a no-op.
+    expect(fake.cursor()).toEqual({ line: 1, column: 1 })
     const labels = [
       ...fake.editor.getContainerDomNode().querySelectorAll<HTMLElement>('.vim-flash-label'),
     ]
     expect(labels).toHaveLength(2)
     expect(labels.map((label) => label.style.left)).toEqual(['32px', '56px'])
+  })
+
+  it('passes a non-label key to Vim after the automatic jump', () => {
+    const { fake, keys, callbacks, vim } = createVimHarness(['a x a x a'], {
+      controller: flashOptions(),
+    })
+    keys('fa')
+    expect(fake.cursor()).toEqual({ line: 1, column: 5 })
+
+    keys('i')
+    expect(vim.getMode('editor:test', 'normal')).toBe('insert')
+    expect(callbacks.onUnsupportedKey).not.toHaveBeenCalled()
+
+    keys('<Esc>')
+  })
+
+  it('passes ; to Vim so the find repeats right away', () => {
+    const { fake, keys } = createVimHarness(['a x a x a'], { controller: flashOptions() })
+    keys('fa')
+    keys(';')
+
+    expect(fake.cursor()).toEqual({ line: 1, column: 9 })
+    expect(fake.editor.getContainerDomNode().querySelector('.vim-flash-overlay')).toBeNull()
+  })
+
+  it('keeps the cursor on the first target after Escape', () => {
+    const { fake, keys } = createVimHarness(['a x a x a'], { controller: flashOptions() })
+    keys('fa')
+    keys('<Esc>')
+
+    expect(fake.cursor()).toEqual({ line: 1, column: 5 })
+    expect(fake.editor.getContainerDomNode().querySelector('.vim-flash-overlay')).toBeNull()
+  })
+
+  it('still swallows an invalid key after a label prefix was typed', () => {
+    const { fake, keys, vim } = createVimHarness(['a x a x a x a'], {
+      controller: flashOptions(),
+      config: { 'vim.flash.labelChars': 'ab' },
+    })
+    keys('fa')
+    expect(fake.cursor()).toEqual({ line: 1, column: 5 })
+    expect(fake.editor.getContainerDomNode().querySelectorAll('.vim-flash-label').length).toBe(3)
+
+    keys('a')
+    keys('i')
+    expect(vim.getMode('editor:test', 'normal')).toBe('normal')
+    expect(fake.cursor()).toEqual({ line: 1, column: 5 })
+
+    keys('i')
+    expect(vim.getMode('editor:test', 'normal')).toBe('insert')
+    keys('<Esc>')
+  })
+
+  it('restores the waiting-label behaviour when jumpToFirst is off', () => {
+    const { fake, keys, vim } = createVimHarness(['a x a x a'], {
+      controller: flashOptions(),
+      config: { 'vim.flash.find.jumpToFirst': false },
+    })
+    keys('fa')
+
+    expect(fake.cursor()).toEqual({ line: 1, column: 1 })
+    expect(fake.editor.getContainerDomNode().querySelectorAll('.vim-flash-label').length).toBe(2)
+
+    keys('i')
+    expect(vim.getMode('editor:test', 'normal')).toBe('normal')
+    expect(fake.cursor()).toEqual({ line: 1, column: 1 })
+
+    keys(';')
+    expect(fake.cursor()).toEqual({ line: 1, column: 5 })
+  })
+
+  it('still picks a label when jumpToFirst is off', () => {
+    const { fake, keys } = createVimHarness(['a x a x a'], {
+      controller: flashOptions(),
+      config: { 'vim.flash.find.jumpToFirst': false },
+    })
+    keys('fa')
+    keys('s')
+
+    expect(fake.cursor()).toEqual({ line: 1, column: 9 })
+  })
+
+  it('leaves single matches, counts and operators on the native path', () => {
+    const single = createVimHarness(['a x a'], { controller: flashOptions() })
+    single.keys('fa')
+    expect(single.fake.cursor()).toEqual({ line: 1, column: 5 })
+    expect(
+      single.fake.editor.getContainerDomNode().querySelectorAll('.vim-flash-label').length,
+    ).toBe(0)
+
+    const counted = createVimHarness(['a x a x a'], { controller: flashOptions() })
+    counted.keys('2fa')
+    expect(counted.fake.cursor()).toEqual({ line: 1, column: 9 })
+    expect(
+      counted.fake.editor.getContainerDomNode().querySelectorAll('.vim-flash-label').length,
+    ).toBe(0)
+
+    const operator = createVimHarness(['a x a x a'], { controller: flashOptions() })
+    operator.keys('dfa')
+    expect(operator.fake.lines()).toEqual([' x a'])
+    expect(
+      operator.fake.editor.getContainerDomNode().querySelectorAll('.vim-flash-label').length,
+    ).toBe(0)
+  })
+
+  it('leaves multi-cursor find motions on the native path', () => {
+    const { fake, keys } = createVimHarness(['a x a x a'], { controller: flashOptions() })
+    fake.editor.setSelections([caret(1, 1), caret(1, 5)])
+
+    keys('fa')
+
+    expect(fake.cursors()).toEqual([
+      { line: 1, column: 5 },
+      { line: 1, column: 9 },
+    ])
+    expect(fake.editor.getContainerDomNode().querySelectorAll('.vim-flash-label').length).toBe(0)
+  })
+
+  it('extends the Visual selection to the first target', () => {
+    const { fake, keys } = createVimHarness(['a x a x a'], { controller: flashOptions() })
+    keys('vfa')
+
+    expect(fake.selection()).toEqual({
+      startLineNumber: 1,
+      startColumn: 1,
+      endLineNumber: 1,
+      endColumn: 6,
+    })
+    keys('<Esc>')
+    expect(fake.selection()).toEqual({
+      startLineNumber: 1,
+      startColumn: 1,
+      endLineNumber: 1,
+      endColumn: 6,
+    })
+  })
+
+  it('jumps backwards for F and lands before T targets', () => {
+    const backward = createVimHarness(['XaXaX'], { controller: flashOptions() })
+    backward.keys('$')
+    backward.keys('FX')
+    expect(backward.fake.cursor()).toEqual({ line: 1, column: 3 })
+    backward.keys('a')
+    expect(backward.fake.cursor()).toEqual({ line: 1, column: 1 })
+
+    const till = createVimHarness(['XaXaX'], { controller: flashOptions() })
+    till.keys('$')
+    till.keys('TX')
+    expect(till.fake.cursor()).toEqual({ line: 1, column: 4 })
+
+    const forwardTill = createVimHarness(['abXcdXe'], { controller: flashOptions() })
+    forwardTill.keys('tX')
+    expect(forwardTill.fake.cursor()).toEqual({ line: 1, column: 2 })
   })
 })

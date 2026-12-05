@@ -421,7 +421,15 @@ export class SettingsContribution extends Disposable implements IWorkbenchContri
             default: true,
             description: localize(
               'settings.vim.flash.find.enabled.description',
-              'When `f`, `F`, `t` or `T` has more than one visible match, label every match instead of jumping to the nearest one. A single match, a count, or a multi-cursor session keeps the original behaviour.',
+              'When `f`, `F`, `t` or `T` has more than one visible match, label every match so a label can pick any of them; `vim.flash.find.jumpToFirst` controls whether the cursor also moves to the first match. A single match, a count, or a multi-cursor session keeps the original behaviour.',
+            ),
+          },
+          'vim.flash.find.jumpToFirst': {
+            type: 'boolean',
+            default: true,
+            description: localize(
+              'settings.vim.flash.find.jumpToFirst.description',
+              'When `f`, `F`, `t` or `T` labels several matches, also move to the first match in the motion direction. A label key still picks its match; any other printable key closes the labels and runs normally in Vim. Turn this off to keep the cursor in place until a label or Enter is pressed.',
             ),
           },
           'vim.flash.search.enabled': {

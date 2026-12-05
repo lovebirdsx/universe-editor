@@ -37,6 +37,8 @@ export interface FlashSession {
   readonly stage: FlashStage | null
   readonly pattern: string
   readonly typed: string
+  /** True when find labels started together with a jump to the first match. */
+  readonly autoJumped: boolean
   readonly targets: readonly FlashTarget[]
   /** True while the editor (not an input) must own the next keys. */
   capturesKeys(): boolean
@@ -70,6 +72,7 @@ export function createFlashSession(options: FlashSessionOptions): FlashSession {
   let targets: readonly FlashTarget[] = []
   let searchCaseSensitive = true
   let searchWholeWord = false
+  let autoJumped = false
   let host: FlashHost | null = null
   let prompt: FlashPrompt | null = null
   let disposed = false
@@ -87,6 +90,7 @@ export function createFlashSession(options: FlashSessionOptions): FlashSession {
     searchCaseSensitive = next.search?.caseSensitive ?? isSmartCaseSensitive(pattern)
     searchWholeWord = next.search?.wholeWord ?? false
     typed = ''
+    autoJumped = false
     host = createFlashHost({
       source: options.source,
       getEditors: options.getEditors,
@@ -100,6 +104,7 @@ export function createFlashSession(options: FlashSessionOptions): FlashSession {
         cancel()
         return false
       }
+      autoJumped = mode === 'find' && config.findJumpToFirst
       host.render(targets, '')
       return true
     }
@@ -320,6 +325,17 @@ export function createFlashSession(options: FlashSessionOptions): FlashSession {
       return true
     }
     if (isPrintable(event)) {
+      // The cursor already jumped to the first match; a key that starts no label
+      // is the user's next Vim command, not a mistyped label.
+      if (
+        mode === 'find' &&
+        autoJumped &&
+        typed === '' &&
+        flashLabelMatches(targets, event.key).length === 0
+      ) {
+        cancelForKeyboard()
+        return false
+      }
       swallow(event)
       feedLabel(event.key)
       return true
@@ -396,6 +412,7 @@ export function createFlashSession(options: FlashSessionOptions): FlashSession {
     stage = null
     pattern = ''
     typed = ''
+    autoJumped = false
     targets = []
     if (restoreFocus) {
       try {
@@ -432,6 +449,9 @@ export function createFlashSession(options: FlashSessionOptions): FlashSession {
     },
     get typed() {
       return typed
+    },
+    get autoJumped() {
+      return autoJumped
     },
     get targets() {
       return targets

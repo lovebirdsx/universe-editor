@@ -66,6 +66,8 @@ export interface FlashCollectOptions {
 export interface FlashConfig {
   readonly enabled: boolean
   readonly findEnabled: boolean
+  /** Jump to the first match while find labels are shown, and pass non-label keys on to Vim. */
+  readonly findJumpToFirst: boolean
   readonly searchEnabled: boolean
   readonly crossSplit: boolean
   readonly labelChars: string

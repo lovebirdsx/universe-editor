@@ -20,6 +20,7 @@ const EDITOR_CORE_ONLY_KEYS = [
   'vim.prompt.defaultMode',
   'vim.flash.enabled',
   'vim.flash.find.enabled',
+  'vim.flash.find.jumpToFirst',
   'vim.flash.search.enabled',
   'vim.flash.crossSplit',
   'vim.flash.labelChars',
