@@ -156,6 +156,33 @@ describe('SessionRecovery', () => {
     })
   })
 
+  it('counts only output-driven episode clears', () => {
+    const retrying = {
+      phase: 'retrying' as const,
+      attempt: 2,
+      maxAttempts: MAX_RECOVERY_ATTEMPTS,
+      reason: 'http_503',
+    }
+
+    // Output arriving mid-backoff is a late frame from the failed attempt:
+    // neither an episode end nor a recovery signal.
+    rec.set({ ...retrying, nextAttemptAt: Date.now() + 2_000 })
+    expect(rec.clearByOutput()).toBe(false)
+    expect(rec.state.get()?.phase).toBe('retrying')
+    expect(rec.outputClearCount).toBe(0)
+
+    // Output from the in-flight attempt proves recovery.
+    rec.set(retrying)
+    expect(rec.clearByOutput()).toBe(true)
+    expect(rec.state.get()).toBeUndefined()
+    expect(rec.outputClearCount).toBe(1)
+
+    // User dismissal / success go through clear(), not a recovery signal.
+    rec.set(retrying)
+    rec.clear()
+    expect(rec.outputClearCount).toBe(1)
+  })
+
   it('leaves states alone that have no in-place attempt to mark', () => {
     const alreadyOnWire = {
       phase: 'retrying' as const,

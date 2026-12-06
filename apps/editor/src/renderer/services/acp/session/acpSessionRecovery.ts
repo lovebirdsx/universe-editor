@@ -147,6 +147,7 @@ export class SessionRecovery {
 
   private _timer: ReturnType<typeof setTimeout> | undefined
   private _rejectSleep: ((err: Error) => void) | undefined
+  private _outputClearCount = 0
 
   /** Publish (or patch) the current recovery state. */
   set(state: AcpRecoveryState): void {
@@ -178,6 +179,29 @@ export class SessionRecovery {
   clear(): void {
     this._cancelTimer()
     if (this.state.get() !== undefined) this.state.set(undefined, undefined)
+  }
+
+  /**
+   * Episodes ended by an attempt's own visible output. The retry loop samples
+   * this around one dispatch: a bump means the failure that follows starts a
+   * fresh episode with a full budget, not the next attempt of the old one.
+   */
+  get outputClearCount(): number {
+    return this._outputClearCount
+  }
+
+  /**
+   * An in-flight retried attempt streamed visible output: the agent is back, so
+   * end the episode. Output that arrives during the backoff wait is a late frame
+   * from the failed attempt — clearing there would cancel the pending retry, and
+   * counting it would refill a budget that never recovered.
+   */
+  clearByOutput(): boolean {
+    const state = this.state.get()
+    if (state?.phase !== 'retrying' || state.nextAttemptAt !== undefined) return false
+    this._outputClearCount++
+    this.clear()
+    return true
   }
 
   /** Cancel the pending sleep, if any. Does NOT clear the visible state. */

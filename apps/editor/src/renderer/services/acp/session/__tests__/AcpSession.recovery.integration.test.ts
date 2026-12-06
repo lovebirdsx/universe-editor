@@ -683,7 +683,9 @@ describe('AcpSession auto-recovery', () => {
               sessionUpdate: 'agent_message_chunk',
               content: { type: 'text', text: 'partial on final attempt' },
             })
-            return Promise.reject(transientError())
+            // 有预算的 verdict 会因可见输出重置并继续自动重试；fatal 没有预算，
+            // 正好覆盖「输出后失败仍落 exhausted + 手动 Retry」。
+            return Promise.reject(new Error('Internal error'))
           },
           () => Promise.resolve({ stopReason: 'end_turn' } as PromptResponse),
         ],
@@ -1586,6 +1588,116 @@ describe('AcpSession auto-recovery', () => {
 
     resolveRetry?.({ stopReason: 'end_turn' } as PromptResponse)
     await waitFor(s.status, (v) => v === 'idle')
+  })
+
+  it('restarts the retry budget after a retried attempt streams output and then fails', async () => {
+    const asked: Array<[number, string]> = []
+    __setRecoveryBackoffForTests((attempt, profile) => {
+      asked.push([attempt, profile])
+      return 100
+    })
+    let failRetry: ((err: Error) => void) | undefined
+    client = new ScriptedClient({
+      loadSession: true,
+      promptResults: [
+        () => Promise.reject(upstreamPolicyError('unknown')),
+        () =>
+          new Promise<PromptResponse>((_resolve, reject) => {
+            failRetry = reject
+          }),
+        () => Promise.resolve({ stopReason: 'end_turn' } as PromptResponse),
+      ],
+    })
+    svc = makeService(client, new ConfigurationService())
+    const s = await svc.createSession()
+    await s.whenConnected()
+
+    void s.sendPrompt('do it')
+    await waitFor({ get: () => client.connections[0]!.promptCalls.length }, (n) => n === 2)
+    await waitFor(
+      s.recoveryState,
+      (v) => v?.phase === 'retrying' && v.attempt === 2 && v.nextAttemptAt === undefined,
+    )
+
+    // Visible output collapses the bar; the attempt then still fails.
+    client.emit(0, {
+      sessionUpdate: 'agent_message_chunk',
+      content: { type: 'text', text: 'working' },
+    })
+    await waitFor(s.recoveryState, (v) => v === undefined)
+
+    failRetry?.(upstreamPolicyError('unknown'))
+    // A fresh episode: the next retry is 2/8 again, not 3/8, and the backoff
+    // schedule restarts at its first hop.
+    await waitFor(
+      s.recoveryState,
+      (v) =>
+        v?.phase === 'retrying' &&
+        v.attempt === 2 &&
+        v.maxAttempts === UPSTREAM_POLICY_MAX_ATTEMPTS &&
+        v.nextAttemptAt !== undefined,
+    )
+    expect(asked).toEqual([
+      [2, 'upstream_policy'],
+      [2, 'upstream_policy'],
+    ])
+
+    await waitFor(s.recoveryState, (v) => v === undefined && s.status.get() === 'idle')
+    expect(client.connections[0]!.promptCalls).toHaveLength(3)
+  })
+
+  it('does not restart the budget when only upstream error text streamed before the failure', async () => {
+    const policyText =
+      "API Error: Request rejected in accordance with Anthropic's terms of use and policies [Entity type: Project]."
+    const asked: Array<[number, string]> = []
+    __setRecoveryBackoffForTests((attempt, profile) => {
+      asked.push([attempt, profile])
+      return 100
+    })
+    let failRetry: ((err: Error) => void) | undefined
+    client = new ScriptedClient({
+      loadSession: true,
+      promptResults: [
+        () => Promise.reject(upstreamPolicyError('unknown')),
+        () =>
+          new Promise<PromptResponse>((_resolve, reject) => {
+            failRetry = reject
+          }),
+        () => Promise.resolve({ stopReason: 'end_turn' } as PromptResponse),
+      ],
+    })
+    svc = makeService(client, new ConfigurationService())
+    const s = await svc.createSession()
+    await s.whenConnected()
+
+    void s.sendPrompt('do it')
+    await waitFor({ get: () => client.connections[0]!.promptCalls.length }, (n) => n === 2)
+    await waitFor(
+      s.recoveryState,
+      (v) => v?.phase === 'retrying' && v.attempt === 2 && v.nextAttemptAt === undefined,
+    )
+
+    // The upstream envelope is output, but not proof of recovery: it must not
+    // clear the bar nor refill the budget, or a flapping gateway would retry
+    // forever.
+    client.emit(0, {
+      sessionUpdate: 'agent_message_chunk',
+      content: { type: 'text', text: policyText },
+    })
+    expect(s.recoveryState.get()?.phase).toBe('retrying')
+
+    failRetry?.(upstreamPolicyError('unknown'))
+    await waitFor(
+      s.recoveryState,
+      (v) => v?.phase === 'retrying' && v.attempt === 3 && v.nextAttemptAt !== undefined,
+    )
+    expect(asked).toEqual([
+      [2, 'upstream_policy'],
+      [3, 'upstream_policy'],
+    ])
+
+    await waitFor(s.recoveryState, (v) => v === undefined && s.status.get() === 'idle')
+    expect(client.connections[0]!.promptCalls).toHaveLength(3)
   })
 
   it('does not clear the retry bar on output that arrives mid-backoff', async () => {

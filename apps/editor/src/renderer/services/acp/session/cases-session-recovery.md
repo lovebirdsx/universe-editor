@@ -76,6 +76,15 @@ RecoveryBar 只渲染当前 state，倒计时定时器 fire 完就没人再推�
 
 **attempt 在途期间允许保留 `retrying`，但 state 必须不带 `nextAttemptAt`**：退避 `sleep` 正常结束后、真正发包前调用 `recovery.markAttemptDispatched()`（`acpSessionRecovery.ts`），它把 state 重建为同内容、无 `nextAttemptAt` 的形状——倒计时消失（RecoveryBar 退回无倒计时的「Retrying… (n/m)」），episode 仍在。`applyUpdate` 的可见输出计数统一走 `_noteAgentOutput()`，在收到该 attempt 首个可见输出时立即 `clear()`，不等整条 `session/prompt` RPC settle（长 turn、vendor `no_result`/idle 不 settle 时，等 RPC 结束才清会让横幅在 agent 明显恢复后仍残留数分钟）。**`nextAttemptAt` 守卫是承重的**：退避等待中 `clear()` 会 `_cancelTimer()` 并 reject sleep，等于取消自动重试——退避期间迟到的旧 attempt 输出绝不能触发清除。成功分支的 clear 仍负责「零可见输出但 RPC 成功」的收尾；`exhausted` / `agent_crash` / reconnect 档不动。在途 attempt 的 `hasPending === false`，继续受 stall watchdog 监管；在途期间点 × 只清条、不 abort RPC（Stop 才是中止手段）。
 
+**可见输出恢复后再次失败 = 新 episode，预算从满额重计（`clearByOutput` / `outputClearCount`）**：一次在途重试只要流出了普通可见输出（`AGENT_OUTPUT_UPDATE_KINDS`：消息 / 思考 / 工具调用 / plan），`_noteAgentOutput` 就经 `SessionRecovery.clearByOutput()` 收起恢复条——这本身就是 Agent 已恢复的证据。该 attempt 随后仍失败时，`_sendWithRecovery` 在 `retryBudgetFor(verdict)` 之后、`retryable` 判定之前比较本次发包时快照的 `outputClearCount`：计数变了就把 `attempt` 重置为 1，于是下一次重试重新显示 `(2/N)`（而不是接着 `(3/N)`），退避也回到第一档。两个边界是承重的：
+
+- **只对有预算的错误（`budget !== undefined`）重置**：fatal/quota/auth 保持原 `attempt`，终止分支的 `attempt > 1 || budget !== undefined` 照常写 `exhausted` + `_failedPrompt`，错误行的手动 Retry 与 continuation 锚点不丢。若无条件重置，这些终态会跳过 exhausted，失去一键 Retry。
+- **上游错误文本不算恢复**：`_noteAgentOutput(fromUpstreamError)` 在清条之前 return，不调用 `clearByOutput`、不涨计数；否则网关每次都先流一帧错误文本再拒稿，预算会被无限重置。
+
+**为什么用显式计数而不是 `recovery.state.get() === undefined`**：state 变 undefined 还可能来自用户点 ×（`cancelRecovery` 的 `clear()`）或并发 steering turn 的清条；`clear()` 与 `clearByOutput()` 的分叉把「因输出而恢复」从其它清条里分离出来。计数器仍是 per-session 全局的，并发 steering 时别的 turn 的输出也能让本 loop 重置预算——与本节末尾记录的共享恢复条局限同源。
+
+**无限重试余量（有意接受）**：只要每次失败前都先产出普通可见输出，重置会反复发生，`_sendWithRecovery` 理论上可以不收敛；语义上这是对的（输出即恢复），用户可随时 Stop 中止。上游错误帧被排除在外，正是防止网关持续拒稿把这条路径变成热循环。
+
 ## claude CLI usage 记账崩溃：按 message 文本归类 transient 自动续跑
 
 **现象**：claude-code 会话在 turn 尾报 `Internal error: undefined is not an object (evaluating 'e.includes')`（2026-08 现场多次），一个几分钟到几十分钟的 turn 被整体作废。
@@ -102,7 +111,7 @@ RecoveryBar 只渲染当前 state，倒计时定时器 fire 完就没人再推�
 - 不要把 `invalid_request` 整体改成 fall-through：`TRANSIENT_TEXT` 的 `timed? ?out` / `\b5\d\d\b`、`QUOTA_TEXT` 的 `billing`/`credits` 会把真正的请求形状 400 误吞进重试。
 - 长档只按 `kind === 'upstream_policy'` 选：不要因为同属 `cls='transient'` 就把整个 transient 档拉长，也不要抬 `MAX_RECOVERY_ATTEMPTS`（重连档共用）。
 
-**已知表现**：错误文本每个 attempt 会在时间线出现一次，最终再加一条 `[error]`（与 429 一致，本次不去重）；恢复条可能在流式错误帧到达时短暂消失（`_noteAgentOutput` 首次输出即清 retrying），随后失败重新显示。重试时因错误帧已算输出，会发「继续」而非原文——与 429 的同款行为。
+**已知表现**：流式错误帧**不会**收起恢复条（`_noteAgentOutput` 的 `fromUpstreamError` 分支在清条前 return），因此也不会触发「输出恢复后重置预算」；错误帧仍计入可见输出，所以重试会发「继续」而非原文（与 429 同款行为）。每个 attempt 的错误文本会在重试前排干（`_dropUpstreamErrorTextMessages`），最终失败只留一条 `[error]` 紧凑错误行。
 
 ## 限流（429）走独立重试档：分钟级预算、单跳 60s 封顶
 
@@ -125,7 +134,7 @@ RecoveryBar 只渲染当前 state，倒计时定时器 fire 完就没人再推�
 
 **手动 Retry 会开一整份新预算**：`retryRecovery()` 走一遍全新的 `_sendWithRecovery`，所以限流未解除时连点 Retry 会再安静等一轮（有意为之：用户主动要求再试）。
 
-**已知局限（本次不修）**：退避期间用户又发了一条 prompt，新 turn 会踩掉**上一条** loop 的定时器——成功分支的 `recovery.clear()`（`phase === 'retrying'` 才清）、或它自己失败时 `recovery.sleep()` 开头的 `_cancelTimer()`，两者都拒绝旧 loop 挂着的 sleep，使原来那一轮静默结束（无 `[error]`、无 Retry 条），而它对 `_settleOrphanCompactions` 的收尾还可能落到新 turn 正在跑的压缩卡上。触发条件不是「新 prompt 成功」而是「新 prompt 走到任何碰 recovery 的路径」。`SessionRecovery` 的状态与定时器都是 per-session 单例，彻底修要给 episode 加 owner token，并与重连档共用的原语一起改。**本次改动把窗口从 ~8 秒放大到数分钟**（限流约 5 分钟、上游策略约 4 分钟），撞上的概率同步放大——所以这条从「边缘情况」升级成值得排期的一项。新增旁路：并发 steering turn 的可见输出也会经 `_noteAgentOutput()` 清掉在途 retried attempt 的横幅（此时该 attempt 的 state 无 `nextAttemptAt`，无 timer 可取消，影响仅 UI；该 attempt 失败会重新 set 回带倒计时的状态）。
+**已知局限（本次不修）**：退避期间用户又发了一条 prompt，新 turn 会踩掉**上一条** loop 的定时器——成功分支的 `recovery.clear()`（`phase === 'retrying'` 才清）、或它自己失败时 `recovery.sleep()` 开头的 `_cancelTimer()`，两者都拒绝旧 loop 挂着的 sleep，使原来那一轮静默结束（无 `[error]`、无 Retry 条），而它对 `_settleOrphanCompactions` 的收尾还可能落到新 turn 正在跑的压缩卡上。触发条件不是「新 prompt 成功」而是「新 prompt 走到任何碰 recovery 的路径」。`SessionRecovery` 的状态与定时器都是 per-session 单例，彻底修要给 episode 加 owner token，并与重连档共用的原语一起改。**本次改动把窗口从 ~8 秒放大到数分钟**（限流约 5 分钟、上游策略约 4 分钟），撞上的概率同步放大——所以这条从「边缘情况」升级成值得排期的一项。新增旁路：并发 steering turn 的可见输出也会经 `_noteAgentOutput()` 清掉在途 retried attempt 的横幅（此时该 attempt 的 state 无 `nextAttemptAt`，无 timer 可取消，影响仅 UI；该 attempt 失败会重新 set 回带倒计时的状态，并按 `clearByOutput` 的语义重置预算）。
 
 **待核实（未取证）**：claude 的订阅上限（5 小时 / 每周额度）如果也是以 `errorKind: 'rate_limit'` 上报，那撞硬上限的用户会从「10 秒后放弃」变成「安静等 5 分钟」。CLI 自己的文案通常带重置时间（「resets at …」），届时可考虑按文案把这类判成 `quota`；但结构化 kind 优先级高于文本，真要做得先在 `classifyClaudeKind` 里开口子。目前只在 claude CLI 实际输出里确认过 `rate_limit` 用于瞬时限流。
 

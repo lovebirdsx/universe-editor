@@ -2497,7 +2497,10 @@ export class AcpSession extends Disposable implements IAcpSession {
    * than resent, so the agent transcript never duplicates the user turn; a
    * zero-output turn is resent verbatim with fresh attachments. Every actual
    * attempt gets a fresh wire messageId — the CLI dedups by it and answers a
-   * repeat with no_result.
+   * repeat with no_result. A retried attempt whose visible output already
+   * collapsed the recovery bar has proven the agent is back: if it still fails,
+   * the episode restarts with a full budget instead of consuming the previous
+   * episode's attempts.
    * An agent-internal crash (`agent_crash`) cannot be retried in place — it
    * diverts to the hot-reconnect path, which resumes this turn after reattach. Non-retryable errors and
    * exhausted retries fall back to the classic `[error]` timeline message
@@ -2526,6 +2529,9 @@ export class AcpSession extends Disposable implements IAcpSession {
     let sentMessageId = snapshot.sentMessageId
     /** 当前在途 attempt 发包前的 `_agentOutputCount`。 */
     let attemptBaseline = snapshot.outputBaseline
+    // 本次发包时「因可见输出收起恢复条」的计数快照；attempt 期间增长说明这次
+    // 尝试已用输出证明恢复，随后再失败应按新 episode 重计预算。
+    let attemptOutputClearCount = this.recovery.outputClearCount
     // 每次同步都会换新对象，不能用 `_lastDispatch === snapshot` 判所有权；
     // 由局部引用跟随自己的更新，被更新的 steering prompt 抢走时即放弃。
     let ownedSnapshot: PromptSnapshot | undefined =
@@ -2572,6 +2578,17 @@ export class AcpSession extends Disposable implements IAcpSession {
       // throttle, an upstream gateway policy rejection is a project-pool outage,
       // and a blip keeps the few-second one; `undefined` means do not retry in place.
       const budget = retryBudgetFor(verdict)
+      // 可见输出已收起恢复条 = 这次尝试已证明 Agent 恢复：它随后仍失败时按新
+      // episode 的第一次失败重计预算。只对有预算的错误重置，fatal/quota/auth
+      // 保持原 attempt，终止分支照常落 exhausted 并保留手动 Retry。上游错误
+      // 文本不会清条（见 _noteAgentOutput），因此连续误拒不会无限重置。
+      if (
+        budget !== undefined &&
+        attempt > 1 &&
+        this.recovery.outputClearCount !== attemptOutputClearCount
+      ) {
+        attempt = 1
+      }
       const retryable =
         budget !== undefined &&
         attempt < budget.maxAttempts &&
@@ -2657,6 +2674,7 @@ export class AcpSession extends Disposable implements IAcpSession {
           }
         }
         attemptBaseline = this._agentOutputCount
+        attemptOutputClearCount = this.recovery.outputClearCount
         // 调试只输出非敏感形态，绝不带 prompt 文本或 id。
         console.debug('[acp-prompt] retry dispatch', {
           sessionId: sid,
@@ -3798,9 +3816,10 @@ export class AcpSession extends Disposable implements IAcpSession {
    * turn that never resolves, would otherwise leave the recovery bar up for
    * minutes after recovery.
    *
-   * The `nextAttemptAt` guard is load-bearing: while the backoff is still
-   * counting down, a late update from the failed attempt must not clear the
-   * state — `clear()` cancels the pending sleep, i.e. the automatic retry.
+   * The `nextAttemptAt` guard lives in {@link SessionRecovery.clearByOutput}:
+   * while the backoff is still counting down, a late update from the failed
+   * attempt must not clear the state — `clear()` cancels the pending sleep,
+   * i.e. the automatic retry.
    */
   private _noteAgentOutput(fromUpstreamError = false): void {
     this._agentOutputCount++
@@ -3809,10 +3828,7 @@ export class AcpSession extends Disposable implements IAcpSession {
     // not evidence the agent is back — clearing here would flicker the recovery
     // bar off for the instant between the frame and the rejected RPC.
     if (fromUpstreamError) return
-    const state = this.recovery.state.get()
-    if (state?.phase === 'retrying' && state.nextAttemptAt === undefined) {
-      this.recovery.clear()
-    }
+    this.recovery.clearByOutput()
   }
 
   applyUpdate(update: SessionUpdate): void {
