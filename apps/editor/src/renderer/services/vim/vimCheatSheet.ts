@@ -26,6 +26,7 @@ export interface IVimCheatSheetInput {
 
 const SURFACE_ORDER: readonly VimSurfaceKind[] = [
   'editor',
+  'editorArea',
   'list',
   'menu',
   'overlay',
@@ -40,6 +41,8 @@ export function vimSurfaceLabel(kind: VimSurfaceKind): string {
   switch (kind) {
     case 'editor':
       return localize('vim.cheatSheet.surface.editor', 'Editor')
+    case 'editorArea':
+      return localize('vim.cheatSheet.surface.editorArea', 'Empty Editor Area')
     case 'list':
       return localize('vim.cheatSheet.surface.list', 'Lists and Trees')
     case 'menu':

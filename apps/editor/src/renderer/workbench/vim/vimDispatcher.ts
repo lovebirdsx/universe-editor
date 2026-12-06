@@ -63,6 +63,7 @@ const PRINTABLE_SWALLOW_KINDS: ReadonlySet<VimSurfaceKind> = new Set([
   'menu',
   'overlay',
   'terminal',
+  'editorArea',
 ])
 
 interface PendingSequence {

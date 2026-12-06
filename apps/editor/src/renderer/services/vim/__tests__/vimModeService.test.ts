@@ -121,6 +121,19 @@ describe('VimModeService', () => {
     expect(context.get('vimNormalMode')).toBe(false)
   })
 
+  it('treats the empty editor area as a normal editor surface', () => {
+    const { service, context, status } = create()
+    service.activateSurface({
+      surfaceKey: 'editorArea:1',
+      kind: 'editorArea',
+      id: 'editorArea:1',
+      defaultMode: 'normal',
+    })
+    expect(context.get('vimSurface')).toBe('editorArea')
+    expect(context.get('vimNormalMode')).toBe(true)
+    expect(status.records[0]?.entry).toMatchObject({ text: 'NORMAL' })
+  })
+
   it('forgets a closed surface and falls back to its default mode', () => {
     const { service, context } = create()
     service.activateSurface(EDITOR)
@@ -614,6 +627,14 @@ describe('VimModeService', () => {
     expect(service.isSurfaceEnabled('activityBar')).toBe(false)
     expect(service.isSurfaceEnabled('terminal')).toBe(false)
     expect(service.isSurfaceEnabled('editor')).toBe(true)
+  })
+
+  it('follows vim.surfaces.editor for the empty editor area', () => {
+    const { service, config } = create({ 'vim.enabled': true })
+    expect(service.isSurfaceEnabled('editorArea')).toBe(true)
+    config.set('vim.surfaces.editor', false)
+    config.fire('vim.surfaces.editor')
+    expect(service.isSurfaceEnabled('editorArea')).toBe(false)
   })
 
   describe('surface keymaps', () => {

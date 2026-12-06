@@ -80,4 +80,21 @@ describe('buildVimCheatSheetItems', () => {
     expect(ids).toContain('sep:editor')
     expect(build('list').map((item) => item.id)).not.toContain('sep:list:workbench')
   })
+
+  it('offers a section for the empty editor area', () => {
+    const items = buildVimCheatSheetItems({
+      activeKind: 'editorArea',
+      keymaps: new Map([
+        [
+          'editorArea' as const,
+          [{ id: 'e', keys: ['space', 'e'], command: 'workbench.view.explorer' }],
+        ],
+      ]),
+      editorHelp: [],
+      resolveTitle: (command) => `T:${command}`,
+    })
+    expect(surfaceSeparators(items)).toEqual(['sep:editorArea'])
+    expect((items[0] as { label: string }).label).toBe('Empty Editor Area (current)')
+    expect(vimSurfaceLabel('editorArea')).toBe('Empty Editor Area')
+  })
 })

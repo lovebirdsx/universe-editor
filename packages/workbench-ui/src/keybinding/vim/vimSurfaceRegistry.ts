@@ -25,6 +25,9 @@ const KIND_PRIORITY: Record<VimSurfaceKind, number> = {
   terminal: 5,
   editor: 4,
   tabs: 3,
+  // The empty editor group body is a fallback: any real surface inside or
+  // around it must win, so it sits below every interactive kind.
+  editorArea: 2,
   activityBar: 3,
   viewContainerTabs: 3,
   // The dispatcher rejects webview focus before surface arbitration; the kind

@@ -567,6 +567,61 @@ describe('VimDispatcher', () => {
     expect(dispatcher.handleKeyDown(doc, press('q'))).toBe(false)
   })
 
+  describe('editorArea surface', () => {
+    const emptyAreaKeymap: readonly IVimKeymapEntry[] = [
+      { id: 'explorer', keys: ['space', 'e'], command: 'workbench.view.explorer' },
+      {
+        id: 'nav.back',
+        keys: ['ctrl+o'],
+        command: 'workbench.action.goBack',
+        surfaces: ['editorArea'],
+      },
+    ]
+
+    function focusedEmptyArea(): void {
+      const el = element()
+      registerVimSurface(surface('editorArea', el), doc)
+      el.focus()
+    }
+
+    it('runs leader sequences and navigation chords', () => {
+      focusedEmptyArea()
+      const vim = createVim({ getEffectiveKeymap: () => emptyAreaKeymap })
+      const { dispatcher, commands } = createDispatcher({ vim })
+
+      expect(dispatcher.handleKeyDown(doc, press(' '))).toBe(true)
+      expect(dispatcher.handleKeyDown(doc, press('e'))).toBe(true)
+      expect(commands).toHaveBeenCalledWith('workbench.view.explorer', { count: 1 })
+
+      expect(dispatcher.handleKeyDown(doc, press('o', { ctrlKey: true }))).toBe(true)
+      expect(commands).toHaveBeenCalledWith('workbench.action.goBack', { count: 1 })
+    })
+
+    it('swallows an unmapped printable key and reports it', () => {
+      focusedEmptyArea()
+      const vim = createVim({ getEffectiveKeymap: () => emptyAreaKeymap })
+      const { dispatcher, commands } = createDispatcher({ vim })
+
+      expect(dispatcher.handleKeyDown(doc, press('j'))).toBe(true)
+      expect(commands).not.toHaveBeenCalled()
+      expect(vim.unsupported).toEqual(['j'])
+    })
+
+    it('passes every key through when the surface is switched off', () => {
+      focusedEmptyArea()
+      const vim = createVim({ isSurfaceEnabled: (kind) => kind !== 'editorArea' })
+      const { dispatcher } = createDispatcher({ vim })
+      expect(dispatcher.handleKeyDown(doc, press('j'))).toBe(false)
+    })
+
+    it('passes an unmapped printable key with vim.passThroughUnmappedKeys on', () => {
+      focusedEmptyArea()
+      const vim = createVim({ getPassThroughUnmappedKeys: () => true })
+      const { dispatcher } = createDispatcher({ vim })
+      expect(dispatcher.handleKeyDown(doc, press('q'))).toBe(false)
+    })
+  })
+
   it('prefers a scoped `when` entry over an earlier unscoped one', () => {
     const el = element()
     registerVimSurface(surface('list', el), doc)

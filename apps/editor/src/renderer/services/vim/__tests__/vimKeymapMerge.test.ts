@@ -194,6 +194,11 @@ describe('mergeVimKeymap', () => {
     expect(commands('editor', value)).not.toContain('Q=a.b')
   })
 
+  it('gives the empty editor area the workbench-wide entries only', () => {
+    expect(commands('editorArea', [])).toContain('space f=workbench.action.quickOpen')
+    expect(commands('editorArea', [])).not.toContain('j=list.focusDown')
+  })
+
   it('applies a new <leader> entry without surfaces to the editor too', () => {
     expect(commands('editor', [{ id: 'u', keys: ['<leader>', 'Q'], command: 'a.b' }])).toContain(
       'space Q=a.b',
@@ -361,5 +366,16 @@ describe('entryAppliesTo', () => {
     // Bare keys are the editor core's; such an entry could never be dispatched there.
     expect(entryAppliesTo(entry(['Q']), 'editor', 'space')).toBe(false)
     expect(entryAppliesTo(entry(['Q']), 'list', 'space')).toBe(false)
+  })
+
+  it('honors an explicit editorArea surface list', () => {
+    const entry = {
+      id: 'a',
+      keys: ['Q'],
+      command: 'c',
+      surfaces: ['editorArea' as const],
+    }
+    expect(entryAppliesTo(entry, 'editorArea', 'space')).toBe(true)
+    expect(entryAppliesTo(entry, 'list', 'space')).toBe(false)
   })
 })

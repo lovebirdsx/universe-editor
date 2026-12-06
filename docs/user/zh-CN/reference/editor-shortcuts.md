@@ -126,7 +126,7 @@
 
 ## 全局 Vim 模式（可选，默认关闭）
 
-开启后，Vim 键位覆盖**整个工作台**：编辑器文本与 Chat 输入框、列表 / 树、菜单 / 浮层、标签栏、ActivityBar、设置页、通知中心、Chat 时间线、Markdown 预览与文档中心，以及终端的 Normal Mode。它不依赖扩展，也不修改 Monaco 的原生键位；关闭时本文其余键位表保持原样。
+开启后，Vim 键位覆盖**整个工作台**：编辑器文本与 Chat 输入框、列表 / 树、菜单 / 浮层、标签栏、ActivityBar、设置页、通知中心、Chat 时间线、Markdown 预览与文档中心、未打开编辑器时的空白编辑区（欢迎页），以及终端的 Normal Mode。它不依赖扩展，也不修改 Monaco 的原生键位；关闭时本文其余键位表保持原样。
 
 ### Vim 快速上手
 
@@ -153,6 +153,8 @@
 
 **在编辑器区里的非文本视图**（Git / Perforce 图谱、Chat 时间线、设置与快捷键列表等）中，空闲 `Esc` 会把焦点交给编辑器标签栏，和编辑器文本里的空闲 `Esc` 一致；在标签栏上再按 `Esc` 或 `Enter` 会重新激活该编辑器（Chat 会落到输入框）。侧栏视图列表里的 `Esc` 仍先退出视图自己的状态，没有可退出状态时回到编辑器。
 
+**没有打开任何编辑器时**：点击编辑区空白处或欢迎页后，状态栏同样显示 `NORMAL`，leader 序列（如 `Space e` / `Space f` / `Space p`）与 `Ctrl+O` / `Ctrl+I` 历史导航可用；`j` / `k` 等未映射的可打印键会被吞掉并短暂提示 `Unsupported: <键>`（这里没有可导航的列表）。关闭最后一个编辑器时，如果焦点原本在编辑区，焦点会自动落到空白编辑区并保持 Vim 可用；焦点在资源管理器、Quick Input 等其它位置时不会被抢走。
+
 **常见问题**：
 
 - **按键没反应或在输入框里打不出 Vim 命令**：普通输入框（搜索框、行内输入框等）、Quick Input、模态对话框、HTML 预览（Webview）里 Vim 不介入，这是设计；Chat 输入框是例外，它是内嵌编辑器，按 Vim 工作——起始模式由 `vim.prompt.defaultMode` 决定，默认 `normal`（按 `i` 开始输入），设为 `insert` 则聚焦即可打字。
@@ -160,7 +162,7 @@
 - **`Ctrl+V` 不能粘贴 / `Ctrl+R` 变成重做**：编辑器文本 Normal 下这些 Ctrl 键归 Vim；需要粘贴先 `i` 进入 Insert，或用 `p`。
 - **想在终端里用**：终端默认是 Insert（按键属于 shell），按 `Ctrl+Shift+\` 进入终端 Normal Mode。
 - **中文输入法停在中文**：`vim.autoSwitchInputMethod`（默认开，仅 Windows）会在 Normal 下切英文、Insert 恢复。只有**当前有焦点**的界面会切；切到别的应用（Alt+Tab）或窗口失焦时会还给你原来的输入法，回来后再切英文；多个分屏同时打开时，后台的编辑器不会抢走当前编辑器的英文。
-- **想临时关掉某一块**：`vim.surfaces.*` 可按界面关闭，例如 `vim.surfaces.editor` 只关编辑器文本（含 Chat 输入框与 Output 面板）。
+- **想临时关掉某一块**：`vim.surfaces.*` 可按界面关闭，例如 `vim.surfaces.editor` 只关编辑器文本（含 Chat 输入框、Output 面板与未打开编辑器时的空白编辑区）。
 - **想看当前有哪些键**：`Space ?`（键位速查表）或命令「Vim：显示当前键位映射」。
 
 ### 开启与关闭
@@ -173,7 +175,7 @@
 
 任一窗口有 Vim surface 持有焦点时，状态栏显示当前模式文字：`NORMAL` / `INSERT` / `VISUAL` / `V-LINE` / `V-BLOCK`，终端 Normal 显示 `TERMINAL`。Caps Lock 开启且当前不是 Insert 模式时，模式文字旁还会显示 `CAPS`：普通模式命令不受 Caps Lock 影响，要输入大写命令用 `Shift`（例如 CapsLock 下 `Shift+J` 仍是合并行）；Insert 模式仍按系统大小写输入。紧挨着有一个反馈条目：显示已输入但尚未完成的按键（如 `"a2d`、`g`、`3gg`、`<Space>w`），以及按下没有映射的键时短暂出现的 `Unsupported: <键>`。不需要这些可把 `vim.showStatusBar` 设为 `false`。关闭 `vim.enabled` 会立即恢复所有界面的普通键位。
 
-可以按界面单独关闭：`vim.surfaces.lists`（树 / 列表 / Markdown 预览与文档中心）、`vim.surfaces.menus`（菜单）、`vim.surfaces.overlays`（浮层 / 选择器 / 通知中心）、`vim.surfaces.tabs`（编辑器标签栏）、`vim.surfaces.activityBar`（ActivityBar 与视图容器标题）、`vim.surfaces.terminalNormalMode`（终端 Normal Mode）、`vim.surfaces.editor`（编辑器文本、Chat 输入框与 Output 面板）。
+可以按界面单独关闭：`vim.surfaces.lists`（树 / 列表 / Markdown 预览与文档中心）、`vim.surfaces.menus`（菜单）、`vim.surfaces.overlays`（浮层 / 选择器 / 通知中心）、`vim.surfaces.tabs`（编辑器标签栏）、`vim.surfaces.activityBar`（ActivityBar 与视图容器标题）、`vim.surfaces.terminalNormalMode`（终端 Normal Mode）、`vim.surfaces.editor`（编辑器文本、Chat 输入框、Output 面板与空白编辑区）。
 
 ### 模式、记忆与透传
 
@@ -183,7 +185,7 @@
 - **输入框、Quick Input、对话框透传**：普通可编辑控件（搜索框、行内输入框等）聚焦时，裸键保持普通输入；Quick Input（快速打开 / 命令面板等）打开期间 Vim 完全不介入；带 `[data-renderer-dialog]` 的模态对话框同样透传。**Chat 输入框例外**：它是内嵌的 Monaco 编辑器，按编辑器 Vim 工作，起始模式由 `vim.prompt.defaultMode` 决定（默认 Normal，按 `i` 进 Insert；设为 `insert` 则打开即可打字）；Normal 下 Enter 是 Vim 的换行移动、不再发送消息，浮层打开时 Esc / 方向键先归浮层，空闲 Esc 把焦点交回 Chat 时间线（从时间线按 `i` 可回来）。
 - **Webview 不支持**：焦点进入 iframe（例如 HTML 预览）时 Vim 不介入，按键留在 frame 内。需要宿主标记的场景使用 `data-vim-surface="webview"`。
 - **按键序列只认当前可用的**：带 `when` 条件的键位在条件不成立时不会占住前缀——例如不在对比编辑器里时按 `]` 不会进入「等待下一键」，而是直接交回编辑器自己的 `]` 前缀。
-- **未映射键**：Normal 模式下，列表 / 菜单 / 浮层 / 终端里未映射的可打印键会被 Vim 吞掉，不会触发 Quick Open 或输入到别处，并在状态栏短暂提示 `Unsupported: <键>`；功能键和组合键照常交给工作台。把 `vim.passThroughUnmappedKeys` 设为 `true` 可让这些可打印键继续下传。
+- **未映射键**：Normal 模式下，列表 / 菜单 / 浮层 / 终端 / 空白编辑区里未映射的可打印键会被 Vim 吞掉，不会触发 Quick Open 或输入到别处，并在状态栏短暂提示 `Unsupported: <键>`；功能键和组合键照常交给工作台。把 `vim.passThroughUnmappedKeys` 设为 `true` 可让这些可打印键继续下传。
 - **计数与前缀**：支持数字前缀（如 `3j`、`2dd`）。键位表里的多段序列（leader、列表命令等）在 `vim.sequenceTimeoutMs`（默认 800ms）内等待下一键；编辑器内核的 `g` / `z` / `[` / `]` / `>` / `<` 前缀同 Vim 内置命令，无限等待下一键。`Esc` 会取消待定状态，焦点移出 surface 时计数与前缀重置。
 - **`G` / `gg` 的计数**：所有列表、树、标签栏等 surface 与编辑器一致——不带数字 `gg` 是首项、`G` 是末项；带数字则跳到第 N 项（`3G` / `3gg` 是第 3 项，`1G` 是首项）。终端 Normal 的 `NG` / `Ngg` 跳到第 N 行（buffer 行号），Markdown 预览的 `NG` / `Ngg` 跳到第 N 行**源码**（预览里没有源码行信息时退回首 / 末）。**例外**：Chat 时间线与通知中心的 `G` / `gg` 忽略数字，始终是首 / 末项。
 - **which-key 提示**：leader 等工作台多键序列、以及编辑器内核的 `g` / `z` / `[` / `]`、操作符等待（`d` / `y` / `c` / `>` / `<`）、`i` / `a` 文本对象等前缀，按下后停顿约 0.3 秒，屏幕上会列出可用的下一个键与对应命令；打开期间不会超时，按 `Esc`、继续输入或切换焦点才结束。补全弹窗可见时暂不显示（状态栏仍显示待定键），离开 Insert 时补全弹窗会自动关闭。`vim.whichKey` 设为 `false` 可关闭。
@@ -497,7 +499,7 @@ Panel / 辅助侧边栏的**标签式**容器标题聚焦时：`h` / `l` 切换�
 | `vim.surfaces.tabs` | `true` | 编辑器标签栏 |
 | `vim.surfaces.activityBar` | `true` | ActivityBar 与视图容器标题 |
 | `vim.surfaces.terminalNormalMode` | `true` | 终端 Normal Mode |
-| `vim.surfaces.editor` | `true` | 编辑器文本、Chat 输入框与 Output 面板；关闭后编辑器按普通 Monaco 工作，leader 序列也不再生效 |
+| `vim.surfaces.editor` | `true` | 编辑器文本、Chat 输入框、Output 面板与空白编辑区；关闭后编辑器按普通 Monaco 工作，leader 序列也不再生效 |
 | `vim.prompt.defaultMode` | `normal` | 新打开的 Chat 输入框起始模式：`normal`（按 `i` 开始输入）或 `insert`（打开即可打字）；仅在 Vim 启用且 `vim.surfaces.editor` 开启时生效 |
 
 ### 排障：当前键位与分发轨迹

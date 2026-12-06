@@ -69,7 +69,7 @@ import {
 import { useService, useObservable, useOptionalService } from '../useService.js'
 import { closeEditorWithConfirm } from '../../services/editor/closeEditorWithConfirm.js'
 import { cloneEditorInputForSplit } from '../../services/editor/cloneEditorInput.js'
-import { focusEditorInput } from '../../services/editor/editorFocus.js'
+import { focusEditorInput, syncEditorFocusContext } from '../../services/editor/editorFocus.js'
 import { decideTabDragOut, isCopyDragOperation } from '../../services/editor/tabDragOut.js'
 import { IAuxiliaryEditorWindowService } from '../../services/windows/auxiliaryEditorWindowService.js'
 import { IWorkbenchWindowService } from '../../services/windows/workbenchWindowService.js'
@@ -98,6 +98,7 @@ import { SideTaskCountBadge } from '../agents/SideTaskCountBadge.js'
 import { AcpSessionEditorInput } from '../../services/acp/session/acpSessionEditorInput.js'
 import { ChevronLeft, ChevronRight, Folder, GitBranch, Lock, Pin } from 'lucide-react'
 import { useEditorTabsVim } from './useEditorTabsVim.js'
+import { useEditorAreaVim } from './useEditorAreaVim.js'
 import styles from './EditorArea.module.css'
 
 const EMPTY_DECORATIONS: IObservable<IScmDecorationsSnapshot> = observableValue(
@@ -620,6 +621,9 @@ export const EditorGroupView = memo(function EditorGroupView({
     getTabBar: () => tabBarRef.current,
   })
 
+  // Empty-group Vim surface: keeps leader / Ctrl+O/I alive on the Welcome page.
+  useEditorAreaVim({ group, getBody: () => bodyRef.current })
+
   const isCopyDrop = (e: ReactDragEvent | DragEvent): boolean =>
     isCopyDragOperation({ ctrlKey: e.ctrlKey, altKey: e.altKey }, host?.platform === 'darwin')
 
@@ -1016,10 +1020,41 @@ export const EditorGroupView = memo(function EditorGroupView({
   const activationId = group.activationId
   const focusedActivationRef = useRef<number>(-1)
   const wasTargetGroupRef = useRef(false)
+  const hadActiveEditorRef = useRef(activeEditor !== undefined)
   useLayoutEffect(() => {
+    const hadActiveEditor = hadActiveEditorRef.current
+    hadActiveEditorRef.current = activeEditor !== undefined
     const wasTarget = wasTargetGroupRef.current
     wasTargetGroupRef.current = isTargetGroup
-    if (!isTargetGroup || !activeEditor) return
+    if (activeEditor === undefined) {
+      // Closing the last editor moves DOM focus out of the removed editor; hand
+      // it to the blank group body so the editorArea Vim surface stays live.
+      // Only when focus was in this group (now on <body> or detached) — a user
+      // working in the Explorer or a picker must not lose focus.
+      if (hadActiveEditor && isTargetGroup) {
+        const body = bodyRef.current
+        const doc = body?.ownerDocument
+        const documentFocused =
+          workbenchWindows?.getWindowForPart(group.part)?.document.hasFocus() ?? true
+        const focused = doc?.activeElement ?? null
+        if (
+          documentFocused &&
+          body !== null &&
+          doc !== undefined &&
+          (focused === null ||
+            focused === doc.body ||
+            !focused.isConnected ||
+            body.contains(focused))
+        ) {
+          // Focus the body we already own: `focusGroupBody` looks the element up
+          // in the main document, which misses auxiliary-window groups.
+          body.focus()
+          syncEditorFocusContext(contextKeyService)
+        }
+      }
+      return
+    }
+    if (!isTargetGroup) return
     const focusActivation = (editor: EditorInput): void => {
       const targetWindow = workbenchWindows?.getWindowForPart(group.part)
       // An open can reveal the editor before this effect runs, which moves DOM

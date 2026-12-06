@@ -230,6 +230,8 @@ const TOGGLE_BY_KIND: Readonly<Record<VimSurfaceKind, SurfaceToggleName | undefi
   viewContainerTabs: 'activityBar',
   terminal: 'terminalNormalMode',
   editor: 'editor',
+  // The empty editor area is part of the editor surface as far as settings go.
+  editorArea: 'editor',
   // The dispatcher stays out of webviews; the kind exists only to mark the DOM.
   webview: undefined,
 }

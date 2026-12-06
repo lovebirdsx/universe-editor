@@ -582,6 +582,7 @@ export const ZH_CN_MESSAGES: MessageMap = {
   'vim.cheatSheet.workbenchKeys': '工作台命令',
   'vim.cheatSheet.placeholder': '筛选 Vim 键位或命令',
   'vim.cheatSheet.surface.editor': '编辑器',
+  'vim.cheatSheet.surface.editorArea': '空白编辑区',
   'vim.cheatSheet.surface.list': '列表与树',
   'vim.cheatSheet.surface.menu': '菜单',
   'vim.cheatSheet.surface.overlay': '弹层与选择器',
@@ -1613,7 +1614,7 @@ export const ZH_CN_MESSAGES: MessageMap = {
   'settings.vim.reservedKeys.description':
     '即使存在同键的 User 键位绑定，也保留给 Vim 的按键。其余按键让给 User 绑定。',
   'settings.vim.passThroughUnmappedKeys.description':
-    'Normal 模式下让未映射的可打印按键穿透到列表/菜单/浮层，以及终端 Normal 模式，而不是吞掉。',
+    'Normal 模式下让未映射的可打印按键穿透到列表/菜单/浮层、终端 Normal 模式以及空白编辑区，而不是吞掉。',
   'settings.vim.keymap.description':
     '用户 Vim 映射。`id` 与内置条目相同的会覆盖该内置条目，省略的字段（keys、command、surfaces、when）继承原值；其余条目为新增，需同时写 `keys` 与 `command`。`command` 以 `-` 开头表示删除映射，写法同 keybindings.json 的 "-command"：`{ "id": "list.delete", "command": "-" }` 或 `{ "keys": ["d", "d"], "command": "-list.delete" }`。按键使用 Vim token（`j`、`G`、`ctrl+d`、`<leader>`）；未写 `surfaces` 时作用于所有非编辑器 surface（`<leader>` 序列同时作用于编辑器）。无效条目会被跳过，并在控制台与「Vim: Show Active Keymap」中给出警告。',
   'settings.vim.surfaces.lists.description': '在树、列表与 Markdown 预览上启用 Vim 按键。',
@@ -1623,7 +1624,7 @@ export const ZH_CN_MESSAGES: MessageMap = {
   'settings.vim.surfaces.activityBar.description': '在活动栏与视图容器标题上启用 Vim 按键。',
   'settings.vim.surfaces.terminalNormalMode.description': '启用终端 Normal 模式 surface。',
   'settings.vim.surfaces.editor.description':
-    '在文本编辑器、Chat 输入框与输出面板中启用 Vim 按键。关闭后即使 vim.enabled 为 true，编辑器也保持普通 Monaco 行为，leader 序列在编辑器中同样不生效。',
+    '在文本编辑器、Chat 输入框、输出面板与空白编辑区（未打开编辑器时的欢迎页）中启用 Vim 按键。关闭后即使 vim.enabled 为 true，编辑器也保持普通 Monaco 行为，leader 序列在编辑器中同样不生效。',
   'settings.vim.prompt.defaultMode.description':
     '打开 Agent Chat 输入框时的起始模式。"normal" 从 Vim Normal 模式开始；"insert" 打开即可打字。仅在 Vim 已启用且 vim.surfaces.editor 开启时影响该输入框。',
   'settings.vim.prompt.defaultMode.normal': 'Normal',

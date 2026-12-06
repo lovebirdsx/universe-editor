@@ -120,6 +120,7 @@ describe('ShowVimCheatSheetAction', () => {
     const kinds = getEffectiveKeymap.mock.calls.map((call) => call[0])
     expect(kinds).toEqual([
       'editor',
+      'editorArea',
       'list',
       'menu',
       'overlay',

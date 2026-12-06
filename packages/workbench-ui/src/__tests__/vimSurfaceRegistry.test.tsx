@@ -100,6 +100,23 @@ describe('vimSurfaceRegistry', () => {
     expect(getActiveVimSurface(document)?.surfaceKey).toBe('list:inner')
   })
 
+  it('prefers a real surface over the surrounding empty editor area', () => {
+    const body = element()
+    const listEl = element()
+    body.appendChild(listEl)
+    registerVimSurface(surface('editorArea', body, 'editorArea:1'))
+    registerVimSurface(surface('list', listEl, 'list:1'))
+    listEl.focus()
+    expect(getActiveVimSurface(document)?.surfaceKey).toBe('list:1')
+  })
+
+  it('ignores a disabled editor area surface', () => {
+    const body = element()
+    registerVimSurface({ ...surface('editorArea', body, 'editorArea:1'), enabled: false })
+    body.focus()
+    expect(getActiveVimSurface(document)).toBeUndefined()
+  })
+
   it('gives each surface its own sequence engine', () => {
     const a = element()
     const b = element()

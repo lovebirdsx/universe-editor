@@ -513,7 +513,7 @@ export class SettingsContribution extends Disposable implements IWorkbenchContri
             default: false,
             description: localize(
               'settings.vim.passThroughUnmappedKeys.description',
-              'Let unmapped printable keys reach list/menu/overlay surfaces and the terminal in Normal mode instead of swallowing them.',
+              'Let unmapped printable keys reach list/menu/overlay surfaces, the terminal and the empty editor area in Normal mode instead of swallowing them.',
             ),
           },
           'vim.keymap': {
@@ -588,7 +588,7 @@ export class SettingsContribution extends Disposable implements IWorkbenchContri
             default: true,
             description: localize(
               'settings.vim.surfaces.editor.description',
-              'Enable Vim keys in text editors, the agent chat prompt, and the Output panel. When off, editors behave as plain Monaco even while vim.enabled is on; the leader chords stay inactive there too.',
+              'Enable Vim keys in text editors, the agent chat prompt, the Output panel, and the empty editor area (Welcome page). When off, editors behave as plain Monaco even while vim.enabled is on; the leader chords stay inactive there too.',
             ),
           },
           'vim.prompt.defaultMode': {

@@ -37,6 +37,7 @@ describe('VIM_APP_KEYMAP', () => {
   it('jumps through the navigation history with Ctrl+O / Ctrl+I on every Normal surface', () => {
     for (const kind of [
       'editor',
+      'editorArea',
       'list',
       'reader',
       'tabs',

@@ -9,6 +9,8 @@
 
 export type VimSurfaceKind =
   | 'editor'
+  /** The editor group body while it has no active editor (Welcome fallback). */
+  | 'editorArea'
   | 'list'
   | 'menu'
   | 'overlay'
@@ -23,6 +25,7 @@ export type VimSurfaceKind =
 /** Every surface kind, for validating user-authored `surfaces` lists. */
 export const VIM_SURFACE_KINDS: readonly VimSurfaceKind[] = [
   'editor',
+  'editorArea',
   'list',
   'menu',
   'overlay',

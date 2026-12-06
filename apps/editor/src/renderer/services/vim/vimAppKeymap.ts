@@ -187,7 +187,16 @@ const NAVIGATION_ENTRIES: readonly IVimKeymapEntry[] = (
   id,
   keys: [key],
   command,
-  surfaces: ['editor', 'list', 'reader', 'tabs', 'activityBar', 'viewContainerTabs', 'terminal'],
+  surfaces: [
+    'editor',
+    'editorArea',
+    'list',
+    'reader',
+    'tabs',
+    'activityBar',
+    'viewContainerTabs',
+    'terminal',
+  ],
 }))
 
 export const VIM_APP_KEYMAP: readonly IVimKeymapEntry[] = [

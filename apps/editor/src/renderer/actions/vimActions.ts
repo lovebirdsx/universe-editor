@@ -91,6 +91,7 @@ export class ToggleVimModeAction extends Action2 {
 
 const CHEAT_SHEET_KINDS: readonly VimSurfaceKind[] = [
   'editor',
+  'editorArea',
   'list',
   'menu',
   'overlay',

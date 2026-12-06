@@ -118,7 +118,7 @@ Vim 模式是**工作台级**能力，不在 Monaco 内注册原生命令，也�
 
 `runMatches` 的候选排序：surface 自己声明的（`scope: 'surface'`）> 带 `when` > 通用默认；取第一条 `when` 成立的。全部不成立时消费并提示 `Unsupported`，不执行。
 
-surface 仲裁优先级（`vimSurfaceRegistry.ts` 的 `KIND_PRIORITY`）：`menu(8) > overlay(7) > list(6) = reader(6) > terminal(5) > editor(4) > tabs/activityBar/viewContainerTabs(3)`。同 kind 取嵌套更深者，再取后挂载者。菜单以虚拟焦点工作，注册后**始终 active**，因此零行菜单必须用 `enabled: false` 卸下。
+surface 仲裁优先级（`vimSurfaceRegistry.ts` 的 `KIND_PRIORITY`）：`menu(8) > overlay(7) > list(6) = reader(6) > terminal(5) > editor(4) > tabs/activityBar/viewContainerTabs(3) > editorArea(2)`。同 kind 取嵌套更深者，再取后挂载者。菜单以虚拟焦点工作，注册后**始终 active**，因此零行菜单必须用 `enabled: false` 卸下。`editorArea` 是空编辑组的兜底 surface（有 active editor 时 `enabled: false`），优先级压到最低，任何真实 surface 都优先。
 
 ## Surface 注册 API
 
@@ -146,7 +146,7 @@ useVimSurface({
 | 字段 | 说明 |
 | --- | --- |
 | `id` | 诊断 / context key / sidecar 键位匹配用的 id；常与 surfaceKey 相同 |
-| `kind` | `editor` / `list` / `reader` / `menu` / `overlay` / `tabs` / `activityBar` / `viewContainerTabs` / `terminal` / `webview` |
+| `kind` | `editor` / `editorArea` / `list` / `reader` / `menu` / `overlay` / `tabs` / `activityBar` / `viewContainerTabs` / `terminal` / `webview` |
 | `getElement` | 在**击键时**读取宿主元素；callback ref 后挂载也能生效 |
 | `focus` | `self`（默认给 list/tabs/activityBar/viewContainerTabs）要求容器自身是 `activeElement`；`within` 接受后代焦点 |
 | `getSurfaceKey` | 在击键时解析实例键，用于模式记忆与 trace |
@@ -388,6 +388,7 @@ KeybindingsRegistry.hasBindingAtOrAbove(
 | surface | surfaceKey |
 | --- | --- |
 | 编辑器 | `editor:${groupId ?? 0}:${inputId}`（`editorVimSurfaceKey`）；同一文件两个分屏互不影响，关闭输入时 forget |
+| 空白编辑区（Welcome 回退） | `editorArea:${groupId}`（`editorAreaSurfaceKey`）；`useEditorAreaVim` 挂在 `editor-group-body`，仅该组没有 active editor 时启用；复用 `vim.surfaces.editor` 开关 |
 | Agent 输入框（prompt） | `prompt:${sessionId}`（`promptVimSurfaceKey`）；`kind: 'editor'`、默认取 `vim.prompt.defaultMode`（出厂 `normal`），卸载时 forget（重新打开按该默认值开始）；同 session 的两个分屏共享模式记忆 |
 | 终端 | `terminal:${terminalId}`；默认 `insert`，终端在 panel / editor 间移动不重建键 |
 | 列表 / 树 / 图谱 | `list:${viewId}`；无 id 时 `list:auto:<n>` |
@@ -457,13 +458,13 @@ releaseInputMethod(owner, service)          // 仅当 owner 正持有英文时�
 | platform | `src/__tests__/command/keybindingRegistry.test.ts`（含 User 覆盖 / `hasBindingAtOrAbove`） |
 | 服务 / 键位 | `services/vim/__tests__/`：`vimModeService.test.ts`、`vimAppKeymap.test.ts`、`vimKeymapMerge.test.ts`、`vimKeyFormat.test.ts`、`vimCheatSheet.test.ts`、`vimCommandTitle.test.ts`；`contributions/__tests__/vimConfigKeys.test.ts`（保证 `VIM_SERVICE_CONFIG_KEYS` 覆盖 `SettingsContribution` 注册的 `vim.*`） |
 | 分发 / 反馈 | `workbench/vim/__tests__/`：`vimDispatcher.test.ts`（含内核前缀的 300ms 打开、已打开时立即刷新、`suggestWidgetVisible` 抑制、engine 优先）、`useVimDispatcher.test.tsx`、`vimImeCoordinator.test.ts`、`vimWhichKeyItems.test.ts`、`VimWhichKey.test.tsx`；`actions/__tests__/vimActions.test.ts` / `vimSurfaceActions.test.ts` / `vimCheatSheetAction.test.ts` |
-| surface 适配 | `workbench/editor/__tests__/useEditorTabsVim.test.tsx` / `DiffEditor.readOnlyVim.test.tsx`（只读快照 diff 的 Vim 接入）/ `useMarkdownKeyboardNav.test.tsx`、`activitybar/__tests__/ActivityBar.vim.test.tsx`、`paneComposite/__tests__/PaneCompositeHeader.vim.test.tsx`、`preferences/__tests__/SettingsEditor.vim.test.tsx`、`gitGraph/__tests__/useGraphKeyboardNav.vim.test.tsx`、`terminal/__tests__/terminalNormalMode.test.ts` / `terminalNormalMode.inputMethod.test.ts`（owner 模型下的焦点 / 归还）/ `TerminalInstance.vimReparent.test.tsx`（面板 ↔ 编辑器区 reparent 保持 Normal） |
+| surface 适配 | `workbench/editor/__tests__/useEditorTabsVim.test.tsx` / `EditorGroupView.vimEmptyArea.test.tsx`（空编辑区 surface 与关闭最后一个编辑器后的焦点交接）/ `DiffEditor.readOnlyVim.test.tsx`（只读快照 diff 的 Vim 接入）/ `useMarkdownKeyboardNav.test.tsx`、`activitybar/__tests__/ActivityBar.vim.test.tsx`、`paneComposite/__tests__/PaneCompositeHeader.vim.test.tsx`、`preferences/__tests__/SettingsEditor.vim.test.tsx`、`gitGraph/__tests__/useGraphKeyboardNav.vim.test.tsx`、`terminal/__tests__/terminalNormalMode.test.ts` / `terminalNormalMode.inputMethod.test.ts`（owner 模型下的焦点 / 归还）/ `TerminalInstance.vimReparent.test.tsx`（面板 ↔ 编辑器区 reparent 保持 Normal） |
 | 编辑器内核（纯） | `workbench/editor/vim/__tests__/`：`vimKeymap` / `vimMotions` / `vimOperators` / `vimTextObjects` / `vimRegisters` / `vimSearch` / `vimInputMethod` / `vimKeyHelp` / `vimPendingHints`（内核 which-key 候选）/ `vimVisual` / `vimKeyUtils` / `vimViewport`（显示行几何与折叠，内联 mock `getTopForPosition`）`.test.ts` |
 | 编辑器内核（绑 Monaco） | 同目录 `vimEditorController.test.tsx`（含 Insert 退出关补全、hover 关闭与 Esc 优先级、`getPendingHint`）、`vimEditorFeatures.test.tsx`（`.` / 寄存器 / Insert 分组等）、`vimEditorVisual.test.tsx`、`vimEditorRegressions.test.tsx`（审查修复的回归集：pending 取消、curswant、折叠、只读、`.` 按键流、输入法归属…），统一用 `fakeVimEditor.ts` 搭假编辑器 |
 | Output | `workbench/panel/output/__tests__/outputVimKeymap.test.ts` / `outputVimController.test.ts` / `LogOutputView.test.tsx` |
 | 视口滚动 | `packages/workbench-ui/src/__tests__/scrollViewport.test.ts`、`vimSurfaceAdapters.test.tsx`（Tree/FlatList/Overlay）、`gitGraph/__tests__/useGraphKeyboardNav.vim.test.tsx`、`agents/__tests__/ChatBody.test.tsx` |
 | DI 脚手架 | `renderer/__tests__/_helpers/vimTestHarness.ts`（真 ContextKeyService + ViewDescriptorService，ActivityBar / 容器标题测试共用；新写 surface 测试先看它） |
-| e2e | `vim/vimGlobal.spec.ts` / `vim/vimPriority.spec.ts`（@p0）、`vim/vimMode.spec.ts` / `vim/vimKeymapNavigation.spec.ts` / `vim/vimTabs.spec.ts` / `vim/vimTerminalNormal.spec.ts` / `vim/vimSettings.spec.ts` / `vim/vimWebview.spec.ts` / `vim/vimChat.spec.ts` / `vim/vimPromptInput.spec.ts` / `vim/vimInteraction.spec.ts`（@p1；状态栏 VISUAL / V-LINE、文本对象与 `.`、leader 与内核前缀的 which-key、补全优先、速查表、空闲 `Esc`、`Unsupported:` 反馈、prompt 输入框的 Insert/Normal 与浮层让行）、`editor/diffKeyboardNav.spec.ts`（只读快照 diff 内部 Vim：`j`、`]c` / `[c`、写键被拒）；公共驱动在 `e2e/pages/vimHelpers.ts`（`setVimEnabled` / `statusIcon` / `statusText` / `feedbackText` / `openTextEditor` / `setText` / `focusExplorerTree` / 光标与文本读取 / `expectStableFor`——断言「一段时间内保持不变」，用于验证按键没有副作用） |
+| e2e | `vim/vimGlobal.spec.ts` / `vim/vimPriority.spec.ts`（@p0）、`vim/vimEmptyEditorArea.spec.ts`（@p0，空编辑区的 leader / `Ctrl+O/I` / `Unsupported` 反馈与关闭最后编辑器后的焦点交接）、`vim/vimMode.spec.ts` / `vim/vimKeymapNavigation.spec.ts` / `vim/vimTabs.spec.ts` / `vim/vimTerminalNormal.spec.ts` / `vim/vimSettings.spec.ts` / `vim/vimWebview.spec.ts` / `vim/vimChat.spec.ts` / `vim/vimPromptInput.spec.ts` / `vim/vimInteraction.spec.ts`（@p1；状态栏 VISUAL / V-LINE、文本对象与 `.`、leader 与内核前缀的 which-key、补全优先、速查表、空闲 `Esc`、`Unsupported:` 反馈、prompt 输入框的 Insert/Normal 与浮层让行）、`editor/diffKeyboardNav.spec.ts`（只读快照 diff 内部 Vim：`j`、`]c` / `[c`、写键被拒）；公共驱动在 `e2e/pages/vimHelpers.ts`（`setVimEnabled` / `statusIcon` / `statusText` / `feedbackText` / `openTextEditor` / `setText` / `focusExplorerTree` / 光标与文本读取 / `expectStableFor`——断言「一段时间内保持不变」，用于验证按键没有副作用） |
 
 e2e 通过 `window.__E2E__.runCommand('_workbench.updateConfiguration', 'vim.enabled', value)` 开关（先 `whenUserSettingsInitialized`，冷启动早写会丢），并用 `getContextKey` / `getStatusBarEntries` / `getActiveEditorUri` 断言，不戳 Monaco 内部 DOM。
 
