@@ -1061,3 +1061,82 @@ describe('MarkdownView file link locations', () => {
     expect(setSelection).not.toHaveBeenCalled()
   })
 })
+
+describe('MarkdownView — CommonMark/GFM support', () => {
+  it('renders setext headings', () => {
+    const { container } = renderMarkdown('Title\n=====\n\nSub\n---')
+    const headings = container.querySelectorAll('h1, h2')
+    expect(headings[0]?.tagName).toBe('H1')
+    expect(headings[0]?.textContent).toBe('Title')
+    expect(headings[1]?.tagName).toBe('H2')
+    expect(headings[1]?.textContent).toBe('Sub')
+  })
+
+  it('renders indented code blocks', () => {
+    const { container } = renderMarkdown('    const x = 1')
+    expect(container.querySelector('pre code')?.textContent).toBe('const x = 1')
+  })
+
+  it('renders hard breaks as <br>', () => {
+    const { container } = renderMarkdown('a  \nb\\\nc')
+    expect(container.querySelectorAll('br')).toHaveLength(2)
+  })
+
+  it('decodes HTML entities in text', () => {
+    const { container } = renderMarkdown('&amp; &copy; &#x1F600;')
+    expect(container.textContent).toBe('& © 😀')
+  })
+
+  it('renders link and image titles', () => {
+    const { container } = renderMarkdown(
+      '[x](https://example.com "link title")\n\n![a](https://example.com/a.png "image title")',
+    )
+    expect(screen.getByRole('link', { name: 'x' }).getAttribute('title')).toBe('link title')
+    expect(container.querySelector('img')?.getAttribute('title')).toBe('image title')
+  })
+
+  it('resolves reference links and hides the definition', () => {
+    const { container } = renderMarkdown('[x][r]\n\n[r]: https://example.com "t"')
+    const link = screen.getByRole('link', { name: 'x' })
+    expect(link.getAttribute('href')).toBe('https://example.com')
+    expect(link.getAttribute('title')).toBe('t')
+    expect(container.textContent).toBe('x')
+  })
+
+  it('renders mailto links and email autolinks', () => {
+    const { container } = renderMarkdown(
+      '[m](mailto:a@b.com)\n\n<test@example.com>\n\nwww.example.com',
+    )
+    const links = container.querySelectorAll('a')
+    expect(links[0]?.getAttribute('href')).toBe('mailto:a@b.com')
+    expect(links[1]?.getAttribute('href')).toBe('mailto:test@example.com')
+    expect(links[2]?.getAttribute('href')).toBe('http://www.example.com')
+  })
+
+  it('renders )-marker ordered lists with their start number', () => {
+    const { container } = renderMarkdown('3) a\n4) b')
+    const list = container.querySelector('ol')
+    expect(list?.getAttribute('start')).toBe('3')
+    expect(list?.querySelectorAll('li')).toHaveLength(2)
+  })
+
+  it('renders single-tilde strikethrough', () => {
+    renderMarkdown('~gone~')
+    expect(screen.getByText('gone').tagName).toBe('DEL')
+  })
+
+  it('folds a lazy line into the blockquote', () => {
+    const { container } = renderMarkdown('> first\nsecond')
+    expect(container.querySelector('blockquote')?.textContent).toContain('second')
+  })
+
+  it('keeps raw HTML literal and rejects entity-obfuscated schemes', () => {
+    const { container } = renderMarkdown(
+      '<script>alert(1)</script>\n\n[x](&#x6a;avascript:alert(1))',
+    )
+    expect(container.querySelector('script')).toBeNull()
+    expect(container.textContent).toContain('<script>alert(1)</script>')
+    expect(screen.queryByRole('link')).toBeNull()
+    expect(container.textContent).toContain('[x](javascript:alert(1))')
+  })
+})

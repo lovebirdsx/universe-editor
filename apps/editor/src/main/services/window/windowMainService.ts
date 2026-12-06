@@ -419,7 +419,11 @@ export class WindowMainService implements IWindowMainService {
       // reserved through this window's IPC channel is admissible.
       const auxiliary = this._auxiliaryWindows.handleWindowOpen(win, details.url, details.frameName)
       if (auxiliary) return auxiliary
-      if (details.url.startsWith('https://') || details.url.startsWith('http://')) {
+      if (
+        details.url.startsWith('https://') ||
+        details.url.startsWith('http://') ||
+        details.url.startsWith('mailto:')
+      ) {
         void shell.openExternal(details.url)
       }
       return { action: 'deny' }

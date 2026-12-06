@@ -361,14 +361,14 @@ export const FileLinkContext = createContext<
   ) => void
 >(() => {})
 
-const defaultRenderImage = (src: string, alt: string): ReactNode => (
-  <img src={src} alt={alt} className={styles['mdImage']} />
+const defaultRenderImage = (src: string, alt: string, title?: string): ReactNode => (
+  <img src={src} alt={alt} title={title} className={styles['mdImage']} />
 )
 
 // Injectable inline-image renderer (ACP chat swaps in ChatImage). Defaults to a
 // plain <img> for docs/preview/help consumers.
 const ImageRenderContext =
-  createContext<(src: string, alt: string) => ReactNode>(defaultRenderImage)
+  createContext<(src: string, alt: string, title?: string) => ReactNode>(defaultRenderImage)
 
 // The markdown document's directory, used to resolve relative image paths to a
 // loadable universe-app URL. Undefined for consumers that pass no baseUri.
@@ -616,9 +616,17 @@ function InlineNode({ node }: { node: MdInline }): ReactNode {
     case 'code':
       return <InlineCode text={node.text} />
     case 'image':
-      return <InlineImage src={node.src} alt={node.alt} />
+      return (
+        <InlineImage
+          src={node.src}
+          alt={node.alt}
+          {...(node.title !== undefined ? { title: node.title } : {})}
+        />
+      )
     case 'softbreak':
       return <Fragment>{'\n'}</Fragment>
+    case 'hardbreak':
+      return <br />
     case 'filepath':
       return (
         <FilePathLink
@@ -629,7 +637,11 @@ function InlineNode({ node }: { node: MdInline }): ReactNode {
         />
       )
     case 'link':
-      return <SafeLink href={node.href}>{renderInline(node.children)}</SafeLink>
+      return (
+        <SafeLink href={node.href} {...(node.title !== undefined ? { title: node.title } : {})}>
+          {renderInline(node.children)}
+        </SafeLink>
+      )
     case 'anchor':
       // Zero-footprint in-document anchor target, addressed by #id links the same
       // way as heading slugs (see findMarkdownAnchor). data-anchor is set verbatim
@@ -641,13 +653,13 @@ function InlineNode({ node }: { node: MdInline }): ReactNode {
   }
 }
 
-function InlineImage({ src, alt }: { src: string; alt: string }) {
+function InlineImage({ src, alt, title }: { src: string; alt: string; title?: string }) {
   const renderImage = useContext(ImageRenderContext)
   const baseUri = useContext(BaseUriContext)
   const workspaceRoot = useOptionalService(IWorkspaceService)?.current?.folder
   const resolved = asPreviewResourceUri(src, baseUri, workspaceRoot)
   if (resolved === undefined) return null
-  return <>{renderImage(resolved, alt)}</>
+  return <>{renderImage(resolved, alt, title)}</>
 }
 
 // In preview surfaces, inline code that is exactly `[label](href)` renders as
@@ -707,7 +719,15 @@ function parseInlineCodeMarkdownLink(
   return { href: node.href, children: node.children }
 }
 
-function SafeLink({ href, children }: { href: string; children: ReactNode }) {
+function SafeLink({
+  href,
+  title,
+  children,
+}: {
+  href: string
+  title?: string
+  children: ReactNode
+}) {
   const openFileLink = useContext(FileLinkContext)
   const scrollToAnchor = useContext(AnchorScrollContext)
   const openDocLink = useContext(DocLinkContext)
@@ -715,13 +735,14 @@ function SafeLink({ href, children }: { href: string; children: ReactNode }) {
   const isAnchor = isAnchorHref(href)
   // Case-insensitive: a bare `FILE:///…` autolink carries the scheme as typed.
   const isFile = /^file:/i.test(href)
-  const isFilePath = !isFile && !isAnchor && looksLikeFilePath(href)
+  const isMailto = /^mailto:/i.test(href)
+  const isFilePath = !isFile && !isAnchor && !isMailto && looksLikeFilePath(href)
   // A relative doc link: starts with ./ or ../ and the path portion ends in .md
   const isRelativeDocLink =
     openDocLink !== undefined && /^\.\.?\//.test(href) && /\.md(#[^#]*)?$/.test(href)
-  // http(s) is the one family that keeps its default handling when a handler
-  // declines; everything else belongs to the handler (or to no one).
-  const isExternalUrl = /^https?:/i.test(href)
+  // http(s) and mailto keep their default handling when a handler declines;
+  // everything else belongs to the handler (or to no one).
+  const isExternalUrl = /^https?:/i.test(href) || isMailto
   const handlerOwnsHref = linkHandler !== undefined && !isAnchor && !isExternalUrl
   const activate = (
     target: OpenTarget,
@@ -797,10 +818,11 @@ function SafeLink({ href, children }: { href: string; children: ReactNode }) {
   return (
     <a
       href={href}
+      title={title}
       onClick={onClick}
       onKeyDown={onKeyDown}
       target={
-        isFile || isFilePath || isAnchor || isRelativeDocLink || handlerOwnsHref
+        isFile || isFilePath || isAnchor || isRelativeDocLink || isMailto || handlerOwnsHref
           ? undefined
           : '_blank'
       }

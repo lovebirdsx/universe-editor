@@ -10,10 +10,11 @@ export interface MarkdownImageLoader {
 export interface MarkdownImageProps {
   readonly source: MarkdownImageSource
   readonly alt: string
+  readonly title?: string
   readonly loader: MarkdownImageLoader | undefined
 }
 
-export function MarkdownImage({ source, alt, loader }: MarkdownImageProps) {
+export function MarkdownImage({ source, alt, title, loader }: MarkdownImageProps) {
   const kind = source.kind
   const src = source.src
   const [url, setUrl] = useState<string | undefined>(kind === 'direct' ? src : undefined)
@@ -72,6 +73,7 @@ export function MarkdownImage({ source, alt, loader }: MarkdownImageProps) {
           className="md-image"
           src={url}
           alt={alt}
+          title={title}
           loading="lazy"
           decoding="async"
           referrerPolicy="no-referrer"

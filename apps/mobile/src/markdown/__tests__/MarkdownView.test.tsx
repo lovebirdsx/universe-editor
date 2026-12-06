@@ -191,3 +191,47 @@ describe('Mermaid fences', () => {
     expect(mermaidRenderMock).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('MarkdownView — CommonMark/GFM support', () => {
+  it('renders setext headings and indented code', () => {
+    const { container } = render(<MarkdownView text={'Title\n=====\n\n    const x = 1'} />)
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Title')
+    expect(container.querySelector('pre code')?.textContent).toBe('const x = 1')
+  })
+
+  it('renders hard breaks as <br>', () => {
+    const { container } = render(<MarkdownView text={'a  \nb\\\nc'} />)
+    expect(container.querySelectorAll('br')).toHaveLength(2)
+  })
+
+  it('decodes HTML entities', () => {
+    const { container } = render(<MarkdownView text={'&amp; &copy; &#x1F600;'} />)
+    expect(container.textContent).toBe('& © 😀')
+  })
+
+  it('renders link titles, reference links and mailto', () => {
+    const { container } = render(
+      <MarkdownView
+        text={
+          '[x](https://example.com "t")\n\n[r][ref]\n\n[ref]: https://ref.example.com "r"\n\n<m@example.com>'
+        }
+      />,
+    )
+    const links = container.querySelectorAll('a')
+    expect(links[0]?.getAttribute('title')).toBe('t')
+    expect(links[1]?.getAttribute('href')).toBe('https://ref.example.com')
+    expect(links[1]?.getAttribute('title')).toBe('r')
+    expect(links[2]?.getAttribute('href')).toBe('mailto:m@example.com')
+  })
+
+  it('renders )-marker ordered lists and single-tilde strikethrough', () => {
+    const { container } = render(<MarkdownView text={'3) a\n4) b\n\n~gone~'} />)
+    expect(container.querySelector('ol')?.getAttribute('start')).toBe('3')
+    expect(screen.getByText('gone').tagName).toBe('DEL')
+  })
+
+  it('folds a lazy line into the blockquote', () => {
+    const { container } = render(<MarkdownView text={'> first\nsecond'} />)
+    expect(container.querySelector('blockquote')?.textContent).toContain('second')
+  })
+})

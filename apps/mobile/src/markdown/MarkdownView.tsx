@@ -173,9 +173,20 @@ function InlineNode({ node }: { node: MdInline }): ReactNode {
       if (containsImage(node.children)) {
         // A markdown link around an image would nest a preview <button> inside
         // an <a>; keep the label inert instead of guessing at two actions.
-        return <span className="md-link md-link--inert">{renderInline(node.children)}</span>
+        return (
+          <span
+            className="md-link md-link--inert"
+            {...(node.title !== undefined ? { title: node.title } : {})}
+          >
+            {renderInline(node.children)}
+          </span>
+        )
       }
-      return <MarkdownLink href={node.href}>{renderInline(node.children)}</MarkdownLink>
+      return (
+        <MarkdownLink href={node.href} {...(node.title !== undefined ? { title: node.title } : {})}>
+          {renderInline(node.children)}
+        </MarkdownLink>
+      )
     case 'filepath': {
       const label =
         node.line !== undefined
@@ -194,13 +205,21 @@ function InlineNode({ node }: { node: MdInline }): ReactNode {
           </span>
         )
       }
-      return <MarkdownImage source={source} alt={node.alt} loader={loader} />
+      return (
+        <MarkdownImage
+          source={source}
+          alt={node.alt}
+          {...(node.title !== undefined ? { title: node.title } : {})}
+          loader={loader}
+        />
+      )
     }
     case 'anchor':
       return <span id={node.id} className="md-anchor" />
     case 'math_inline':
       return <code className="md-math-inline">{node.tex}</code>
     case 'softbreak':
+    case 'hardbreak':
       return <br />
   }
 }
@@ -221,16 +240,41 @@ function containsImage(nodes: readonly MdInline[]): boolean {
   return false
 }
 
-function MarkdownLink({ href, children }: { href: string; children: ReactNode }): ReactNode {
-  if (href.startsWith('#')) return <span className="md-link md-link--inert">{children}</span>
+function MarkdownLink({
+  href,
+  title,
+  children,
+}: {
+  href: string
+  title?: string
+  children: ReactNode
+}): ReactNode {
+  if (href.startsWith('#')) {
+    return (
+      <span className="md-link md-link--inert" title={title}>
+        {children}
+      </span>
+    )
+  }
   if (href.startsWith('file:') || looksLikeFilePath(href)) {
     return <span className="md-filepath">{children}</span>
   }
+  if (/^mailto:/i.test(href)) {
+    return (
+      <a className="md-link" href={href} title={title}>
+        {children}
+      </a>
+    )
+  }
   if (!/^https?:/i.test(href)) {
-    return <span className="md-link md-link--inert">{children}</span>
+    return (
+      <span className="md-link md-link--inert" title={title}>
+        {children}
+      </span>
+    )
   }
   return (
-    <a className="md-link" href={href} target="_blank" rel="noopener noreferrer">
+    <a className="md-link" href={href} title={title} target="_blank" rel="noopener noreferrer">
       {children}
     </a>
   )
