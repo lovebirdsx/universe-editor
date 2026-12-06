@@ -19,7 +19,12 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { bumpHeapFlow } from '../memory/heapFlowCounters.js'
-import { mathBlockMask, parseMarkdown, type MdNode } from './markdownRenderer.js'
+import {
+  hasLinkReferenceDefinitions,
+  mathBlockMask,
+  parseMarkdown,
+  type MdNode,
+} from './markdownRenderer.js'
 
 /**
  * Per-message incremental parse cache. Hold one of these in a ref across renders
@@ -51,6 +56,17 @@ export function parseMarkdownStreaming(
   parse: (input: string) => readonly MdNode[] = parseMarkdown,
   mathEnabled = true,
 ): readonly MdNode[] {
+  // Link reference definitions are document-global: a definition in the unsealed
+  // tail changes how already-sealed head content resolves. Incremental sealing is
+  // unsound for such documents, so fall back to one full parse per chunk.
+  if (hasLinkReferenceDefinitions(text)) {
+    cache.sealedText = ''
+    cache.sealedNodes = []
+    cache.sealedLineCount = 0
+    bumpHeapFlow('mdparse', text.length)
+    return parse(text)
+  }
+
   const splitPos = lastSafeSplit(text, mathEnabled)
   const head = text.slice(0, splitPos)
   // Characters handed to `parse` on this call — not `text.length`. Counting what is
@@ -149,12 +165,12 @@ function lastSafeSplit(text: string, mathEnabled: boolean): number {
     acc += (lines[i] ?? '').length + 1 // +1 for the '\n'
   }
 
-  // A blank line inside either region would split the fence/math block in two.
-  const { insideMath, insideFence } = mathBlockMask(lines, mathEnabled)
+  // A blank line inside either region would split the fence/math/code block in two.
+  const { insideMath, insideFence, insideIndentedCode } = mathBlockMask(lines, mathEnabled)
 
   for (let i = lines.length - 1; i >= 0; i--) {
     if ((lines[i] ?? '').trim() !== '') continue
-    if (insideFence[i] || insideMath[i]) continue
+    if (insideFence[i] || insideMath[i] || insideIndentedCode[i]) continue
     if (isLooseListBlank(lines, i)) continue
     // Cut just after this blank line's newline. lineStart[i+1] is exactly that.
     const next = i + 1
@@ -211,16 +227,16 @@ function isLooseListBlank(lines: readonly string[], blankIdx: number): boolean {
 }
 
 function listItemKind(afterIndent: string): ListKind | null {
-  if (/^\d+\.\s+/.test(afterIndent)) return 'ordered'
-  if (/^[-*+]\s+/.test(afterIndent)) return 'unordered'
+  if (/^\d+[.)][ \t]+/.test(afterIndent)) return 'ordered'
+  if (/^[-*+][ \t]+/.test(afterIndent)) return 'unordered'
   return null
 }
 
 /** Width of the list marker prefix (`1. ` → 3, `- ` → 2) on an already-dedented line. */
 function markerWidth(afterIndent: string): number {
-  const ol = /^(\d+\.\s+)/.exec(afterIndent)
+  const ol = /^(\d+[.)][ \t]+)/.exec(afterIndent)
   if (ol) return (ol[1] ?? '').length
-  const ul = /^([-*+]\s+)/.exec(afterIndent)
+  const ul = /^([-*+][ \t]+)/.exec(afterIndent)
   if (ul) return (ul[1] ?? '').length
   return 0
 }

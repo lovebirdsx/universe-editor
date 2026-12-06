@@ -5,32 +5,37 @@
  *  text — escaping is React's job (text nodes are escaped automatically).
  *
  *  Supported block tokens:
- *    - heading       `#` ... `######`
- *    - code fence    ```lang\n...\n```
- *    - blockquote    `> ...`
+ *    - heading       `#` ... `######`, plus Setext `===` / `---` underlines
+ *    - code fence    ```lang\n...\n``` and 4-column indented code
+ *    - blockquote    `> ...` (including lazy continuation lines)
  *    - unordered     `- ` / `* ` / `+ `
- *    - ordered       `1. ` (any positive integer + `.`)
+ *    - ordered       `1. ` / `1)` (any positive integer)
  *    - hr            `---` / `***` / `___`
  *    - table         GFM pipe table (`| a | b |` + `| --- | :-: |` row)
  *    - math block    `$$ ... $$` (unterminated runs to EOF for streaming)
  *    - paragraph     anything else (joined runs of non-blank lines)
+ *    - reference     `[label]: url "title"` definitions (consumed, not emitted)
  *
  *  Supported inline tokens:
  *    - **bold**, __bold__
  *    - *italic*, _italic_
- *    - ~~strikethrough~~
+ *    - ~~strikethrough~~ / ~strikethrough~~ (GFM)
  *    - `inline code`
  *    - $inline math$ and mid-paragraph $$display math$$
- *    - [label](url)
+ *    - [label](url "title"), [label][ref], [label][], [label] (reference)
  *    - [label](scheme:target)  (only schemes the consumer opted into via `extraHrefSchemes`)
- *    - ![alt](url)       (image — https/file only)
- *    - <url>           (autolink — http/https/file only)
+ *    - ![alt](url "title")       (image — http(s)/file/data:image/local paths)
+ *    - <url>           (autolink — http(s)/file/mailto)
+ *    - <a@b.com> / bare email / bare www.   (GFM autolink literals)
  *    - <a id="x"></a> / <a name="x"></a> (empty in-document anchor target)
  *    - bare http(s)://… / file://…
- *    - `\\` escapes the next punctuation char
+ *    - HTML entities (`&amp;`, `&#169;`, `&#x1F600;`; bounded named table)
+ *    - two trailing spaces / `\` + newline = hard break
+ *    - `\\` escapes the next ASCII punctuation char
  *--------------------------------------------------------------------------------------------*/
 
 import { looksLikeFilePath, matchFilePathAt } from './filePathLink.js'
+import { decodeMarkdownText, matchEntityAt } from './htmlEntities.js'
 
 export type MdNode =
   | { readonly type: 'paragraph'; readonly children: readonly MdInline[]; readonly line?: number }
@@ -98,7 +103,12 @@ export type MdInline =
   | { readonly type: 'italic'; readonly children: readonly MdInline[] }
   | { readonly type: 'strike'; readonly children: readonly MdInline[] }
   | { readonly type: 'code'; readonly text: string }
-  | { readonly type: 'link'; readonly href: string; readonly children: readonly MdInline[] }
+  | {
+      readonly type: 'link'
+      readonly href: string
+      readonly title?: string
+      readonly children: readonly MdInline[]
+    }
   | {
       readonly type: 'filepath'
       readonly path: string
@@ -106,7 +116,7 @@ export type MdInline =
       readonly col?: number
       readonly endLine?: number
     }
-  | { readonly type: 'image'; readonly src: string; readonly alt: string }
+  | { readonly type: 'image'; readonly src: string; readonly alt: string; readonly title?: string }
   | { readonly type: 'anchor'; readonly id: string }
   | {
       readonly type: 'math_inline'
@@ -116,6 +126,7 @@ export type MdInline =
       readonly display: boolean
     }
   | { readonly type: 'softbreak' }
+  | { readonly type: 'hardbreak' }
 
 /** The subset of options nested blocks inherit (see `parseMarkdown`). */
 function toChildOptions(
@@ -123,11 +134,28 @@ function toChildOptions(
 ): ParseMarkdownOptions | undefined {
   const schemes = options?.extraHrefSchemes
   const mathOff = options?.math === false
-  if ((schemes === undefined || schemes.length === 0) && !mathOff) return undefined
+  const definitions = options?.definitions
+  const collectOnly = options?.collectOnly === true
+  if (
+    (schemes === undefined || schemes.length === 0) &&
+    !mathOff &&
+    definitions === undefined &&
+    !collectOnly
+  ) {
+    return undefined
+  }
   return {
     ...(schemes !== undefined && schemes.length > 0 ? { extraHrefSchemes: schemes } : {}),
     ...(mathOff ? { math: false } : {}),
+    ...(definitions !== undefined ? { definitions } : {}),
+    ...(collectOnly ? { collectOnly: true } : {}),
   }
+}
+
+/** A resolved `[label]: destination "title"` definition. */
+export interface LinkReferenceDefinition {
+  readonly destination: string
+  readonly title?: string
 }
 
 /**
@@ -151,6 +179,14 @@ export interface ParseMarkdownOptions {
    * default `parseMarkdown(text)` call sites (ACP chat and docs) math-aware.
    */
   readonly math?: boolean
+  /**
+   * @internal Reference definitions collected by the wrapper's first pass. Nested
+   * container parses share the same map so definitions inside blockquotes and
+   * list items are visible document-wide.
+   */
+  readonly definitions?: Map<string, LinkReferenceDefinition>
+  /** @internal Collect definitions only; block parsing still runs, inline is skipped. */
+  readonly collectOnly?: boolean
 }
 
 /**
@@ -167,6 +203,22 @@ export interface ParseMarkdownOptions {
  * control point and break the Outline's active-heading tracking.
  */
 export function parseMarkdown(
+  input: string,
+  options?: ParseMarkdownOptions,
+  lineOffset = 0,
+): readonly MdNode[] {
+  // Reference definitions are document-global: a first collect-only pass fills
+  // the map, then the real pass resolves `[text][label]` against it. Documents
+  // without definition syntax take the single-pass fast path.
+  if (options?.definitions !== undefined || !hasLinkReferenceDefinitions(input)) {
+    return parseMarkdownCore(input, options, lineOffset)
+  }
+  const definitions = new Map<string, LinkReferenceDefinition>()
+  parseMarkdownCore(input, { ...(options ?? {}), definitions, collectOnly: true }, lineOffset)
+  return parseMarkdownCore(input, { ...(options ?? {}), definitions }, lineOffset)
+}
+
+function parseMarkdownCore(
   input: string,
   options?: ParseMarkdownOptions,
   lineOffset = 0,
@@ -207,6 +259,18 @@ export function parseMarkdown(
     // Source line of this block (0-based, = monaco lineNumber - 1). Consumed by
     // the markdown preview for scroll sync; ACP chat ignores it.
     const blockStart = i
+
+    // Link reference definition — document-global, consumed and never emitted.
+    // Only recognized at a block start (a definition cannot interrupt a paragraph).
+    const definition = matchLinkReferenceDefinition(lines, i)
+    if (definition !== null) {
+      const definitions = options?.definitions
+      if (definitions !== undefined && !definitions.has(definition.label)) {
+        definitions.set(definition.label, definition.definition)
+      }
+      i = definition.end
+      continue
+    }
 
     // Fenced code block. The opening fence carries the marker (3+ backticks or
     // tildes); the block ends at the first line closing that same marker, or at
@@ -264,6 +328,34 @@ export function parseMarkdown(
       continue
     }
 
+    // Indented code block (CommonMark §4.4): four columns of indentation at a
+    // block start. A 4-space line after paragraph text is lazy continuation, so
+    // this branch is only reachable at a block boundary.
+    if (indentColumnsOf(line) >= 4) {
+      const codeLines: string[] = []
+      while (i < lines.length) {
+        const cur = lines[i] ?? ''
+        if (cur.trim() === '') {
+          codeLines.push('')
+          i++
+          continue
+        }
+        if (indentColumnsOf(cur) < 4) break
+        codeLines.push(stripIndentColumns(cur, 4))
+        i++
+      }
+      while (codeLines.length > 0 && (codeLines[codeLines.length - 1] ?? '').trim() === '') {
+        codeLines.pop()
+      }
+      out.push({
+        type: 'code_fence',
+        lang: '',
+        code: codeLines.join('\n'),
+        line: blockStart + lineOffset,
+      })
+      continue
+    }
+
     // ATX heading: 1–6 leading hashes, then a space, then the text.
     const heading = /^(#{1,6})\s+(.*?)\s*#*\s*$/.exec(line)
     if (heading) {
@@ -287,17 +379,34 @@ export function parseMarkdown(
 
     // Blockquote — a container block: collect consecutive `> ` lines, strip the
     // marker, and parse the body recursively so `>` blank lines split paragraphs
-    // and `> - ` opens a list (CommonMark §5.1). Nested quotes re-match here on
-    // the next recursion level.
-    if (/^\s*>/.test(line)) {
+    // and `> - ` opens a list (CommonMark §5.1). A following line without `>`
+    // lazily continues the quote when it is paragraph content (CommonMark §5.2).
+    if (/^ {0,3}>/.test(line)) {
       const buf: string[] = []
-      while (i < lines.length && /^\s*>/.test(lines[i] ?? '')) {
-        buf.push((lines[i] ?? '').replace(/^\s*>\s?/, ''))
-        i++
+      let canLazyContinue = true
+      while (i < lines.length) {
+        const current = lines[i] ?? ''
+        if (/^ {0,3}>/.test(current)) {
+          const body = current.replace(/^ {0,3}>[ \t]?/, '')
+          buf.push(body)
+          i++
+          canLazyContinue = canLazyContinueAfterQuoteLine(body, mathEnabled)
+          continue
+        }
+        if (
+          canLazyContinue &&
+          current.trim() !== '' &&
+          !isParagraphTerminator(current, lines[i + 1] ?? '', mathEnabled)
+        ) {
+          buf.push(current)
+          i++
+          continue
+        }
+        break
       }
       out.push({
         type: 'blockquote',
-        children: parseMarkdown(buf.join('\n'), childOptions, lineOffset + blockStart),
+        children: parseMarkdownCore(buf.join('\n'), childOptions, lineOffset + blockStart),
         line: blockStart + lineOffset,
       })
       continue
@@ -309,12 +418,12 @@ export function parseMarkdown(
     // lines indented past the marker are the item's child blocks (nested lists,
     // code fences, extra paragraphs …), dedented and parsed recursively. Blank
     // lines between same-kind items make a loose list.
-    const ul = /^\s*[-*+]\s+/.test(line)
-    const ol = /^\s*\d+\.\s+/.test(line)
+    const ul = /^ {0,3}[-*+][ \t]+/.test(line)
+    const ol = /^ {0,3}\d+[.)][ \t]+/.test(line)
     if (ul || ol) {
       const ordered = ol
-      const markerRe = ordered ? /^(\d+\.\s+)/ : /^([-*+]\s+)/
-      const startMatch = ordered ? /^\s*(\d+)\./.exec(line) : null
+      const markerRe = ordered ? /^(\d+[.)][ \t]+)/ : /^([-*+][ \t]+)/
+      const startMatch = ordered ? /^ {0,3}(\d+)[.)]/.exec(line) : null
       const baseIndent = indentOf(line)
       const isSibling = (l: string): boolean =>
         indentOf(l) === baseIndent && markerRe.test(l.slice(baseIndent))
@@ -384,7 +493,7 @@ export function parseMarkdown(
           i++
         }
         const children = childLines.some((l) => l.trim() !== '')
-          ? parseMarkdown(childLines.join('\n'), childOptions, lineOffset + childStart)
+          ? parseMarkdownCore(childLines.join('\n'), childOptions, lineOffset + childStart)
           : undefined
         const leadingText = mathAsChild ? '' : itemLeadingText
         const itemText = [leadingText, ...continuationLines].join('\n')
@@ -423,35 +532,254 @@ export function parseMarkdown(
       continue
     }
 
-    // Paragraph — accumulate non-blank, non-block-start lines.
+    // Paragraph — accumulate non-blank, non-block-start lines. A following
+    // setext underline turns the accumulated paragraph into a heading.
     const para: string[] = [line]
     i++
+    let setextLevel: 1 | 2 | null = null
     while (i < lines.length) {
       const cur = lines[i] ?? ''
       if (cur.trim() === '') break
-      if (matchCodeFenceStart(cur)) break
-      if (mathEnabled && matchMathBlockStart(cur) !== null) break
-      if (/^#{1,6}\s/.test(cur)) break
-      if (/^\s*>/.test(cur)) break
-      if (/^\s*[-*+]\s+/.test(cur)) break
-      if (/^\s*\d+\.\s+/.test(cur)) break
-      if (/^\s*(-{3,}|\*{3,}|_{3,})\s*$/.test(cur)) break
-      // A table starting on the next line (header + delimiter) ends the paragraph.
-      if (cur.includes('|') && isTableDelimiterRow(lines[i + 1] ?? '')) break
+      const underline = matchSetextUnderline(cur)
+      if (underline !== null) {
+        setextLevel = underline
+        i++
+        break
+      }
+      if (isParagraphTerminator(cur, lines[i + 1] ?? '', mathEnabled)) break
       para.push(cur)
       i++
     }
-    out.push({
-      type: 'paragraph',
-      children: parseInline(para.join('\n'), childOptions),
-      line: blockStart + lineOffset,
-    })
+    const paragraphText = para.join('\n')
+    if (setextLevel !== null) {
+      out.push({
+        type: 'heading',
+        level: setextLevel,
+        // Up to three leading spaces are block indentation, not heading content.
+        children: parseInline(paragraphText.replace(/^ {0,3}/gm, ''), childOptions),
+        line: blockStart + lineOffset,
+      })
+    } else {
+      out.push({
+        type: 'paragraph',
+        children: parseInline(paragraphText, childOptions),
+        line: blockStart + lineOffset,
+      })
+    }
   }
   return out
 }
 
 function isListItemStart(line: string): boolean {
-  return /^\s*(?:[-*+]|\d+\.)\s+/.test(line)
+  return /^ {0,3}(?:[-*+]|\d+[.)])[ \t]+/.test(line)
+}
+
+const SETEXT_UNDERLINE_RE = /^ {0,3}(=+|-+)[ \t]*$/
+
+/** Setext underline level (1 for `=`, 2 for `-`), or null. */
+function matchSetextUnderline(line: string): 1 | 2 | null {
+  if (line.includes('|')) return null
+  const m = SETEXT_UNDERLINE_RE.exec(line)
+  if (!m) return null
+  return (m[1] ?? '').startsWith('=') ? 1 : 2
+}
+
+/**
+ * True when {@link line} starts a block that interrupts a paragraph (and a
+ * blockquote's lazily continued paragraph). Indented code is deliberately absent:
+ * four spaces after paragraph text are lazy continuation, not a code block.
+ */
+function isParagraphTerminator(line: string, nextLine: string, mathEnabled: boolean): boolean {
+  return (
+    (mathEnabled && matchMathBlockStart(line) !== null) ||
+    matchCodeFenceStart(line) !== undefined ||
+    /^ {0,3}#{1,6}[ \t]+/.test(line) ||
+    /^ {0,3}>/.test(line) ||
+    /^ {0,3}[-*+][ \t]+/.test(line) ||
+    /^ {0,3}\d+[.)][ \t]+/.test(line) ||
+    /^ {0,3}(-{3,}|\*{3,}|_{3,})[ \t]*$/.test(line) ||
+    matchSetextUnderline(line) !== null ||
+    (line.includes('|') && isTableDelimiterRow(nextLine))
+  )
+}
+
+/**
+ * Whether a bare (no `>`) line may lazily continue the quote body ending at
+ * {@link line}. Code fences, math, headings, rules and setext underlines end the
+ * paragraph; a list item's leading text may still be continued.
+ */
+function canLazyContinueAfterQuoteLine(line: string, mathEnabled: boolean): boolean {
+  if (line.trim() === '') return false
+  if (indentColumnsOf(line) >= 4) return false
+  if (matchCodeFenceStart(line) !== undefined) return false
+  if (mathEnabled && matchMathBlockStart(line) !== null) return false
+  if (/^ {0,3}#{1,6}[ \t]+/.test(line)) return false
+  if (/^ {0,3}(-{3,}|\*{3,}|_{3,})[ \t]*$/.test(line)) return false
+  if (matchSetextUnderline(line) !== null) return false
+  return true
+}
+
+/** Indentation width in columns, expanding tabs to the next 4-column stop. */
+function indentColumnsOf(line: string): number {
+  let col = 0
+  for (const ch of line) {
+    if (ch === ' ') {
+      col++
+    } else if (ch === '\t') {
+      col += 4 - (col % 4)
+    } else {
+      break
+    }
+  }
+  return col
+}
+
+/** Remove `columns` columns of leading indentation, expanding a straddling tab. */
+function stripIndentColumns(line: string, columns: number): string {
+  let col = 0
+  let i = 0
+  while (i < line.length && col < columns) {
+    const ch = line[i]!
+    if (ch === ' ') {
+      col++
+      i++
+      continue
+    }
+    if (ch === '\t') {
+      const next = col + (4 - (col % 4))
+      i++
+      if (next > columns) return ' '.repeat(next - columns) + line.slice(i)
+      col = next
+      continue
+    }
+    break
+  }
+  return line.slice(i)
+}
+
+/**
+ * Cheap gate for the reference-definition pre-pass. It may false-positive inside
+ * code (costing one extra block pass) but must not miss a definition inside a
+ * blockquote or list item.
+ */
+const DEFINITION_GATE_RE = /(?:^|\r?\n)[ \t]*(?:>[ \t]?)*\[[^\]\r\n]{1,999}\]:/
+
+export function hasLinkReferenceDefinitions(text: string): boolean {
+  return DEFINITION_GATE_RE.test(text)
+}
+
+/** Normalize a reference label: decode escapes/entities, collapse whitespace, lower-case. */
+export function normalizeReferenceLabel(label: string): string {
+  return decodeMarkdownText(label).trim().replace(/\s+/g, ' ').toLowerCase()
+}
+
+interface LinkReferenceDefinitionMatch {
+  readonly label: string
+  readonly definition: LinkReferenceDefinition
+  readonly end: number
+}
+
+const REFERENCE_DEFINITION_RE = /^ {0,3}\[((?:[^\\\[\]]|\\.){1,999})\]:[ \t]*(.*)$/
+
+/**
+ * Match a link reference definition at a block start:
+ * `[label]: destination "title"` (destination required; title may share the line
+ * or sit on the next indented line).
+ */
+function matchLinkReferenceDefinition(
+  lines: readonly string[],
+  index: number,
+): LinkReferenceDefinitionMatch | null {
+  const m = REFERENCE_DEFINITION_RE.exec(lines[index] ?? '')
+  if (!m) return null
+  const rawLabel = m[1] ?? ''
+  if (rawLabel.trim() === '') return null
+  const rest = (m[2] ?? '').trim()
+  if (rest === '') return null
+
+  let parsed = parseReferenceDestinationAndTitle(rest)
+  let end = index + 1
+  if (parsed === null || parsed.title === undefined) {
+    const nextLine = lines[index + 1] ?? ''
+    if (nextLine.trim() !== '' && /^[ \t]+/.test(nextLine)) {
+      const withTitle = parseReferenceDestinationAndTitle(`${rest} ${nextLine.trim()}`)
+      if (withTitle !== null && withTitle.title !== undefined) {
+        parsed = withTitle
+        end = index + 2
+      }
+    }
+  }
+  if (parsed === null) return null
+
+  return {
+    label: normalizeReferenceLabel(rawLabel),
+    definition: {
+      destination: parsed.destination,
+      ...(parsed.title !== undefined ? { title: parsed.title } : {}),
+    },
+    end,
+  }
+}
+
+interface ParsedDestinationAndTitle {
+  readonly destination: string
+  /** Consumed characters in the input text. */
+  readonly end: number
+  readonly title?: string
+}
+
+/** Parse `destination "title"` (reference-definition form; no surrounding parens). */
+function parseReferenceDestinationAndTitle(text: string): ParsedDestinationAndTitle | null {
+  let i = 0
+  while (i < text.length && (text[i] === ' ' || text[i] === '\t')) i++
+  if (i >= text.length) return null
+
+  let rawDestination: string
+  if (text[i] === '<') {
+    let j = i + 1
+    while (j < text.length && text[j] !== '>') {
+      if (text[j] === '\\') j++
+      j++
+    }
+    if (j >= text.length) return null
+    rawDestination = text.slice(i + 1, j)
+    i = j + 1
+  } else {
+    const start = i
+    while (i < text.length && !/[ \t]/.test(text[i]!)) {
+      if (text[i] === '\\') {
+        i += 2
+        continue
+      }
+      i++
+    }
+    rawDestination = text.slice(start, i)
+    if (rawDestination === '') return null
+  }
+
+  while (i < text.length && (text[i] === ' ' || text[i] === '\t')) i++
+  let rawTitle: string | undefined
+  if (i < text.length) {
+    const open = text[i]!
+    const close = open === '(' ? ')' : open === '"' || open === "'" ? open : ''
+    if (close === '') return null
+    let j = i + 1
+    while (j < text.length && text[j] !== close) {
+      if (text[j] === '\\') j++
+      j++
+    }
+    if (j >= text.length) return null
+    rawTitle = text.slice(i + 1, j)
+    i = j + 1
+    while (i < text.length && (text[i] === ' ' || text[i] === '\t')) i++
+    if (i !== text.length) return null
+  }
+
+  return {
+    destination: decodeMarkdownText(rawDestination),
+    end: i,
+    ...(rawTitle !== undefined ? { title: decodeMarkdownText(rawTitle) } : {}),
+  }
 }
 
 const FENCE_START_RE = /^ {0,3}(`{3,}|~{3,})[ \t]*(.*)$/
@@ -595,18 +923,31 @@ export function mathBlockMask(
 ): {
   readonly insideMath: readonly boolean[]
   readonly insideFence: readonly boolean[]
+  readonly insideIndentedCode: readonly boolean[]
 } {
   const insideMath: boolean[] = new Array(lines.length)
   const insideFence: boolean[] = new Array(lines.length)
+  const insideIndentedCode: boolean[] = new Array(lines.length)
   let fenceMarker: string | undefined
   let mathState: MathMaskState | undefined
   let uncertain = false
+  let indentedCode = false
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i] ?? ''
     if (uncertain) {
       insideMath[i] = true
       insideFence[i] = false
+      insideIndentedCode[i] = false
       continue
+    }
+    if (indentedCode) {
+      if (line.trim() === '' || indentColumnsOf(line) >= 4) {
+        insideMath[i] = false
+        insideFence[i] = false
+        insideIndentedCode[i] = true
+        continue
+      }
+      indentedCode = false
     }
     if (mathState !== undefined) {
       const verdict = classifyMathLine(mathState, line, lines, i)
@@ -616,6 +957,7 @@ export function mathBlockMask(
       } else {
         insideMath[i] = true
         insideFence[i] = false
+        insideIndentedCode[i] = false
         if (verdict === 'inside') continue
         mathState = undefined
         if (verdict === 'closed') continue
@@ -625,6 +967,7 @@ export function mathBlockMask(
     }
     insideMath[i] = false
     insideFence[i] = fenceMarker !== undefined
+    insideIndentedCode[i] = false
     if (fenceMarker !== undefined) {
       if (isCodeFenceEnd(line, fenceMarker)) fenceMarker = undefined
       continue
@@ -632,6 +975,13 @@ export function mathBlockMask(
     const fence = matchCodeFenceStart(line)
     if (fence !== undefined) {
       fenceMarker = fence.marker
+      continue
+    }
+    // A 4+ column line at block level is indented code; a blank line inside it
+    // is not a safe split point. Conservative over-masking only costs splits.
+    if (line.trim() !== '' && indentColumnsOf(line) >= 4) {
+      indentedCode = true
+      insideIndentedCode[i] = true
       continue
     }
     if (!math) continue
@@ -650,7 +1000,7 @@ export function mathBlockMask(
       mathState = indent === 0 ? { kind: 'top' } : { kind: 'indented', indent }
     }
   }
-  return { insideMath, insideFence }
+  return { insideMath, insideFence, insideIndentedCode }
 }
 
 /**
@@ -666,7 +1016,7 @@ function matchListMathBlockStart(
 ): { readonly start: MathBlockStart; readonly contentCol: number } | null {
   const baseIndent = indentOf(line)
   const rest = line.slice(baseIndent)
-  const marker = /^(?:[-*+]|\d+\.)\s+/.exec(rest)
+  const marker = /^(?:[-*+]|\d+[.)])[ \t]+/.exec(rest)
   if (!marker) return null
   const content = rest.slice(marker[0].length).replace(/^\[[ xX]\]\s+/, '')
   const start = matchMathBlockStart(content)
@@ -703,14 +1053,7 @@ function indentOf(line: string): number {
 }
 
 function isTopLevelBlockStart(line: string, nextLine: string, mathEnabled: boolean): boolean {
-  return (
-    (mathEnabled && matchMathBlockStart(line) !== null) ||
-    matchCodeFenceStart(line) !== undefined ||
-    /^#{1,6}\s/.test(line) ||
-    /^\s*>/.test(line) ||
-    /^\s*(-{3,}|\*{3,}|_{3,})\s*$/.test(line) ||
-    (line.includes('|') && isTableDelimiterRow(nextLine))
-  )
+  return isParagraphTerminator(line, nextLine, mathEnabled)
 }
 
 /**
@@ -719,6 +1062,7 @@ function isTopLevelBlockStart(line: string, nextLine: string, mathEnabled: boole
  * keep the renderer's attack surface small.
  */
 export function parseInline(text: string, options?: ParseMarkdownOptions): readonly MdInline[] {
+  if (options?.collectOnly === true) return []
   const out: MdInline[] = []
   const mathEnabled = options?.math !== false
   let buf = ''
@@ -732,19 +1076,46 @@ export function parseInline(text: string, options?: ParseMarkdownOptions): reado
   while (i < text.length) {
     const ch = text[i]!
 
-    // Escapes: `\X` emits X verbatim when X is punctuation.
-    if (ch === '\\' && i + 1 < text.length && /[\\`*_{}[\]()#+\-.!<>$]/.test(text[i + 1]!)) {
+    // Hard break: a backslash at the end of a line. Checked before the escape
+    // branch because `\` + `\n` is not an escapable punctuation sequence.
+    if (ch === '\\' && text[i + 1] === '\n') {
+      flush()
+      out.push({ type: 'hardbreak' })
+      i += 2
+      continue
+    }
+
+    // Escapes: `\X` emits X verbatim when X is ASCII punctuation (CommonMark).
+    if (ch === '\\' && i + 1 < text.length && ESCAPABLE_PUNCTUATION.test(text[i + 1]!)) {
       buf += text[i + 1]
       i += 2
       continue
     }
 
-    // Soft break — a `\n` becomes a softbreak inline node.
+    // Line break — two or more trailing spaces make a hard break, otherwise a
+    // soft break. Trailing spaces are consumed by the hard-break marker.
     if (ch === '\n') {
-      flush()
-      out.push({ type: 'softbreak' })
+      if (/ {2,}$/.test(buf)) {
+        buf = buf.replace(/ +$/, '')
+        flush()
+        out.push({ type: 'hardbreak' })
+      } else {
+        flush()
+        out.push({ type: 'softbreak' })
+      }
       i++
       continue
+    }
+
+    // HTML entity — decoded into the text buffer. Code spans and math are handled
+    // by their own branches before this one, so their content stays verbatim.
+    if (ch === '&') {
+      const entity = matchEntityAt(text, i)
+      if (entity) {
+        buf += entity.text
+        i = entity.end
+        continue
+      }
     }
 
     // Inline math. Checked before code spans/emphasis because once `$` opens a
@@ -793,31 +1164,52 @@ export function parseInline(text: string, options?: ParseMarkdownOptions): reado
       continue
     }
 
-    // Strikethrough: ~~text~~
-    if (ch === '~' && text[i + 1] === '~') {
-      const closeIdx = text.indexOf('~~', i + 2)
-      if (closeIdx !== -1 && closeIdx > i + 2) {
-        flush()
-        out.push({ type: 'strike', children: parseInline(text.slice(i + 2, closeIdx), options) })
-        i = closeIdx + 2
-        continue
+    // Strikethrough: GFM allows one or two tildes. A run of three or more stays
+    // literal; a single `~` may not open mid-word or a home-path prefix (`~/`).
+    if (ch === '~') {
+      const runLength = countRun(text, i, '~')
+      if (
+        (runLength === 1 || runLength === 2) &&
+        (runLength === 2 || canOpenSingleTilde(text, i))
+      ) {
+        const close = findStrikeClose(text, i + runLength, runLength)
+        if (close !== -1) {
+          flush()
+          out.push({
+            type: 'strike',
+            children: parseInline(text.slice(i + runLength, close), options),
+          })
+          i = close + runLength
+          continue
+        }
       }
     }
 
-    // Image: ![alt](url) — must be checked before link since `!` precedes `[`.
+    // Image: ![alt](url "title") or ![alt][ref]. Checked before link since `!`
+    // precedes `[`; the label becomes the image's alt text.
     if (ch === '!' && text[i + 1] === '[') {
       const labelEnd = findMatching(text, i + 1, '[', ']')
       if (labelEnd !== -1 && text[labelEnd + 1] === '(') {
-        const urlEnd = findMatching(text, labelEnd + 1, '(', ')')
-        if (urlEnd !== -1) {
-          const alt = text.slice(i + 2, labelEnd)
-          const src = text.slice(labelEnd + 2, urlEnd).trim()
-          if (isImageSrc(src)) {
-            flush()
-            out.push({ type: 'image', src, alt })
-            i = urlEnd + 1
-            continue
-          }
+        const parsed = parseDestinationAndTitle(text, labelEnd + 1)
+        if (parsed !== null && isImageSrc(parsed.href)) {
+          flush()
+          out.push({
+            type: 'image',
+            src: parsed.href,
+            alt: decodeMarkdownText(text.slice(i + 2, labelEnd)),
+            ...(parsed.title !== undefined ? { title: parsed.title } : {}),
+          })
+          i = parsed.end
+          continue
+        }
+      }
+      if (labelEnd !== -1) {
+        const ref = matchReferenceLinkAt(text, i, labelEnd, options, true)
+        if (ref !== null) {
+          flush()
+          out.push(ref.node)
+          i = ref.end
+          continue
         }
       }
     }
@@ -853,26 +1245,52 @@ export function parseInline(text: string, options?: ParseMarkdownOptions): reado
       }
     }
 
-    // Link: [label](url) — [label] must be non-empty and the parens balanced.
-    // An image embedded as a plain link — e.g. `[@image](data:image/..)`, how
-    // agents without an ACP image block carry a picture — renders as a real
-    // image (the label becomes its alt text). Anything the href predicate
-    // rejects stays literal text: the scan falls through to the bare-URL /
-    // bare-path probes one character later.
+    // Link: [label](url "title") — [label] must be non-empty and the parens
+    // balanced. An image embedded as a plain link — e.g. `[@image](data:image/..)`,
+    // how agents without an ACP image block carry a picture — renders as a real
+    // image (the label becomes its alt text). Anything the href predicate rejects
+    // stays literal text: the scan falls through to the bare-URL / bare-path
+    // probes one character later.
     const link = matchMarkdownLinkAt(text, i, options)
     if (link) {
       flush()
       out.push(
         link.image
-          ? { type: 'image', src: link.href, alt: link.label }
-          : { type: 'link', href: link.href, children: parseInline(link.label, options) },
+          ? {
+              type: 'image',
+              src: link.href,
+              alt: decodeMarkdownText(link.label),
+              ...(link.title !== undefined ? { title: link.title } : {}),
+            }
+          : {
+              type: 'link',
+              href: link.href,
+              ...(link.title !== undefined ? { title: link.title } : {}),
+              children: parseInline(link.label, options),
+            },
       )
       i = link.end
       continue
     }
 
-    // Autolink: <url> where url is http(s) or file; also accept explicit
-    // angle-wrapped file paths so Windows install paths with spaces stay intact.
+    // Reference-style link: [text][label], [text][], [label] and the image forms.
+    // Explicit `[x](…)` never degrades into a shortcut when its destination is
+    // rejected — the construct stays literal instead of silently losing its target.
+    if (ch === '[') {
+      const labelEnd = findMatching(text, i, '[', ']')
+      if (labelEnd !== -1) {
+        const ref = matchReferenceLinkAt(text, i, labelEnd, options, false)
+        if (ref !== null) {
+          flush()
+          out.push(ref.node)
+          i = ref.end
+          continue
+        }
+      }
+    }
+
+    // Autolink: <url> where url is http(s)/file/mailto; angle-wrapped emails and
+    // file paths are also accepted so Windows install paths with spaces stay intact.
     if (ch === '<') {
       // Empty HTML anchor: `<a id="x"></a>` / `<a name="x"></a>` — the only raw-HTML
       // shape we recognize; everything else stays literal text (or an autolink below).
@@ -885,10 +1303,23 @@ export function parseInline(text: string, options?: ParseMarkdownOptions): reado
       }
       const close = text.indexOf('>', i + 1)
       if (close !== -1) {
-        const candidate = text.slice(i + 1, close).trim()
+        const candidate = decodeMarkdownText(text.slice(i + 1, close).trim())
+        if (isEmailAddress(candidate)) {
+          flush()
+          out.push({
+            type: 'link',
+            href: `mailto:${candidate}`,
+            children: [{ type: 'text', text: candidate }],
+          })
+          i = close + 1
+          continue
+        }
         // '/'-initial candidates are XML closing tags (`</summary>`), not
         // angle-wrapped paths — keep the angle brackets visible.
-        if (isSafeHref(candidate) || (!candidate.startsWith('/') && looksLikeFilePath(candidate))) {
+        if (
+          isSafeLinkHref(candidate) ||
+          (!candidate.startsWith('/') && looksLikeFilePath(candidate))
+        ) {
           flush()
           out.push({
             type: 'link',
@@ -907,6 +1338,32 @@ export function parseInline(text: string, options?: ParseMarkdownOptions): reado
       flush()
       out.push({ type: 'link', href: url, children: [{ type: 'text', text: url }] })
       i += url.length
+      continue
+    }
+
+    // Bare email autolink (GFM autolink literal).
+    const email = matchBareEmailAt(text, i)
+    if (email) {
+      flush()
+      out.push({
+        type: 'link',
+        href: `mailto:${email}`,
+        children: [{ type: 'text', text: email }],
+      })
+      i += email.length
+      continue
+    }
+
+    // Bare `www.` autolink (GFM autolink literal) — http is the implied scheme.
+    const www = matchBareWwwAt(text, i)
+    if (www) {
+      flush()
+      out.push({
+        type: 'link',
+        href: `http://${www}`,
+        children: [{ type: 'text', text: www }],
+      })
+      i += www.length
       continue
     }
 
@@ -931,6 +1388,229 @@ export function parseInline(text: string, options?: ParseMarkdownOptions): reado
   }
   flush()
   return out
+}
+
+// ---------------------------------------------------------------------------
+// Inline helpers
+// ---------------------------------------------------------------------------
+
+/** Every ASCII punctuation character CommonMark allows to be backslash-escaped. */
+const ESCAPABLE_PUNCTUATION = /[!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]/
+
+function countRun(text: string, start: number, char: string): number {
+  let n = 0
+  while (text[start + n] === char) n++
+  return n
+}
+
+/** A single `~` may not open mid-word or a home-path prefix (`~/`, `~.`, `~\`). */
+function canOpenSingleTilde(text: string, index: number): boolean {
+  const prev = index > 0 ? text[index - 1] : undefined
+  const next = index + 1 < text.length ? text[index + 1] : undefined
+  if (prev === '~' || next === '~') return false
+  if (next === '/' || next === '.' || next === '\\') return false
+  return prev === undefined || !/[A-Za-z0-9_]/.test(prev)
+}
+
+function findStrikeClose(text: string, start: number, runLength: number): number {
+  let j = start
+  while (j < text.length) {
+    if (text[j] === '\\') {
+      j += 2
+      continue
+    }
+    if (text[j] !== '~') {
+      j++
+      continue
+    }
+    const run = countRun(text, j, '~')
+    if (run === runLength && j > start) return j
+    j += run
+  }
+  return -1
+}
+
+interface InlineDestinationAndTitle {
+  readonly href: string
+  /** Index just past the closing `)`. */
+  readonly end: number
+  readonly title?: string
+}
+
+/**
+ * Parse the body of an inline link starting at {@link openParen}:
+ * `(destination "title")`. The destination may be angle-wrapped (spaces and
+ * parens allowed) or bare (balanced parens, backslash escapes).
+ */
+function parseDestinationAndTitle(
+  text: string,
+  openParen: number,
+): InlineDestinationAndTitle | null {
+  let i = openParen + 1
+  while (i < text.length && (text[i] === ' ' || text[i] === '\t')) i++
+
+  let rawHref: string
+  if (text[i] === '<') {
+    let j = i + 1
+    while (j < text.length && text[j] !== '>' && text[j] !== '\n') {
+      if (text[j] === '\\') j++
+      j++
+    }
+    if (j >= text.length || text[j] !== '>') return null
+    rawHref = text.slice(i + 1, j)
+    i = j + 1
+  } else {
+    const start = i
+    let depth = 0
+    while (i < text.length) {
+      const c = text[i]!
+      if (c === '\\') {
+        i += 2
+        continue
+      }
+      if (c === '\n') return null
+      if (c === ' ' || c === '\t') break
+      if (c === '(') {
+        depth++
+        i++
+        continue
+      }
+      if (c === ')') {
+        if (depth === 0) break
+        depth--
+        i++
+        continue
+      }
+      i++
+    }
+    if (depth !== 0) return null
+    rawHref = text.slice(start, i)
+  }
+
+  while (i < text.length && (text[i] === ' ' || text[i] === '\t')) i++
+  let rawTitle: string | undefined
+  if (i < text.length && text[i] !== ')') {
+    const open = text[i]!
+    const close = open === '(' ? ')' : open === '"' || open === "'" ? open : ''
+    if (close === '') return null
+    let j = i + 1
+    while (j < text.length && text[j] !== close) {
+      if (text[j] === '\\') j++
+      j++
+    }
+    if (j >= text.length) return null
+    rawTitle = text.slice(i + 1, j)
+    i = j + 1
+    while (i < text.length && (text[i] === ' ' || text[i] === '\t')) i++
+  }
+
+  if (text[i] !== ')') return null
+  return {
+    href: decodeMarkdownText(rawHref),
+    end: i + 1,
+    ...(rawTitle !== undefined ? { title: decodeMarkdownText(rawTitle) } : {}),
+  }
+}
+
+interface ReferenceLinkNode {
+  readonly node: MdInline
+  readonly end: number
+}
+
+/**
+ * Match a reference-style link/image whose label ends at {@link labelEnd}:
+ * `[text][label]`, `[text][]` (collapsed) and `[label]` (shortcut). Explicit
+ * `[x](…)` returns null so a rejected destination never degrades into a shortcut.
+ */
+function matchReferenceLinkAt(
+  text: string,
+  start: number,
+  labelEnd: number,
+  options: ParseMarkdownOptions | undefined,
+  image: boolean,
+): ReferenceLinkNode | null {
+  const definitions = options?.definitions
+  if (definitions === undefined || definitions.size === 0) return null
+  if (text[labelEnd + 1] === '(') return null
+  const label = text.slice(start + (image ? 2 : 1), labelEnd)
+  if (label.trim() === '') return null
+
+  let refLabel = label
+  let end = labelEnd + 1
+  if (text[labelEnd + 1] === '[') {
+    const refEnd = findMatching(text, labelEnd + 1, '[', ']')
+    if (refEnd === -1) return null
+    const inner = text.slice(labelEnd + 2, refEnd)
+    if (inner.trim() !== '') refLabel = inner
+    end = refEnd + 1
+  }
+
+  const definition = definitions.get(normalizeReferenceLabel(refLabel))
+  if (definition === undefined) return null
+  const href = definition.destination
+  const title = definition.title
+
+  if (image) {
+    if (!isImageSrc(href)) return null
+    return {
+      node: {
+        type: 'image',
+        src: href,
+        alt: decodeMarkdownText(label),
+        ...(title !== undefined ? { title } : {}),
+      },
+      end,
+    }
+  }
+  if (!isAcceptedLinkHref(href, options)) return null
+  return {
+    node: {
+      type: 'link',
+      href,
+      ...(title !== undefined ? { title } : {}),
+      children: parseInline(label, options),
+    },
+    end,
+  }
+}
+
+function isAcceptedLinkHref(href: string, options?: ParseMarkdownOptions): boolean {
+  return (
+    isSafeLinkHref(href) ||
+    looksLikeFilePath(href) ||
+    isAnchorHref(href) ||
+    hasExtraHrefScheme(href, options) ||
+    // A `path#fragment` href: the path portion is what decides (pitfall 11 in
+    // the markdown subsystem map: the fragment is split off by the opener).
+    (href.includes('#') &&
+      !href.startsWith('#') &&
+      looksLikeFilePath(href.slice(0, href.indexOf('#'))))
+  )
+}
+
+const EMAIL_ADDRESS_RE =
+  /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$/
+
+function isEmailAddress(value: string): boolean {
+  return EMAIL_ADDRESS_RE.test(value)
+}
+
+const BARE_EMAIL_RE =
+  /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+/
+
+function matchBareEmailAt(text: string, index: number): string | null {
+  if (index > 0 && /[A-Za-z0-9._%+-]/.test(text[index - 1]!)) return null
+  const m = BARE_EMAIL_RE.exec(text.slice(index))
+  return m?.[0] ?? null
+}
+
+const BARE_WWW_RE =
+  /^www\.[A-Za-z0-9][A-Za-z0-9.-]*\.[A-Za-z]{2,}(?::\d+)?(?:[/?#][^\s<>()\u007f-￿]*[^\s<>().,;:!?\u007f-￿])?/i
+
+function matchBareWwwAt(text: string, index: number): string | null {
+  if (index > 0 && /[A-Za-z0-9_@/.-]/.test(text[index - 1]!)) return null
+  const m = BARE_WWW_RE.exec(text.slice(index))
+  return m?.[0] ?? null
 }
 
 // ---------------------------------------------------------------------------
@@ -1007,11 +1687,13 @@ function matchInlineDisplayMath(
   return null
 }
 
-/** An explicit markdown link `[label](href)` matched at some index. */
+/** An explicit markdown link `[label](href "title")` matched at some index. */
 export interface MarkdownLinkMatch {
   /** Link text, verbatim (callers parse it for inline formatting or render it as-is). */
   readonly label: string
   readonly href: string
+  /** Optional link title (`"…"`, `'…'` or `(…)`). */
+  readonly title?: string
   /** Index just past the closing `)` — the cursor position after the link. */
   readonly end: number
   /** `href` is an inline base64 image data URL; the caller decides image vs text. */
@@ -1038,26 +1720,24 @@ export function matchMarkdownLinkAt(
   if (text[i] !== '[') return null
   const labelEnd = findMatching(text, i, '[', ']')
   if (labelEnd === -1 || text[labelEnd + 1] !== '(') return null
-  const urlEnd = findMatching(text, labelEnd + 1, '(', ')')
-  if (urlEnd === -1) return null
   const label = text.slice(i + 1, labelEnd)
   // An empty label would render as a zero-width anchor, hiding the text it
   // swallowed — `[](file:///x)` stays literal.
   if (label.trim().length === 0) return null
-  const href = text.slice(labelEnd + 2, urlEnd).trim()
+  const parsed = parseDestinationAndTitle(text, labelEnd + 1)
+  if (parsed === null) return null
+  const href = parsed.href
   const isImage = isImageDataUrl(href)
-  const accepted =
-    isImage ||
-    isSafeHref(href) ||
-    looksLikeFilePath(href) ||
-    isAnchorHref(href) ||
-    hasExtraHrefScheme(href, options) ||
-    // A `path#fragment` href: the path portion is what decides (pitfall 11 in
-    // the markdown subsystem map: the fragment is split off by the opener).
-    (href.includes('#') &&
-      !href.startsWith('#') &&
-      looksLikeFilePath(href.slice(0, href.indexOf('#'))))
-  return accepted ? { label, href, end: urlEnd + 1, image: isImage } : null
+  const accepted = isImage || isAcceptedLinkHref(href, options)
+  return accepted
+    ? {
+        label,
+        href,
+        end: parsed.end,
+        image: isImage,
+        ...(parsed.title !== undefined ? { title: parsed.title } : {}),
+      }
+    : null
 }
 
 /**
@@ -1188,6 +1868,11 @@ export function isSafeHref(href: string): boolean {
   return /^(?:https?:|file:)/i.test(href)
 }
 
+/** Link-target safety: http(s)/file plus `mailto:` (never valid for images). */
+export function isSafeLinkHref(href: string): boolean {
+  return isSafeHref(href) || /^mailto:/i.test(href)
+}
+
 /**
  * True for an inline base64 image data URL (`data:image/png;base64,...`). Only
  * `image/*` is allowed — never arbitrary `data:` (which could carry scripts).
@@ -1244,6 +1929,8 @@ export function inlineToText(nodes: readonly MdInline[]): string {
         break
       case 'anchor':
         break // zero-width: contributes nothing to the visible text of its line
+      case 'hardbreak':
+        break // hard and soft breaks are whitespace: no visible text
     }
   }
   return out

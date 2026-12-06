@@ -40,9 +40,10 @@ describe('parseMarkdown — block math', () => {
   })
 
   it('does not open a block with four leading spaces', () => {
-    const nodes = parseMarkdown('    $$x$$')
-    expect(nodes).toHaveLength(1)
-    expect(nodes[0]!.type).toBe('paragraph')
+    // Four columns at block start is indented code, so the `$$` is literal.
+    expect(parseMarkdown('    $$x$$')).toEqual<readonly MdNode[]>([
+      { type: 'code_fence', lang: '', code: '$$x$$', line: 0 },
+    ])
   })
 
   it('parses a multi-line block and keeps blank lines inside the TeX', () => {
