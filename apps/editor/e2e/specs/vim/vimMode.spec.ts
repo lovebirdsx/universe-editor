@@ -55,21 +55,6 @@ async function openEditor(
     .toBe(true)
 }
 
-/** JSON has a folding provider; plain text has none. */
-async function openJsonEditor(page: Page, workbench: WorkbenchLike, body: string): Promise<void> {
-  const dir = mkTempDir('universe-editor-e2e-vim-fold-')
-  const filePath = join(dir, 'fold.json')
-  writeFileSync(filePath, body, 'utf8')
-  await workbench.openWorkspace(dir)
-  await page.evaluate((p) => window.__E2E__!.openFileUri(p), filePath)
-  await expect
-    .poll(() => page.evaluate(() => window.__E2E__!.getContextKey('activeEditorLanguageId')))
-    .toBe('json')
-  await expect
-    .poll(() => page.evaluate(() => window.__E2E__!.getContextKey('editorTextFocus')))
-    .toBe(true)
-}
-
 test.describe('@p1 vim mode', () => {
   test('Normal mode navigates, edits and pages the buffer', async ({ page, workbench }) => {
     test.slow()
@@ -375,21 +360,25 @@ test.describe('@p1 vim mode', () => {
 
   test('j/k across a collapsed fold keep it closed @regression', async ({ page, workbench }) => {
     test.slow()
-    const body = '{\n  "fold": {\n    "a": 1,\n    "b": 2\n  },\n  "after": 3\n}'
+    // Plain text folds through Monaco's indentation provider, which computes
+    // synchronously. The Vim contract here is language-agnostic; using a JSON
+    // syntax provider would make the setup ride on the async JSON worker, and a
+    // stalled worker left this gate red for its full 20s budget on CI.
+    const body = 'root\n  child\n    leaf a\n    leaf b\n  sibling\n  last\nend'
     await workbench.waitForRestored()
     await workbench.waitForBootstrapFocusSettled()
-    await openJsonEditor(page, workbench, body)
+    await openEditor(page, workbench, body)
 
-    // JSON folding ranges arrive asynchronously; folding before they land is a
-    // silent no-op.
+    // Folding model updates are still debounced; folding before regions land is
+    // a silent no-op.
     await page.evaluate(() => window.__E2E__!.setActiveEditorCursor(2, 1))
     await expect
       .poll(() => foldingState(page), { timeout: 20_000 })
       .toMatchObject({ regionAtCursor: true })
     await page.keyboard.press('Control+Shift+Alt+f')
     await expect.poll(() => foldingState(page)).toMatchObject({ collapsedCount: 1 })
-    // The JSON provider's exact region boundaries are not the contract here;
-    // only that rows are hidden and stay hidden after the Vim motions.
+    // The indentation provider's exact region boundaries are not the contract
+    // here; only that rows are hidden and stay hidden after the Vim motions.
     const foldedVisibleLines = (await visibleLineCount(page)) ?? 0
     expect(foldedVisibleLines).toBeLessThan(7)
 
