@@ -7,6 +7,7 @@
 
 import {
   Action2,
+  ICommandService,
   IDialogService,
   IFileDialogService,
   ILayoutService,
@@ -249,11 +250,32 @@ export class RestartExtensionHostAction extends Action2 {
   override async run(accessor: ServicesAccessor): Promise<void> {
     // Snapshot before the first await — the accessor is invalid afterwards.
     const client = accessor.get(IExtensionHostClientService)
+    const notifications = accessor.get(INotificationService)
+    const commands = accessor.get(ICommandService)
     // refreshExtensions() is the public restart primitive (stop → start →
     // re-translate → replay activation), shared with crash / trust-revocation /
     // enablement restarts. This command is its fourth, manual entry — useful to
     // every user (a wedged extension self-service), not only ext-dev.
     await client.refreshExtensions()
+    // A host restart fixes extension code, but renderer-held state that the host
+    // seeded (context keys, decorations, panels) only resets with the window. Offer
+    // the follow-up instead of reloading for the user: a reload discards unsaved
+    // edits, so it must stay their call.
+    notifications.notify({
+      severity: Severity.Info,
+      message: localize(
+        'action.extensions.restartHost.restarted',
+        'Extension host restarted. Reload the window if something still behaves as it did before.',
+      ),
+      actions: [
+        {
+          label: localize('action.extensions.restartHost.reloadWindow', 'Reload Window'),
+          run: () => {
+            void commands.executeCommand('workbench.action.reloadWindow')
+          },
+        },
+      ],
+    })
   }
 }
 

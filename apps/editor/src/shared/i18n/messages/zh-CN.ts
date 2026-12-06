@@ -245,6 +245,9 @@ export const ZH_CN_MESSAGES: MessageMap = {
   'action.extensions.installFromVSIX.open': '安装',
   'action.extensions.installFromVSIX.title': '从 VSIX 安装',
   'action.extensions.restartHost': '重启扩展宿主',
+  'action.extensions.restartHost.reloadWindow': '重载窗口',
+  'action.extensions.restartHost.restarted':
+    '扩展宿主已重启。若部分界面仍保持重启前的行为，请重载窗口。',
   'action.extensions.show': '显示已安装的扩展',
   'action.extensions.uninstall': '卸载扩展…',
   'action.extensions.uninstall.confirm': '卸载"{name}"？',

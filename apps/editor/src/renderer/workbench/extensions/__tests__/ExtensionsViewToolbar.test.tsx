@@ -19,6 +19,7 @@ import { extensionsViewState } from '../extensionsViewState.js'
 import { EXTENSIONS_HAS_UPDATES_KEY } from '../../../services/extensionsWorkbench/extensionsViewIds.js'
 import {
   CheckForExtensionUpdatesAction,
+  RestartExtensionHostAction,
   UpdateAllExtensionsAction,
 } from '../../../actions/extensionsActions.js'
 import { ServicesContext } from '../../useService.js'
@@ -124,6 +125,16 @@ describe('ExtensionsViewToolbar', () => {
     expect(screen.queryByTestId('extensions-more-menu')).toBeNull()
   })
 
+  it('restarts the extension host from the menu and closes it', () => {
+    const { executeCommand } = setup()
+    open()
+
+    fireEvent.click(screen.getByTestId('extensions-menu-restart-host'))
+
+    expect(executeCommand).toHaveBeenCalledWith(RestartExtensionHostAction.ID)
+    expect(screen.queryByTestId('extensions-more-menu')).toBeNull()
+  })
+
   it('closes on Escape and returns focus to the trigger', () => {
     setup()
     open()
@@ -164,8 +175,18 @@ describe('ExtensionsViewToolbar', () => {
     fireEvent.keyDown(builtinItem(), { key: 'j', ctrlKey: true })
     expect(document.activeElement).toBe(updatesItem())
     fireEvent.keyDown(updatesItem(), { key: 'j', ctrlKey: true })
+    expect(document.activeElement).toBe(screen.getByTestId('extensions-menu-restart-host'))
+    fireEvent.keyDown(screen.getByTestId('extensions-menu-restart-host'), {
+      key: 'j',
+      ctrlKey: true,
+    })
     expect(document.activeElement).toBe(screen.getByTestId('extensions-menu-check-for-updates'))
     fireEvent.keyDown(screen.getByTestId('extensions-menu-check-for-updates'), {
+      key: 'k',
+      ctrlKey: true,
+    })
+    expect(document.activeElement).toBe(screen.getByTestId('extensions-menu-restart-host'))
+    fireEvent.keyDown(screen.getByTestId('extensions-menu-restart-host'), {
       key: 'k',
       ctrlKey: true,
     })

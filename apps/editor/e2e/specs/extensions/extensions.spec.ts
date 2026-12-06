@@ -221,6 +221,32 @@ test.describe('@p1 extensions', () => {
     await expect(page.getByTestId('extensions-menu-check-for-updates')).toBeVisible()
     await expect(page.getByTestId('extensions-menu-update-all')).toHaveCount(0)
   })
+
+  test('title-bar menu restarts the extension host and offers Reload Window', async ({
+    workbench,
+  }) => {
+    const { activityBar, page } = workbench
+    await workbench.waitForBootstrapFocusSettled()
+    await activityBar.click(EXTENSIONS_CONTAINER)
+
+    const generationBefore = await page.evaluate(() =>
+      window.__E2E__!.getExtensionHostGeneration(),
+    )
+    await page.getByTestId('extensions-more-actions').click()
+    await page.getByTestId('extensions-menu-restart-host').click()
+    await expect(page.getByTestId('extensions-more-menu')).toHaveCount(0)
+
+    await expect
+      .poll(() => page.evaluate(() => window.__E2E__!.getExtensionHostGeneration()), {
+        timeout: 30_000,
+      })
+      .toBeGreaterThan(generationBefore)
+    const toast = page
+      .getByTestId('notification-toast-item')
+      .filter({ hasText: 'Extension host restarted' })
+    await expect(toast).toHaveCount(1, { timeout: 30_000 })
+    await expect(toast.getByRole('button', { name: 'Reload Window' })).toBeVisible()
+  })
 })
 
 /**
