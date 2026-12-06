@@ -20,6 +20,7 @@ import {
   type ISettableObservable,
   type Event,
 } from '@universe-editor/platform'
+import { isUpstreamErrorText } from '@universe-editor/acp-view-model'
 import type {
   AvailableCommand,
   ContentBlock,
@@ -2510,6 +2511,9 @@ export class AcpSession extends Disposable implements IAcpSession {
     snapshot: PromptSnapshot,
   ): Promise<void> {
     const sid = params.sessionId
+    // Message ids present before this dispatch: cleanup only ever drops frames
+    // this turn streamed, never an earlier turn's error row.
+    const preexistingIds = new Set(this._messages.map((m) => m.id))
     const abortPromise = new Promise<never>((_, reject) => {
       const onAbort = (): void => reject(new AcpAbortError())
       if (abort.signal.aborted) onAbort()
@@ -2532,6 +2536,9 @@ export class AcpSession extends Disposable implements IAcpSession {
         const response = await Promise.race([conn.conn.prompt(params), abortPromise])
         this._reconcileUserMessageId(currentMessageId, response)
         this._ingestPromptResponse(response)
+        // A successful retry leaves no trace of the failed attempts' error
+        // envelopes (one is landing as a compact row only on final failure).
+        this._dropUpstreamErrorTextMessages(preexistingIds)
         // A success after automatic retries ends the recovery episode.
         if (this.recovery.state.get()?.phase === 'retrying') this.recovery.clear()
         // The compaction settle notification precedes turn completion in the
@@ -2575,6 +2582,8 @@ export class AcpSession extends Disposable implements IAcpSession {
       if (retryable) {
         attempt++
         const delay = recoveryBackoffMs(attempt, budget.profile)
+        // The failed attempt's error envelope must not sit above the countdown.
+        this._dropUpstreamErrorTextMessages(preexistingIds)
         this.recovery.set({
           phase: 'retrying',
           attempt,
@@ -2698,6 +2707,7 @@ export class AcpSession extends Disposable implements IAcpSession {
         // `agent_crash` is recognised from `data.details`, so the SDK's own
         // message is the useless "Internal error" — the details are what the
         // user needs to see. Telemetry keeps the raw message.
+        this._dropUpstreamErrorTextMessages(preexistingIds)
         this._appendMessage('agent', `[error] ${formatAcpErrorMessage(failure)}`)
         this._telemetry.publicLogError('acp.prompt_agent_crash', {
           sessionId: sid,
@@ -2707,6 +2717,9 @@ export class AcpSession extends Disposable implements IAcpSession {
         return
       }
       this._sawError = true
+      // Exactly one error row for the episode: drop every envelope streamed by
+      // the attempts, then append the renderer's own `[error]` sentinel.
+      this._dropUpstreamErrorTextMessages(preexistingIds)
       this._appendMessage('agent', `[error] ${formatAcpErrorMessage(failure)}`)
       // Any episode that already ran an automatic retry (attempt > 1) — or one
       // whose class carries a retry budget — must land on `exhausted`, whatever
@@ -2829,6 +2842,36 @@ export class AcpSession extends Disposable implements IAcpSession {
     this.timeline.set(this._timeline, tx)
     this._commitBatchedTx()
     return sentMessageId
+  }
+
+  /**
+   * Remove the upstream error envelopes this dispatch's attempts streamed onto
+   * the timeline. The gateway's failure text arrives as an ordinary
+   * `agent_message_chunk`, so without this every failed attempt leaves its raw
+   * JSON behind — loudest during auto-retry, when nothing has failed for good.
+   * Only messages created after `preexistingIds` that BEGIN with an upstream
+   * envelope are dropped: the renderer's own `[error] …` rows, partial real
+   * output, and earlier turns (including a previous attempt's final error) stay.
+   */
+  private _dropUpstreamErrorTextMessages(preexistingIds: ReadonlySet<string>): void {
+    const tx = this._batchedTx()
+    // The pending merge holds the newest chunks; measure against the merged text.
+    this._materializePendingStreamingMerge(tx)
+    const doomed = new Set<string>()
+    for (const m of this._messages) {
+      if (!preexistingIds.has(m.id) && m.role === 'agent' && isUpstreamErrorText(m.text)) {
+        doomed.add(m.id)
+      }
+    }
+    if (doomed.size > 0) {
+      this._messages = this._messages.filter((m) => !doomed.has(m.id))
+      this._timeline = this._timeline.filter((it) => !(it.kind === 'message' && doomed.has(it.id)))
+      for (const id of doomed) this._streamingIds.delete(id)
+      this._residentBytes = this._measureResidentBytes()
+      this.messages.set(this._messages, tx)
+      this.timeline.set(this._timeline, tx)
+    }
+    this._commitBatchedTx()
   }
 
   /**
@@ -3759,8 +3802,13 @@ export class AcpSession extends Disposable implements IAcpSession {
    * counting down, a late update from the failed attempt must not clear the
    * state — `clear()` cancels the pending sleep, i.e. the automatic retry.
    */
-  private _noteAgentOutput(): void {
+  private _noteAgentOutput(fromUpstreamError = false): void {
     this._agentOutputCount++
+    // An upstream error envelope is output only in the counting sense (the turn
+    // did produce frames, so the retry continues rather than resending). It is
+    // not evidence the agent is back — clearing here would flicker the recovery
+    // bar off for the instant between the frame and the rejected RPC.
+    if (fromUpstreamError) return
     const state = this.recovery.state.get()
     if (state?.phase === 'retrying' && state.nextAttemptAt === undefined) {
       this.recovery.clear()
@@ -3864,7 +3912,13 @@ export class AcpSession extends Disposable implements IAcpSession {
       return
     }
     const parentId = readParentToolCallId(update)
-    if (AGENT_OUTPUT_UPDATE_KINDS.has(update.sessionUpdate)) this._noteAgentOutput()
+    if (AGENT_OUTPUT_UPDATE_KINDS.has(update.sessionUpdate)) {
+      const upstreamError =
+        update.sessionUpdate === 'agent_message_chunk' &&
+        update.content.type === 'text' &&
+        isUpstreamErrorText(update.content.text)
+      this._noteAgentOutput(upstreamError)
+    }
     if (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update') {
       for (const change of readFileChanges(update)) {
         if (sid !== undefined) {

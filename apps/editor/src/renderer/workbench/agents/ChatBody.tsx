@@ -43,6 +43,7 @@ import {
   localize,
   URI,
 } from '@universe-editor/platform'
+import { parseAcpErrorText } from '@universe-editor/acp-view-model'
 import { useObservable, useOptionalService, useService } from '../useService.js'
 import {
   IAcpSessionService,
@@ -90,6 +91,7 @@ import {
   type OwnerFrame,
 } from '@universe-editor/workbench-ui'
 import { MessageContent } from './MessageContent.js'
+import { AcpErrorRow } from './AcpErrorRow.js'
 import { describeAcpChatSlot, focusSurfaceFromEvent, slotKeyFromEvent } from './chatContextSlot.js'
 import { LinkHintsOverlay } from '../markdown/linkHints/LinkHintsOverlay.js'
 import { useMarkdownLinkHintsHost } from '../markdown/linkHints/useMarkdownLinkHintsHost.js'
@@ -112,7 +114,13 @@ import { TimelineHiddenActivity } from './TimelineHiddenActivity.js'
 import { UserMessageItem } from './UserMessageItem.js'
 import { AgentChatContextMenu, type AgentChatContextMenuState } from './AgentChatContextMenu.js'
 import { StickyScrollOverlay } from './StickyScrollOverlay.js'
-import { buildStickyKey, findByStickyKey, itemSlotKey, PLAN_SLOT_KEY } from './stickyScroll.js'
+import {
+  buildStickyKey,
+  findByStickyKey,
+  itemSlotKey,
+  PLAN_SLOT_KEY,
+  STICKY_HEADER_SELECTOR,
+} from './stickyScroll.js'
 import { buildExploreResultLinks, exploreResultPropsFor } from './exploreResultLinks.js'
 import {
   AcpSessionOutlineRegistry,
@@ -2628,6 +2636,23 @@ const TimelineSlot = memo(function TimelineSlot({
       if (!isMessageRendered(m, false)) {
         return null
       }
+      // An upstream gateway streams its error envelope as an ordinary agent
+      // chunk; render it as a compact row instead of a full Markdown card.
+      const errorInfo = m.role === 'agent' ? parseAcpErrorText(m.text) : undefined
+      if (errorInfo !== undefined) {
+        return (
+          <AcpErrorRow
+            info={errorInfo}
+            messageId={m.id}
+            slotKey={key}
+            collapsed={collapsed}
+            onToggle={() => onToggleCollapse(key)}
+            session={session}
+            isFocused={isFocused}
+            {...(bookmark !== undefined ? { bookmark } : {})}
+          />
+        )
+      }
       const showCaret = sessionRunning && m.streaming && !collapsed
       const isUser = m.role === 'user'
       const className = styles['messageItem'] + focusedClass
@@ -2872,7 +2897,7 @@ const STICKY_REVEAL_GAP = 8
 // One header height clears the self-pin threshold (top <= scrollTop); ancestors,
 // whose tops sit higher still, keep pinning above the revealed card.
 function stickyRevealOffset(node: HTMLElement): number {
-  const header = node.querySelector<HTMLElement>('button[data-testid="acp-collapsible-toggle"]')
+  const header = node.querySelector<HTMLElement>(STICKY_HEADER_SELECTOR)
   const headerHeight = header?.getBoundingClientRect().height ?? 0
   return headerHeight + STICKY_REVEAL_GAP
 }

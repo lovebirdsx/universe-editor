@@ -1320,6 +1320,40 @@ describe('AcpSession auto-recovery', () => {
       role: 'user',
       autoRetry: true,
     })
+    // A successful retry leaves no trace of the failed attempt's envelope.
+    expect(s.messages.get().some((m) => m.text.includes('terms of use and policies'))).toBe(false)
+  })
+
+  it('keeps exactly one error row when every attempt streams its envelope first', async () => {
+    const policyText =
+      "API Error: Request rejected in accordance with Anthropic's terms of use and policies [Entity type: Project]."
+    client = new ScriptedClient({
+      loadSession: true,
+      promptResults: Array.from({ length: UPSTREAM_POLICY_MAX_ATTEMPTS }, () => () => {
+        client.emit(0, {
+          sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text: policyText },
+        })
+        return Promise.reject(upstreamPolicyError('unknown'))
+      }),
+    })
+    svc = makeService(client, new ConfigurationService())
+    const s = await svc.createSession()
+    await s.whenConnected()
+
+    await s.sendPrompt('do it')
+    await waitFor(s.recoveryState, (v) => v?.phase === 'exhausted')
+    const messages = s.messages.get()
+    // One renderer sentinel for the finished episode, and not one streamed
+    // envelope left behind — each attempt's frame was retracted.
+    expect(messages.filter((m) => m.text.startsWith('[error]'))).toHaveLength(1)
+    expect(messages.filter((m) => m.text.startsWith('API Error'))).toHaveLength(0)
+    expect(
+      s.timeline
+        .get()
+        .filter((it) => it.kind === 'message' && it.message.text.startsWith('[error]')),
+    ).toHaveLength(1)
+    expect(messages.some((m) => m.streaming)).toBe(false)
   })
 
   it('exhausts the policy-retry budget and keeps a manual retry', async () => {

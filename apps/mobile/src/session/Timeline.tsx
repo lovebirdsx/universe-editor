@@ -1,3 +1,4 @@
+import { parseAcpErrorText } from '@universe-editor/acp-view-model'
 import type {
   MobileTimelineItem,
   MobileTimelineMessageItem,
@@ -8,6 +9,8 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { MarkdownView } from '../markdown/MarkdownView.js'
 import type { MobileClient } from '../state/mobileClient.js'
 import { strings } from '../strings.js'
+import { MessageActionsButton } from './MessageActionsButton.js'
+import { ErrorRow } from './ErrorRow.js'
 import { MessageAttachments } from './MessageAttachments.js'
 import { MessageImages } from './MessageImages.js'
 import {
@@ -487,6 +490,20 @@ function MessageItem({
   if (item.memoryTrimmed === true) {
     return <div className="timeline-notice">{strings.memoryTrimmed}</div>
   }
+  // The gateway streams its failure envelope as an ordinary agent chunk; give
+  // it the compact row instead of a full Markdown card.
+  const errorInfo = item.role === 'agent' ? parseAcpErrorText(item.text) : undefined
+  if (errorInfo !== undefined) {
+    const openActions = onOpenMessageActions
+    return (
+      <ErrorRow
+        info={errorInfo}
+        {...(openActions !== undefined && hasCopyableContent(item)
+          ? { onActionsClick: (element: HTMLDivElement) => openActions(item, element) }
+          : {})}
+      />
+    )
+  }
   if (item.role === 'user') {
     const showActions =
       onOpenMessageActions !== undefined &&
@@ -542,26 +559,6 @@ function MessageItem({
         />
       )}
     </div>
-  )
-}
-
-function MessageActionsButton({
-  testId,
-  onClick,
-}: {
-  readonly testId: string
-  readonly onClick: () => void
-}) {
-  return (
-    <button
-      type="button"
-      className="message__actions"
-      data-testid={testId}
-      aria-label={strings.messageActionsTitle}
-      onClick={onClick}
-    >
-      ⋯
-    </button>
   )
 }
 

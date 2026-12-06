@@ -8,6 +8,7 @@
  *  sequence the keyboard navigation walks.
  *--------------------------------------------------------------------------------------------*/
 
+import { parseAcpErrorText } from '@universe-editor/acp-view-model'
 import type { CollapseMode } from '../../services/acp/session/acpChatViewStateCache.js'
 import type {
   AcpChildItem,
@@ -87,7 +88,10 @@ export function isMessageRendered(message: AcpMessage, nested: boolean): boolean
 }
 
 export function isErrorMessage(message: AcpMessage): boolean {
-  return message.role === 'agent' && message.text.trimStart().startsWith('[error]')
+  if (message.role !== 'agent') return false
+  return (
+    message.text.trimStart().startsWith('[error]') || parseAcpErrorText(message.text) !== undefined
+  )
 }
 
 /** Whether `mode` removes any card *inside* a sub-agent timeline. */
@@ -133,6 +137,9 @@ export function isChildItemVisible(item: AcpChildItem, mode: CollapseMode): bool
 // user's answer, so it opens by default and only an explicit "Collapse all"
 // folds it.
 export function defaultCollapsed(item: TimelineItem | AcpChildItem, mode: CollapseMode): boolean {
+  // An error row's details are raw provider text — never open it as a side
+  // effect of a fold mode, or "expand all" floods the viewport with JSON.
+  if (item.kind === 'message' && isErrorMessage(item.message)) return true
   if (mode === 'collapsed') return true
   if (mode === 'expanded') return false
   switch (item.kind) {

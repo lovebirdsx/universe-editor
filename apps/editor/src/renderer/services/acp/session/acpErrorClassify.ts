@@ -46,6 +46,12 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { localize } from '@universe-editor/platform'
+import {
+  QUOTA_TEXT,
+  RATE_LIMIT_TEXT,
+  TRANSIENT_TEXT,
+  UPSTREAM_POLICY_TEXT,
+} from '@universe-editor/acp-view-model'
 
 export type AcpErrorClass =
   | 'transient'
@@ -78,36 +84,6 @@ const CLAUDE_AUTH_KINDS: ReadonlySet<string> = new Set([
   'authentication_failed',
   'oauth_org_not_allowed',
 ])
-
-/** Text fallback for agents that report no structured error data. */
-const TRANSIENT_TEXT =
-  /overloaded|temporarily unavailable|service unavailable|\b5\d\d\b|timed? ?out|econnreset|etimedout|epipe|socket hang up|network error|empty or malformed/i
-const QUOTA_TEXT = /quota exceeded|current quota|usage limit|billing|insufficient.?quota|credits/i
-/**
- * Rate-limit phrasing. Matched AFTER {@link QUOTA_TEXT}: a real 429 body often
- * carries both ("you exceeded your current quota … 429"), and an exhausted
- * quota must never be spent a five-minute retry budget on. The leading `\b` is
- * load-bearing now that a false positive costs minutes of silent waiting: plain
- * `rate[ _-]?limit` matches the "rate limit" buried in "moderate limitation".
- * No trailing boundary, though — "rate limited"/"rate-limited" must still hit.
- */
-const RATE_LIMIT_TEXT = /\b429\b|\brate[ _-]?limit|too many requests/i
-
-/**
- * Upstream trust-and-safety rejection. A Vertex AI-backed gateway answers a
- * request with `400 FAILED_PRECONDITION — Request rejected in accordance with
- * Anthropic's terms of use and policies [Entity type: Project]`. The rejection
- * is project-level and transient: the same context usually succeeds on retry
- * when the gateway routes to another upstream project, so it earns its own
- * upstream-policy retry budget instead of a fatal verdict.
- *
- * Anchored to the full phrasing on purpose: `FAILED_PRECONDITION` alone also
- * covers permanent failures (the 30 MB request-size limit, Vertex organization
- * policies) that no retry can fix. `['’]` accepts the ASCII apostrophe and
- * U+2019.
- */
-const UPSTREAM_POLICY_TEXT =
-  /rejected in accordance with (?:anthropic['’]s )?terms of use and polic/i
 
 /**
  * Bare runtime-error phrasings of the major JS engines. A match marks the

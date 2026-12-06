@@ -302,6 +302,18 @@ export const strings = {
   memoryTrimmed: '内容已在 PC 端释放',
   messageNonText: '[包含附件]',
 
+  errorSummaryUpstreamPolicy: '上游网关以策略为由拒绝了本次请求',
+  errorSummaryRateLimited: '模型服务正在限流',
+  errorSummaryQuota: '额度或用量已用尽',
+  errorSummaryAuth: 'Agent 凭证无效或已过期',
+  errorSummaryTransient: '上游服务暂时不可用',
+  errorSummaryInvalidRequest: '上游拒绝了本次请求',
+  errorSummaryUnknown: 'Agent 返回了错误',
+  errorDetails: '详情',
+  errorDetailsHide: '收起',
+  errorRawText: '原始错误',
+  errorRawJson: '原始 JSON',
+
   noticeCompaction: '上下文已压缩',
   noticeResurrection: '会话已恢复',
   noticeDefault: '系统通知',
