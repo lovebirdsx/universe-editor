@@ -1,6 +1,6 @@
 # cases-session-recovery
 
-> 本文从 `services/acp/session/CLAUDE.md` 拆出，范围是：会话**断连/空闲回收/休眠唤醒/取消恢复/空会话热重连重建**的逐案细节——空闲进程回收、唤醒两档策略、lastActivityAt 防抖动、关窗停 agent、`isDormant` 三符号判定、断连时挂起卡、cancel 恢复三连、`_sendWithRecovery` retrying 残留、CLI usage 记账崩溃的 transient 归类。路由入口见 [CLAUDE.md](CLAUDE.md)「关键架构决策」与「易踩坑速记」。
+> 本文从 `services/acp/session/CLAUDE.md` 拆出，范围是：会话**断连/空闲回收/休眠唤醒/取消恢复/空会话热重连重建**的逐案细节——空闲进程回收、唤醒两档策略、lastActivityAt 防抖动、关窗停 agent、`isDormant` 三符号判定、断连时挂起卡、cancel 恢复三连、`_sendWithRecovery` retrying 残留、CLI usage 记账崩溃的 transient 归类、上游策略误拒的 transient 归类。路由入口见 [CLAUDE.md](CLAUDE.md)「关键架构决策」与「易踩坑速记」。
 
 ## 空闲进程回收
 
@@ -85,6 +85,21 @@ RecoveryBar 只渲染当前 state，倒计时定时器 fire 完就没人再推�
 **编辑器侧修法**：`apps/editor/src/renderer/services/acp/session/acpErrorClassify.ts` 的 `CLI_USAGE_ACCOUNTING_CRASH_TEXT` 按 message 文本识别（JSC 与 V8 两种措辞、任意 minified 标识符）→ 归类 `transient` + kind `cli_usage_accounting_crash` → `_sendWithRecovery` 自动发「继续」续跑，不再 fatal。
 
 **最小复现**：mock Anthropic SSE 端点，让 usage 里出现缺 `model` 的条目（如 `advisor_message`）即复现一字不差的错误。须用 `CLAUDE_CONFIG_DIR` 隔离配置——`--settings '{}'` 屏蔽不了 `~/.claude/settings.json` 里的 env。
+
+## 上游网关按策略误拒（400 FAILED_PRECONDITION / terms of use）：按 transient 重试
+
+**现象**：claude 会话在工具调用后的续轮偶发报 `API Error: 400 上游返回错误：… {"message":"Request rejected in accordance with Anthropic's terms of use and policies [Entity type: Project].","status":"FAILED_PRECONDITION"}`；同一上下文点「继续」立刻成功。不是会话内容被判定违规，也不是编辑器 bug。
+
+**根因链**：网关上游是 Vertex AI 上的 Anthropic 模型；`FAILED_PRECONDITION` 是 Google Cloud 的错误形态，`[Entity type: Project]` 表示拦截实体是上游 GCP project（项目池轮换时命中被标记/限流的 project）。CLI 把它落成 synthetic assistant 帧（`model:"<synthetic>"`、`isApiErrorMessage:true`、`error:"unknown"`），fork 实时路径先发一条 `agent_message_chunk` 文本、再让 `session/prompt` 以 `-32603` + `data.errorKind` 失败。`classifyAcpError` 对 `unknown` 走文本兜底，而 `TRANSIENT_TEXT` 的 `5\d\d` 匹配不到 400 → fatal → 不重试，用户只看到 `[error]`。
+
+**编辑器侧修法**：`acpErrorClassify.ts` 新增 `UPSTREAM_POLICY_TEXT`（锚定 `rejected in accordance with … terms of use and polic`，兼容 U+2019）→ 文本兜底最前面判 `transient` + kind `upstream_policy`；`invalid_request` 窄门只对该精确措辞放行（SDK 可能把网关 400 标成这个 kind），其余 `invalid_request` 保持 fatal。预算复用 transient 档（3 次尝试 / 2s+8s），耗尽后 RecoveryBar 用专门文案（`acp.recovery.upstreamPolicy*`）并保留 Retry。
+
+**边界（别扩大）**：
+
+- `FAILED_PRECONDITION` **单独不能作为判据**：30MB 请求体积上限、Vertex 组织策略（`constraints/vertexai.allowedPartnerModelFeatures`）用同一状态码，重试永远失败；`UPSTREAM_POLICY_TEXT` 只认条款措辞。
+- 不要把 `invalid_request` 整体改成 fall-through：`TRANSIENT_TEXT` 的 `timed? ?out` / `\b5\d\d\b`、`QUOTA_TEXT` 的 `billing`/`credits` 会把真正的请求形状 400 误吞进重试。
+
+**已知表现**：错误文本每个 attempt 会在时间线出现一次，最终再加一条 `[error]`（与 429 一致，本次不去重）；恢复条可能在流式错误帧到达时短暂消失（`_noteAgentOutput` 首次输出即清 retrying），随后失败重新显示。重试时因错误帧已算输出，会发「继续」而非原文——与 429 的同款行为。
 
 ## 限流（429）走独立重试档：分钟级预算、单跳 60s 封顶
 

@@ -3533,6 +3533,10 @@ export const ZH_CN_MESSAGES: MessageMap = {
   'acp.recovery.retryingIn': 'Agent 暂时不可用，{0} 秒后重试…（{1}/{2}）',
   'acp.recovery.rateLimited': '模型服务正在限流，稍后重试…（{0}/{1}）',
   'acp.recovery.rateLimitedIn': '模型服务正在限流，{0} 秒后重试…（{1}/{2}）',
+  'acp.recovery.upstreamPolicy': '上游网关本次以策略为由拒绝了请求，正在重试…（{0}/{1}）',
+  'acp.recovery.upstreamPolicyIn': '上游网关本次以策略为由拒绝了请求，{0} 秒后重试…（{1}/{2}）',
+  'acp.recovery.exhaustedUpstreamPolicy':
+    '上游网关持续以策略为由拒绝请求，自动重试已用尽，你可以手动重试。',
   'acp.recovery.reconnecting': '连接已断开，正在重新连接…（{0}/{1}）',
   'acp.recovery.reconnectingIn': '连接已断开，{0} 秒后重新连接…（{1}/{2}）',
   'acp.recovery.exhausted': '自动恢复失败，你可以手动重试。',

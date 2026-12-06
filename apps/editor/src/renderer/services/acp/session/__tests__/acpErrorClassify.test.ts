@@ -40,6 +40,76 @@ describe('classifyAcpError', () => {
     ).toBe('fatal')
   })
 
+  it('treats an upstream terms-of-use rejection as transient', () => {
+    // Real-world shape through a Vertex AI-backed gateway: a project-level
+    // trust-and-safety rejection. The CLI cannot categorise the 400
+    // (`errorKind: 'unknown'`), and the same context usually succeeds when the
+    // retry lands on a healthy upstream project — only the wording identifies
+    // it as soft.
+    const policyMessage =
+      "Internal error: Request rejected in accordance with Anthropic's terms of use and policies [Entity type: Project]."
+    expect(
+      classifyAcpError({
+        code: -32603,
+        message: policyMessage,
+        data: { errorKind: 'unknown' },
+      }),
+    ).toEqual({ cls: 'transient', kind: 'upstream_policy' })
+    // Some SDK builds tag a gateway 400 as invalid_request; the exact policy
+    // phrase must win over the otherwise-fatal kind.
+    expect(
+      classifyAcpError({
+        code: -32603,
+        message: policyMessage,
+        data: { errorKind: 'invalid_request' },
+      }),
+    ).toEqual({ cls: 'transient', kind: 'upstream_policy' })
+    // No structured data at all (third-party agents), and the Unicode apostrophe.
+    expect(
+      classifyAcpError(
+        new Error('request rejected in accordance with anthropic’s terms of use and policies'),
+      ),
+    ).toEqual({ cls: 'transient', kind: 'upstream_policy' })
+    // The wording may ride in data.message while the SDK message stays generic.
+    expect(
+      classifyAcpError({
+        code: -32603,
+        message: 'Internal error',
+        data: { message: policyMessage },
+      }),
+    ).toEqual({ cls: 'transient', kind: 'upstream_policy' })
+  })
+
+  it('keeps other FAILED_PRECONDITION rejections fatal', () => {
+    // The status alone is not a signal: permanent failures use it too, and a
+    // retry can never fix them.
+    expect(
+      classifyAcpError({
+        code: -32603,
+        message:
+          'API Error: 400 FAILED_PRECONDITION: The message size (31000000 bytes) exceeds 30.000MB limit.',
+        data: { errorKind: 'invalid_request' },
+      }).cls,
+    ).toBe('fatal')
+    expect(
+      classifyAcpError({
+        code: -32603,
+        message:
+          'API Error: 400 FAILED_PRECONDITION: Organization Policy constraint constraints/vertexai.allowedPartnerModelFeatures violated',
+        data: { errorKind: 'invalid_request' },
+      }).cls,
+    ).toBe('fatal')
+    // A real request-shape error keeps its fatal verdict even when its body
+    // carries words the broad text fallback would otherwise match.
+    expect(
+      classifyAcpError({
+        code: -32603,
+        message: 'Internal error: timeout must be positive',
+        data: { errorKind: 'invalid_request' },
+      }).cls,
+    ).toBe('fatal')
+  })
+
   it('classifies codex fork codexErrorInfo', () => {
     expect(classifyAcpError({ data: { codexErrorInfo: 'usageLimitExceeded' } }).cls).toBe('quota')
     expect(classifyAcpError({ data: { codexErrorInfo: 'unauthorized' } }).cls).toBe('auth')

@@ -91,6 +91,66 @@ describe('RecoveryBar', () => {
     expect(screen.getByTestId('acp-recovery-retry')).toBeTruthy()
   })
 
+  it('names the upstream policy rejection instead of the generic line', () => {
+    // A gateway policy check is soft (the same turn usually succeeds on retry)
+    // but must not read as an agent fault or as the user's content being
+    // rejected, so it gets its own wording.
+    render(
+      <RecoveryBar
+        session={makeSession({
+          phase: 'retrying',
+          attempt: 2,
+          maxAttempts: 3,
+          reason: 'upstream_policy',
+          nextAttemptAt: Date.now() + 9_000,
+        })}
+      />,
+    )
+    const bar = screen.getByTestId('acp-recovery-bar')
+    expect(bar.textContent).toContain(
+      'The upstream gateway rejected this request on a policy check. Retrying in',
+    )
+    expect(bar.textContent).toContain('(2/3)')
+    expect(bar.textContent).not.toContain('Agent temporarily unavailable')
+  })
+
+  it('shows the policy message without a countdown while the retried attempt is on the wire', () => {
+    render(
+      <RecoveryBar
+        session={makeSession({
+          phase: 'retrying',
+          attempt: 2,
+          maxAttempts: 3,
+          reason: 'upstream_policy',
+        })}
+      />,
+    )
+    const bar = screen.getByTestId('acp-recovery-bar')
+    expect(bar.textContent).toContain(
+      'The upstream gateway rejected this request on a policy check. Retrying… (2/3)',
+    )
+    expect(bar.textContent).not.toContain('Retrying in')
+    expect(screen.getByTestId('acp-recovery-cancel')).toBeTruthy()
+  })
+
+  it('keeps the policy wording once the budget is exhausted', () => {
+    render(
+      <RecoveryBar
+        session={makeSession({
+          phase: 'exhausted',
+          attempt: 3,
+          maxAttempts: 3,
+          reason: 'upstream_policy',
+        })}
+      />,
+    )
+    const bar = screen.getByTestId('acp-recovery-bar')
+    expect(bar.textContent).toContain(
+      'The upstream gateway kept rejecting this request on a policy check',
+    )
+    expect(screen.getByTestId('acp-recovery-retry')).toBeTruthy()
+  })
+
   it('keeps the retry bar without a countdown while the retried attempt is on the wire', () => {
     // The backoff ended and the attempt was dispatched, but no output has
     // arrived yet: no countdown to show, yet still recoverable/cancellable.
