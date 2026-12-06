@@ -61,10 +61,23 @@ export function isSubagentSlot(key: string, item: TimelineItem | AcpChildItem): 
   return !key.includes('/') && isSubagentCard(item)
 }
 
-/** Compaction / resurrection are single-line status cards drawn without a
- *  chevron — Alt+H/L must step past them rather than fold them. */
+/** Recovery's automatic continuation (`继续`), not a turn the user typed. */
+export function isAutoRetryMessage(message: AcpMessage): boolean {
+  return message.role === 'user' && message.autoRetry === true
+}
+
+/** A user turn the user actually authored — auto-retry continuations excluded. */
+export function isUserAuthoredTurn(item: TimelineItem | AcpChildItem): boolean {
+  return (
+    item.kind === 'message' && item.message.role === 'user' && !isAutoRetryMessage(item.message)
+  )
+}
+
+/** Compaction / resurrection / auto-retry are single-line status cards drawn
+ *  without a chevron — Alt+H/L must step past them rather than fold them. */
 export function isCollapsibleItem(item: TimelineItem | AcpChildItem): boolean {
-  return item.kind !== 'compaction' && item.kind !== 'resurrection'
+  if (item.kind === 'compaction' || item.kind === 'resurrection') return false
+  return !(item.kind === 'message' && isAutoRetryMessage(item.message))
 }
 
 /** `hideThinking` removes top-level thought rows from the visible timeline, so

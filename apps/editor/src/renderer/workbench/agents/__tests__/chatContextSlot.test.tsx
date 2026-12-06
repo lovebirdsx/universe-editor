@@ -150,6 +150,10 @@ describe('describeAcpChatSlot', () => {
     const slot = describeAcpChatSlot(item, 'm:m1', false)
     expect(slot?.userMessage).toBe(false)
     expect(slot?.messageId).toBeUndefined()
+    // A one-line status row: not foldable and no capturable message body.
+    expect(slot?.card).toBe(false)
+    expect(slot?.message).toBe(false)
+    expect(slot?.collapsed).toBe(false)
   })
 
   it('leaves an agent message without a messageId', () => {

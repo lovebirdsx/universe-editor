@@ -1483,6 +1483,30 @@ input:focus-visible {
   cursor: pointer;
 }
 
+.timeline-auto-retry {
+  align-self: stretch;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--surface-muted);
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.timeline-auto-retry__icon {
+  flex: none;
+}
+
+.timeline-auto-retry__label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .timeline-activity {
   display: flex;
   align-items: flex-start;

@@ -16,12 +16,14 @@ import {
   collectTimelineRows,
   defaultCollapsed,
   foldedAncestorKeys,
+  isAutoRetryMessage,
   isChildItemVisible,
   isCollapsibleItem,
   isErrorMessage,
   isMessageRendered,
   isSubagentCard,
   isSubagentSlot,
+  isUserAuthoredTurn,
   resolveCollapsed,
   subtreeCardKeys,
   visibleFocusKey,
@@ -426,6 +428,19 @@ describe('subtreeCardKeys', () => {
 })
 
 describe('isCollapsibleItem', () => {
+  const autoRetryTurn: TimelineItem = {
+    kind: 'message',
+    id: 'ar',
+    message: {
+      id: 'ar',
+      role: 'user',
+      text: '继续',
+      blocks: [{ type: 'text', text: '继续' }],
+      streaming: false,
+      autoRetry: true,
+    },
+  }
+
   it('folds message and tool-call cards', () => {
     expect(isCollapsibleItem(agentResult)).toBe(true)
     expect(isCollapsibleItem(visibleChild('sm1'))).toBe(true)
@@ -436,6 +451,42 @@ describe('isCollapsibleItem', () => {
       const item = { kind, id: kind, [kind]: {} } as unknown as TimelineItem
       expect(isCollapsibleItem(item)).toBe(false)
     }
+    expect(isCollapsibleItem(autoRetryTurn)).toBe(false)
+  })
+})
+
+describe('auto-retry turns', () => {
+  const turn = (autoRetry?: true): Extract<TimelineItem, { kind: 'message' }> => ({
+    kind: 'message',
+    id: 'm1',
+    message: {
+      id: 'm1',
+      role: 'user',
+      text: '继续',
+      blocks: [{ type: 'text', text: '继续' }],
+      streaming: false,
+      ...(autoRetry === true ? { autoRetry: true } : {}),
+    },
+  })
+
+  it('recognises the recovery continuation on user messages only', () => {
+    expect(isAutoRetryMessage(turn(true).message as AcpMessage)).toBe(true)
+    expect(isAutoRetryMessage(turn().message as AcpMessage)).toBe(false)
+    expect(
+      isAutoRetryMessage({
+        id: 'a1',
+        role: 'agent',
+        text: '继续',
+        blocks: [],
+        streaming: false,
+      }),
+    ).toBe(false)
+  })
+
+  it('does not treat a continuation as a user-authored turn', () => {
+    expect(isUserAuthoredTurn(turn())).toBe(true)
+    expect(isUserAuthoredTurn(turn(true))).toBe(false)
+    expect(isUserAuthoredTurn(agentResult)).toBe(false)
   })
 })
 

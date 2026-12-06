@@ -54,6 +54,7 @@ describe('selectTimelineForDisplay', () => {
   it('keeps messages, errors, notices and the always-kept tool cards', () => {
     const timeline = [
       message('u1', 'user', 'hello'),
+      message('r1', 'user', '继续', { autoRetry: true }),
       message('a1', 'agent', 'answer'),
       message('e1', 'agent', '[error] boom'),
       message('s1', 'agent', '', { streaming: true }),

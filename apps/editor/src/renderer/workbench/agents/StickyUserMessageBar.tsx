@@ -39,6 +39,7 @@ import { roleIcon } from './timelineIcons.js'
 import { AgentChatContextMenu, type AgentChatContextMenuState } from './AgentChatContextMenu.js'
 import { SessionCwdPill } from './SessionCwdPill.js'
 import { itemSlotKey } from './stickyScroll.js'
+import { isUserAuthoredTurn } from './timelineCollapse.js'
 import type { WidgetHandle } from './ChatBody.js'
 import styles from './agents.module.css'
 
@@ -54,8 +55,7 @@ function firstUserItem(
 ): (TimelineItem & { kind: 'message' }) | undefined {
   for (let i = 0; i < timeline.length; i++) {
     const it = timeline[i]
-    if (it?.kind === 'message' && it.message.role === 'user')
-      return it as TimelineItem & { kind: 'message' }
+    if (it !== undefined && isUserAuthoredTurn(it)) return it as TimelineItem & { kind: 'message' }
   }
   return undefined
 }

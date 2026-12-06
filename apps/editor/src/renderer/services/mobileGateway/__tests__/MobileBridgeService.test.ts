@@ -3268,6 +3268,31 @@ describe('MobileBridgeService fork / rewind / side tasks', () => {
     expect(snapshot?.timeline[1]).toMatchObject({ messageId: 'msg-2', canFork: true })
   })
 
+  it('does not treat an auto-retry continuation as the first user turn', async () => {
+    const harness = makeHarness()
+    const first = makeSession('s1', { durableId: 'd1', forkSupported: true })
+    harness.add(first)
+    const retryTurn = userMessage('m1', 'msg-1', 'continue', { autoRetry: true })
+    const authoredFirst = userMessage('m2', 'msg-2', 'first')
+    first.messages.set([retryTurn, authoredFirst], undefined)
+    first.timeline.set(
+      [
+        { kind: 'message', id: 'm1', message: retryTurn },
+        { kind: 'message', id: 'm2', message: authoredFirst },
+      ],
+      undefined,
+    )
+
+    const snapshot = await harness.service.getSnapshot('s1')
+    expect(snapshot?.timeline[0]).toMatchObject({ autoRetry: true })
+    // The authored turn is the first real user turn: rewind-only for fork.
+    expect(snapshot?.timeline[1]).toMatchObject({ messageId: 'msg-2', canFork: false })
+    await expect(harness.service.forkSession('s1', 'msg-2')).resolves.toMatchObject({
+      ok: false,
+      code: 'invalid_anchor',
+    })
+  })
+
   it('forks without activating and refuses invalid anchors or a busy session', async () => {
     const harness = makeHarness()
     const first = makeSession('s1', { durableId: 'd1', forkSupported: true })

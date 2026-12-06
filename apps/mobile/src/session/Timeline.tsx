@@ -11,6 +11,7 @@ import type { MobileClient } from '../state/mobileClient.js'
 import { strings } from '../strings.js'
 import { MessageActionsButton } from './MessageActionsButton.js'
 import { ErrorRow } from './ErrorRow.js'
+import { AutoRetryRow } from './AutoRetryRow.js'
 import { MessageAttachments } from './MessageAttachments.js'
 import { MessageImages } from './MessageImages.js'
 import {
@@ -505,6 +506,9 @@ function MessageItem({
     )
   }
   if (item.role === 'user') {
+    if (item.autoRetry === true) {
+      return <AutoRetryRow text={item.text} />
+    }
     const showActions =
       onOpenMessageActions !== undefined &&
       (hasCopyableContent(item) ||

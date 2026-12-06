@@ -176,7 +176,9 @@ export function toBridgeSnapshot(
   const permission = projectPendingPermission(readObservable(session.pendingPermission, r), r)
   const elicitation = projectPendingElicitation(readObservable(session.pendingElicitation, r))
   const messages = readObservable(session.messages, r)
-  const firstUserId = messages.find((message) => message.role === 'user')?.id
+  const firstUserId = messages.find(
+    (message) => message.role === 'user' && message.autoRetry !== true,
+  )?.id
   const context: TimelineProjectionContext = {
     ...(firstUserId !== undefined ? { firstUserId } : {}),
     forkSupported: readObservable(session.forkSupported, r),
@@ -314,6 +316,7 @@ export function projectMessage(
           canFork: context.forkSupported && !context.readOnly && message.id !== context.firstUserId,
         }
       : {}),
+    ...(message.role === 'user' && message.autoRetry === true ? { autoRetry: true } : {}),
   }
 }
 
@@ -786,7 +789,8 @@ export function diffMessage(
     attachmentsChanged ||
     imagesChanged ||
     previous.messageId !== next.messageId ||
-    previous.canFork !== next.canFork
+    previous.canFork !== next.canFork ||
+    previous.autoRetry !== next.autoRetry
   if (!textChanged && !metadataChanged) return undefined
   const textAppend = sameAppend && textChanged ? next.text.slice(previous.text.length) : undefined
   const textReplace = textChanged && !sameAppend ? next.text : undefined
@@ -805,6 +809,7 @@ export function diffMessage(
     ...(next.hasNonText !== undefined ? { hasNonText: next.hasNonText } : {}),
     ...(next.messageId !== undefined ? { messageId: next.messageId } : {}),
     ...(next.canFork !== undefined ? { canFork: next.canFork } : {}),
+    ...(next.autoRetry === true ? { autoRetry: true } : {}),
   }
 }
 

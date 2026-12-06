@@ -55,7 +55,9 @@ export function buildRewindPickItems(
     })
   }
 
-  const firstUserId = messages.find((message) => message.role === 'user')?.id
+  const firstUserId = messages.find(
+    (message) => message.role === 'user' && message.autoRetry !== true,
+  )?.id
   let ordinal = 0
   for (const message of messages) {
     if (message.role !== 'user' || message.autoRetry === true) continue

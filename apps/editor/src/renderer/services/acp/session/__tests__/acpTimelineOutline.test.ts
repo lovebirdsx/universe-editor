@@ -96,6 +96,23 @@ describe('acpTimelineOutline', () => {
     expect(roots[0]!.name).toBe('first line')
   })
 
+  it('labels an auto-retry continuation as Auto-retry, not its sent text', () => {
+    const autoRetry: AcpChildItem = {
+      kind: 'message',
+      id: 'm1',
+      message: {
+        id: 'm1',
+        role: 'user',
+        text: '继续',
+        blocks: [{ type: 'text', text: '继续' }],
+        streaming: false,
+        autoRetry: true,
+      },
+    }
+    const { roots } = timelineToOutline([autoRetry])
+    expect(roots[0]!.name).toBe('Auto-retry')
+  })
+
   it('falls back to the role when a message has no text', () => {
     const { roots } = timelineToOutline([msg('m1', 'thought', '')])
     expect(roots[0]!.name).toBe('thought')

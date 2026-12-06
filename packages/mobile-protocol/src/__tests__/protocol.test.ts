@@ -2022,6 +2022,7 @@ describe('parseServerFrame', () => {
       streaming: false,
       messageId: 'msg-user-1',
       canFork: false,
+      autoRetry: true,
     }
     const snapshot = (item: Record<string, unknown>): string =>
       JSON.stringify({
@@ -2047,12 +2048,16 @@ describe('parseServerFrame', () => {
       streaming: true,
       messageId: 'msg-user-1',
       canFork: true,
+      autoRetry: true,
     }
     const delta = { type: 'session_delta', seq: 1, ref: REF, events: [upsert] }
     expect(parseServerFrame(JSON.stringify(delta))).toStrictEqual({ ok: true, value: delta })
 
     expect(errorCode(parseServerFrame(snapshot({ ...message, messageId: '' })))).toBe('bad_request')
     expect(errorCode(parseServerFrame(snapshot({ ...message, canFork: 'no' })))).toBe('bad_request')
+    expect(errorCode(parseServerFrame(snapshot({ ...message, autoRetry: 'yes' })))).toBe(
+      'bad_request',
+    )
     expect(
       errorCode(
         parseServerFrame(
@@ -2073,6 +2078,18 @@ describe('parseServerFrame', () => {
             seq: 1,
             ref: REF,
             events: [{ ...upsert, canFork: 1 }],
+          }),
+        ),
+      ),
+    ).toBe('bad_request')
+    expect(
+      errorCode(
+        parseServerFrame(
+          JSON.stringify({
+            type: 'session_delta',
+            seq: 1,
+            ref: REF,
+            events: [{ ...upsert, autoRetry: 1 }],
           }),
         ),
       ),

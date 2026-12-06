@@ -118,3 +118,13 @@ codex 侧曾整条缺链，症状=跨 worktree 看该 codex 会话显示**首条
 - **渲染**：`AcpErrorRow`（桌面）/ `ErrorRow`（手机）。header 一句话摘要（`describeAcpError` / `strings.errorSummary*`）+「详情」开关，详情默认收起，原始文本与格式化 JSON 都在里面；`defaultCollapsed()` 对错误消息**恒为 true**（早于 expanded 模式判断），所以「全部展开」不会把 JSON 铺满视口。粘性滚动的 header 选择器 `STICKY_HEADER_SELECTOR` 同时认 `data-sticky-header`。
 - **重试期清理**：`AcpSession._sendWithRecovery` 开头记 `preexistingIds`，在可重试分支 / 成功分支 / 两处终局 `[error]` 追加前调 `_dropUpstreamErrorTextMessages()`：只删 baseline 之后、`isUpstreamErrorText()` 命中的 agent 消息（renderer 自己的 `[error]` 与更早轮次不动），并 `_residentBytes = _measureResidentBytes()` 重算。`_noteAgentOutput(fromUpstreamError)` 仍 `_agentOutputCount++`（保留续跑语义）但不清 `retrying`，避免「错误文本刚流出 → 状态条闪掉 → RPC 再失败」的抖动。
 - **边界**：错误文本拼在正常输出**之后**不命中（宁可保留不误删）；历史回放时的旧错误仍显示紧凑行但不清理；清理不覆盖子 Agent 卡片内的 child message。
+
+## 自动重试补发消息：紧凑状态行
+
+恢复机制自动补发的 continuation（`AcpMessage.autoRetry === true`）不是用户回合，桌面 / 手机都只渲染一行「↻ 自动重试」：
+
+- **分流**：`ChatBody.TimelineSlot` 在错误行判断之前分流到 `AcpAutoRetryRow`（手机 `Timeline.MessageItem` → `AutoRetryRow`），不走 `CollapsibleSlot` / 用户气泡；正文不进 DOM，实际发送文本只在 `title`。
+- **不是卡片**：`isCollapsibleItem()` 对 autoRetry 返回 false；`describeAcpChatSlot()` 的 `card` / `message` 均为 false（否则折叠命令与 Copy as Image 会指向不存在的 body）；粘性滚动不给它 `data-sticky-header`（单行卡本来也过不了 `SHORT_CARD_EPSILON`）。
+- **不是首个用户回合**：ChatBody 的 `hasFirstUserMessage` / `firstUserIdx` / plan bar 锚点、`StickyUserMessageBar.firstUserItem()`、桌面 fork 列表与手机 `firstUserId` / `firstUserMessage()` 都必须用 `isUserAuthoredTurn()` 语义跳过 autoRetry；只改其中一处会让 autoRetry 恰为首条 user 时整行消失。
+- **手机协议**：`MobileTimelineMessageItem.autoRetry?` / `MobileMessageUpsertEvent.autoRetry?`（v30）；`validate.ts` 必须同步，否则网关出站自校验会把字段丢掉；`sessionStore.buildMessage()` 要在后缀 upsert 时从 existing 继承。
+- **大纲**：`acpTimelineOutline.itemLabel()` 对 autoRetry 固定显示本地化的「自动重试」，不显示「继续」或恢复指令首行。

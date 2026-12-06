@@ -8,7 +8,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { memo, useLayoutEffect, useRef, useState } from 'react'
-import { ChevronDown, ChevronUp, GitBranch, RotateCcw, Undo2 } from 'lucide-react'
+import { ChevronDown, ChevronUp, GitBranch, Undo2 } from 'lucide-react'
 import { localize, runWithInvocationModifiers } from '@universe-editor/platform'
 import { getOwnerResizeObserver } from '@universe-editor/workbench-ui'
 import type { ContentBlock } from '@agentclientprotocol/sdk'
@@ -35,15 +35,12 @@ export const UserMessageItem = memo(function UserMessageItem({
   session,
   messageId,
   selectionContexts,
-  autoRetry,
 }: {
   blocks: readonly ContentBlock[]
   contentKey?: string
   session?: IAcpSession
   messageId?: string
   selectionContexts?: readonly SelectionContext[]
-  /** Recovery-sent continuation ("继续"): demoted styling + badge, no rewind/fork. */
-  autoRetry?: boolean
 }) {
   const revealSelection = useSelectionContextReveal()
   const innerRef = useRef<HTMLDivElement | null>(null)
@@ -99,20 +96,10 @@ export const UserMessageItem = memo(function UserMessageItem({
   return (
     <>
       <div ref={wrapRef} className={styles['userMessageWrap']}>
-        {autoRetry === true && (
-          <span
-            className={styles['userMessageAutoBadge']}
-            data-testid="acp-user-message-auto-badge"
-          >
-            <RotateCcw size={11} strokeWidth={1.75} aria-hidden="true" />
-            {localize('acp.userMessage.autoRetry', 'Auto-retry')}
-          </span>
-        )}
         <div
           className={styles['userMessageBody']}
           data-collapsed={collapsed ? 'true' : 'false'}
           data-overflow={overflows ? 'true' : 'false'}
-          data-auto-retry={autoRetry === true ? 'true' : 'false'}
           data-testid="acp-user-message-body"
         >
           <div ref={innerRef} className={styles['userMessageContent']}>
@@ -120,7 +107,7 @@ export const UserMessageItem = memo(function UserMessageItem({
             <MessageContent blocks={blocks} variant="plain" />
           </div>
         </div>
-        {session !== undefined && messageId !== undefined && autoRetry !== true && (
+        {session !== undefined && messageId !== undefined && (
           <UserMessageActions session={session} messageId={messageId} />
         )}
       </div>

@@ -416,6 +416,30 @@ describe('Timeline sub-agent activity', () => {
   })
 })
 
+describe('Timeline auto-retry rows', () => {
+  it('renders a continuation as one compact status row', () => {
+    renderTimeline(
+      [
+        {
+          kind: 'message',
+          id: 'm1',
+          role: 'user',
+          text: '继续',
+          streaming: false,
+          autoRetry: true,
+        },
+      ],
+      'onlyMessage',
+      { onOpenMessageActions: vi.fn() },
+    )
+    const row = screen.getByTestId('timeline-auto-retry')
+    expect(row.getAttribute('title')).toBe('继续')
+    expect(row.textContent).toContain(strings.autoRetry)
+    expect(screen.queryByTestId('user-message')).toBeNull()
+    expect(screen.queryByTestId('user-message-actions')).toBeNull()
+  })
+})
+
 describe('Timeline message actions', () => {
   it('renders no action buttons without a handler', () => {
     renderTimeline([anchoredUser('m1', 'hello', { canFork: true })], 'onlyMessage')

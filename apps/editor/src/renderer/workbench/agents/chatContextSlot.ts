@@ -13,6 +13,7 @@ import type { AcpChatSlot } from '../../services/acp/chatContextTarget.js'
 import type { AcpChildItem, TimelineItem } from '../../services/acp/session/acpSession.js'
 import { isPreviewablePath } from '../../services/resourcePreview/resourcePreviewSupport.js'
 import { createdFilePath } from './toolCallDisplay.js'
+import { isAutoRetryMessage } from './timelineCollapse.js'
 
 /** The prompt input's root element (PromptInput's `<form>`): DOM focus inside it
  *  means the session input is the focused surface, anything else inside the chat
@@ -64,15 +65,15 @@ export function describeAcpChatSlot(
   collapsed: boolean,
 ): AcpChatSlot | undefined {
   if (item === undefined) return undefined
-  // A message or tool call folds; compaction / resurrection are single-line
-  // status cards with no body to fold.
-  const card = item.kind === 'message' || item.kind === 'toolCall'
   const message = item.kind === 'message' ? item.message : undefined
+  const autoRetry = message !== undefined && isAutoRetryMessage(message)
+  // A message or tool call folds; compaction / resurrection / auto-retry are
+  // single-line status cards with no body to fold. The auto-retry row also has
+  // no capturable body, so it must not offer whole-message image capture.
+  const card = (item.kind === 'message' && !autoRetry) || item.kind === 'toolCall'
   const call = item.kind === 'toolCall' ? item.call : undefined
   const messageId =
-    message !== undefined && message.role === 'user' && message.autoRetry !== true
-      ? message.messageId
-      : undefined
+    message !== undefined && message.role === 'user' && !autoRetry ? message.messageId : undefined
   // Only a whole-file write (Write / add file) has a read affordance of its own.
   // Same rule as the card header's inline button, reached from the path instead
   // of the resolved URI: only the basename decides, so the two agree even when a
@@ -82,7 +83,7 @@ export function describeAcpChatSlot(
     slotKey,
     messageId,
     card,
-    message: item.kind === 'message',
+    message: item.kind === 'message' && !autoRetry,
     collapsed: card ? collapsed : false,
     userMessage: messageId !== undefined,
     subAgent: call !== undefined && (call.children?.length ?? 0) > 0,

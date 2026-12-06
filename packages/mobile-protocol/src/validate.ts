@@ -2549,6 +2549,8 @@ function parseTimelineMessage(value: Record<string, unknown>): Result<MobileTime
   if (!messageId.ok) return messageId
   const canFork = parseOptionalBoolean(value.canFork, 'message.canFork')
   if (!canFork.ok) return canFork
+  const autoRetry = parseOptionalBoolean(value.autoRetry, 'message.autoRetry')
+  if (!autoRetry.ok) return autoRetry
   return ok({
     kind: 'message',
     id,
@@ -2561,6 +2563,7 @@ function parseTimelineMessage(value: Record<string, unknown>): Result<MobileTime
     ...(hasNonText.value !== undefined ? { hasNonText: hasNonText.value } : {}),
     ...(messageId.value !== undefined ? { messageId: messageId.value } : {}),
     ...(canFork.value !== undefined ? { canFork: canFork.value } : {}),
+    ...(autoRetry.value !== undefined ? { autoRetry: autoRetry.value } : {}),
   })
 }
 
@@ -3327,6 +3330,8 @@ function parseMessageUpsertEvent(value: Record<string, unknown>): Result<MobileS
   if (!messageId.ok) return messageId
   const canFork = parseOptionalBoolean(value.canFork, 'message_upsert.canFork')
   if (!canFork.ok) return canFork
+  const autoRetry = parseOptionalBoolean(value.autoRetry, 'message_upsert.autoRetry')
+  if (!autoRetry.ok) return autoRetry
   return ok({
     type: 'message_upsert',
     id,
@@ -3340,6 +3345,7 @@ function parseMessageUpsertEvent(value: Record<string, unknown>): Result<MobileS
     ...(hasNonText.value !== undefined ? { hasNonText: hasNonText.value } : {}),
     ...(messageId.value !== undefined ? { messageId: messageId.value } : {}),
     ...(canFork.value !== undefined ? { canFork: canFork.value } : {}),
+    ...(autoRetry.value !== undefined ? { autoRetry: autoRetry.value } : {}),
   })
 }
 

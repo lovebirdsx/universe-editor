@@ -301,6 +301,7 @@ export const strings = {
   toolCallDiffStats: (added: number, removed: number): string => `+${added} −${removed}`,
   memoryTrimmed: '内容已在 PC 端释放',
   messageNonText: '[包含附件]',
+  autoRetry: '自动重试',
 
   errorSummaryUpstreamPolicy: '上游网关以策略为由拒绝了本次请求',
   errorSummaryRateLimited: '模型服务正在限流',

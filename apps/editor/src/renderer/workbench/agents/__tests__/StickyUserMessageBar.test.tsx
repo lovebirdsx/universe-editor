@@ -86,6 +86,21 @@ function message(
   }
 }
 
+function autoRetryMessage(id: string, text = '继续'): TimelineItem {
+  return {
+    kind: 'message',
+    id,
+    message: {
+      id,
+      role: 'user',
+      text,
+      blocks: [{ type: 'text', text }],
+      streaming: false,
+      autoRetry: true,
+    },
+  }
+}
+
 function makeSession(id: string, items: TimelineItem[], cwd?: string): IAcpSession {
   return {
     id,
@@ -156,6 +171,26 @@ describe('StickyUserMessageBar', () => {
     )
     expect(screen.getByText('first request')).toBeTruthy()
     expect(screen.queryByText('second request')).toBeNull()
+  })
+
+  it('skips an auto-retry continuation when pinning the first authored turn', () => {
+    renderWithServices(
+      <StickyUserMessageBar
+        session={makeSession('s-retry', [
+          autoRetryMessage('ar1'),
+          message('u1', 'user', 'first request'),
+        ])}
+      />,
+    )
+    expect(screen.getByText('first request')).toBeTruthy()
+    expect(screen.queryByText('继续')).toBeNull()
+  })
+
+  it('renders nothing when only an auto-retry continuation exists', () => {
+    renderWithServices(
+      <StickyUserMessageBar session={makeSession('s-retry-only', [autoRetryMessage('ar1')])} />,
+    )
+    expect(screen.queryByTestId('acp-user-bar')).toBeNull()
   })
 
   // The bar scrolls internally (max-height) — the header must carry the sticky
