@@ -2489,13 +2489,14 @@ export class AcpSession extends Disposable implements IAcpSession {
 
   /**
    * Send one wire prompt with automatic retry on transient failures (rate limit
-   * / overloaded / 5xx / dropped stream — see classifyAcpError and
-   * {@link retryBudgetFor}). Between attempts the prompt stays in-flight (status
-   * keeps `running`) and the recovery state counts down for the UI. A turn that
-   * produced partial output is continued (`继续`) rather than resent, so the
-   * agent transcript never duplicates the user turn; a zero-output turn is
-   * resent verbatim with fresh attachments. Every actual attempt gets a fresh
-   * wire messageId — the CLI dedups by it and answers a repeat with no_result.
+   * / overloaded / 5xx / dropped stream / an upstream gateway policy rejection —
+   * see classifyAcpError and {@link retryBudgetFor}). Between attempts the prompt
+   * stays in-flight (status keeps `running`) and the recovery state counts down
+   * for the UI. A turn that produced partial output is continued (`继续`) rather
+   * than resent, so the agent transcript never duplicates the user turn; a
+   * zero-output turn is resent verbatim with fresh attachments. Every actual
+   * attempt gets a fresh wire messageId — the CLI dedups by it and answers a
+   * repeat with no_result.
    * An agent-internal crash (`agent_crash`) cannot be retried in place — it
    * diverts to the hot-reconnect path, which resumes this turn after reattach. Non-retryable errors and
    * exhausted retries fall back to the classic `[error]` timeline message
@@ -2560,9 +2561,10 @@ export class AcpSession extends Disposable implements IAcpSession {
       }
       const verdict = classifyAcpError(failure)
       // One source of truth for "may this be retried, and with how much slack":
-      // a rate limit is a throttle and gets a minutes-long schedule, a blip
-      // keeps the old few-second one, `undefined` means do not retry in place.
-      const budget = retryBudgetFor(verdict.cls)
+      // the verdict's class and kind choose the schedule — a rate limit is a
+      // throttle, an upstream gateway policy rejection is a project-pool outage,
+      // and a blip keeps the few-second one; `undefined` means do not retry in place.
+      const budget = retryBudgetFor(verdict)
       const retryable =
         budget !== undefined &&
         attempt < budget.maxAttempts &&
@@ -2736,7 +2738,11 @@ export class AcpSession extends Disposable implements IAcpSession {
         this.recovery.set({
           phase: 'exhausted',
           attempt,
-          maxAttempts: budget?.maxAttempts ?? MAX_RECOVERY_ATTEMPTS,
+          // The budget is recomputed from each attempt's verdict, so a long
+          // episode that ends in a shorter-budget class (or a fatal error) can
+          // have attempt > that class's maxAttempts. Keep the state self-
+          // consistent for the UI/telemetry consumers that print the fraction.
+          maxAttempts: Math.max(attempt, budget?.maxAttempts ?? MAX_RECOVERY_ATTEMPTS),
           // An exhausted episode keeps the token its run started under, so a
           // rate limit never degrades into the generic failure text.
           reason: budget !== undefined ? retryReason(verdict) : (verdict.kind ?? verdict.cls),

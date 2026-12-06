@@ -229,9 +229,7 @@ test.describe('@p1 extensions', () => {
     await workbench.waitForBootstrapFocusSettled()
     await activityBar.click(EXTENSIONS_CONTAINER)
 
-    const generationBefore = await page.evaluate(() =>
-      window.__E2E__!.getExtensionHostGeneration(),
-    )
+    const generationBefore = await page.evaluate(() => window.__E2E__!.getExtensionHostGeneration())
     await page.getByTestId('extensions-more-actions').click()
     await page.getByTestId('extensions-menu-restart-host').click()
     await expect(page.getByTestId('extensions-more-menu')).toHaveCount(0)

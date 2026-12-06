@@ -98,8 +98,8 @@ const RATE_LIMIT_TEXT = /\b429\b|\brate[ _-]?limit|too many requests/i
  * request with `400 FAILED_PRECONDITION — Request rejected in accordance with
  * Anthropic's terms of use and policies [Entity type: Project]`. The rejection
  * is project-level and transient: the same context usually succeeds on retry
- * when the gateway routes to another upstream project, so it earns the short
- * transient budget instead of a fatal verdict.
+ * when the gateway routes to another upstream project, so it earns its own
+ * upstream-policy retry budget instead of a fatal verdict.
  *
  * Anchored to the full phrasing on purpose: `FAILED_PRECONDITION` alone also
  * covers permanent failures (the 30 MB request-size limit, Vertex organization

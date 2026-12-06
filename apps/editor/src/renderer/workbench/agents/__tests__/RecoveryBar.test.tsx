@@ -99,10 +99,10 @@ describe('RecoveryBar', () => {
       <RecoveryBar
         session={makeSession({
           phase: 'retrying',
-          attempt: 2,
-          maxAttempts: 3,
+          attempt: 4,
+          maxAttempts: 8,
           reason: 'upstream_policy',
-          nextAttemptAt: Date.now() + 9_000,
+          nextAttemptAt: Date.now() + 45_000,
         })}
       />,
     )
@@ -110,7 +110,7 @@ describe('RecoveryBar', () => {
     expect(bar.textContent).toContain(
       'The upstream gateway rejected this request on a policy check. Retrying in',
     )
-    expect(bar.textContent).toContain('(2/3)')
+    expect(bar.textContent).toContain('(4/8)')
     expect(bar.textContent).not.toContain('Agent temporarily unavailable')
   })
 
@@ -120,14 +120,14 @@ describe('RecoveryBar', () => {
         session={makeSession({
           phase: 'retrying',
           attempt: 2,
-          maxAttempts: 3,
+          maxAttempts: 8,
           reason: 'upstream_policy',
         })}
       />,
     )
     const bar = screen.getByTestId('acp-recovery-bar')
     expect(bar.textContent).toContain(
-      'The upstream gateway rejected this request on a policy check. Retrying… (2/3)',
+      'The upstream gateway rejected this request on a policy check. Retrying… (2/8)',
     )
     expect(bar.textContent).not.toContain('Retrying in')
     expect(screen.getByTestId('acp-recovery-cancel')).toBeTruthy()
@@ -138,8 +138,8 @@ describe('RecoveryBar', () => {
       <RecoveryBar
         session={makeSession({
           phase: 'exhausted',
-          attempt: 3,
-          maxAttempts: 3,
+          attempt: 8,
+          maxAttempts: 8,
           reason: 'upstream_policy',
         })}
       />,
