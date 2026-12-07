@@ -568,6 +568,13 @@ describe('projectMessage rewind / fork anchors', () => {
     )
   })
 
+  it('projects the auto-retry marker and omits it for authored turns', () => {
+    expect(projectMessage(userMessage({ autoRetry: true }), FORKABLE)).toMatchObject({
+      autoRetry: true,
+    })
+    expect(projectMessage(userMessage(), FORKABLE)).not.toHaveProperty('autoRetry')
+  })
+
   it('keeps the anchor but disables fork for read-only or unsupported agents', () => {
     expect(projectMessage(userMessage(), { ...FORKABLE, readOnly: true })).toMatchObject({
       canFork: false,
@@ -602,6 +609,15 @@ describe('diffMessage anchors', () => {
     expect(diffMessage(previous, next)).toMatchObject({
       type: 'message_upsert',
       canFork: false,
+    })
+  })
+
+  it('emits an upsert when only the auto-retry marker changes', () => {
+    const previous = projectMessage(userMessage(), FORKABLE)
+    const next = projectMessage(userMessage({ autoRetry: true }), FORKABLE)
+    expect(diffMessage(previous, next)).toMatchObject({
+      type: 'message_upsert',
+      autoRetry: true,
     })
   })
 })

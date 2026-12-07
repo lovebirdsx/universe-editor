@@ -288,6 +288,7 @@ function buildMessage(
   // row. An explicit `canFork: false` must win over the previous `true`.
   const messageId = event.messageId ?? existing?.messageId
   const canFork = event.canFork ?? existing?.canFork
+  const autoRetry = event.autoRetry ?? existing?.autoRetry
   return {
     kind: 'message',
     id: event.id,
@@ -300,6 +301,7 @@ function buildMessage(
     ...(event.hasNonText === true ? { hasNonText: true } : {}),
     ...(messageId !== undefined ? { messageId } : {}),
     ...(canFork !== undefined ? { canFork } : {}),
+    ...(autoRetry === true ? { autoRetry: true } : {}),
   }
 }
 

@@ -8,9 +8,10 @@
  *
  *  Two tiers produce these states:
  *    - `retrying`    — the connection is alive but the turn failed transiently
- *                      (429 / overloaded / 5xx); the session re-dispatches the
- *                      prompt after a backoff — seconds for a blip, minutes for
- *                      a rate limit (see {@link retryBudgetFor}).
+ *                      (429 / overloaded / 5xx / an upstream gateway policy
+ *                      rejection); the session re-dispatches the prompt after a
+ *                      backoff — seconds for a blip, minutes for a rate limit or
+ *                      a gateway project-pool outage (see {@link retryBudgetFor}).
  *    - `reconnecting`— the agent process died (or stalled); the service is
  *                      re-handshaking (spawn + session/resume) in place.
  *    - `exhausted`   — automatic attempts ran out; the timeline shows the
@@ -18,7 +19,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { observableValue, type ISettableObservable } from '@universe-editor/platform'
-import type { AcpErrorClass } from './acpErrorClassify.js'
+import type { AcpErrorVerdict } from './acpErrorClassify.js'
 
 export type AcpRecoveryPhase = 'retrying' | 'reconnecting' | 'exhausted'
 
@@ -44,13 +45,14 @@ export interface AcpRecoveryState {
 /**
  * Max automatic attempts for an in-place retry on the `transient` schedule, and
  * for one reconnect episode (the service drives that tier). Both want the same
- * few-second patience — do not raise this to lengthen the rate-limit budget,
- * which has its own ({@link RATE_LIMIT_MAX_ATTEMPTS}).
+ * few-second patience — do not raise this to lengthen a longer retry tier,
+ * which has its own constant ({@link RATE_LIMIT_MAX_ATTEMPTS} /
+ * {@link UPSTREAM_POLICY_MAX_ATTEMPTS}).
  */
 export const MAX_RECOVERY_ATTEMPTS = 3
 
 /** In-place retry budget: which backoff schedule, and how many attempts it allows. */
-export type AcpRetryProfile = 'transient' | 'rate_limit'
+export type AcpRetryProfile = 'transient' | 'rate_limit' | 'upstream_policy'
 
 export interface AcpRetryBudget {
   readonly profile: AcpRetryProfile
@@ -58,25 +60,45 @@ export interface AcpRetryBudget {
 }
 
 /**
- * Budget for an error class that may be retried in place; `undefined` = do not
- * retry. A throttle needs a different order of magnitude than a blip: codex's
- * own retry loop exhausts itself within seconds, so if the editor gives up after
- * ten seconds too, a 429 ends a session that a wait would have saved.
+ * Budget for an error that may be retried in place; `undefined` = do not retry.
+ * The verdict (not just its class) picks the schedule: a throttle and a gateway
+ * policy rejection both need a different order of magnitude than a blip, and
+ * they differ from each other — codex's own retry loop exhausts itself within
+ * seconds, while the gateway's project pool can stay unhealthy for tens of
+ * minutes. Only the exact `upstream_policy` kind gets the long gateway budget;
+ * every other transient failure keeps the few-second one.
  */
-export function retryBudgetFor(cls: AcpErrorClass): AcpRetryBudget | undefined {
-  if (cls === 'rate_limited') {
+export function retryBudgetFor(verdict: AcpErrorVerdict): AcpRetryBudget | undefined {
+  if (verdict.cls === 'rate_limited') {
     return { profile: 'rate_limit', maxAttempts: RATE_LIMIT_MAX_ATTEMPTS }
   }
-  if (cls === 'transient') return { profile: 'transient', maxAttempts: MAX_RECOVERY_ATTEMPTS }
-  return undefined
+  if (verdict.cls !== 'transient') return undefined
+  if (verdict.kind === 'upstream_policy') {
+    return { profile: 'upstream_policy', maxAttempts: UPSTREAM_POLICY_MAX_ATTEMPTS }
+  }
+  return { profile: 'transient', maxAttempts: MAX_RECOVERY_ATTEMPTS }
 }
 
 /** Attempts allowed for one rate-limit episode (7 waits, 8 turns on the wire). */
 export const RATE_LIMIT_MAX_ATTEMPTS = 8
 
+/**
+ * Attempts allowed for one upstream-gateway policy-rejection episode (7 waits,
+ * 8 turns on the wire). Each attempt can itself run for minutes before the
+ * gateway answers, so the outage window — not the backoff — is what exhausts a
+ * short budget; 3 attempts covered only ~15–18 minutes of a real 33-minute
+ * episode, forcing two manual retries.
+ */
+export const UPSTREAM_POLICY_MAX_ATTEMPTS = 8
+
 /** Backoff per attempt (index 0 = wait before attempt 2); the last entry clamps. */
 const BACKOFF_MS: Record<AcpRetryProfile, readonly number[]> = {
   transient: [2_000, 8_000, 20_000],
+  // Same first two hops as `transient`: a one-off gateway rejection usually
+  // clears in seconds. The long tail rides out a project-pool outage measured
+  // in tens of minutes (waits total 2+8+20+45+60×3 = 255s ≈ 4min). The 60s cap
+  // keeps the countdown from reading as a hang; more attempts beat a longer gap.
+  upstream_policy: [2_000, 8_000, 20_000, 45_000, 60_000, 60_000, 60_000],
   // Cumulative wait 5+15+30+60×4 = 290s ≈ 5min. The single hop is capped at 60s:
   // a minute-long countdown still reads as "waiting" rather than as a hang, and
   // since a throttle window clears on the provider's schedule, more attempts
@@ -125,6 +147,7 @@ export class SessionRecovery {
 
   private _timer: ReturnType<typeof setTimeout> | undefined
   private _rejectSleep: ((err: Error) => void) | undefined
+  private _outputClearCount = 0
 
   /** Publish (or patch) the current recovery state. */
   set(state: AcpRecoveryState): void {
@@ -156,6 +179,29 @@ export class SessionRecovery {
   clear(): void {
     this._cancelTimer()
     if (this.state.get() !== undefined) this.state.set(undefined, undefined)
+  }
+
+  /**
+   * Episodes ended by an attempt's own visible output. The retry loop samples
+   * this around one dispatch: a bump means the failure that follows starts a
+   * fresh episode with a full budget, not the next attempt of the old one.
+   */
+  get outputClearCount(): number {
+    return this._outputClearCount
+  }
+
+  /**
+   * An in-flight retried attempt streamed visible output: the agent is back, so
+   * end the episode. Output that arrives during the backoff wait is a late frame
+   * from the failed attempt — clearing there would cancel the pending retry, and
+   * counting it would refill a budget that never recovered.
+   */
+  clearByOutput(): boolean {
+    const state = this.state.get()
+    if (state?.phase !== 'retrying' || state.nextAttemptAt !== undefined) return false
+    this._outputClearCount++
+    this.clear()
+    return true
   }
 
   /** Cancel the pending sleep, if any. Does NOT clear the visible state. */

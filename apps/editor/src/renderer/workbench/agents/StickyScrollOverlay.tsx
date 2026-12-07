@@ -11,20 +11,23 @@
 
 import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react'
 import { localize } from '@universe-editor/platform'
+import { parseAcpErrorText } from '@universe-editor/acp-view-model'
 import {
   cancelOwnerFrame,
   getOwnerResizeObserver,
   requestOwnerFrame,
   type OwnerFrame,
 } from '@universe-editor/workbench-ui'
-import { ChevronDown, ChevronRight } from 'lucide-react'
+import { ChevronDown, ChevronRight, AlertTriangle } from 'lucide-react'
 import type { AcpChildItem, TimelineItem } from '../../services/acp/session/acpSession.js'
+import { describeAcpError } from '../../services/acp/session/acpErrorDisplay.js'
 import { ToolCallStatusIcon } from './ToolCallOutput.js'
 import { roleIcon, toolCallIcon } from './timelineIcons.js'
 import { deriveToolCallDisplay, toolCallKindLabel } from './toolCallDisplay.js'
 import {
   computeStickyStack,
   findByStickyKey,
+  STICKY_HEADER_SELECTOR,
   type CardRect,
   type StickyEntry,
 } from './stickyScroll.js'
@@ -69,9 +72,7 @@ export function StickyScrollOverlay({
       if (key === undefined) return
       // The card's own header is the first matching descendant — it always
       // precedes the body (and thus any nested card's header) in DOM order.
-      const headerBtn = node.querySelector<HTMLElement>(
-        'button[data-testid="acp-collapsible-toggle"]',
-      )
+      const headerBtn = node.querySelector<HTMLElement>(STICKY_HEADER_SELECTOR)
       if (!headerBtn) return
       const headerHeight = headerBtn.getBoundingClientRect().height
       if (headerHeight <= 0) return
@@ -210,6 +211,15 @@ interface HeaderContent {
 
 function headerContent(item: TimelineItem | AcpChildItem): HeaderContent {
   if (item.kind === 'message') {
+    const error = item.message.role === 'agent' ? parseAcpErrorText(item.message.text) : undefined
+    if (error !== undefined) {
+      return {
+        icon: <AlertTriangle size={14} className={styles['acpErrorIcon']} aria-hidden="true" />,
+        text: describeAcpError(error),
+        status: null,
+        label: 'error',
+      }
+    }
     return {
       icon: roleIcon(item.message.role),
       text: clampLine(item.message.text) || item.message.role,

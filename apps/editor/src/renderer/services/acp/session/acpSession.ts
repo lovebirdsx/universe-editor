@@ -20,6 +20,7 @@ import {
   type ISettableObservable,
   type Event,
 } from '@universe-editor/platform'
+import { isUpstreamErrorText } from '@universe-editor/acp-view-model'
 import type {
   AvailableCommand,
   ContentBlock,
@@ -2489,13 +2490,17 @@ export class AcpSession extends Disposable implements IAcpSession {
 
   /**
    * Send one wire prompt with automatic retry on transient failures (rate limit
-   * / overloaded / 5xx / dropped stream — see classifyAcpError and
-   * {@link retryBudgetFor}). Between attempts the prompt stays in-flight (status
-   * keeps `running`) and the recovery state counts down for the UI. A turn that
-   * produced partial output is continued (`继续`) rather than resent, so the
-   * agent transcript never duplicates the user turn; a zero-output turn is
-   * resent verbatim with fresh attachments. Every actual attempt gets a fresh
-   * wire messageId — the CLI dedups by it and answers a repeat with no_result.
+   * / overloaded / 5xx / dropped stream / an upstream gateway policy rejection —
+   * see classifyAcpError and {@link retryBudgetFor}). Between attempts the prompt
+   * stays in-flight (status keeps `running`) and the recovery state counts down
+   * for the UI. A turn that produced partial output is continued (`继续`) rather
+   * than resent, so the agent transcript never duplicates the user turn; a
+   * zero-output turn is resent verbatim with fresh attachments. Every actual
+   * attempt gets a fresh wire messageId — the CLI dedups by it and answers a
+   * repeat with no_result. A retried attempt whose visible output already
+   * collapsed the recovery bar has proven the agent is back: if it still fails,
+   * the episode restarts with a full budget instead of consuming the previous
+   * episode's attempts.
    * An agent-internal crash (`agent_crash`) cannot be retried in place — it
    * diverts to the hot-reconnect path, which resumes this turn after reattach. Non-retryable errors and
    * exhausted retries fall back to the classic `[error]` timeline message
@@ -2509,6 +2514,9 @@ export class AcpSession extends Disposable implements IAcpSession {
     snapshot: PromptSnapshot,
   ): Promise<void> {
     const sid = params.sessionId
+    // Message ids present before this dispatch: cleanup only ever drops frames
+    // this turn streamed, never an earlier turn's error row.
+    const preexistingIds = new Set(this._messages.map((m) => m.id))
     const abortPromise = new Promise<never>((_, reject) => {
       const onAbort = (): void => reject(new AcpAbortError())
       if (abort.signal.aborted) onAbort()
@@ -2521,6 +2529,9 @@ export class AcpSession extends Disposable implements IAcpSession {
     let sentMessageId = snapshot.sentMessageId
     /** 当前在途 attempt 发包前的 `_agentOutputCount`。 */
     let attemptBaseline = snapshot.outputBaseline
+    // 本次发包时「因可见输出收起恢复条」的计数快照；attempt 期间增长说明这次
+    // 尝试已用输出证明恢复，随后再失败应按新 episode 重计预算。
+    let attemptOutputClearCount = this.recovery.outputClearCount
     // 每次同步都会换新对象，不能用 `_lastDispatch === snapshot` 判所有权；
     // 由局部引用跟随自己的更新，被更新的 steering prompt 抢走时即放弃。
     let ownedSnapshot: PromptSnapshot | undefined =
@@ -2531,6 +2542,9 @@ export class AcpSession extends Disposable implements IAcpSession {
         const response = await Promise.race([conn.conn.prompt(params), abortPromise])
         this._reconcileUserMessageId(currentMessageId, response)
         this._ingestPromptResponse(response)
+        // A successful retry leaves no trace of the failed attempts' error
+        // envelopes (one is landing as a compact row only on final failure).
+        this._dropUpstreamErrorTextMessages(preexistingIds)
         // A success after automatic retries ends the recovery episode.
         if (this.recovery.state.get()?.phase === 'retrying') this.recovery.clear()
         // The compaction settle notification precedes turn completion in the
@@ -2560,9 +2574,21 @@ export class AcpSession extends Disposable implements IAcpSession {
       }
       const verdict = classifyAcpError(failure)
       // One source of truth for "may this be retried, and with how much slack":
-      // a rate limit is a throttle and gets a minutes-long schedule, a blip
-      // keeps the old few-second one, `undefined` means do not retry in place.
-      const budget = retryBudgetFor(verdict.cls)
+      // the verdict's class and kind choose the schedule — a rate limit is a
+      // throttle, an upstream gateway policy rejection is a project-pool outage,
+      // and a blip keeps the few-second one; `undefined` means do not retry in place.
+      const budget = retryBudgetFor(verdict)
+      // 可见输出已收起恢复条 = 这次尝试已证明 Agent 恢复：它随后仍失败时按新
+      // episode 的第一次失败重计预算。只对有预算的错误重置，fatal/quota/auth
+      // 保持原 attempt，终止分支照常落 exhausted 并保留手动 Retry。上游错误
+      // 文本不会清条（见 _noteAgentOutput），因此连续误拒不会无限重置。
+      if (
+        budget !== undefined &&
+        attempt > 1 &&
+        this.recovery.outputClearCount !== attemptOutputClearCount
+      ) {
+        attempt = 1
+      }
       const retryable =
         budget !== undefined &&
         attempt < budget.maxAttempts &&
@@ -2573,6 +2599,8 @@ export class AcpSession extends Disposable implements IAcpSession {
       if (retryable) {
         attempt++
         const delay = recoveryBackoffMs(attempt, budget.profile)
+        // The failed attempt's error envelope must not sit above the countdown.
+        this._dropUpstreamErrorTextMessages(preexistingIds)
         this.recovery.set({
           phase: 'retrying',
           attempt,
@@ -2646,6 +2674,7 @@ export class AcpSession extends Disposable implements IAcpSession {
           }
         }
         attemptBaseline = this._agentOutputCount
+        attemptOutputClearCount = this.recovery.outputClearCount
         // 调试只输出非敏感形态，绝不带 prompt 文本或 id。
         console.debug('[acp-prompt] retry dispatch', {
           sessionId: sid,
@@ -2696,6 +2725,7 @@ export class AcpSession extends Disposable implements IAcpSession {
         // `agent_crash` is recognised from `data.details`, so the SDK's own
         // message is the useless "Internal error" — the details are what the
         // user needs to see. Telemetry keeps the raw message.
+        this._dropUpstreamErrorTextMessages(preexistingIds)
         this._appendMessage('agent', `[error] ${formatAcpErrorMessage(failure)}`)
         this._telemetry.publicLogError('acp.prompt_agent_crash', {
           sessionId: sid,
@@ -2705,6 +2735,9 @@ export class AcpSession extends Disposable implements IAcpSession {
         return
       }
       this._sawError = true
+      // Exactly one error row for the episode: drop every envelope streamed by
+      // the attempts, then append the renderer's own `[error]` sentinel.
+      this._dropUpstreamErrorTextMessages(preexistingIds)
       this._appendMessage('agent', `[error] ${formatAcpErrorMessage(failure)}`)
       // Any episode that already ran an automatic retry (attempt > 1) — or one
       // whose class carries a retry budget — must land on `exhausted`, whatever
@@ -2736,7 +2769,11 @@ export class AcpSession extends Disposable implements IAcpSession {
         this.recovery.set({
           phase: 'exhausted',
           attempt,
-          maxAttempts: budget?.maxAttempts ?? MAX_RECOVERY_ATTEMPTS,
+          // The budget is recomputed from each attempt's verdict, so a long
+          // episode that ends in a shorter-budget class (or a fatal error) can
+          // have attempt > that class's maxAttempts. Keep the state self-
+          // consistent for the UI/telemetry consumers that print the fraction.
+          maxAttempts: Math.max(attempt, budget?.maxAttempts ?? MAX_RECOVERY_ATTEMPTS),
           // An exhausted episode keeps the token its run started under, so a
           // rate limit never degrades into the generic failure text.
           reason: budget !== undefined ? retryReason(verdict) : (verdict.kind ?? verdict.cls),
@@ -2823,6 +2860,36 @@ export class AcpSession extends Disposable implements IAcpSession {
     this.timeline.set(this._timeline, tx)
     this._commitBatchedTx()
     return sentMessageId
+  }
+
+  /**
+   * Remove the upstream error envelopes this dispatch's attempts streamed onto
+   * the timeline. The gateway's failure text arrives as an ordinary
+   * `agent_message_chunk`, so without this every failed attempt leaves its raw
+   * JSON behind — loudest during auto-retry, when nothing has failed for good.
+   * Only messages created after `preexistingIds` that BEGIN with an upstream
+   * envelope are dropped: the renderer's own `[error] …` rows, partial real
+   * output, and earlier turns (including a previous attempt's final error) stay.
+   */
+  private _dropUpstreamErrorTextMessages(preexistingIds: ReadonlySet<string>): void {
+    const tx = this._batchedTx()
+    // The pending merge holds the newest chunks; measure against the merged text.
+    this._materializePendingStreamingMerge(tx)
+    const doomed = new Set<string>()
+    for (const m of this._messages) {
+      if (!preexistingIds.has(m.id) && m.role === 'agent' && isUpstreamErrorText(m.text)) {
+        doomed.add(m.id)
+      }
+    }
+    if (doomed.size > 0) {
+      this._messages = this._messages.filter((m) => !doomed.has(m.id))
+      this._timeline = this._timeline.filter((it) => !(it.kind === 'message' && doomed.has(it.id)))
+      for (const id of doomed) this._streamingIds.delete(id)
+      this._residentBytes = this._measureResidentBytes()
+      this.messages.set(this._messages, tx)
+      this.timeline.set(this._timeline, tx)
+    }
+    this._commitBatchedTx()
   }
 
   /**
@@ -3749,16 +3816,19 @@ export class AcpSession extends Disposable implements IAcpSession {
    * turn that never resolves, would otherwise leave the recovery bar up for
    * minutes after recovery.
    *
-   * The `nextAttemptAt` guard is load-bearing: while the backoff is still
-   * counting down, a late update from the failed attempt must not clear the
-   * state — `clear()` cancels the pending sleep, i.e. the automatic retry.
+   * The `nextAttemptAt` guard lives in {@link SessionRecovery.clearByOutput}:
+   * while the backoff is still counting down, a late update from the failed
+   * attempt must not clear the state — `clear()` cancels the pending sleep,
+   * i.e. the automatic retry.
    */
-  private _noteAgentOutput(): void {
+  private _noteAgentOutput(fromUpstreamError = false): void {
     this._agentOutputCount++
-    const state = this.recovery.state.get()
-    if (state?.phase === 'retrying' && state.nextAttemptAt === undefined) {
-      this.recovery.clear()
-    }
+    // An upstream error envelope is output only in the counting sense (the turn
+    // did produce frames, so the retry continues rather than resending). It is
+    // not evidence the agent is back — clearing here would flicker the recovery
+    // bar off for the instant between the frame and the rejected RPC.
+    if (fromUpstreamError) return
+    this.recovery.clearByOutput()
   }
 
   applyUpdate(update: SessionUpdate): void {
@@ -3858,7 +3928,13 @@ export class AcpSession extends Disposable implements IAcpSession {
       return
     }
     const parentId = readParentToolCallId(update)
-    if (AGENT_OUTPUT_UPDATE_KINDS.has(update.sessionUpdate)) this._noteAgentOutput()
+    if (AGENT_OUTPUT_UPDATE_KINDS.has(update.sessionUpdate)) {
+      const upstreamError =
+        update.sessionUpdate === 'agent_message_chunk' &&
+        update.content.type === 'text' &&
+        isUpstreamErrorText(update.content.text)
+      this._noteAgentOutput(upstreamError)
+    }
     if (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update') {
       for (const change of readFileChanges(update)) {
         if (sid !== undefined) {

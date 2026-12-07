@@ -12,9 +12,10 @@
  *                     exhausted quota (`usage limit`, `quota`, `billing`)
  *                     stays `quota` even when the report also says 429.
  *    - `transient`  — worth an automatic retry (overloaded, 5xx, dropped
- *                     stream). The agent forks report these via structured
- *                     JSON-RPC error data; text patterns are a last-resort
- *                     fallback for third-party agents.
+ *                     stream, an upstream gateway safety rejection). The agent
+ *                     forks report these via structured JSON-RPC error data;
+ *                     text patterns are a last-resort fallback for third-party
+ *                     agents.
  *    - `quota`      — billing / usage-limit exhausted. Retrying only burns
  *                     time; surface and stop.
  *    - `auth`       — credentials missing/revoked. Never retried (the auth
@@ -45,6 +46,12 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { localize } from '@universe-editor/platform'
+import {
+  QUOTA_TEXT,
+  RATE_LIMIT_TEXT,
+  TRANSIENT_TEXT,
+  UPSTREAM_POLICY_TEXT,
+} from '@universe-editor/acp-view-model'
 
 export type AcpErrorClass =
   | 'transient'
@@ -77,20 +84,6 @@ const CLAUDE_AUTH_KINDS: ReadonlySet<string> = new Set([
   'authentication_failed',
   'oauth_org_not_allowed',
 ])
-
-/** Text fallback for agents that report no structured error data. */
-const TRANSIENT_TEXT =
-  /overloaded|temporarily unavailable|service unavailable|\b5\d\d\b|timed? ?out|econnreset|etimedout|epipe|socket hang up|network error|empty or malformed/i
-const QUOTA_TEXT = /quota exceeded|current quota|usage limit|billing|insufficient.?quota|credits/i
-/**
- * Rate-limit phrasing. Matched AFTER {@link QUOTA_TEXT}: a real 429 body often
- * carries both ("you exceeded your current quota … 429"), and an exhausted
- * quota must never be spent a five-minute retry budget on. The leading `\b` is
- * load-bearing now that a false positive costs minutes of silent waiting: plain
- * `rate[ _-]?limit` matches the "rate limit" buried in "moderate limitation".
- * No trailing boundary, though — "rate limited"/"rate-limited" must still hit.
- */
-const RATE_LIMIT_TEXT = /\b429\b|\brate[ _-]?limit|too many requests/i
 
 /**
  * Bare runtime-error phrasings of the major JS engines. A match marks the
@@ -261,8 +254,30 @@ export function isSessionNotFoundError(err: unknown): boolean {
  */
 export function classifyAcpError(err: unknown): AcpErrorVerdict {
   const data = readData(err)
+  // Built before the structured branches so the `invalid_request` gate below
+  // can read the text. Same carried-message blindness as
+  // {@link formatAcpErrorMessage}: the fork's data bag can keep the SDK message
+  // at a bare "Internal error" while the provider's own text rides in
+  // `data.message`.
+  const message = (err as { message?: unknown } | undefined)?.message
+  const carried = data?.['message']
+  const blob = [
+    typeof message === 'string' ? message : '',
+    typeof carried === 'string' ? carried : '',
+  ]
+    .filter((part) => part.length > 0)
+    .join('\n')
   if (data) {
-    const fromClaude = classifyClaudeKind(data['errorKind'])
+    const claudeKind = data['errorKind']
+    // A gateway 400 is tagged `invalid_request` before the text fallback can
+    // see it, but the SDK cannot tell a policy rejection from a malformed
+    // request. Let only the exact policy phrase override the otherwise-fatal
+    // verdict; every other `invalid_request` stays fatal so broad text patterns
+    // ("timeout", "500", "billing") cannot pull permanent 400s into a retry.
+    if (claudeKind === 'invalid_request' && UPSTREAM_POLICY_TEXT.test(blob)) {
+      return { cls: 'transient', kind: 'upstream_policy' }
+    }
+    const fromClaude = classifyClaudeKind(claudeKind)
     if (fromClaude) return fromClaude
     const fromCodex = classifyCodexInfo(data['codexErrorInfo'])
     if (fromCodex) return fromCodex
@@ -280,21 +295,13 @@ export function classifyAcpError(err: unknown): AcpErrorVerdict {
   }
   const code = (err as { code?: unknown } | undefined)?.code
   if (typeof code === 'number' && code === -32000) return { cls: 'auth' }
-  const message = (err as { message?: unknown } | undefined)?.message
-  // Same carried-message blindness as {@link formatAcpErrorMessage}: the codex
-  // fork's data bag keeps the SDK message at a bare "Internal error" while the
-  // provider's own text (the one that says "429 Too Many Requests") rides in
-  // `data.message`. Classifying on the SDK's word alone would call a throttle
-  // fatal and skip the retry budget this class exists for. Structured kinds are
-  // still consulted first above, so nothing here can override them.
-  const carried = data?.['message']
-  const blob = [
-    typeof message === 'string' ? message : '',
-    typeof carried === 'string' ? carried : '',
-  ]
-    .filter((part) => part.length > 0)
-    .join('\n')
   if (blob.length > 0) {
+    // A gateway safety rejection is soft: the same turn usually succeeds when
+    // the retry lands on a healthy upstream project. Checked before quota/rate
+    // so its wording can never be read as a spend limit or throttle.
+    if (UPSTREAM_POLICY_TEXT.test(blob)) {
+      return { cls: 'transient', kind: 'upstream_policy' }
+    }
     const lower = blob.toLowerCase()
     if (lower.includes('authentication required') || lower.includes('auth_required')) {
       return { cls: 'auth' }

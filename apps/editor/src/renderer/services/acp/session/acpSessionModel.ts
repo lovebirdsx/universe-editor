@@ -62,7 +62,8 @@ export interface AcpMessage {
   /**
    * True when this user message was appended by the recovery machinery (the
    * automatic `CONTINUE_PROMPT_TEXT` continuation after an interrupted turn),
-   * not typed by the user. The UI demotes it and shows an auto-retry badge.
+   * not typed by the user. The UI renders it as a one-line auto-retry status
+   * row, never as a user bubble.
    * Also stamped on replayed history chunks whose text matches the continuation
    * sentinel exactly (best-effort — see `AcpSession.applyUpdate`).
    */

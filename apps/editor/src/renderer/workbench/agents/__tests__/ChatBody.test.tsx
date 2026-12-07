@@ -2096,7 +2096,6 @@ describe('ChatBody — cwd pill placement', () => {
       streaming: false,
     },
   }
-
   it('docks the pill above the prompt input for a blank session with a subdirectory cwd', () => {
     const { container } = renderChat(makeSession('s-blank', [], { cwd: 'X:/workspace/apps' }), {
       workspace: workspaceWithFolder('X:/workspace'),
@@ -2127,6 +2126,59 @@ describe('ChatBody — cwd pill placement', () => {
       workspaceOverrides(),
     )
     expect(container.querySelector('[data-testid="acp-session-cwd"]')).toBeNull()
+  })
+})
+
+describe('ChatBody — auto-retry continuation', () => {
+  const autoRetryTurn = (id: string, text = '继续'): TimelineItem => ({
+    kind: 'message',
+    id,
+    message: {
+      id,
+      role: 'user',
+      text,
+      blocks: [{ type: 'text', text }],
+      streaming: false,
+      autoRetry: true,
+    },
+  })
+
+  const authoredTurn = (id: string, text: string): TimelineItem => ({
+    kind: 'message',
+    id,
+    message: {
+      id,
+      role: 'user',
+      text,
+      blocks: [{ type: 'text', text }],
+      streaming: false,
+    },
+  })
+
+  it('renders the continuation as one compact row instead of a user bubble', () => {
+    const { container } = renderChat(makeSession('s-retry', [autoRetryTurn('ar1')]))
+    expect(container.querySelector('[data-testid="acp-auto-retry-row"]')).not.toBeNull()
+    expect(container.querySelector('[data-testid="acp-user-message-body"]')).toBeNull()
+    expect(container.textContent).not.toContain('继续')
+  })
+
+  it('keeps the row in the timeline while pinning the first authored turn', () => {
+    const { container } = renderChat(
+      makeSession('s-retry-first', [autoRetryTurn('ar1'), authoredTurn('u1', 'hello')]),
+    )
+    expect(container.querySelector('[data-testid="acp-auto-retry-row"]')).not.toBeNull()
+    expect(container.querySelector('[data-testid="acp-user-bar"]')?.textContent).toContain('hello')
+  })
+
+  it('docks the cwd pill when only a continuation exists', () => {
+    const { container } = renderChat(
+      makeSession('s-retry-only', [autoRetryTurn('ar1')], { cwd: 'X:/workspace/apps' }),
+      { workspace: workspaceWithFolder('X:/workspace') },
+    )
+    expect(container.querySelector('[data-testid="acp-user-bar"]')).toBeNull()
+    const pill = container.querySelector('[data-testid="acp-session-cwd"]')
+    expect(pill).not.toBeNull()
+    expect(pill!.closest('form')).not.toBeNull()
   })
 })
 

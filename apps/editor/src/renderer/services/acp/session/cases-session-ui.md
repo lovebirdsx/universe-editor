@@ -109,3 +109,22 @@ codex 侧曾整条缺链，症状=跨 worktree 看该 codex 会话显示**首条
 - 发起卡 action 嵌在 header `<button>` 内，必须是 `<span role="button" tabIndex={0}>` + `stopPropagation`，否则浏览器重排 DOM / 点击顺带折叠卡片。
 
 **跳转**走 `AcpSessionOutlineRegistry.get(session.id)?.scrollToKey(key)` + `focus()`：复用 outline 的展开阻塞祖先、focus ring 与虚拟列表 reveal；目标卡片自身**不展开**。**打开**复用结果卡既有的预览管线（`.md` → markdown preview，否则文件），`resolveOpenTarget` 继续支持 Ctrl/Cmd 侧组与 Alt 辅助窗口。
+
+## 上游错误文本：识别 → 紧凑错误行 → 重试期清理
+
+网关的失败信封由 fork 当作普通 `agent_message_chunk` 转发（没有 `[error]` 前缀），旧的 `isErrorMessage` 认不出，于是整段 JSON 以 Markdown 卡片铺开。三层收口：
+
+- **解析**：`packages/acp-view-model/src/errorText.ts` 的 `parseAcpErrorText()`（桌面 / 手机共用）。只在 `role === 'agent'` 且文本**开头**是 `API Error:` / `NNN - upstream:` / `[error]` 时命中；`API Error: 400 <散文>` 这类正文不会被误判（要求 JSON、`upstream:`、策略措辞或「状态码 + 大写词」之一作为 envelope 证据）。`UPSTREAM_POLICY_TEXT` 等正则也放在这里，`acpErrorClassify.ts` 不再自持一份。
+- **渲染**：`AcpErrorRow`（桌面）/ `ErrorRow`（手机）。header 一句话摘要（`describeAcpError` / `strings.errorSummary*`）+「详情」开关，详情默认收起，原始文本与格式化 JSON 都在里面；`defaultCollapsed()` 对错误消息**恒为 true**（早于 expanded 模式判断），所以「全部展开」不会把 JSON 铺满视口。粘性滚动的 header 选择器 `STICKY_HEADER_SELECTOR` 同时认 `data-sticky-header`。
+- **重试期清理**：`AcpSession._sendWithRecovery` 开头记 `preexistingIds`，在可重试分支 / 成功分支 / 两处终局 `[error]` 追加前调 `_dropUpstreamErrorTextMessages()`：只删 baseline 之后、`isUpstreamErrorText()` 命中的 agent 消息（renderer 自己的 `[error]` 与更早轮次不动），并 `_residentBytes = _measureResidentBytes()` 重算。`_noteAgentOutput(fromUpstreamError)` 仍 `_agentOutputCount++`（保留续跑语义）但不清 `retrying`，避免「错误文本刚流出 → 状态条闪掉 → RPC 再失败」的抖动。
+- **边界**：错误文本拼在正常输出**之后**不命中（宁可保留不误删）；历史回放时的旧错误仍显示紧凑行但不清理；清理不覆盖子 Agent 卡片内的 child message。
+
+## 自动重试补发消息：紧凑状态行
+
+恢复机制自动补发的 continuation（`AcpMessage.autoRetry === true`）不是用户回合，桌面 / 手机都只渲染一行「↻ 自动重试」：
+
+- **分流**：`ChatBody.TimelineSlot` 在错误行判断之前分流到 `AcpAutoRetryRow`（手机 `Timeline.MessageItem` → `AutoRetryRow`），不走 `CollapsibleSlot` / 用户气泡；正文不进 DOM，实际发送文本只在 `title`。
+- **不是卡片**：`isCollapsibleItem()` 对 autoRetry 返回 false；`describeAcpChatSlot()` 的 `card` / `message` 均为 false（否则折叠命令与 Copy as Image 会指向不存在的 body）；粘性滚动不给它 `data-sticky-header`（单行卡本来也过不了 `SHORT_CARD_EPSILON`）。
+- **不是首个用户回合**：ChatBody 的 `hasFirstUserMessage` / `firstUserIdx` / plan bar 锚点、`StickyUserMessageBar.firstUserItem()`、桌面 fork 列表与手机 `firstUserId` / `firstUserMessage()` 都必须用 `isUserAuthoredTurn()` 语义跳过 autoRetry；只改其中一处会让 autoRetry 恰为首条 user 时整行消失。
+- **手机协议**：`MobileTimelineMessageItem.autoRetry?` / `MobileMessageUpsertEvent.autoRetry?`（v30）；`validate.ts` 必须同步，否则网关出站自校验会把字段丢掉；`sessionStore.buildMessage()` 要在后缀 upsert 时从 existing 继承。
+- **大纲**：`acpTimelineOutline.itemLabel()` 对 autoRetry 固定显示本地化的「自动重试」，不显示「继续」或恢复指令首行。

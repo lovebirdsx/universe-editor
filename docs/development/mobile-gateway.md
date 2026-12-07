@@ -162,7 +162,7 @@ main 侧不直接读 `AcpSession`。
 - 不放 `packages/primitives`：primitives 有零依赖红线与 URI 内核定位，塞协议会污染其职责。
 - 不放 `packages/platform`：PWA 不应依赖编辑器内核，也不应把 Electron/Node 语义带进浏览器。
 
-**版本与握手**：`MOBILE_PROTOCOL_VERSION = 29`（v2 增加会话镜像帧；v3 增加交互命令、`requestId`、
+**版本与握手**：`MOBILE_PROTOCOL_VERSION = 30`（v2 增加会话镜像帧；v3 增加交互命令、`requestId`、
 `allowedOnMobile`、`permission_cleared` 元数据与命令幂等；v4 增加 `notification` 边沿、Web Push
 订阅、`client_state` 可见性与通知偏好；v5 增加工具卡的 `subagent` / `requiresUserDecision` 标记，
 供手机端「仅消息」过滤对齐桌面语义；v6 增加附件（`sendPrompt.attachmentIds`、消息
@@ -217,6 +217,7 @@ v27 增加子 Agent 卡片的 `subagentTail?`：运行中子 Agent 的最近一�
 并额外用 `subagentRunStartedAt` 锚点覆盖「spawn 卡已 settle、子 Agent 仍在运行」的场景。
 v28 增加会话重建帧 `session_restarting { ref }` / `session_replaced { ref, next }`（MCP 变更的「关闭+替换」不再被手机当成会话关闭，见 §4「会话重建」）。
 v29 增加只读命令 `getAccountUsage`，供手机会话状态行使用。PC 按 Agent 和主机汇总各窗口的读数，同一组优先选官方订阅，同来源取最新读数；不下发凭据，也不从会话上下文用量推算。返回 `complete` 标记登记窗口是否全部应答，不代表每个 Agent 都有额度。网关共用 20 秒预算：非强制读取不唤醒休眠 Agent，收到首个实际读数后最多再等 2 秒；协议的 `force: true` 使用完整预算。手机只发非强制请求，并按当前会话的 Agent 和主机筛选，收件箱不读取额度。会话处于前台时，页面进入、重连、回到前台、打开详情、回合结束或额度到期会触发按需读取，共用 30 秒自动请求间隔和在途去重。手机不做固定间隔轮询，不持久化额度结果。
+v30 增加自动重试标记：`MobileTimelineMessageItem.autoRetry?` / `MobileMessageUpsertEvent.autoRetry?`。恢复机制自动补发的 user 消息（`继续` 等）在手机端渲染为单行「自动重试」状态条，正文只在悬停提示里，与桌面一致；这类消息不算首条用户回合，也不带 fork / rewind 锚点。
 WS 建立后第一帧必须是
 `hello { protocolVersion, token, clientVersion, capabilities }`，服务端回
 `hello_ok { ..., serverTime, capabilities, webBuildId?, vapidPublicKey?, notificationPrefs? }`；
@@ -382,7 +383,8 @@ hasPendingElicitation / backgroundTaskCount / imageSupported? / updatedAt`（会
   `forkSupported / rewindSupported`（agent 能力位）与 `sideTaskOf`（父会话 durable id）/
   `sideTaskChildCount`（直接子任务数）。
 - `timeline` 为判别联合：`message`（正文、`streaming`、`hasNonText`、`attachments?`、
-  `images?`；v6 对 user 消息额外带 SDK 锚点 `messageId` 与 `canFork`）/ `toolCall`
+  `images?`；v6 对 user 消息额外带 SDK 锚点 `messageId` 与 `canFork`；v30 对恢复机制自动补发的
+  user 消息带 `autoRetry: true`，手机端据此渲染单行状态条）/ `toolCall`
   （`toolKind`、`status`、preview、diff 增删行数；可带 `subagent` / `requiresUserDecision`
   标记，手机端「仅消息」据此保留子 Agent、计划确认与需决策卡片；v8 另带可选的
   `startedAt` / `durationMs` / `settleReason` / `syntheticDenial`，用于底部当前进展行的

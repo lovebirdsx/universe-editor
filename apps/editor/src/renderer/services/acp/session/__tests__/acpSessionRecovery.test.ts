@@ -5,7 +5,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   MAX_RECOVERY_ATTEMPTS,
+  RATE_LIMIT_MAX_ATTEMPTS,
   SessionRecovery,
+  UPSTREAM_POLICY_MAX_ATTEMPTS,
   recoveryBackoffMs,
   retryBudgetFor,
 } from '../acpSessionRecovery.js'
@@ -53,17 +55,62 @@ describe('recoveryBackoffMs', () => {
     // countdown from reading as a hang; buying attempts beats growing one gap.
     expect(waits.reduce((sum, ms) => sum + ms, 0)).toBe(290_000)
   })
+
+  it('holds an upstream-policy episode open for minutes without a long countdown', () => {
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0.999)
+    const waits = [2, 3, 4, 5, 6, 7, 8, 9].map((attempt) =>
+      recoveryBackoffMs(attempt, 'upstream_policy'),
+    )
+    random.mockRestore()
+    // The first two hops match `transient` so a one-off rejection still clears in
+    // seconds; the tail rides out a project-pool outage, and attempt 9 clamps.
+    expect(waits).toEqual([2_000, 8_000, 20_000, 45_000, 60_000, 60_000, 60_000, 60_000])
+    expect(waits.slice(0, 7).reduce((sum, ms) => sum + ms, 0)).toBe(255_000)
+  })
+
+  it('jitters upstream-policy waits downward only, never past the table value', () => {
+    for (const [attempt, base] of [
+      [2, 2_000],
+      [3, 8_000],
+      [4, 20_000],
+      [5, 45_000],
+      [6, 60_000],
+      [8, 60_000],
+      [9, 60_000],
+    ] as const) {
+      for (let i = 0; i < 50; i++) {
+        const ms = recoveryBackoffMs(attempt, 'upstream_policy')
+        expect(ms).toBeGreaterThanOrEqual(Math.floor(base * 0.75))
+        expect(ms).toBeLessThanOrEqual(base)
+      }
+    }
+  })
 })
 
 describe('retryBudgetFor', () => {
-  it('maps the retryable classes and refuses the rest', () => {
-    expect(retryBudgetFor('rate_limited')).toEqual({ profile: 'rate_limit', maxAttempts: 8 })
-    expect(retryBudgetFor('transient')).toEqual({
-      profile: 'transient',
-      maxAttempts: MAX_RECOVERY_ATTEMPTS,
+  it('maps the retryable verdicts and refuses the rest', () => {
+    expect(retryBudgetFor({ cls: 'rate_limited', kind: 'http_429' })).toEqual({
+      profile: 'rate_limit',
+      maxAttempts: RATE_LIMIT_MAX_ATTEMPTS,
     })
+    expect(retryBudgetFor({ cls: 'transient', kind: 'upstream_policy' })).toEqual({
+      profile: 'upstream_policy',
+      maxAttempts: UPSTREAM_POLICY_MAX_ATTEMPTS,
+    })
+    // Only the exact policy kind gets the long budget — a plain transient blip
+    // (overloaded / 5xx / usage-accounting crash) keeps its few-second budget.
+    for (const verdict of [
+      { cls: 'transient', kind: 'overloaded' },
+      { cls: 'transient', kind: 'cli_usage_accounting_crash' },
+      { cls: 'transient' },
+    ] as const) {
+      expect(retryBudgetFor(verdict)).toEqual({
+        profile: 'transient',
+        maxAttempts: MAX_RECOVERY_ATTEMPTS,
+      })
+    }
     for (const cls of ['quota', 'auth', 'fatal', 'agent_crash'] as const) {
-      expect(retryBudgetFor(cls)).toBeUndefined()
+      expect(retryBudgetFor({ cls })).toBeUndefined()
     }
   })
 })
@@ -107,6 +154,33 @@ describe('SessionRecovery', () => {
       maxAttempts: MAX_RECOVERY_ATTEMPTS,
       reason: 'http_503',
     })
+  })
+
+  it('counts only output-driven episode clears', () => {
+    const retrying = {
+      phase: 'retrying' as const,
+      attempt: 2,
+      maxAttempts: MAX_RECOVERY_ATTEMPTS,
+      reason: 'http_503',
+    }
+
+    // Output arriving mid-backoff is a late frame from the failed attempt:
+    // neither an episode end nor a recovery signal.
+    rec.set({ ...retrying, nextAttemptAt: Date.now() + 2_000 })
+    expect(rec.clearByOutput()).toBe(false)
+    expect(rec.state.get()?.phase).toBe('retrying')
+    expect(rec.outputClearCount).toBe(0)
+
+    // Output from the in-flight attempt proves recovery.
+    rec.set(retrying)
+    expect(rec.clearByOutput()).toBe(true)
+    expect(rec.state.get()).toBeUndefined()
+    expect(rec.outputClearCount).toBe(1)
+
+    // User dismissal / success go through clear(), not a recovery signal.
+    rec.set(retrying)
+    rec.clear()
+    expect(rec.outputClearCount).toBe(1)
   })
 
   it('leaves states alone that have no in-place attempt to mark', () => {

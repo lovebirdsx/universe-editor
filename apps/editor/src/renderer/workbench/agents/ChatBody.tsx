@@ -43,6 +43,7 @@ import {
   localize,
   URI,
 } from '@universe-editor/platform'
+import { parseAcpErrorText } from '@universe-editor/acp-view-model'
 import { useObservable, useOptionalService, useService } from '../useService.js'
 import {
   IAcpSessionService,
@@ -90,6 +91,8 @@ import {
   type OwnerFrame,
 } from '@universe-editor/workbench-ui'
 import { MessageContent } from './MessageContent.js'
+import { AcpErrorRow } from './AcpErrorRow.js'
+import { AcpAutoRetryRow } from './AcpAutoRetryRow.js'
 import { describeAcpChatSlot, focusSurfaceFromEvent, slotKeyFromEvent } from './chatContextSlot.js'
 import { LinkHintsOverlay } from '../markdown/linkHints/LinkHintsOverlay.js'
 import { useMarkdownLinkHintsHost } from '../markdown/linkHints/useMarkdownLinkHintsHost.js'
@@ -112,7 +115,13 @@ import { TimelineHiddenActivity } from './TimelineHiddenActivity.js'
 import { UserMessageItem } from './UserMessageItem.js'
 import { AgentChatContextMenu, type AgentChatContextMenuState } from './AgentChatContextMenu.js'
 import { StickyScrollOverlay } from './StickyScrollOverlay.js'
-import { buildStickyKey, findByStickyKey, itemSlotKey, PLAN_SLOT_KEY } from './stickyScroll.js'
+import {
+  buildStickyKey,
+  findByStickyKey,
+  itemSlotKey,
+  PLAN_SLOT_KEY,
+  STICKY_HEADER_SELECTOR,
+} from './stickyScroll.js'
 import { buildExploreResultLinks, exploreResultPropsFor } from './exploreResultLinks.js'
 import {
   AcpSessionOutlineRegistry,
@@ -122,9 +131,11 @@ import { ISessionBookmarkService } from '../../services/acp/session/sessionBookm
 import {
   collectTimelineRows,
   foldedAncestorKeys,
+  isAutoRetryMessage,
   isCollapsibleItem,
   isMessageRendered,
   isSubagentSlot,
+  isUserAuthoredTurn,
   resolveCollapsed,
   type CollapseState,
 } from './timelineCollapse.js'
@@ -342,12 +353,10 @@ function ChatSessionBody({
   // Null outside an editor group — only the editor host restores focus.
   const group = useEditorGroup()
   const timeline = useObservable(session.timeline)
-  // The sticky bar pins the first user message; until one exists the session is
-  // "blank" and the cwd pill docks above the prompt input instead (it shares
-  // the sticky bar's header row once the bar appears — see PromptInput).
-  const hasFirstUserMessage = timeline.some(
-    (item) => item.kind === 'message' && item.message.role === 'user',
-  )
+  // The sticky bar pins the first user-authored message; until one exists the
+  // session is "blank" and the cwd pill docks above the prompt input instead (it
+  // shares the sticky bar's header row once the bar appears — see PromptInput).
+  const hasFirstUserMessage = timeline.some(isUserAuthoredTurn)
   const isReplayingHistory = useObservable(session.isReplayingHistory)
   const hasTimelineContent = hasRenderableTimelineContent(timeline)
   const containerRef = useRef<HTMLDivElement | null>(null)
@@ -945,9 +954,7 @@ function ChatScroll({
   // and highlight ranges then cover messages that virtualization would unmount.
   // Only slots the display mode keeps are searched: a hidden row has no DOM to
   // highlight, and the find bar's count should match what the user can see.
-  const firstUserIdx = filteredTimeline.findIndex(
-    (it) => it.kind === 'message' && it.message.role === 'user',
-  )
+  const firstUserIdx = filteredTimeline.findIndex(isUserAuthoredTurn)
   const displayTimeline = useMemo(
     () =>
       firstUserIdx >= 0
@@ -2024,7 +2031,7 @@ function ChatScroll({
       // useful end here. The pinned plan bar renders outside the scroll container
       // too, so it joins the sequence right after the first user message — the
       // visual stacking order of the bars above the container.
-      const firstUser = list.find((it) => it.kind === 'message' && it.message.role === 'user')
+      const firstUser = list.find(isUserAuthoredTurn)
       const rows = collectTimelineRows(
         list,
         collapse,
@@ -2628,6 +2635,35 @@ const TimelineSlot = memo(function TimelineSlot({
       if (!isMessageRendered(m, false)) {
         return null
       }
+      // Recovery's automatic continuation is a system event, not a user bubble:
+      // one status line, with the sent text behind a tooltip.
+      if (isAutoRetryMessage(m)) {
+        return (
+          <AcpAutoRetryRow
+            text={m.text}
+            slotKey={key}
+            isFocused={isFocused}
+            {...(bookmark !== undefined ? { bookmark } : {})}
+          />
+        )
+      }
+      // An upstream gateway streams its error envelope as an ordinary agent
+      // chunk; render it as a compact row instead of a full Markdown card.
+      const errorInfo = m.role === 'agent' ? parseAcpErrorText(m.text) : undefined
+      if (errorInfo !== undefined) {
+        return (
+          <AcpErrorRow
+            info={errorInfo}
+            messageId={m.id}
+            slotKey={key}
+            collapsed={collapsed}
+            onToggle={() => onToggleCollapse(key)}
+            session={session}
+            isFocused={isFocused}
+            {...(bookmark !== undefined ? { bookmark } : {})}
+          />
+        )
+      }
       const showCaret = sessionRunning && m.streaming && !collapsed
       const isUser = m.role === 'user'
       const className = styles['messageItem'] + focusedClass
@@ -2666,7 +2702,6 @@ const TimelineSlot = memo(function TimelineSlot({
               {...(m.selectionContexts !== undefined
                 ? { selectionContexts: m.selectionContexts }
                 : {})}
-              {...(m.autoRetry === true ? { autoRetry: true } : {})}
             />
           ) : (
             <MessageContent blocks={m.blocks} streaming={m.streaming} />
@@ -2791,6 +2826,8 @@ function estimateRow(item: TimelineItem | undefined, collapsed: boolean): number
     case 'message': {
       const lines = estimateLineCount(item.message.text)
       const free = 60 + lines * 21
+      // A compact auto-retry status row, not a user bubble.
+      if (isAutoRetryMessage(item.message)) return 40
       // User prompts are clamped to a fixed max-height and scroll internally, so
       // their row height saturates instead of growing with the body.
       if (item.message.role === 'user') return Math.min(free, ESTIMATE_USER_MAX)
@@ -2872,7 +2909,7 @@ const STICKY_REVEAL_GAP = 8
 // One header height clears the self-pin threshold (top <= scrollTop); ancestors,
 // whose tops sit higher still, keep pinning above the revealed card.
 function stickyRevealOffset(node: HTMLElement): number {
-  const header = node.querySelector<HTMLElement>('button[data-testid="acp-collapsible-toggle"]')
+  const header = node.querySelector<HTMLElement>(STICKY_HEADER_SELECTOR)
   const headerHeight = header?.getBoundingClientRect().height ?? 0
   return headerHeight + STICKY_REVEAL_GAP
 }

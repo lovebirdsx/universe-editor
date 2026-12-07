@@ -64,8 +64,12 @@ export function sessionDeltaFrame(
   return { type: 'session_delta', seq, ref, events }
 }
 
-export function userMessage(id: string, text: string): MobileTimelineMessageItem {
-  return { kind: 'message', id, role: 'user', text, streaming: false }
+export function userMessage(
+  id: string,
+  text: string,
+  overrides: Partial<MobileTimelineMessageItem> = {},
+): MobileTimelineMessageItem {
+  return { kind: 'message', id, role: 'user', text, streaming: false, ...overrides }
 }
 
 export function agentMessage(

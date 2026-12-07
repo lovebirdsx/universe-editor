@@ -348,22 +348,6 @@
   max-height: 160px;
 }
 
-/* Recovery-sent continuation ("继续"): demoted so it doesn't read as a
-   user-typed bubble. */
-.userMessageBody[data-auto-retry='true'] {
-  opacity: 0.6;
-}
-
-.userMessageAutoBadge {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  margin-bottom: 2px;
-  font-size: 11px;
-  line-height: 16px;
-  color: var(--vscode-agent-messageRoleForeground, #888);
-}
-
 .userMessageBody[data-collapsed='true'][data-overflow='true']::after {
   content: '';
   position: absolute;
@@ -2859,6 +2843,144 @@
 .recoveryCancel:hover {
   background: var(--vscode-badge-background, #333);
   color: var(--vscode-foreground, #ddd);
+}
+
+/* Compact failed-turn row: one sentence in the header, raw text behind the
+   details toggle. Kept to a single line of vertical space when collapsed. */
+.acpErrorRow {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border-radius: 4px;
+  border-left: 2px solid var(--vscode-errorForeground, #f14c4c);
+  background: var(--vscode-agent-messageBackground, #2a2a2a);
+}
+
+.acpErrorHeader {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 4px 8px;
+}
+
+.acpErrorIcon {
+  flex-shrink: 0;
+  color: var(--vscode-errorForeground, #f14c4c);
+}
+
+.acpErrorBookmark {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  border-radius: 8px;
+  background: var(--vscode-badge-background, #333);
+  color: var(--vscode-badge-foreground, #fff);
+  font-size: calc(var(--agent-font-size, 12px) * 0.714);
+}
+
+.acpErrorSummaryButton {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.acpErrorSummary {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--vscode-agent-messageRoleForeground, #aaa);
+}
+
+.acpErrorToggleLabel {
+  flex-shrink: 0;
+  font-size: calc(var(--agent-font-size, 12px) * 0.857);
+  color: var(--vscode-descriptionForeground, #9d9d9d);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.acpErrorRetry {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  font-size: calc(var(--agent-font-size, 12px) * 0.857);
+  font-family: var(--agent-font-family, var(--font-ui));
+  border: 0;
+  border-radius: 3px;
+  cursor: pointer;
+  color: var(--vscode-button-foreground, #fff);
+  background: var(--vscode-button-background, #0e639c);
+}
+
+.acpErrorDetails {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 0 8px 8px 22px;
+}
+
+.acpErrorDetailsBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: calc(var(--agent-font-size, 12px) * 0.857);
+  color: var(--vscode-descriptionForeground, #9d9d9d);
+}
+
+.acpErrorCopy {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 4px;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--vscode-textLink-foreground, #4fa6e2);
+  cursor: pointer;
+}
+
+.acpErrorCopy:hover {
+  background: var(--vscode-toolbar-hoverBackground, #ffffff1a);
+}
+
+.acpErrorRaw {
+  margin: 0;
+  padding: 6px 8px;
+  max-height: 240px;
+  overflow: auto;
+  border-radius: 3px;
+  background: var(--vscode-textCodeBlock-background, #1e1e1e);
+  color: var(--vscode-editor-foreground, #ddd);
+  font-family: var(--agent-font-family, monospace);
+  font-size: calc(var(--agent-font-size, 12px) * 0.857);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.acpErrorJson summary {
+  padding: 2px 0;
+  font-size: calc(var(--agent-font-size, 12px) * 0.857);
+  color: var(--vscode-descriptionForeground, #9d9d9d);
+  cursor: pointer;
 }
 
 .questionCard {

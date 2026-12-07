@@ -15,6 +15,12 @@ import type { AcpChildItem, TimelineItem } from '../../services/acp/session/acpS
  *  in keyboard navigation (Alt+J/K/P) like any timeline slot. */
 export const PLAN_SLOT_KEY = 'p:plan'
 
+/** A card's header, for sticky measurement and jump-offset accounting. Most
+ *  cards use CollapsibleSlot's toggle button; the compact error row marks its
+ *  own header line with `data-sticky-header`. First match in DOM order wins. */
+export const STICKY_HEADER_SELECTOR =
+  '[data-sticky-header], button[data-testid="acp-collapsible-toggle"]'
+
 /** Stable per-card identity, shared with ChatBody's timeline keys (`m:`/`t:`/`c:`/`r:`). */
 export function itemSlotKey(item: {
   readonly kind: 'message' | 'toolCall' | 'compaction' | 'resurrection'

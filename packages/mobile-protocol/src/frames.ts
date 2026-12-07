@@ -123,6 +123,8 @@ export interface MobileTimelineMessageItem {
   messageId?: string
   /** Whether fork may target this turn (first user turn is rewind-only). */
   canFork?: boolean
+  /** Recovery's automatic continuation; rendered as a one-line status row. */
+  autoRetry?: boolean
 }
 
 export interface MobileTimelineToolCallItem {
@@ -1240,6 +1242,7 @@ export interface MobileMessageUpsertEvent {
   hasNonText?: boolean
   messageId?: string
   canFork?: boolean
+  autoRetry?: boolean
 }
 
 export interface MobileToolCallUpsertEvent {

@@ -1,6 +1,6 @@
 # cases-session-recovery
 
-> 本文从 `services/acp/session/CLAUDE.md` 拆出，范围是：会话**断连/空闲回收/休眠唤醒/取消恢复/空会话热重连重建**的逐案细节——空闲进程回收、唤醒两档策略、lastActivityAt 防抖动、关窗停 agent、`isDormant` 三符号判定、断连时挂起卡、cancel 恢复三连、`_sendWithRecovery` retrying 残留、CLI usage 记账崩溃的 transient 归类。路由入口见 [CLAUDE.md](CLAUDE.md)「关键架构决策」与「易踩坑速记」。
+> 本文从 `services/acp/session/CLAUDE.md` 拆出，范围是：会话**断连/空闲回收/休眠唤醒/取消恢复/空会话热重连重建**的逐案细节——空闲进程回收、唤醒两档策略、lastActivityAt 防抖动、关窗停 agent、`isDormant` 三符号判定、断连时挂起卡、cancel 恢复三连、`_sendWithRecovery` retrying 残留、CLI usage 记账崩溃的 transient 归类、上游策略误拒的 transient 归类。路由入口见 [CLAUDE.md](CLAUDE.md)「关键架构决策」与「易踩坑速记」。
 
 ## 空闲进程回收
 
@@ -72,9 +72,18 @@ claude CLI 按 `_meta.messageId` 对 prompt 去重：已收到过的 uuid 直接
 
 ## `_sendWithRecovery` 返回时 `recovery` 绝不停留在 `phase:'retrying'`
 
-RecoveryBar 只渲染当前 state，倒计时定时器 fire 完就没人再推进它；残留的 `retrying` 会永久转圈且没有 Retry 按钮（症状指纹：状态条卡在「Agent temporarily unavailable. Retrying… (2/3)」、倒计时归零后文案不再变，只能手动点 ×）。收尾责任按出口各自负责、**刻意不用统一 finally**（`agent_crash` 分支把 recovery 交棒给 reconnect tier，统一 finally 会误标成 exhausted）：成功 → clear；abort 分支（`AcpAbortError`）→ clear；退避 sleep 被打断的 catch → clear（这两处都在 `!this._reconnecting` 守卫内——Stop/× 是取消不是失败，不给 manual-retry 条）；`agent_crash` → 交棒 `_handleConnectionLost` 覆盖成 `reconnecting`、**勿收尾**；终止分支 → `!this._reconnecting && (attempt > 1 || budget !== undefined)` 写 `exhausted` + `_failedPrompt`（`budget` 由 `retryBudgetFor(verdict.cls)` 单点求值，`reason` 走 `retryReason(verdict)`：限流固定成 `'rate_limited'` 这个稳定 token，其余用 `verdict.kind ?? verdict.cls`）——非可重试类的 fatal/quota/auth 在「重试后的下一次尝试」收场也要落 exhausted，否则残留 retrying。配套约定：**看门狗豁免只认 `recovery.hasPending`**（有真实定时器），不认「有 state」——残留 retrying 无定时器必须回落 stall watchdog；**idle reaper 只豁免进行中的 recovery**（`retrying`/`reconnecting`），`exhausted` 是终态不阻止回收，否则 fatal/quota/auth 终态会让 agent 进程永远不被空闲回收（等于用内存不释放换状态残留）。
+RecoveryBar 只渲染当前 state，倒计时定时器 fire 完就没人再推进它；残留的 `retrying` 会永久转圈且没有 Retry 按钮（症状指纹：状态条卡在「Agent temporarily unavailable. Retrying… (2/3)」、倒计时归零后文案不再变，只能手动点 ×）。收尾责任按出口各自负责、**刻意不用统一 finally**（`agent_crash` 分支把 recovery 交棒给 reconnect tier，统一 finally 会误标成 exhausted）：成功 → clear；abort 分支（`AcpAbortError`）→ clear；退避 sleep 被打断的 catch → clear（这两处都在 `!this._reconnecting` 守卫内——Stop/× 是取消不是失败，不给 manual-retry 条）；`agent_crash` → 交棒 `_handleConnectionLost` 覆盖成 `reconnecting`、**勿收尾**；终止分支 → `!this._reconnecting && (attempt > 1 || budget !== undefined)` 写 `exhausted` + `_failedPrompt`（`budget` 由 `retryBudgetFor(verdict)` 单点求值，`reason` 走 `retryReason(verdict)`：限流固定成 `'rate_limited'` 这个稳定 token，其余用 `verdict.kind ?? verdict.cls`）——非可重试类的 fatal/quota/auth 在「重试后的下一次尝试」收场也要落 exhausted，否则残留 retrying。配套约定：**看门狗豁免只认 `recovery.hasPending`**（有真实定时器），不认「有 state」——残留 retrying 无定时器必须回落 stall watchdog；**idle reaper 只豁免进行中的 recovery**（`retrying`/`reconnecting`），`exhausted` 是终态不阻止回收，否则 fatal/quota/auth 终态会让 agent 进程永远不被空闲回收（等于用内存不释放换状态残留）。
 
 **attempt 在途期间允许保留 `retrying`，但 state 必须不带 `nextAttemptAt`**：退避 `sleep` 正常结束后、真正发包前调用 `recovery.markAttemptDispatched()`（`acpSessionRecovery.ts`），它把 state 重建为同内容、无 `nextAttemptAt` 的形状——倒计时消失（RecoveryBar 退回无倒计时的「Retrying… (n/m)」），episode 仍在。`applyUpdate` 的可见输出计数统一走 `_noteAgentOutput()`，在收到该 attempt 首个可见输出时立即 `clear()`，不等整条 `session/prompt` RPC settle（长 turn、vendor `no_result`/idle 不 settle 时，等 RPC 结束才清会让横幅在 agent 明显恢复后仍残留数分钟）。**`nextAttemptAt` 守卫是承重的**：退避等待中 `clear()` 会 `_cancelTimer()` 并 reject sleep，等于取消自动重试——退避期间迟到的旧 attempt 输出绝不能触发清除。成功分支的 clear 仍负责「零可见输出但 RPC 成功」的收尾；`exhausted` / `agent_crash` / reconnect 档不动。在途 attempt 的 `hasPending === false`，继续受 stall watchdog 监管；在途期间点 × 只清条、不 abort RPC（Stop 才是中止手段）。
+
+**可见输出恢复后再次失败 = 新 episode，预算从满额重计（`clearByOutput` / `outputClearCount`）**：一次在途重试只要流出了普通可见输出（`AGENT_OUTPUT_UPDATE_KINDS`：消息 / 思考 / 工具调用 / plan），`_noteAgentOutput` 就经 `SessionRecovery.clearByOutput()` 收起恢复条——这本身就是 Agent 已恢复的证据。该 attempt 随后仍失败时，`_sendWithRecovery` 在 `retryBudgetFor(verdict)` 之后、`retryable` 判定之前比较本次发包时快照的 `outputClearCount`：计数变了就把 `attempt` 重置为 1，于是下一次重试重新显示 `(2/N)`（而不是接着 `(3/N)`），退避也回到第一档。两个边界是承重的：
+
+- **只对有预算的错误（`budget !== undefined`）重置**：fatal/quota/auth 保持原 `attempt`，终止分支的 `attempt > 1 || budget !== undefined` 照常写 `exhausted` + `_failedPrompt`，错误行的手动 Retry 与 continuation 锚点不丢。若无条件重置，这些终态会跳过 exhausted，失去一键 Retry。
+- **上游错误文本不算恢复**：`_noteAgentOutput(fromUpstreamError)` 在清条之前 return，不调用 `clearByOutput`、不涨计数；否则网关每次都先流一帧错误文本再拒稿，预算会被无限重置。
+
+**为什么用显式计数而不是 `recovery.state.get() === undefined`**：state 变 undefined 还可能来自用户点 ×（`cancelRecovery` 的 `clear()`）或并发 steering turn 的清条；`clear()` 与 `clearByOutput()` 的分叉把「因输出而恢复」从其它清条里分离出来。计数器仍是 per-session 全局的，并发 steering 时别的 turn 的输出也能让本 loop 重置预算——与本节末尾记录的共享恢复条局限同源。
+
+**无限重试余量（有意接受）**：只要每次失败前都先产出普通可见输出，重置会反复发生，`_sendWithRecovery` 理论上可以不收敛；语义上这是对的（输出即恢复），用户可随时 Stop 中止。上游错误帧被排除在外，正是防止网关持续拒稿把这条路径变成热循环。
 
 ## claude CLI usage 记账崩溃：按 message 文本归类 transient 自动续跑
 
@@ -85,6 +94,24 @@ RecoveryBar 只渲染当前 state，倒计时定时器 fire 完就没人再推�
 **编辑器侧修法**：`apps/editor/src/renderer/services/acp/session/acpErrorClassify.ts` 的 `CLI_USAGE_ACCOUNTING_CRASH_TEXT` 按 message 文本识别（JSC 与 V8 两种措辞、任意 minified 标识符）→ 归类 `transient` + kind `cli_usage_accounting_crash` → `_sendWithRecovery` 自动发「继续」续跑，不再 fatal。
 
 **最小复现**：mock Anthropic SSE 端点，让 usage 里出现缺 `model` 的条目（如 `advisor_message`）即复现一字不差的错误。须用 `CLAUDE_CONFIG_DIR` 隔离配置——`--settings '{}'` 屏蔽不了 `~/.claude/settings.json` 里的 env。
+
+## 上游网关按策略误拒（400 FAILED_PRECONDITION / terms of use）：按 upstream_policy 长档重试（cls 仍是 transient）
+
+**现象**：claude 会话在工具调用后的续轮偶发报 `API Error: 400 上游返回错误：… {"message":"Request rejected in accordance with Anthropic's terms of use and policies [Entity type: Project].","status":"FAILED_PRECONDITION"}`；同一上下文点「继续」立刻成功。不是会话内容被判定违规，也不是编辑器 bug。
+
+**根因链**：网关上游是 Vertex AI 上的 Anthropic 模型；`FAILED_PRECONDITION` 是 Google Cloud 的错误形态，`[Entity type: Project]` 表示拦截实体是上游 GCP project（项目池轮换时命中被标记/限流的 project）。CLI 把它落成 synthetic assistant 帧（`model:"<synthetic>"`、`isApiErrorMessage:true`、`error:"unknown"`），fork 实时路径先发一条 `agent_message_chunk` 文本、再让 `session/prompt` 以 `-32603` + `data.errorKind` 失败。`classifyAcpError` 对 `unknown` 走文本兜底，而 `TRANSIENT_TEXT` 的 `5\d\d` 匹配不到 400 → fatal → 不重试，用户只看到 `[error]`。
+
+**编辑器侧修法**：`acpErrorClassify.ts` 新增 `UPSTREAM_POLICY_TEXT`（锚定 `rejected in accordance with … terms of use and polic`，兼容 U+2019）→ 文本兜底最前面判 `transient` + kind `upstream_policy`；`invalid_request` 窄门只对该精确措辞放行（SDK 可能把网关 400 标成这个 kind），其余 `invalid_request` 保持 fatal。预算由 `retryBudgetFor(verdict)` 按 **kind** 选择 `upstream_policy` 专用档：8 次尝试 / `2s+8s+20s+45s+60s×3`（累计 255s ≈ 4 分钟，单跳仍封顶 60s）；只有该 kind 走长档，`overloaded` / 5xx / `cli_usage_accounting_crash` 等其它 transient 仍是 3 次 / 2s+8s。耗尽后 RecoveryBar 用专门文案（`acp.recovery.upstreamPolicy*`）并保留 Retry。
+
+**为什么 3 次不够（2026-12 现场，session `b0b8167f-…`）**：同一会话 33 分钟窗口内出现 6 次同款误拒，组成 2 个 episode（初始 prompt、第一次手动 Retry）。每个 episode 恰好用满 3 次 attempt：2.077s / 2.086s 对应 auto attempt 2（2s 档），8.082s / 8.078s 对应 auto attempt 3（8s 档）；每次 attempt 本身要跑约 5–9 分钟才撞上误拒，所以 3 次只覆盖约 15–18 分钟。用户在 error 后 10.175s 和 388.195s 各手动 Retry 一次，第二次成功——这就是长档的依据。**注意 attempt 数与等待不是一回事**：墙钟时间主要由每次 attempt 的时长决定，255s 退避只是零头。
+
+**边界（别扩大）**：
+
+- `FAILED_PRECONDITION` **单独不能作为判据**：30MB 请求体积上限、Vertex 组织策略（`constraints/vertexai.allowedPartnerModelFeatures`）用同一状态码，重试永远失败；`UPSTREAM_POLICY_TEXT` 只认条款措辞。
+- 不要把 `invalid_request` 整体改成 fall-through：`TRANSIENT_TEXT` 的 `timed? ?out` / `\b5\d\d\b`、`QUOTA_TEXT` 的 `billing`/`credits` 会把真正的请求形状 400 误吞进重试。
+- 长档只按 `kind === 'upstream_policy'` 选：不要因为同属 `cls='transient'` 就把整个 transient 档拉长，也不要抬 `MAX_RECOVERY_ATTEMPTS`（重连档共用）。
+
+**已知表现**：流式错误帧**不会**收起恢复条（`_noteAgentOutput` 的 `fromUpstreamError` 分支在清条前 return），因此也不会触发「输出恢复后重置预算」；错误帧仍计入可见输出，所以重试会发「继续」而非原文（与 429 同款行为）。每个 attempt 的错误文本会在重试前排干（`_dropUpstreamErrorTextMessages`），最终失败只留一条 `[error]` 紧凑错误行。
 
 ## 限流（429）走独立重试档：分钟级预算、单跳 60s 封顶
 
@@ -97,9 +124,9 @@ RecoveryBar 只渲染当前 state，倒计时定时器 fire 完就没人再推�
 - **分类**：新增 `rate_limited` 一类——codex 结构化 429（`httpConnectionFailed` / `responseStreamConnectionFailed` / `responseStreamDisconnected` / `responseTooManyFailedAttempts` 任一带 `httpStatusCode: 429`）、字符串 `rateLimitExceeded`、claude `errorKind: 'rate_limit'`、文本兜底 `\b429\b|\brate[ _-]?limit|too many requests`。`overloaded`（529）刻意留在 `transient`：上游忙是短时现象，长窗口语义只给限流。文本兜底**同时看 `data.message`**（见下条「错误文案」）：`codexErrorInfo` 是可选字段，省略时结构化分支什么都拿不到，只读 SDK 的 `Internal error` 会把 429 判成 fatal，一分钟预算都不会给。
 - **文本正则要收紧**：限流档现在是「误判一次白等 5 分钟」，所以 `RATE_LIMIT_TEXT` 写 `\brate[ _-]?limit` 而不是 `rate.?limit`——后者的 `.` 匹配任意字符，且少了前导词界，`moderate limitation` 里就藏着 `rate limit`。前导 `\b` 是承重的，尾界则**不能**加（会连 `rate-limited`/`rate limited` 一起漏掉）。
 - **QUOTA 必须排在限流之前判定**（`QUOTA_TEXT` → `RATE_LIMIT_TEXT` → `TRANSIENT_TEXT` 的顺序即优先级）：真实 429 报文常同时含 `quota`/`usage limit`/`credits`，额度耗尽不可重试，误判成限流会白等 5 分钟。结构化数据永远优先于文本，所以 codex `usageLimitExceeded`、claude `billing_error` 不受这个顺序影响。
-- **预算**（`acpSessionRecovery.ts` 的 `retryBudgetFor`）：限流 8 次尝试、退避 `5/15/30/60×4`（累计 290s ≈ 5 分钟）；其余 transient 保持 3 次 / 2s+8s。**单跳封顶 60s**——状态条只有一行倒计时，两分钟不变的数会被读成卡死；限流窗口按上游自己的节奏放开，买次数比拉长单跳划算。**封顶必须在 jitter 之后**（`Math.min(jittered, base)`）：先封顶再抖动会让末档实际最长 75s，与文案承诺的「单次最多 1 分钟」不符，而表值一旦是硬上限，抖动就只能把某一跳提前——它的目的是打散重试时刻，不是拉长等待。
+- **预算**（`acpSessionRecovery.ts` 的 `retryBudgetFor`）：限流 8 次尝试、退避 `5/15/30/60×4`（累计 290s ≈ 5 分钟）；上游策略误拒（`kind='upstream_policy'`）8 次尝试、退避 `2/8/20/45/60×3`（累计 255s ≈ 4 分钟，前两跳与 transient 相同）；其余 transient 保持 3 次 / 2s+8s。**单跳封顶 60s**——状态条只有一行倒计时，两分钟不变的数会被读成卡死；限流窗口按上游自己的节奏放开，买次数比拉长单跳划算。**封顶必须在 jitter 之后**（`Math.min(jittered, base)`）：先封顶再抖动会让末档实际最长 75s，与文案承诺的「单次最多 1 分钟」不符，而表值一旦是硬上限，抖动就只能把某一跳提前——它的目的是打散重试时刻，不是拉长等待。
 - **`MAX_RECOVERY_ATTEMPTS` 仍是重连档的预算**，别跟着改长（`_reconnectSession` 与 `sealRecoveryFailure` 共用它）。
-- **终止分支的判定**从 `verdict.cls === 'transient'` 泛化成 `budget !== undefined`（预算由 `retryBudgetFor(cls)` 单点求值），否则限流重试耗尽后会停在 `retrying`（即本文第 15 条坑）。
+- **终止分支的判定**从 `verdict.cls === 'transient'` 泛化成 `budget !== undefined`（预算由 `retryBudgetFor(verdict)` 单点求值），否则限流重试耗尽后会停在 `retrying`（即本文第 15 条坑）。长档中途降为更短预算或 fatal 时，exhausted 的 `maxAttempts` 用 `Math.max(attempt, ...)` 兜底，避免出现 `(4/3)` 这种失真比值。
 - **UI**：`recovery.reason = 'rate_limited'` 是稳定 token（细粒度 kind 只进遥测），RecoveryBar 据此说「模型服务正在限流」而不是通用的「暂时不可用」，耗尽后同样保持限流文案。
 - **错误文案**：`formatAcpErrorMessage` 增 `data.message` 兜底——codex 的可读文案在 `RequestError.data.message` 里，而 SDK 自己的 message 恒为 `Internal error`；不兜底的话预算耗尽后用户只看到 `[error] Internal error`。`agent_crash` 分支同样改用它：崩溃是从 `data.details` 认出来的，那行的 message 也只是 `Internal error`，改成拼接后用户才看得到真正的 TypeError。
 
@@ -107,8 +134,8 @@ RecoveryBar 只渲染当前 state，倒计时定时器 fire 完就没人再推�
 
 **手动 Retry 会开一整份新预算**：`retryRecovery()` 走一遍全新的 `_sendWithRecovery`，所以限流未解除时连点 Retry 会再安静等一轮（有意为之：用户主动要求再试）。
 
-**已知局限（本次不修）**：退避期间用户又发了一条 prompt，新 turn 会踩掉**上一条** loop 的定时器——成功分支的 `recovery.clear()`（`phase === 'retrying'` 才清）、或它自己失败时 `recovery.sleep()` 开头的 `_cancelTimer()`，两者都拒绝旧 loop 挂着的 sleep，使原来那一轮静默结束（无 `[error]`、无 Retry 条），而它对 `_settleOrphanCompactions` 的收尾还可能落到新 turn 正在跑的压缩卡上。触发条件不是「新 prompt 成功」而是「新 prompt 走到任何碰 recovery 的路径」。`SessionRecovery` 的状态与定时器都是 per-session 单例，彻底修要给 episode 加 owner token，并与重连档共用的原语一起改。**本次改动把这个窗口从 ~8 秒放大到 ~5 分钟**，撞上的概率同步放大——所以这条从「边缘情况」升级成值得排期的一项。新增旁路：并发 steering turn 的可见输出也会经 `_noteAgentOutput()` 清掉在途 retried attempt 的横幅（此时该 attempt 的 state 无 `nextAttemptAt`，无 timer 可取消，影响仅 UI；该 attempt 失败会重新 set 回带倒计时的状态）。
+**已知局限（本次不修）**：退避期间用户又发了一条 prompt，新 turn 会踩掉**上一条** loop 的定时器——成功分支的 `recovery.clear()`（`phase === 'retrying'` 才清）、或它自己失败时 `recovery.sleep()` 开头的 `_cancelTimer()`，两者都拒绝旧 loop 挂着的 sleep，使原来那一轮静默结束（无 `[error]`、无 Retry 条），而它对 `_settleOrphanCompactions` 的收尾还可能落到新 turn 正在跑的压缩卡上。触发条件不是「新 prompt 成功」而是「新 prompt 走到任何碰 recovery 的路径」。`SessionRecovery` 的状态与定时器都是 per-session 单例，彻底修要给 episode 加 owner token，并与重连档共用的原语一起改。**本次改动把窗口从 ~8 秒放大到数分钟**（限流约 5 分钟、上游策略约 4 分钟），撞上的概率同步放大——所以这条从「边缘情况」升级成值得排期的一项。新增旁路：并发 steering turn 的可见输出也会经 `_noteAgentOutput()` 清掉在途 retried attempt 的横幅（此时该 attempt 的 state 无 `nextAttemptAt`，无 timer 可取消，影响仅 UI；该 attempt 失败会重新 set 回带倒计时的状态，并按 `clearByOutput` 的语义重置预算）。
 
 **待核实（未取证）**：claude 的订阅上限（5 小时 / 每周额度）如果也是以 `errorKind: 'rate_limit'` 上报，那撞硬上限的用户会从「10 秒后放弃」变成「安静等 5 分钟」。CLI 自己的文案通常带重置时间（「resets at …」），届时可考虑按文案把这类判成 `quota`；但结构化 kind 优先级高于文本，真要做得先在 `classifyClaudeKind` 里开口子。目前只在 claude CLI 实际输出里确认过 `rate_limit` 用于瞬时限流。
 
-**调参入口**：`acpSessionRecovery.ts` 的 `BACKOFF_MS.rate_limit` 与 `RATE_LIMIT_MAX_ATTEMPTS`。刻意不做成设置项：`AcpSession` 没有 `IConfigurationService`，且一个能设成 30 分钟的旋钮会把「看起来卡住」变成用户自己造成的；将来若要加，可经 `AcpSessionService` 把值快照进 `IAcpSessionInitState`。
+**调参入口**：`acpSessionRecovery.ts` 的 `BACKOFF_MS.rate_limit` / `RATE_LIMIT_MAX_ATTEMPTS` 与 `BACKOFF_MS.upstream_policy` / `UPSTREAM_POLICY_MAX_ATTEMPTS`。刻意不做成设置项：`AcpSession` 没有 `IConfigurationService`，且一个能设成 30 分钟的旋钮会把「看起来卡住」变成用户自己造成的；将来若要加，可经 `AcpSessionService` 把值快照进 `IAcpSessionInitState`。

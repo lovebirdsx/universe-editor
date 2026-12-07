@@ -1,5 +1,6 @@
 export * from './activityText.js'
 export * from './ansi.js'
+export * from './errorText.js'
 export * from './filePathLink.js'
 export * from './markdownRenderer.js'
 export * from './lineDiff.js'

@@ -2652,7 +2652,7 @@ function findUserAnchor(
 }
 
 function firstUserMessage(messages: readonly AcpMessage[]): AcpMessage | undefined {
-  return messages.find((message) => message.role === 'user')
+  return messages.find((message) => message.role === 'user' && message.autoRetry !== true)
 }
 
 function toNewSessionResult(session: IAcpSession): MobileBridgeNewSessionResult {

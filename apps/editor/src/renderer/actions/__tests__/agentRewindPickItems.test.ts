@@ -69,6 +69,18 @@ describe('buildRewindPickItems', () => {
     expect(picked.map((item) => item.messageId)).toEqual([undefined, 'u2'])
   })
 
+  it('treats the first authored turn as the first turn when a continuation comes first', () => {
+    const picked = items(
+      [
+        message({ id: 'm1', messageId: 'u1', autoRetry: true }),
+        message({ id: 'm2', messageId: 'u2' }),
+        message({ id: 'm3', messageId: 'u3' }),
+      ],
+      'fork',
+    )
+    expect(picked.map((item) => item.messageId)).toEqual([undefined, 'u3'])
+  })
+
   it('returns an empty list when there is nothing to rewind to', () => {
     expect(items([message({ id: 'm1' })], 'rewind')).toEqual([])
   })

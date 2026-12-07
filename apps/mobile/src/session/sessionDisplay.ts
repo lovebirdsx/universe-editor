@@ -1,6 +1,7 @@
 import {
   firstLineSummary,
   firstNonEmptyLine,
+  isUpstreamErrorText,
   stripAnsi,
   stripCodeFence,
 } from '@universe-editor/acp-view-model'
@@ -61,7 +62,8 @@ function isMessageVisible(item: MobileTimelineMessageItem): boolean {
 }
 
 function isErrorMessage(item: MobileTimelineMessageItem): boolean {
-  return item.role === 'agent' && item.text.trimStart().startsWith('[error]')
+  if (item.role !== 'agent') return false
+  return item.text.trimStart().startsWith('[error]') || isUpstreamErrorText(item.text)
 }
 
 function hasVisibleContent(item: MobileTimelineMessageItem): boolean {

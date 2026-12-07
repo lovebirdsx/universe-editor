@@ -745,6 +745,13 @@ expect(stats.recent.some((o) => o.channel === 'sessionChangesStore' && o.name ==
 教训：a) **全局 keybinding 在 document capture 阶段 `stopPropagation` 会吞掉所有下游冒泡监听**——自持关闭键的浮层要么在 window capture 抢在它前面，要么落进 `[data-floating-ui-portal]` 的放行判据。b) 「失败提交与失败模块无关 + 本地稳过 + received 卡错值」不等于 flake：按失败形态在本地构造「上下文键命中全局绑定」的路径，能把它变成确定性复现。c) 临时复现 spec 验证完即删，把场景固化为正式回归用例，别只加 gating 掩盖。
 锚：`apps/editor/src/renderer/workbench/useGlobalKeybindingHandler.ts`（document capture + `stopPropagation`）；`apps/editor/src/renderer/workbench/titlebar/LayoutControls.tsx` / `MenuBar.tsx`（window capture 关闭）；`apps/editor/src/renderer/actions/editorActions.ts`（`FocusActiveEditorGroupAction` 的 escape when）；`apps/editor/e2e/specs/workbench/titlebar.spec.ts`（回归用例）。
 
+**案例 119 — 语言无关契约的前置门控挂在异步 JSON worker 上：provider 挂起时 SyntaxRangeProvider 的缩进 fallback 永不触发，20s 预算耗尽（案例 107/111 的适用边界）**
+信号：`vim/vimMode.spec.ts` 的 `j/k across a collapsed fold keep it closed @regression` 在 ubuntu-latest regression 趟（shard 2/2）**initial + retry 同形态**失败：`expect.poll(foldingState, { timeout: 20_000 })` 错误恒为 `regionAtCursor: false`（`toMatchObject` 只 diff 期望键，`regionCount` 未打印），同轮 99 passed；失败提交只改 ACP 重试策略，与该 spec 无关。trace 里每次 evaluate 延迟仅 1–5ms（主线程空闲，最后一次 3.7ms），renderer 日志无 worker/JSON 错误 → 不是渲染繁忙或网络抖动，是折叠模型从未更新。
+根因：该用例只为「拿到一个折叠区间」而用 JSON，折叠由语法 provider 提供。Monaco `SyntaxRangeProvider.collectSyntaxRanges` 只有在 provider **resolve（空）或 reject** 时才落到缩进 fallback；JSON folding 请求走 renderer 内置 JSON worker，worker 启动/握手一旦停滞，promise 永不 settle → `compute` 永不返回 → `foldingModel` 永远没有 regions，`getRegionAtLine` 恒 null。Vim 的折叠跨越逻辑与语言无关，这个前置门控把整个用例的成败押在一个与契约无关的异步子系统上；案例 111 把预算从 10s 提到 20s 只覆盖「慢」，覆盖不了「永不到来」。
+修：用例改用纯文本（复用 `openEditor` 的 `vim.txt`），由同步的 `IndentRangeProvider` 提供折叠；正文保持同样的缩进形状（7 行、2 空格分层），fold 在 line 2 收起 2..4，可见行 5/7、`j` 落 5、`k` 回 2 —— 与 JSON provider 下的观测完全一致。删除 JSON 专用 opener；保留 20s gate + `test.slow()` 作为 debounce 兜底。不改产品。
+教训：a) **门控对象必须是被测契约的一部分**——同一个 `foldingState` 探针，测 JSON 编辑命令时等 worker 是对的（案例 107/111），测语言无关的 Vim 视图行为时等 worker 就是引入无关 flake。b) `SyntaxRangeProvider` 的缩进 fallback 只在 provider 结算后生效，provider 挂起时**没有超时兜底**；「等折叠区间」对语法 provider 可能是永久空，不是单纯慢。c) 判「慢 vs 停滞」看同一窗口的 evaluate 延迟与并发测试：1–5ms + 兄弟用例全绿 = 主线程空闲，别再加 timeout。d) 全仓扫描：core e2e 里 `foldingState` 门控仅 `editorTextShortcuts`（测 JSON 命令/格式化，保留）与本 spec（已改）；JSON outline/符号是契约本身，不应迁移。
+锚：`apps/editor/e2e/specs/vim/vimMode.spec.ts`；`apps/editor/e2e/pages/vimHelpers.ts`（`foldingState`）；`packages/e2e-contract`（`getActiveEditorFoldingState`）；monaco `contrib/folding/browser/syntaxRangeProvider.js`（`collectSyntaxRanges`）与 `indentRangeProvider.js`；案例 107/111。
+
 
 ---
 - `@parcel/watcher` Windows 多 worker 竞态的长期根治（升级 / 换 watcher / 进一步隔离），替代长期 `--workers=1`（案例 12/16/26/44 的 `@serial` 都是它的 workaround）。

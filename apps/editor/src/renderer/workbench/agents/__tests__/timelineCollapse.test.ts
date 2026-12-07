@@ -16,11 +16,14 @@ import {
   collectTimelineRows,
   defaultCollapsed,
   foldedAncestorKeys,
+  isAutoRetryMessage,
   isChildItemVisible,
   isCollapsibleItem,
+  isErrorMessage,
   isMessageRendered,
   isSubagentCard,
   isSubagentSlot,
+  isUserAuthoredTurn,
   resolveCollapsed,
   subtreeCardKeys,
   visibleFocusKey,
@@ -141,6 +144,12 @@ const subAgentTimeline: readonly TimelineItem[] = [
 
 const nestedKey = 't:task/t:sub/m:sm2'
 
+const messageItem = (id: string, text: string): TimelineItem => ({
+  kind: 'message',
+  id,
+  message: { id, role: 'agent', text, blocks: [{ type: 'text', text }], streaming: false },
+})
+
 describe('defaultCollapsed', () => {
   it('folds a sub-agent result document even though it is an edit card', () => {
     expect(defaultCollapsed(agentResult, 'default')).toBe(true)
@@ -185,6 +194,68 @@ describe('defaultCollapsed', () => {
     expect(defaultCollapsed(ordinaryEdit, 'hideThinking')).toBe(false)
     expect(defaultCollapsed(agentResult, 'onlyMessage')).toBe(true)
     expect(defaultCollapsed(ordinaryEdit, 'onlyMessage')).toBe(false)
+  })
+
+  it('folds an error row in every mode, so raw provider text never floods an expanded view', () => {
+    const errorRow = messageItem('err', 'API Error: 400 upstream: {"error":{"code":400}}')
+    const modes: CollapseMode[] = [
+      'default',
+      'hideThinking',
+      'onlyMessage',
+      'expanded',
+      'collapsed',
+    ]
+    for (const mode of modes) expect(defaultCollapsed(errorRow, mode)).toBe(true)
+  })
+})
+
+describe('isErrorMessage', () => {
+  it('recognises the renderer sentinel', () => {
+    expect(
+      isErrorMessage({
+        id: 'e',
+        role: 'agent',
+        text: '[error] boom',
+        blocks: [{ type: 'text', text: '[error] boom' }],
+        streaming: false,
+      }),
+    ).toBe(true)
+  })
+
+  it('recognises an upstream envelope that arrives without the sentinel', () => {
+    expect(
+      isErrorMessage({
+        id: 'e',
+        role: 'agent',
+        text: 'API Error: 400 upstream: {"error":{"code":400}}',
+        blocks: [],
+        streaming: false,
+      }),
+    ).toBe(true)
+  })
+
+  it('leaves an ordinary agent reply that merely mentions an API error alone', () => {
+    expect(
+      isErrorMessage({
+        id: 'e',
+        role: 'agent',
+        text: 'The request failed with API Error: 400 earlier, but retrying worked.',
+        blocks: [],
+        streaming: false,
+      }),
+    ).toBe(false)
+  })
+
+  it('never treats a user message as an error', () => {
+    expect(
+      isErrorMessage({
+        id: 'u',
+        role: 'user',
+        text: '[error] quoted from the log',
+        blocks: [],
+        streaming: false,
+      }),
+    ).toBe(false)
   })
 })
 
@@ -357,6 +428,19 @@ describe('subtreeCardKeys', () => {
 })
 
 describe('isCollapsibleItem', () => {
+  const autoRetryTurn: TimelineItem = {
+    kind: 'message',
+    id: 'ar',
+    message: {
+      id: 'ar',
+      role: 'user',
+      text: '继续',
+      blocks: [{ type: 'text', text: '继续' }],
+      streaming: false,
+      autoRetry: true,
+    },
+  }
+
   it('folds message and tool-call cards', () => {
     expect(isCollapsibleItem(agentResult)).toBe(true)
     expect(isCollapsibleItem(visibleChild('sm1'))).toBe(true)
@@ -367,6 +451,42 @@ describe('isCollapsibleItem', () => {
       const item = { kind, id: kind, [kind]: {} } as unknown as TimelineItem
       expect(isCollapsibleItem(item)).toBe(false)
     }
+    expect(isCollapsibleItem(autoRetryTurn)).toBe(false)
+  })
+})
+
+describe('auto-retry turns', () => {
+  const turn = (autoRetry?: true): Extract<TimelineItem, { kind: 'message' }> => ({
+    kind: 'message',
+    id: 'm1',
+    message: {
+      id: 'm1',
+      role: 'user',
+      text: '继续',
+      blocks: [{ type: 'text', text: '继续' }],
+      streaming: false,
+      ...(autoRetry === true ? { autoRetry: true } : {}),
+    },
+  })
+
+  it('recognises the recovery continuation on user messages only', () => {
+    expect(isAutoRetryMessage(turn(true).message as AcpMessage)).toBe(true)
+    expect(isAutoRetryMessage(turn().message as AcpMessage)).toBe(false)
+    expect(
+      isAutoRetryMessage({
+        id: 'a1',
+        role: 'agent',
+        text: '继续',
+        blocks: [],
+        streaming: false,
+      }),
+    ).toBe(false)
+  })
+
+  it('does not treat a continuation as a user-authored turn', () => {
+    expect(isUserAuthoredTurn(turn())).toBe(true)
+    expect(isUserAuthoredTurn(turn(true))).toBe(false)
+    expect(isUserAuthoredTurn(agentResult)).toBe(false)
   })
 })
 

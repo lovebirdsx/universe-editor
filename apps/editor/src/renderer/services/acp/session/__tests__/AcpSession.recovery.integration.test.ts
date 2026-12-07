@@ -56,6 +56,7 @@ import {
   __setRecoveryBackoffForTests,
   MAX_RECOVERY_ATTEMPTS,
   RATE_LIMIT_MAX_ATTEMPTS,
+  UPSTREAM_POLICY_MAX_ATTEMPTS,
 } from '../acpSessionRecovery.js'
 import { StubSessionChangeTracker } from './stubSessionChangeTracker.js'
 import { StubConfigOptionsCache } from './stubConfigOptionsCache.js'
@@ -501,6 +502,23 @@ function rateLimitError(): Error {
   })
 }
 
+/**
+ * The gateway's project-level trust-and-safety rejection: the CLI cannot
+ * categorise it (`errorKind: 'unknown'`) and the same context usually succeeds
+ * on the next attempt.
+ */
+function upstreamPolicyError(errorKind?: string): Error {
+  return Object.assign(
+    new Error(
+      "Internal error: Request rejected in accordance with Anthropic's terms of use and policies [Entity type: Project].",
+    ),
+    {
+      code: -32603,
+      ...(errorKind !== undefined ? { data: { errorKind } } : {}),
+    },
+  )
+}
+
 /** Poll an observable until the predicate holds (or time out). */
 async function waitFor<T>(
   obs: { get(): T },
@@ -665,7 +683,9 @@ describe('AcpSession auto-recovery', () => {
               sessionUpdate: 'agent_message_chunk',
               content: { type: 'text', text: 'partial on final attempt' },
             })
-            return Promise.reject(transientError())
+            // 有预算的 verdict 会因可见输出重置并继续自动重试；fatal 没有预算，
+            // 正好覆盖「输出后失败仍落 exhausted + 手动 Retry」。
+            return Promise.reject(new Error('Internal error'))
           },
           () => Promise.resolve({ stopReason: 'end_turn' } as PromptResponse),
         ],
@@ -1249,6 +1269,150 @@ describe('AcpSession auto-recovery', () => {
     expect(s.messages.get().some((m) => m.text.startsWith('[error]'))).toBe(false)
   })
 
+  it('retries a gateway policy rejection on its own upstream-policy schedule', async () => {
+    client = new ScriptedClient({
+      loadSession: true,
+      promptResults: [
+        // 400 FAILED_PRECONDITION + terms-of-use wording: a project-level
+        // rejection that says nothing about this conversation's content.
+        () => Promise.reject(upstreamPolicyError('unknown')),
+        () => Promise.resolve({ stopReason: 'end_turn' } as PromptResponse),
+      ],
+    })
+    const config = new ConfigurationService()
+    svc = makeService(client, config)
+    const s = await svc.createSession()
+    await s.whenConnected()
+
+    await s.sendPrompt('do it')
+    await waitFor(s.recoveryState, (v) => v === undefined && s.status.get() === 'idle')
+    expect(client.connections[0]!.promptCalls.length).toBe(2)
+    expect(s.messages.get().some((m) => m.text.startsWith('[error]'))).toBe(false)
+  })
+
+  it('continues the turn when the policy rejection text was already streamed', async () => {
+    const policyText =
+      "API Error: Request rejected in accordance with Anthropic's terms of use and policies [Entity type: Project]."
+    client = new ScriptedClient({
+      loadSession: true,
+      promptResults: [
+        () => {
+          // The real fork sends the synthetic assistant frame as a text chunk
+          // before the prompt rejects, so the failed attempt counts as output.
+          client.emit(0, {
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: policyText },
+          })
+          return Promise.reject(upstreamPolicyError('unknown'))
+        },
+        () => Promise.resolve({ stopReason: 'end_turn' } as PromptResponse),
+      ],
+    })
+    svc = makeService(client, new ConfigurationService())
+    const s = await svc.createSession()
+    await s.whenConnected()
+
+    await s.sendPrompt('do it')
+    await waitFor(s.recoveryState, (v) => v === undefined && s.status.get() === 'idle')
+    const retry = client.connections[0]!.promptCalls[1]!
+    expect(retry.prompt.some((b) => b.type === 'text' && b.text === CONTINUE_PROMPT_TEXT)).toBe(
+      true,
+    )
+    expect(s.messages.get().find((m) => m.text === CONTINUE_PROMPT_TEXT)).toMatchObject({
+      role: 'user',
+      autoRetry: true,
+    })
+    // A successful retry leaves no trace of the failed attempt's envelope.
+    expect(s.messages.get().some((m) => m.text.includes('terms of use and policies'))).toBe(false)
+  })
+
+  it('keeps exactly one error row when every attempt streams its envelope first', async () => {
+    const policyText =
+      "API Error: Request rejected in accordance with Anthropic's terms of use and policies [Entity type: Project]."
+    client = new ScriptedClient({
+      loadSession: true,
+      promptResults: Array.from({ length: UPSTREAM_POLICY_MAX_ATTEMPTS }, () => () => {
+        client.emit(0, {
+          sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text: policyText },
+        })
+        return Promise.reject(upstreamPolicyError('unknown'))
+      }),
+    })
+    svc = makeService(client, new ConfigurationService())
+    const s = await svc.createSession()
+    await s.whenConnected()
+
+    await s.sendPrompt('do it')
+    await waitFor(s.recoveryState, (v) => v?.phase === 'exhausted')
+    const messages = s.messages.get()
+    // One renderer sentinel for the finished episode, and not one streamed
+    // envelope left behind — each attempt's frame was retracted.
+    expect(messages.filter((m) => m.text.startsWith('[error]'))).toHaveLength(1)
+    expect(messages.filter((m) => m.text.startsWith('API Error'))).toHaveLength(0)
+    expect(
+      s.timeline
+        .get()
+        .filter((it) => it.kind === 'message' && it.message.text.startsWith('[error]')),
+    ).toHaveLength(1)
+    expect(messages.some((m) => m.streaming)).toBe(false)
+  })
+
+  it('exhausts the policy-retry budget and keeps a manual retry', async () => {
+    client = new ScriptedClient({
+      loadSession: true,
+      promptResults: [
+        ...Array.from(
+          { length: UPSTREAM_POLICY_MAX_ATTEMPTS },
+          () => () => Promise.reject(upstreamPolicyError('unknown')),
+        ),
+        // The manual retry goes out on a fresh budget and lands.
+        () => Promise.resolve({ stopReason: 'end_turn' } as PromptResponse),
+      ],
+    })
+    svc = makeService(client, new ConfigurationService())
+    const s = await svc.createSession()
+    await s.whenConnected()
+
+    await s.sendPrompt('do it')
+    await waitFor(s.recoveryState, (v) => v?.phase === 'exhausted')
+    expect(s.status.get()).toBe('errored')
+    expect(s.recoveryState.get()).toMatchObject({
+      reason: 'upstream_policy',
+      attempt: UPSTREAM_POLICY_MAX_ATTEMPTS,
+      maxAttempts: UPSTREAM_POLICY_MAX_ATTEMPTS,
+    })
+    expect(client.connections[0]!.promptCalls.length).toBe(UPSTREAM_POLICY_MAX_ATTEMPTS)
+    expect(s.messages.get().some((m) => m.text.includes('terms of use and policies'))).toBe(true)
+
+    await s.retryRecovery()
+    await waitFor(s.recoveryState, (v) => v === undefined && s.status.get() === 'idle')
+    expect(client.connections[0]!.promptCalls.length).toBe(UPSTREAM_POLICY_MAX_ATTEMPTS + 1)
+  })
+
+  it('does not retry a permanent FAILED_PRECONDITION size rejection', async () => {
+    // The status alone is not the signal: the 30 MB request-size rejection is
+    // permanent, and spending the retry budget on it only delays the same error.
+    const sizeError = Object.assign(
+      new Error(
+        'Internal error: API Error: 400 FAILED_PRECONDITION: The message size (31000000 bytes) exceeds 30.000MB limit.',
+      ),
+      { code: -32603, data: { errorKind: 'invalid_request' } },
+    )
+    client = new ScriptedClient({
+      loadSession: true,
+      promptResults: [() => Promise.reject(sizeError)],
+    })
+    svc = makeService(client, new ConfigurationService())
+    const s = await svc.createSession()
+    await s.whenConnected()
+
+    await s.sendPrompt('do it')
+    await waitFor(s.status, (v) => v === 'errored')
+    expect(client.connections[0]!.promptCalls.length).toBe(1)
+    expect(s.recoveryState.get()).toBeUndefined()
+  })
+
   it('surfaces exhausted state after retries run out, keeping a manual retry', async () => {
     client = new ScriptedClient({
       loadSession: true,
@@ -1424,6 +1588,116 @@ describe('AcpSession auto-recovery', () => {
 
     resolveRetry?.({ stopReason: 'end_turn' } as PromptResponse)
     await waitFor(s.status, (v) => v === 'idle')
+  })
+
+  it('restarts the retry budget after a retried attempt streams output and then fails', async () => {
+    const asked: Array<[number, string]> = []
+    __setRecoveryBackoffForTests((attempt, profile) => {
+      asked.push([attempt, profile])
+      return 100
+    })
+    let failRetry: ((err: Error) => void) | undefined
+    client = new ScriptedClient({
+      loadSession: true,
+      promptResults: [
+        () => Promise.reject(upstreamPolicyError('unknown')),
+        () =>
+          new Promise<PromptResponse>((_resolve, reject) => {
+            failRetry = reject
+          }),
+        () => Promise.resolve({ stopReason: 'end_turn' } as PromptResponse),
+      ],
+    })
+    svc = makeService(client, new ConfigurationService())
+    const s = await svc.createSession()
+    await s.whenConnected()
+
+    void s.sendPrompt('do it')
+    await waitFor({ get: () => client.connections[0]!.promptCalls.length }, (n) => n === 2)
+    await waitFor(
+      s.recoveryState,
+      (v) => v?.phase === 'retrying' && v.attempt === 2 && v.nextAttemptAt === undefined,
+    )
+
+    // Visible output collapses the bar; the attempt then still fails.
+    client.emit(0, {
+      sessionUpdate: 'agent_message_chunk',
+      content: { type: 'text', text: 'working' },
+    })
+    await waitFor(s.recoveryState, (v) => v === undefined)
+
+    failRetry?.(upstreamPolicyError('unknown'))
+    // A fresh episode: the next retry is 2/8 again, not 3/8, and the backoff
+    // schedule restarts at its first hop.
+    await waitFor(
+      s.recoveryState,
+      (v) =>
+        v?.phase === 'retrying' &&
+        v.attempt === 2 &&
+        v.maxAttempts === UPSTREAM_POLICY_MAX_ATTEMPTS &&
+        v.nextAttemptAt !== undefined,
+    )
+    expect(asked).toEqual([
+      [2, 'upstream_policy'],
+      [2, 'upstream_policy'],
+    ])
+
+    await waitFor(s.recoveryState, (v) => v === undefined && s.status.get() === 'idle')
+    expect(client.connections[0]!.promptCalls).toHaveLength(3)
+  })
+
+  it('does not restart the budget when only upstream error text streamed before the failure', async () => {
+    const policyText =
+      "API Error: Request rejected in accordance with Anthropic's terms of use and policies [Entity type: Project]."
+    const asked: Array<[number, string]> = []
+    __setRecoveryBackoffForTests((attempt, profile) => {
+      asked.push([attempt, profile])
+      return 100
+    })
+    let failRetry: ((err: Error) => void) | undefined
+    client = new ScriptedClient({
+      loadSession: true,
+      promptResults: [
+        () => Promise.reject(upstreamPolicyError('unknown')),
+        () =>
+          new Promise<PromptResponse>((_resolve, reject) => {
+            failRetry = reject
+          }),
+        () => Promise.resolve({ stopReason: 'end_turn' } as PromptResponse),
+      ],
+    })
+    svc = makeService(client, new ConfigurationService())
+    const s = await svc.createSession()
+    await s.whenConnected()
+
+    void s.sendPrompt('do it')
+    await waitFor({ get: () => client.connections[0]!.promptCalls.length }, (n) => n === 2)
+    await waitFor(
+      s.recoveryState,
+      (v) => v?.phase === 'retrying' && v.attempt === 2 && v.nextAttemptAt === undefined,
+    )
+
+    // The upstream envelope is output, but not proof of recovery: it must not
+    // clear the bar nor refill the budget, or a flapping gateway would retry
+    // forever.
+    client.emit(0, {
+      sessionUpdate: 'agent_message_chunk',
+      content: { type: 'text', text: policyText },
+    })
+    expect(s.recoveryState.get()?.phase).toBe('retrying')
+
+    failRetry?.(upstreamPolicyError('unknown'))
+    await waitFor(
+      s.recoveryState,
+      (v) => v?.phase === 'retrying' && v.attempt === 3 && v.nextAttemptAt !== undefined,
+    )
+    expect(asked).toEqual([
+      [2, 'upstream_policy'],
+      [3, 'upstream_policy'],
+    ])
+
+    await waitFor(s.recoveryState, (v) => v === undefined && s.status.get() === 'idle')
+    expect(client.connections[0]!.promptCalls).toHaveLength(3)
   })
 
   it('does not clear the retry bar on output that arrives mid-backoff', async () => {
@@ -2770,6 +3044,125 @@ describe('rate-limit recovery budget', () => {
       [3, 'rate_limit'],
       [4, 'rate_limit'],
     ])
+  })
+})
+
+describe('upstream-policy recovery budget', () => {
+  let svc: AcpSessionService
+  let client: ScriptedClient
+
+  beforeEach(() => {
+    // Near-zero backoff so the (nominal four-minute) schedule runs fast.
+    __setRecoveryBackoffForTests(() => 1)
+  })
+
+  afterEach(() => {
+    __setRecoveryBackoffForTests(undefined)
+    svc.dispose()
+    vi.useRealTimers()
+  })
+
+  it('keeps retrying a gateway policy rejection past the transient attempt budget', async () => {
+    client = new ScriptedClient({
+      loadSession: true,
+      promptResults: [
+        // Five policy rejections — twice the transient budget of 3. In a real
+        // 33-minute gateway outage each attempt can run for minutes, so the
+        // short budget exhausted twice and the user had to retry manually.
+        () => Promise.reject(upstreamPolicyError('unknown')),
+        () => Promise.reject(upstreamPolicyError('unknown')),
+        () => Promise.reject(upstreamPolicyError('unknown')),
+        () => Promise.reject(upstreamPolicyError('unknown')),
+        () => Promise.reject(upstreamPolicyError('unknown')),
+        () => Promise.resolve({ stopReason: 'end_turn' } as PromptResponse),
+      ],
+    })
+    svc = makeService(client, new ConfigurationService())
+    const s = await svc.createSession()
+    await s.whenConnected()
+
+    await s.sendPrompt('do it')
+    await waitFor(s.recoveryState, (v) => v === undefined && s.status.get() === 'idle')
+    expect(client.connections[0]!.promptCalls.length).toBe(6)
+    expect(s.messages.get().some((m) => m.text.startsWith('[error]'))).toBe(false)
+  })
+
+  it('labels the episode as a policy rejection and reports the longer budget', async () => {
+    __setRecoveryBackoffForTests(() => 200)
+    client = new ScriptedClient({
+      loadSession: true,
+      promptResults: [() => Promise.reject(upstreamPolicyError('unknown'))],
+    })
+    svc = makeService(client, new ConfigurationService())
+    const s = await svc.createSession()
+    await s.whenConnected()
+
+    void s.sendPrompt('do it')
+    await waitFor(s.recoveryState, (v) => v?.phase === 'retrying')
+    expect(s.recoveryState.get()).toMatchObject({
+      reason: 'upstream_policy',
+      attempt: 2,
+      maxAttempts: UPSTREAM_POLICY_MAX_ATTEMPTS,
+    })
+    await s.cancelTurn()
+    await waitFor(s.recoveryState, (v) => v === undefined && s.status.get() === 'idle')
+  })
+
+  it('picks the schedule from the verdict kind', async () => {
+    // `upstream_policy` shares cls 'transient'; without kind-based selection the
+    // whole long budget silently stays unreachable.
+    const asked: Array<[number, string]> = []
+    __setRecoveryBackoffForTests((attempt, profile) => {
+      asked.push([attempt, profile])
+      return 1
+    })
+    client = new ScriptedClient({
+      loadSession: true,
+      promptResults: [
+        () => Promise.reject(upstreamPolicyError('unknown')),
+        () => Promise.reject(transientError()),
+        () => Promise.reject(rateLimitError()),
+        () => Promise.resolve({ stopReason: 'end_turn' } as PromptResponse),
+      ],
+    })
+    svc = makeService(client, new ConfigurationService())
+    const s = await svc.createSession()
+    await s.whenConnected()
+
+    await s.sendPrompt('do it')
+    await waitFor(s.recoveryState, (v) => v === undefined && s.status.get() === 'idle')
+    expect(asked).toEqual([
+      [2, 'upstream_policy'],
+      [3, 'transient'],
+      [4, 'rate_limit'],
+    ])
+  })
+
+  it('keeps the attempt counter within its max when a long episode degrades', async () => {
+    // The budget is recomputed from each failure's verdict, so a policy run that
+    // ends on a plain transient error must not report a fraction like 4/3.
+    client = new ScriptedClient({
+      loadSession: true,
+      promptResults: [
+        () => Promise.reject(upstreamPolicyError('unknown')),
+        () => Promise.reject(upstreamPolicyError('unknown')),
+        () => Promise.reject(upstreamPolicyError('unknown')),
+        () => Promise.reject(transientError()),
+      ],
+    })
+    svc = makeService(client, new ConfigurationService())
+    const s = await svc.createSession()
+    await s.whenConnected()
+
+    await s.sendPrompt('do it')
+    await waitFor(s.recoveryState, (v) => v?.phase === 'exhausted')
+    expect(s.status.get()).toBe('errored')
+    expect(s.recoveryState.get()).toMatchObject({
+      attempt: 4,
+      maxAttempts: 4,
+      reason: 'overloaded',
+    })
+    expect(client.connections[0]!.promptCalls.length).toBe(4)
   })
 })
 

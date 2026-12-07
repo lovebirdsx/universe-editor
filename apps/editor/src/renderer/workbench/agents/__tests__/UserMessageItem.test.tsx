@@ -48,7 +48,6 @@ function fakeSession(opts: { rewind?: boolean; fork?: boolean }): IAcpSession {
 function renderItem(
   session: IAcpSession | undefined,
   messageId: string | undefined,
-  autoRetry?: boolean,
   selectionContexts?: Parameters<typeof UserMessageItem>[0]['selectionContexts'],
 ): {
   execute: ReturnType<typeof vi.fn>
@@ -68,7 +67,6 @@ function renderItem(
         blocks={blocks}
         {...(session !== undefined ? { session } : {})}
         {...(messageId !== undefined ? { messageId } : {})}
-        {...(autoRetry === true ? { autoRetry: true } : {})}
         {...(selectionContexts !== undefined ? { selectionContexts } : {})}
       />
     </ServicesContext.Provider>,
@@ -113,31 +111,6 @@ describe('UserMessageItem — rewind / fork actions', () => {
   })
 })
 
-describe('UserMessageItem — autoRetry demotion', () => {
-  it('shows the auto-retry badge and hides rewind/fork actions', () => {
-    const { container } = renderItem(fakeSession({ rewind: true, fork: true }), 'mid-1', true)
-    expect(container.querySelector('[data-testid="acp-user-message-auto-badge"]')).not.toBeNull()
-    expect(
-      container
-        .querySelector('[data-testid="acp-user-message-body"]')
-        ?.getAttribute('data-auto-retry'),
-    ).toBe('true')
-    // Rewind/fork against a recovery-generated anchor is meaningless — hidden.
-    expect(container.querySelector('[data-testid="acp-user-message-actions"]')).toBeNull()
-  })
-
-  it('renders normally without the flag', () => {
-    const { container } = renderItem(fakeSession({ rewind: true, fork: true }), 'mid-1')
-    expect(container.querySelector('[data-testid="acp-user-message-auto-badge"]')).toBeNull()
-    expect(
-      container
-        .querySelector('[data-testid="acp-user-message-body"]')
-        ?.getAttribute('data-auto-retry'),
-    ).toBe('false')
-    expect(container.querySelector('[data-testid="acp-user-message-actions"]')).not.toBeNull()
-  })
-})
-
 describe('UserMessageItem — selection attachments', () => {
   const selectionContexts = [
     {
@@ -151,14 +124,14 @@ describe('UserMessageItem — selection attachments', () => {
   ] as const
 
   it('renders submitted selections as read-only chips before the message body', () => {
-    const { container } = renderItem(undefined, undefined, false, selectionContexts)
+    const { container } = renderItem(undefined, undefined, selectionContexts)
     const content = container.querySelector('[class*="userMessageContent"]')
     expect(content?.firstElementChild?.textContent).toContain('src/a.ts:12-40')
     expect(container.querySelector('[aria-label="Remove context"]')).toBeNull()
   })
 
   it('opens the source range when a submitted selection chip is clicked', () => {
-    const { container, open } = renderItem(undefined, undefined, false, selectionContexts)
+    const { container, open } = renderItem(undefined, undefined, selectionContexts)
     fireEvent.click(container.querySelector('[class*="contextChipLabel"]')!)
     expect(open).toHaveBeenCalledWith(URI.parse('file:///w/src/a.ts#12,1-40,1'), {
       fromUserGesture: true,

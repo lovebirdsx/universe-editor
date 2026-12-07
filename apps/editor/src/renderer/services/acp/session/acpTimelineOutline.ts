@@ -35,6 +35,7 @@
  *  findSymbolAtLine resolves the deepest item and follow-cursor expands ancestors.
  *--------------------------------------------------------------------------------------------*/
 
+import { localize } from '@universe-editor/platform'
 import type { monaco } from '../../../workbench/editor/monaco/MonacoLoader.js'
 import { blocksToText } from './acpSessionContent.js'
 import type { AcpChildItem, AcpMessageRole, TimelineItem } from './acpSessionModel.js'
@@ -110,6 +111,9 @@ function summarize(text: string): string {
 
 function itemLabel(item: TimelineItem | AcpChildItem): string {
   if (item.kind === 'message') {
+    if (item.message.autoRetry === true) {
+      return localize('acp.userMessage.autoRetry', 'Auto-retry')
+    }
     const summary = summarize(item.message.text || blocksToText(item.message.blocks))
     return summary.length > 0 ? summary : item.message.role
   }

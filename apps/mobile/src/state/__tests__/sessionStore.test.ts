@@ -100,6 +100,29 @@ describe('SessionStore message events', () => {
     expect(store.getState().timeline[0]).toMatchObject({ text: 'rewound', streaming: false })
   })
 
+  it('keeps the auto-retry marker across a suffix upsert', () => {
+    const store = new SessionStore()
+    store.applySnapshot(
+      sessionSnapshotFrame(1, {
+        timeline: [userMessage('m1', '继续', { autoRetry: true })],
+      }),
+    )
+    expect(store.getState().timeline[0]).toMatchObject({ autoRetry: true })
+
+    store.applyDelta(
+      sessionDeltaFrame(2, [
+        {
+          type: 'message_upsert',
+          id: 'm1',
+          role: 'user',
+          textAppend: '!',
+          streaming: false,
+        },
+      ]),
+    )
+    expect(store.getState().timeline[0]).toMatchObject({ text: '继续!', autoRetry: true })
+  })
+
   it('creates the message when an upsert arrives before timeline_item_added', () => {
     const store = loadedStore()
     store.applyDelta(

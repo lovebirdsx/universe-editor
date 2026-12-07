@@ -54,6 +54,7 @@ describe('selectTimelineForDisplay', () => {
   it('keeps messages, errors, notices and the always-kept tool cards', () => {
     const timeline = [
       message('u1', 'user', 'hello'),
+      message('r1', 'user', '继续', { autoRetry: true }),
       message('a1', 'agent', 'answer'),
       message('e1', 'agent', '[error] boom'),
       message('s1', 'agent', '', { streaming: true }),
@@ -66,6 +67,20 @@ describe('selectTimelineForDisplay', () => {
     ]
 
     expect(selectTimelineForDisplay(timeline, 'onlyMessage')).toStrictEqual(timeline)
+  })
+
+  it('keeps an upstream error envelope that arrives without the sentinel', () => {
+    const envelope = message(
+      'e2',
+      'agent',
+      'API Error: 400 upstream: {"error":{"code":400,"message":"Request rejected in accordance with the terms of use and policies."}}',
+    )
+    expect(
+      selectTimelineForDisplay([message('th1', 'thought', 'thinking'), envelope], 'onlyMessage'),
+    ).toStrictEqual([envelope])
+    expect(
+      selectTimelineForDisplay([message('a1', 'agent', 'ordinary reply')], 'onlyMessage'),
+    ).toStrictEqual([message('a1', 'agent', 'ordinary reply')])
   })
 
   it('drops thoughts, ordinary tools and empty settled agent messages', () => {

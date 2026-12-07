@@ -74,12 +74,19 @@ export function RecoveryBar({ session }: { session: IAcpSession }) {
 function describe(state: AcpRecoveryState): string {
   const { phase, attempt, maxAttempts, reason } = state
   if (phase === 'exhausted') {
-    return reason === 'rate_limited'
-      ? localize(
-          'acp.recovery.exhaustedRateLimited',
-          'The provider is still rate-limiting requests. You can retry manually.',
-        )
-      : localize('acp.recovery.exhausted', 'Automatic recovery failed. You can retry manually.')
+    if (reason === 'rate_limited') {
+      return localize(
+        'acp.recovery.exhaustedRateLimited',
+        'The provider is still rate-limiting requests. You can retry manually.',
+      )
+    }
+    if (reason === 'upstream_policy') {
+      return localize(
+        'acp.recovery.exhaustedUpstreamPolicy',
+        'The upstream gateway kept rejecting this request on a policy check. You can retry manually.',
+      )
+    }
+    return localize('acp.recovery.exhausted', 'Automatic recovery failed. You can retry manually.')
   }
   const secs =
     state.nextAttemptAt !== undefined
@@ -126,6 +133,22 @@ function describe(state: AcpRecoveryState): string {
       : localize(
           'acp.recovery.rateLimited',
           'The provider is rate-limiting requests. Retrying… ({0}/{1})',
+          { 0: attempt, 1: maxAttempts },
+        )
+  }
+  // A policy rejection is the gateway's verdict on the request, not a fault of
+  // the model or the session: saying so keeps the user from reading the
+  // repeated rejection text as "my content violated the terms".
+  if (reason === 'upstream_policy') {
+    return secs > 0
+      ? localize(
+          'acp.recovery.upstreamPolicyIn',
+          'The upstream gateway rejected this request on a policy check. Retrying in {0}s… ({1}/{2})',
+          { 0: secs, 1: attempt, 2: maxAttempts },
+        )
+      : localize(
+          'acp.recovery.upstreamPolicy',
+          'The upstream gateway rejected this request on a policy check. Retrying… ({0}/{1})',
           { 0: attempt, 1: maxAttempts },
         )
   }

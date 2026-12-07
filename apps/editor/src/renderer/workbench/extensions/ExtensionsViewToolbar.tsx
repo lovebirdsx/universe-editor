@@ -21,6 +21,7 @@ import {
 import { EXTENSIONS_HAS_UPDATES_KEY } from '../../services/extensionsWorkbench/extensionsViewIds.js'
 import {
   CheckForExtensionUpdatesAction,
+  RestartExtensionHostAction,
   UpdateAllExtensionsAction,
 } from '../../actions/extensionsActions.js'
 import { extensionsViewState } from './extensionsViewState.js'
@@ -236,6 +237,11 @@ function ExtensionsMenuBody({
         onClick={() => onToggleFilter('updates')}
       />
       <div role="separator" className={styles.separator} />
+      <MenuActionItem
+        label={localize('action.extensions.restartHost', 'Restart Extension Host')}
+        testId="extensions-menu-restart-host"
+        onClick={() => onRunCommand(RestartExtensionHostAction.ID)}
+      />
       <MenuActionItem
         label={localize('action.extensions.checkForUpdates', 'Check for Extension Updates')}
         testId="extensions-menu-check-for-updates"
