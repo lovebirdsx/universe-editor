@@ -403,10 +403,11 @@
   font-size: 13px;
   color: var(--vscode-workbench-accent, #0070e0);
   background: transparent;
+  transition: background-color 120ms ease;
 }
 
 .agentSecondary:hover {
-  background: var(--vscode-list-hoverBackground, #2a2d2e);
+  background: var(--vscode-toolbar-hoverBackground, rgba(90, 93, 94, 0.31));
 }
 
 .shortcutList {
@@ -499,7 +500,6 @@
   border-radius: 3px;
   cursor: pointer;
   text-align: left;
-  width: 100%;
 }
 
 .welcome-recent-item:hover {
