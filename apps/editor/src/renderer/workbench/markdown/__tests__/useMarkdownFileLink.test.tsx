@@ -549,11 +549,15 @@ describe('useMarkdownFileLink open in a new window', () => {
   })
 
   it('opens a markdown preview in the auxiliary window', async () => {
+    const dispose = vi.spyOn(MarkdownPreviewInput.prototype, 'dispose')
     const { openInNewWindow, click } = mount({ exists: () => true, previewLinks: true })
 
     click(ABS_MD, { target: 'newWindow' })
 
     await waitFor(() => expect(openInNewWindow).toHaveBeenCalledTimes(1))
     expect(openInNewWindow.mock.calls[0]?.[0]).toBeInstanceOf(MarkdownPreviewInput)
+    // The id probe is not the instance the aux window mounts; it must not leak.
+    expect(dispose).toHaveBeenCalledTimes(1)
+    dispose.mockRestore()
   })
 })

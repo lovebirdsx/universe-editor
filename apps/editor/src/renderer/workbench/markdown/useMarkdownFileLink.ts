@@ -408,6 +408,8 @@ export function useMarkdownFileLink(
               { pinned: true },
             )
             if (result.handled) {
+              // The singleton helper builds or moves its own instance; this one only lent its id.
+              preview.dispose()
               if (opts?.fragment) {
                 MarkdownPreviewRegistry.revealAnchor(uri, opts.fragment, result.group?.id)
               }
