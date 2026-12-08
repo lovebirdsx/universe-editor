@@ -93,7 +93,7 @@ Vim 模式是**工作台级**能力，不在 Monaco 内注册原生命令，也�
 `ctrlNavigationRegistry` 在 `window` 的 **capture** 阶段收键。顺序固定：
 
 1. `event.defaultPrevented`、IME 组合（`isComposing || keyCode === 229`）、`keybindingChordPending(doc)` 为真 → 直接放行。
-2. `ctrlNavigationDirection(event)` 命中 `Ctrl+J/K/H/L` → 按 `menu > dialog > overlay > list` 选出唯一一层并消费；**不再进入 Vim**。只有菜单 / 浮层 / 对话框 / 配置栏注册这些层，纯列表 / 树不注册（它们用裸键或方向键）。
+2. `ctrlNavigationDirection(event)` 命中 `Ctrl+J/K/H/L` → 按 `menu > dialog > overlay > list` 选出唯一一层并消费；**不再进入 Vim**。只有菜单 / 浮层 / 对话框 / 配置栏 / 编辑器补全浮层注册这些层，纯列表 / 树不注册（它们用裸键或方向键）。
 3. 否则调用 `setVimKeyHandlerProvider` 注入的 provider（由 `useVimDispatcher` 安装）。provider 返回 `true` 时，注册表执行 `preventDefault + stopPropagation + stopImmediatePropagation`。
 
 `VimDispatcher.dispatch` 的判断顺序（与 `vimDispatcher.ts` 一致；改代码时不要随意换序）：
@@ -483,7 +483,7 @@ e2e 通过 `window.__E2E__.runCommand('_workbench.updateConfiguration', 'vim.ena
 - **surfaceKey 必须稳定**：使用自动键的组件每次挂载都是新实例；需要跨卸载记忆的视图必须传稳定 id，并在真正该重置时 `forgetSurface`。
 - **surface 自带键位的数组引用要稳定**：有效键位按数组引用缓存，在组件体里每次 `[...]` 新建会让每击都重新合并。
 - **`vim.*` 配置订阅是精确匹配**：新增 `vim.*` 配置必须同时加进 `VIM_SERVICE_CONFIG_KEYS`（服务）或编辑器 controller 自己的 `affectsConfiguration` 分支，否则静默不生效；`vimConfigKeys.test.ts` 会兜底。
-- **Ctrl 别名优先级**：菜单 / 浮层 / 对话框 / 配置栏聚焦或打开期间，`Ctrl+J/K/H/L` 在到达 Vim 前已被 `ctrlNavigationRegistry` 消费，因此这段期间 `Ctrl+K` 和弦不可用，这是设计代价。纯列表 / 树不注册 layer，这四键保持全局含义，导航走裸键或方向键。
+- **Ctrl 别名优先级**：菜单 / 浮层 / 对话框 / 配置栏 / 编辑器补全浮层聚焦或打开期间，`Ctrl+J/K/H/L` 在到达 Vim 前已被 `ctrlNavigationRegistry` 消费，因此这段期间 `Ctrl+K` 和弦不可用，这是设计代价（补全浮层只认领 `Ctrl+J/K`，`Ctrl+H/L` 仍归工作台）。纯列表 / 树不注册 layer，这四键保持全局含义，导航走裸键或方向键。
 - **编辑器 hover 不会自己消失**：Monaco `ContentHoverController` 的隐藏只由 `editor.onKeyDown`（及鼠标 / 滚动 / 换 model）驱动，不监听光标变化；Vim 在 window capture 消费键后它收不到 keydown，所以 `handleStroke` 里必须主动 `dismissContentHover`。新增「完全走共享引擎」的编辑器键（不只是 leader）时，记得在 dispatcher 路径也调用 `dismissHover`。`K` / `gh` 是例外：第二次 `K` 依赖 Monaco 的 show-or-focus 聚焦语义。
 - **模式是内存态**：重启不保留；不要把它当用户设置持久化。
 - **编辑器内核命令分两路**：Monaco action（`editor.action.*`）用 `editor.trigger`；workbench 命令（`workbench.action.*`，如 `]c` / `[c`、`Ctrl+O`）必须走注入的 `executeCommand` 回调。把 workbench 命令塞给 `editor.trigger` 会静默 no-op。

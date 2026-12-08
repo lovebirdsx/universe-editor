@@ -36,6 +36,7 @@ import { MonacoLoader } from './monaco/MonacoLoader.js'
 import { createWorkbenchEditor } from './monaco/workbenchEditorFactory.js'
 import { attachVim } from './vim/attachVim.js'
 import { editorVimSurfaceKey } from './vim/vimSurfaceKeys.js'
+import { useSuggestWidgetCtrlNavigation } from './useSuggestWidgetCtrlNavigation.js'
 import { IVimInputMethodService } from '../../../shared/ipc/vimInputMethodService.js'
 import { IVimModeService } from '../../services/vim/vimModeService.js'
 import {
@@ -695,6 +696,8 @@ export function FileEditor({ input }: { input: IEditorInput }) {
     })
     return () => cancelOwnerFrame(raf)
   }, [activeGroup, activeGroupActiveEditor, contextKeyService, fileInput, group])
+
+  useSuggestWidgetCtrlNavigation(editorRef)
 
   if (!monacoNs) {
     return (

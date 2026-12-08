@@ -12,6 +12,7 @@ import {
   focusEditorNextFrame,
   focusGroupBody,
   installEditorFocusDerivation,
+  isSuggestWidgetVisible,
   syncEditorFocusContext,
 } from '../editorFocus.js'
 import { FileEditorRegistry } from '../FileEditorRegistry.js'
@@ -552,5 +553,25 @@ describe('focusEditorInput — markdown preview', () => {
 
     expect(handled).toBe(true)
     expect(document.activeElement).toBe(body)
+  })
+})
+
+describe('isSuggestWidgetVisible', () => {
+  function suggestEditor(model: unknown): monaco.editor.IStandaloneCodeEditor {
+    return {
+      getContribution: () => model,
+    } as unknown as monaco.editor.IStandaloneCodeEditor
+  }
+
+  it('is true while a manual or auto suggest session is running', () => {
+    expect(isSuggestWidgetVisible(suggestEditor({ model: { state: 0 } }))).toBe(false)
+    expect(isSuggestWidgetVisible(suggestEditor({ model: { state: 1 } }))).toBe(true)
+    expect(isSuggestWidgetVisible(suggestEditor({ model: { state: 2 } }))).toBe(true)
+  })
+
+  it('is false without a suggest controller or model', () => {
+    expect(isSuggestWidgetVisible({} as unknown as monaco.editor.IStandaloneCodeEditor)).toBe(false)
+    expect(isSuggestWidgetVisible(suggestEditor(null))).toBe(false)
+    expect(isSuggestWidgetVisible(suggestEditor({}))).toBe(false)
   })
 })

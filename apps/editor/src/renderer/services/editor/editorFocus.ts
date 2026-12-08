@@ -106,6 +106,8 @@ export function bridgeEditorFocus(
 
 /** Minimal shape of Monaco's SuggestController exposed for visibility tracking. */
 interface SuggestModelLike {
+  /** 0 = Idle, 1 = Manual, 2 = Auto. Non-zero means a suggest session is running. */
+  readonly state: number
   readonly onDidSuggest: monaco.IEvent<unknown>
   readonly onDidCancel: monaco.IEvent<unknown>
 }
@@ -144,6 +146,20 @@ export function bridgeSuggestWidgetVisible(
       contextKeyService.set('suggestWidgetVisible', false)
     },
   }
+}
+
+/**
+ * Whether this editor's completion widget is open (or its items are still being
+ * resolved). Read the model per editor instead of the global
+ * `suggestWidgetVisible` context key: that key is shared by every editor and
+ * auxiliary window, so with two splits open the last writer answers for both.
+ */
+export function isSuggestWidgetVisible(editor: monaco.editor.IStandaloneCodeEditor): boolean {
+  if (typeof editor.getContribution !== 'function') return false
+  const controller = editor.getContribution<SuggestControllerLike>(
+    'editor.contrib.suggestController',
+  )
+  return (controller?.model?.state ?? 0) !== 0
 }
 
 /** Minimal shape of Monaco's FindController/FindState exposed for visibility tracking. */

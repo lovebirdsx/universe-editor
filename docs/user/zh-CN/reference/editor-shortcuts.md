@@ -314,7 +314,7 @@
 
 Normal 模式下**未实现的字符键会被吞掉**，不会输入到缓冲区；`F1`–`F12`、媒体键、输入法组合键等非文本功能键不拦截，仍交给工作台和编辑器处理。
 
-**Ctrl 组合键的归属**：`Ctrl+H` / `Ctrl+J` / `Ctrl+K` / `Ctrl+L` 仍归工作台（替换 / 切换底栏 / 和弦 / 扩选），Ctrl+K 和弦照常可用。编辑器 Normal 下 Vim 接管 `Ctrl+F` / `Ctrl+B` / `Ctrl+D` / `Ctrl+U` / `Ctrl+E` / `Ctrl+Y`（滚动，`Ctrl+Y` 不再重做）、`Ctrl+R`（重做）、`Ctrl+V`（块选择，不再粘贴）；`Ctrl+D` 默认保持半页下滚，可通过 `vim.multiCursor.ctrlD` 或 `vim.keymap` 改为添加下一个匹配（见上文多光标）；`Ctrl+O` / `Ctrl+I`（导航后退 / 前进，可带计数如 `3<C-o>`）在所有 Normal surface 上同义，走 Vim 键位表，可用 `vim.keymap` 改绑（id `nav.back` / `nav.forward`）；视图焦点只在 Vim 开启时才记进导航历史。这些组合若你有自己的同键绑定，用户键位优先（见下文优先级）。
+**Ctrl 组合键的归属**：`Ctrl+H` / `Ctrl+J` / `Ctrl+K` / `Ctrl+L` 仍归工作台（替换 / 切换底栏 / 和弦 / 扩选），Ctrl+K 和弦照常可用。例外是编辑器补全浮层打开期间：`Ctrl+J` / `Ctrl+K` 先用于上下移动候选，此时 `Ctrl+K` 和弦不可用，浮层关闭后恢复。编辑器 Normal 下 Vim 接管 `Ctrl+F` / `Ctrl+B` / `Ctrl+D` / `Ctrl+U` / `Ctrl+E` / `Ctrl+Y`（滚动，`Ctrl+Y` 不再重做）、`Ctrl+R`（重做）、`Ctrl+V`（块选择，不再粘贴）；`Ctrl+D` 默认保持半页下滚，可通过 `vim.multiCursor.ctrlD` 或 `vim.keymap` 改为添加下一个匹配（见上文多光标）；`Ctrl+O` / `Ctrl+I`（导航后退 / 前进，可带计数如 `3<C-o>`）在所有 Normal surface 上同义，走 Vim 键位表，可用 `vim.keymap` 改绑（id `nav.back` / `nav.forward`）；视图焦点只在 Vim 开启时才记进导航历史。这些组合若你有自己的同键绑定，用户键位优先（见下文优先级）。
 
 **光标与 `Esc`**：Normal / Visual 下光标是块状，Insert 下恢复为你设置的光标样式。`j` / `k` 会记住期望列：经过短行后回到原来的列；`$` 之后上下移动都贴着行尾。`gj` / `gk` 单独记住视觉行内的横向位置，跨过较短的行后同样会回到原来的位置。从 Insert 按 `Esc` 光标左移一格（同 Vim），并且一次 `u` 撤销整段 Insert 输入。Normal 下**没有任何待定状态时**按 `Esc`：先关闭正在显示的 hover，再清除搜索高亮，都没有时才把焦点交给编辑器标签栏（Chat 输入框中改为交回 Chat 时间线；可用 `h` / `l` 切换标签，`Enter` 回正文）；取消前缀 / 计数的那一次 `Esc` 不会跳到标签栏。`Ctrl+[` 在 Normal / Visual / Insert 下都等同 `Esc`。
 
@@ -455,7 +455,7 @@ Panel / 辅助侧边栏的**标签式**容器标题聚焦时：`h` / `l` 切换�
 
 - **用户键位优先**：某个键存在 weight ≥ User 的键位绑定时，Vim 会让行（不执行 Vim 命令），交给全局快捷键分发器执行用户绑定的命令。这里比较的是**同一次击键**，与用户绑定声明的 `when` 是否成立有关。
 - **保留集例外**：`vim.reservedKeys` 里的键不会被 User 绑定抢走（具体执行什么仍由 Vim 键位表决定）。默认保留 `escape`、`ctrl+[`、`i`、`a`、`:`、`/`、`?`、`<leader>`；把某个键从列表里删掉，用户绑定即可胜出。`Ctrl+D` / `Ctrl+U` 在列表里也映射翻页，`Ctrl+F` / `Ctrl+B` / `Ctrl+E` / `Ctrl+Y` 主要用于编辑器、列表与终端 Normal，编辑器里还有 `Ctrl+R` / `Ctrl+O` / `Ctrl+I` / `Ctrl+V`；它们都不在保留集里，有同键 User 绑定时用户键位优先。
-- **`Ctrl+H` / `Ctrl+J` / `Ctrl+K` / `Ctrl+L` 不走 Vim**：在菜单、浮层 / 选择器、对话框与 Agent 配置栏聚焦期间它们是工作台的方向别名；纯列表 / 树聚焦时保持全局含义，移动用方向键或开启 Vim 后的裸键。`Ctrl+P` / `Ctrl+N` 始终是快速打开 / 新建文件。`Ctrl+J` / `Ctrl+K` 等别名与 `Ctrl+K` 和弦的互斥规则见[快捷键速查表](./keyboard-shortcuts.md#菜单内键盘操作)。
+- **`Ctrl+H` / `Ctrl+J` / `Ctrl+K` / `Ctrl+L` 不走 Vim**：在菜单、浮层 / 选择器、对话框与 Agent 配置栏聚焦期间它们是工作台的方向别名；纯列表 / 树聚焦时保持全局含义，移动用方向键或开启 Vim 后的裸键。编辑器内置补全浮层打开期间是例外：`Ctrl+J` / `Ctrl+K` 用于上下移动候选。`Ctrl+P` / `Ctrl+N` 始终是快速打开 / 新建文件。`Ctrl+J` / `Ctrl+K` 等别名与 `Ctrl+K` 和弦的互斥规则见[快捷键速查表](./keyboard-shortcuts.md#菜单内键盘操作)。
 - **自定义映射**：`vim.keymap` 是对象数组，字段为 `id`、`keys`（Vim token 数组，多段即序列）、`command`（命令 id）、`args`（可选）、`when`（可选上下文表达式）、`surfaces`（可选 surface 种类数组）。
   - **覆盖**：`id` 与内置条目相同时只改你写出的字段，其余（`surfaces` / `when` / `args`）继承内置；某个界面自带的键位（如设置页的 `/`）同样可以按 `id` 覆盖或解绑，仅在该界面聚焦时生效（`id` 见「Vim：显示当前键位映射」的输出）；
   - **追加**：`id` 不是内置时，必须同时写 `keys` 与 `command`；
