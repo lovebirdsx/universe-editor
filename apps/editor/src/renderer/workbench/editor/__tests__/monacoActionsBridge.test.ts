@@ -820,19 +820,12 @@ describe('monaco compat keybindings', () => {
     const context = new ContextKeyService()
 
     context.set('editorTextFocus', true)
-    context.set('isInMergeEditor', false)
     context.set('isLinux', true)
-    expect(KeybindingsRegistry.resolveKeybinding(MOVE_UP.key, context)).toBe(MOVE_UP.id)
-    expect(KeybindingsRegistry.resolveKeybinding(COPY_DOWN.key, context)).toBe(COPY_DOWN.id)
-
-    context.set('isInMergeEditor', true)
     expect(KeybindingsRegistry.resolveKeybinding(MOVE_UP.key, context)).toBeUndefined()
     expect(KeybindingsRegistry.resolveKeybinding(COPY_DOWN.key, context)).toBeUndefined()
-    context.set('isInMergeEditor', false)
-
-    context.set('editorTextFocus', false)
-    expect(KeybindingsRegistry.resolveKeybinding(MOVE_UP.key, context)).toBeUndefined()
-    context.set('editorTextFocus', true)
+    context.set('fileEditorTextFocus', true)
+    expect(KeybindingsRegistry.resolveKeybinding(MOVE_UP.key, context)).toBe(MOVE_UP.id)
+    expect(KeybindingsRegistry.resolveKeybinding(COPY_DOWN.key, context)).toBe(COPY_DOWN.id)
 
     // The linux-only entries really are linux-only.
     context.set('isLinux', false)
@@ -877,9 +870,7 @@ describe('monaco compat keybindings', () => {
       MONACO_COMPAT_KEYBINDINGS.length,
     )
     for (const binding of MONACO_COMPAT_KEYBINDINGS) {
-      // Scoping every entry to editor text focus is what keeps an alternative
-      // key from claiming the global key space.
-      expect(binding.when, binding.id).toContain('editorTextFocus')
+      expect(binding.when, binding.id).toContain('fileEditorTextFocus')
       // Both halves a reader needs to judge the entry: what got taken, by what.
       expect(binding.nativeKey, binding.id).not.toBe('')
       expect(binding.takenBy, binding.id).not.toBe('')
@@ -931,8 +922,10 @@ describe('the keys this editor adds on top of the mirror', () => {
     const context = new ContextKeyService()
 
     context.set('editorTextFocus', true)
-    context.set('isInMergeEditor', false)
     context.set('editorReadonly', false)
+    expect(KeybindingsRegistry.resolveKeybinding(SORT_UP.key, context)).toBeUndefined()
+    expect(KeybindingsRegistry.resolveKeybinding(SORT_DOWN.key, context)).toBeUndefined()
+    context.set('fileEditorTextFocus', true)
     expect(KeybindingsRegistry.resolveKeybinding(SORT_UP.key, context)).toBe(SORT_UP.id)
     expect(KeybindingsRegistry.resolveKeybinding(SORT_DOWN.key, context)).toBe(SORT_DOWN.id)
 
@@ -941,14 +934,6 @@ describe('the keys this editor adds on top of the mirror', () => {
     context.set('editorReadonly', true)
     expect(KeybindingsRegistry.resolveKeybinding(SORT_UP.key, context)).toBeUndefined()
     expect(KeybindingsRegistry.resolveKeybinding(SORT_DOWN.key, context)).toBeUndefined()
-    context.set('editorReadonly', false)
-
-    context.set('isInMergeEditor', true)
-    expect(KeybindingsRegistry.resolveKeybinding(SORT_UP.key, context)).toBeUndefined()
-    context.set('isInMergeEditor', false)
-
-    context.set('editorTextFocus', false)
-    expect(KeybindingsRegistry.resolveKeybinding(SORT_UP.key, context)).toBeUndefined()
   })
 
   it('every shipped entry is editor-scoped and distinct, and never shadows a compat key', () => {
@@ -957,7 +942,7 @@ describe('the keys this editor adds on top of the mirror', () => {
       MONACO_EXTRA_KEYBINDINGS.length,
     )
     for (const binding of MONACO_EXTRA_KEYBINDINGS) {
-      expect(binding.when, binding.id).toContain('editorTextFocus')
+      expect(binding.when, binding.id).toContain('fileEditorTextFocus')
       expect(binding.when, binding.id).toContain('editorReadonly')
     }
     const keys = [...MONACO_COMPAT_KEYBINDINGS, ...MONACO_EXTRA_KEYBINDINGS].map((b) => b.key)

@@ -96,7 +96,10 @@ describe('HistoryService', () => {
     const origin = { startLine: 4, startColumn: 8, endLine: 4, endColumn: 12 }
     const target = { ...origin, endColumn: 20 }
     h.record({ resource })
-    h.recordJump({ resource, groupId: 1 }, origin, target)
+    h.recordJump(
+      { resource, groupId: 1, selection: origin },
+      { resource, groupId: 1, selection: target },
+    )
     h.recordView('search')
     h.removeViewEntries()
     expect(backEditors(h).map((e) => e.selection)).toEqual([origin, target])
@@ -109,11 +112,11 @@ describe('HistoryService', () => {
     const resource = URI.from({ scheme: 'diff', path: '/a.ts' })
     const origin = { startLine: 4, startColumn: 8, endLine: 4, endColumn: 8 }
     const target = { ...origin, startLine: 3, endLine: 3 }
-    h.recordJump({ resource }, origin, target)
+    h.recordJump({ resource, selection: origin }, { resource, selection: target })
     h.goBack()
 
     const newOrigin = { ...origin, startColumn: 12, endColumn: 12 }
-    h.recordJump({ resource }, newOrigin, target)
+    h.recordJump({ resource, selection: newOrigin }, { resource, selection: target })
     expect(h.canGoForward()).toBe(false)
     expect(backEditors(h).map((e) => e.selection)).toEqual([origin, newOrigin, target])
   })
@@ -123,6 +126,22 @@ describe('HistoryService', () => {
     for (let i = 0; i < 60; i++) h.record(entry(`/f${i}.ts`))
     expect(backEditors(h).length).toBe(50)
     expect(backEditors(h)[0]?.resource.fsPath).toBe(URI.file('/f10.ts').fsPath)
+  })
+
+  it('keeps a new Diff origin immediately after Back when the destination opens in another group', () => {
+    const h = makeHistoryService()
+    const resource = URI.from({ scheme: 'diff', path: '/a.ts' })
+    const previous = { startLine: 4, startColumn: 8, endLine: 4, endColumn: 8 }
+    const origin = { ...previous, startColumn: 14, endColumn: 14 }
+    const destination = { resource: URI.file('/a.ts'), groupId: 2, selection: previous }
+    h.record({ resource, groupId: 1, selection: previous })
+    h.record(entry('/b.ts'))
+    h.goBack()
+    h.openJumpTarget(destination.resource, () => h.record({ resource: destination.resource }))
+    expect(h.canGoForward()).toBe(true)
+    h.recordJump({ resource, groupId: 1, selection: origin }, destination)
+    expect(h.goBack()).toMatchObject({ resource, groupId: 1, selection: origin })
+    expect(h.goForward()).toMatchObject(destination)
   })
 
   it('goBack returns previous entry and pushes current to forward stack', () => {

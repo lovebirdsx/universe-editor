@@ -124,10 +124,13 @@ export function createImplementationProxy(
   extHost: IExtHostLanguages,
 ): monaco.languages.ImplementationProvider {
   return {
-    provideImplementation: async (model, position) =>
-      definitionToMonaco(
-        await extHost.$provideImplementation(handle, model.uri, monacoPositionToLsp(position)),
-        MonacoLoader.get(),
+    provideImplementation: (model, position, token) =>
+      querySymbolLocations(
+        model,
+        token,
+        extHost,
+        () => extHost.$provideImplementation(handle, model.uri, monacoPositionToLsp(position)),
+        definitionToMonaco,
       ),
   }
 }
@@ -137,10 +140,13 @@ export function createTypeDefinitionProxy(
   extHost: IExtHostLanguages,
 ): monaco.languages.TypeDefinitionProvider {
   return {
-    provideTypeDefinition: async (model, position) =>
-      definitionToMonaco(
-        await extHost.$provideTypeDefinition(handle, model.uri, monacoPositionToLsp(position)),
-        MonacoLoader.get(),
+    provideTypeDefinition: (model, position, token) =>
+      querySymbolLocations(
+        model,
+        token,
+        extHost,
+        () => extHost.$provideTypeDefinition(handle, model.uri, monacoPositionToLsp(position)),
+        definitionToMonaco,
       ),
   }
 }

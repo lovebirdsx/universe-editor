@@ -74,57 +74,57 @@
       {
         "command": "markdown.editing.toggleBold",
         "key": "ctrl+b",
-        "when": "editorTextFocus && editorLangId == markdown"
+        "when": "extensionTextEditorFocus && editorLangId == markdown"
       },
       {
         "command": "markdown.editing.toggleItalic",
         "key": "ctrl+i",
-        "when": "editorTextFocus && editorLangId == markdown"
+        "when": "extensionTextEditorFocus && editorLangId == markdown"
       },
       {
         "command": "markdown.editing.toggleInlineCode",
         "key": "ctrl+m",
-        "when": "editorTextFocus && editorLangId == markdown"
+        "when": "extensionTextEditorFocus && editorLangId == markdown"
       },
       {
         "command": "markdown.editing.toggleMath",
         "key": "ctrl+shift+m",
-        "when": "editorTextFocus && editorLangId == markdown"
+        "when": "extensionTextEditorFocus && editorLangId == markdown"
       },
       {
         "command": "markdown.editing.headingUp",
         "key": "ctrl+shift+]",
-        "when": "editorTextFocus && editorLangId == markdown"
+        "when": "extensionTextEditorFocus && editorLangId == markdown"
       },
       {
         "command": "markdown.editing.headingDown",
         "key": "ctrl+shift+[",
-        "when": "editorTextFocus && editorLangId == markdown"
+        "when": "extensionTextEditorFocus && editorLangId == markdown"
       },
       {
         "command": "markdown.editing.toggleTask",
         "key": "alt+c",
-        "when": "editorTextFocus && editorLangId == markdown"
+        "when": "extensionTextEditorFocus && editorLangId == markdown"
       },
       {
         "command": "markdown.editing.formatTable",
         "key": "ctrl+alt+t",
-        "when": "editorTextFocus && editorLangId == markdown"
+        "when": "extensionTextEditorFocus && editorLangId == markdown"
       },
       {
         "command": "markdown.editing.onEnter",
         "key": "enter",
-        "when": "editorTextFocus && editorLangId == markdown && !suggestWidgetVisible"
+        "when": "extensionTextEditorFocus && editorLangId == markdown && !suggestWidgetVisible"
       },
       {
         "command": "markdown.editing.onTab",
         "key": "tab",
-        "when": "editorTextFocus && editorLangId == markdown && !suggestWidgetVisible"
+        "when": "extensionTextEditorFocus && editorLangId == markdown && !suggestWidgetVisible"
       },
       {
         "command": "markdown.editing.onShiftTab",
         "key": "shift+tab",
-        "when": "editorTextFocus && editorLangId == markdown && !suggestWidgetVisible"
+        "when": "extensionTextEditorFocus && editorLangId == markdown && !suggestWidgetVisible"
       }
     ],
     "configuration": {

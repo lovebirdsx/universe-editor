@@ -50,7 +50,7 @@ host 编辑器加 `automaticLayout` 会经 `getRawOptions` 渗到所有嵌入编
 
 ## 嵌入实例的焦点桥接：用专用 context key，绝不冒充 `editorTextFocus`
 
-- `editorTextFocus` 的全局语义 = 「**活动文件编辑器**可被操作」（消费方都经 `getActiveTextEditor` 取文件编辑器）。嵌入 Monaco 冒充它 → `when` 门控命中的命令拿不到目标 → 静默吞键；且 VSCode keybindings.json 导入层以 `KeybindingWeight.User`(1000) 注册，压过任何 scoped weight（如 `ACP_SCOPED_KEY_WEIGHT=250`），用户导入的 `alt+up → findWordAtCursor` 会吞掉 timeline 导航键——User 层按设计最高，不能用 weight 对抗。
+- 工作台的 `editorTextFocus` 覆盖普通文本编辑器与实时 Diff 修改侧。`fileEditorTextFocus` 对应挂载在 `FileEditorRegistry` 的正文，包括可折叠和查找的只读 Schema 查看器。`extensionTextEditorFocus` 对应扩展 API 能取得的普通文件或 Untitled 正文。对嵌入 Monaco 使用了错误的能力键时，按键会被命令认领，但命令取不到目标。
 - 正解：嵌入表面用**专用 key**（ACP prompt = `acpPromptInputFocused`：`ContextKeyContribution` seed + `workbench/agents/PromptMonacoEditor.tsx` 的 `onDidFocusEditorText`/blur 桥接）。`useGlobalKeybindingHandler` 的 inTextSurface 守卫并入该 key——`editContext` 下焦点宿主不是 DOM-editable（`isEditableTarget` 判不到），并入后同时兜住 Delete/Backspace/裸字符键的保留。
 - 同类症状的排查套路（「键在输入框里失效、别处正常」先查导入层）见 skill `fix-keybinding-not-firing`。
 
@@ -67,13 +67,34 @@ host 编辑器加 `automaticLayout` 会经 `getRawOptions` 渗到所有嵌入编
 
 Monaco 没有公开的实际布局读取 API。布局菜单打开时，只读本组 diff 根节点的 `side-by-side` 类用于「当前为…」提示，不用它驱动布局。升级 Monaco 后用 `apps/editor/e2e/specs/editor/diffEditorLayout.spec.ts` 验证这条约定。
 
-## Diff 定义链接：只镜像实时修改侧
+## Diff 符号导航与实时修改侧
 
 Diff 两个窗格已经有 Monaco 原生定义链接，不另绑鼠标。`DocumentSyncContribution` 在 `DiffEditorRegistry` 注册窗格后核对修改侧是否就是 `DiffEditorInput.peekModifiedModel()` 返回的共享模型，并补扫已挂载的窗格。镜像随模型释放，不随单个窗格卸载。`diff-original:` / `diff-modified:` 是冻结快照；`openableResource` 只是「打开文件」的目标，不能拿来解释快照的行列。
 
-定义和引用 proxy 复用 `PendingDocumentSync.flush()`，但 flush 完成不表示宿主收到了文本。请求前和回包后都核对同一模型、版本及宿主连接的 open/change ACK，避免复用旧坐标；实时 Diff 缺镜像时不发查询。Peek 按需加载的预览仍可走原有未跟踪模型路径。
+定义、引用、实现和类型定义共用 `querySymbolLocations()`。它通过文档镜像等待宿主确认当前版本，并在请求前和回包后都核对模型、版本、语言及宿主连接。实时 Diff 缺镜像时跳过查询。Peek 按需加载的预览仍可使用原有未跟踪模型路径。
+
+工作台的符号导航走 `gotoLocationActions`。快捷键取正文焦点所在的编辑器，命令面板用活动组与最近聚焦侧恢复调用位置。正文右键菜单携带打开菜单的窗格及模型，通过 Monaco 的窗格上下文枚举原生条目，将符号项转给同 ID 的工作台命令。
+
+### 从 VS Code 的调用链看本项目的适配
+
+下表的上游路径相对于 VS Code 1.150 的 `src/vs/`。本项目嵌入 Monaco 0.55.1，工作台和 Monaco 各自注册命令与快捷键。
+
+| 环节 | VS Code | 本项目 |
+| --- | --- | --- |
+| 动作、焦点与 F1 | `editor/browser/editorExtensions.ts` 的 `EditorAction2` 优先取聚焦的代码编辑器。焦点在命令面板时，工作台 `CodeEditorService.getActiveCodeEditor()` 可以取活动 Diff 的修改侧。 | 11 个同 ID 的工作台动作把目标交给 Monaco。按组找已挂载实例，并用模型对象确认实时修改侧。命令面板取走焦点后仍尊重最近聚焦的窗格。 |
+| 键位的 `when` | `platform/keybinding/common/abstractKeybindingService.ts` 按事件目标取上下文，目标 DOM 的上级作用域提供继承值。 | `getEditorKeybindingContext()` 根据事件目标找到所属窗格，读取 Monaco 的语言能力和工作台的状态。键盘、Vim 对用户绑定的优先级判断、正文菜单的键位标签都用这套取值。 |
+| 右键与速览 | `editor/contrib/contextmenu/browser/contextmenu.ts` 用窗格上下文与模型 URI 枚举菜单，由同一命令系统执行。 | 继续使用 Monaco 的菜单项、速览分组与其他贡献项。符号项通过工作台命令执行，菜单保留打开时的组、窗格和模型，过期后不会执行。 |
+| 多窗口 | 工作台提供自己的 `ICodeEditorService`，负责定位和打开代码编辑器。 | Monaco 的 standalone 服务由各窗口共享。宿主在首次初始化时注入其子类，多个窗口同时记住焦点时，在活动文档内优先选文本焦点，再选组件焦点。 |
+| 扩展编辑命令 | `workbench/api/browser/mainThreadDocumentsAndEditors.ts` 跟踪代码编辑器实例，扩展宿主有各自的编辑器标识。 | 当前扩展的活动文本编辑接口支持普通文件和 Untitled。Markdown 编辑和数字书签的默认键声明 `extensionTextEditorFocus`。实时修改侧可以运行符号查询，Markdown 的 Enter 则交给该窗格的 Monaco。 |
+| 打开位置与历史 | `workbench/services/editor/browser/codeEditorService.ts` 识别修改侧同资源跳转，显式侧开交给目标组。 | 同模型跳转留在修改侧。显式侧开和跨文件跳转需等待实际文件实例挂载，再设置选区。后退和前进用组和编辑器输入还原 Diff。 |
+
+Vim 的六个 `g` 系列符号手势沿用 `editor-command` 映射。普通文件和实时 Diff 在执行时将对应 ID 交给工作台。没有工作台导航回调的嵌入编辑器继续通过本地 Monaco 执行。
+
+主窗口和辅助窗口可以各自记住一个有文本焦点的编辑器。弹出菜单时使用来源窗格所属文档的容器，Monaco 执行动作时也要从活动文档取编辑器。升级 Monaco 后，用 `diffSymbolLinks.spec.ts` 检查双窗口的菜单、光标和复制行为，以及自定义键位、速览子菜单和内联删除区还原。
 
 实时修改侧的同模型跳转用文件模型 URI 做语言查询，但后退/前进记录的是 `diff:` 标签及来源组，避免回到普通文件标签。回放在该组的修改侧执行；首次 Diff 计算尚未完成时，先恢复保存的视图和共享光标，再应用历史选区，不再跳到首处改动。历史选区只在本次导航和挂载期间有效。
+
+跨文件或侧开时，先捕获来源，再等目标窗格挂载并应用选区，最后一起记录两端。目标标签在中途关闭或来源在等待期间被编辑时，宿主结束这次打开并保留已有的前进记录。这个取消结果也会终止 standalone 的后续打开处理器，防止它把同 URI 侧开退回到原窗格。
 
 ## peek 引用树的裸键方向导航（`h/j/k/l`）
 

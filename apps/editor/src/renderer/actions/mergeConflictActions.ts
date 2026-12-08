@@ -13,6 +13,7 @@ import {
 import { FileEditorInput } from '../services/editor/FileEditorInput.js'
 import { FileEditorRegistry } from '../services/editor/FileEditorRegistry.js'
 import { parseConflicts } from '../workbench/scm/mergeConflict/conflictParser.js'
+import { FILE_INPUT_TEXT_FOCUS } from './editorActionHelpers.js'
 
 function goToConflict(accessor: ServicesAccessor, target: 'next' | 'previous'): void {
   const group = accessor.get(IEditorGroupsService).activeGroup
@@ -45,8 +46,8 @@ export class GoToNextMergeConflictAction extends Action2 {
       id: GoToNextMergeConflictAction.ID,
       title: localize2('mergeConflict.next.title', 'Go to Next Merge Conflict'),
       category: localize2('command.category.mergeConflict', 'Merge Conflict'),
-      keybinding: { primary: 'alt+f9', when: 'editorTextFocus' },
-      precondition: 'editorTextFocus',
+      keybinding: { primary: 'alt+f9' },
+      precondition: FILE_INPUT_TEXT_FOCUS,
       f1: true,
     })
   }
@@ -64,8 +65,8 @@ export class GoToPreviousMergeConflictAction extends Action2 {
       id: GoToPreviousMergeConflictAction.ID,
       title: localize2('mergeConflict.previous.title', 'Go to Previous Merge Conflict'),
       category: localize2('command.category.mergeConflict', 'Merge Conflict'),
-      keybinding: { primary: 'shift+alt+f9', when: 'editorTextFocus' },
-      precondition: 'editorTextFocus',
+      keybinding: { primary: 'shift+alt+f9' },
+      precondition: FILE_INPUT_TEXT_FOCUS,
       f1: true,
     })
   }

@@ -13,8 +13,10 @@
 import { Emitter } from '@universe-editor/platform'
 import type { EditorInput } from '@universe-editor/platform'
 import type { monaco } from '../../workbench/editor/monaco/MonacoLoader.js'
+import { bindEditorKeybindingContext } from '../../workbench/editor/monaco/editorKeybindingContext.js'
 
 interface Registration {
+  unbind: () => void
   editor: monaco.editor.IStandaloneCodeEditor
   groupId: number | undefined
 }
@@ -31,8 +33,8 @@ class FileEditorRegistryImpl {
   ): void {
     const list = this._map.get(input) ?? []
     const existing = list.findIndex((r) => r.editor === editor)
-    if (existing !== -1) list.splice(existing, 1)
-    list.push({ editor, groupId })
+    if (existing !== -1) list.splice(existing, 1)[0]?.unbind()
+    list.push({ editor, groupId, unbind: bindEditorKeybindingContext(input, editor, groupId) })
     this._map.set(input, list)
     this._onDidChange.fire(input)
   }
@@ -42,7 +44,7 @@ class FileEditorRegistryImpl {
     if (!list) return
     const index = list.findIndex((r) => r.editor === editor)
     if (index === -1) return
-    list.splice(index, 1)
+    list.splice(index, 1)[0]?.unbind()
     if (list.length === 0) {
       this._map.delete(input)
     }

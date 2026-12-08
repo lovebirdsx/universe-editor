@@ -16,6 +16,7 @@ import {
 } from '@universe-editor/platform'
 import { getCurrentLocale } from '../../../../shared/i18n/availableLocales.js'
 import { bridgeAllMonacoActions } from './monacoActionsBridge.js'
+import { initializeEditorKeybindingContext } from './editorKeybindingContext.js'
 import {
   initHoverDelegateGuard,
   trackEditorDisposeForHoverGuard,
@@ -52,6 +53,11 @@ export type CodeEditorOpenHandler = (
   source: monaco.editor.ICodeEditor | null,
   sideBySide?: boolean,
 ) => Promise<monaco.editor.ICodeEditor | null>
+
+interface MonacoCodeEditorService {
+  getFocusedCodeEditor(): monaco.editor.ICodeEditor | null
+  registerCodeEditorOpenHandler(handler: CodeEditorOpenHandler): IDisposable
+}
 
 /** A read-only view of one of monaco's internal `LanguageFeatureRegistry`s. */
 export interface MonacoLanguageFeatureRegistry<T> {
@@ -110,6 +116,7 @@ export interface MonacoListService {
 
 let _monaco: typeof monaco | undefined
 let _monacoPromise: Promise<typeof monaco> | undefined
+let _getCodeEditorService: (() => MonacoCodeEditorService) | undefined
 let _logger: ILogger = new NullLogger()
 
 // Fires once monaco's EditorActions have been mirrored into CommandsRegistry by
@@ -292,8 +299,13 @@ async function loadMonaco(): Promise<typeof monaco> {
       // IpcChannelDisposedError during an extension-host relaunch).
       await initMonacoErrorRouting()
       _logger.debug('monaco unexpected-error handler routed to workbench')
-      const { StandaloneServices } =
-        await import('monaco-editor/esm/vs/editor/standalone/browser/standaloneServices.js')
+      const [{ StandaloneServices }, { ICodeEditorService }, { workbenchCodeEditorService }] =
+        await Promise.all([
+          import('monaco-editor/esm/vs/editor/standalone/browser/standaloneServices.js'),
+          import('monaco-editor/esm/vs/editor/browser/services/codeEditorService.js'),
+          import('./monacoWorkbenchCodeEditorService.js'),
+        ])
+      _overrideServices.codeEditorService = workbenchCodeEditorService
       StandaloneServices.initialize(_overrideServices)
       // Diff editors install the global hover-delegate factory with a closure
       // over their per-widget child IInstantiationService; once the widget is
@@ -302,9 +314,14 @@ async function loadMonaco(): Promise<typeof monaco> {
       // tracked editor's dispose can reseat the factory onto it.
       const { IInstantiationService } =
         await import('monaco-editor/esm/vs/platform/instantiation/common/instantiation.js')
-      await initHoverDelegateGuard(
-        StandaloneServices.get<IMonacoInstantiationServiceLike>(IInstantiationService),
-      )
+      await Promise.all([
+        initHoverDelegateGuard(
+          StandaloneServices.get<IMonacoInstantiationServiceLike>(IInstantiationService),
+        ),
+        initializeEditorKeybindingContext(),
+      ])
+      _getCodeEditorService = () =>
+        StandaloneServices.get<MonacoCodeEditorService>(ICodeEditorService)
       _monaco = monacoMod
       registerLogLanguage(monacoMod)
       // `.tsx` is its own language id (monaco ships no tsx mode) — must run
@@ -360,6 +377,10 @@ export const MonacoLoader = {
   /** Like `get()` but returns undefined instead of throwing when monaco hasn't loaded yet. */
   peek(): typeof monaco | undefined {
     return _monaco
+  },
+  /** Read the focused editor without starting Monaco when no editor has loaded. */
+  getFocusedCodeEditor(): monaco.editor.ICodeEditor | undefined {
+    return _getCodeEditorService?.().getFocusedCodeEditor() ?? undefined
   },
   /** True once monaco's EditorActions have been mirrored into CommandsRegistry. */
   get actionsBridged(): boolean {
@@ -424,14 +445,7 @@ export const MonacoLoader = {
    */
   async registerCodeEditorOpenHandler(handler: CodeEditorOpenHandler): Promise<IDisposable> {
     await loadMonaco()
-    const [{ StandaloneServices }, { ICodeEditorService }] = await Promise.all([
-      import('monaco-editor/esm/vs/editor/standalone/browser/standaloneServices.js'),
-      import('monaco-editor/esm/vs/editor/browser/services/codeEditorService.js'),
-    ])
-    const service = StandaloneServices.get<{
-      registerCodeEditorOpenHandler(h: CodeEditorOpenHandler): IDisposable
-    }>(ICodeEditorService)
-    return service.registerCodeEditorOpenHandler(handler)
+    return _getCodeEditorService!().registerCodeEditorOpenHandler(handler)
   },
 
   /**

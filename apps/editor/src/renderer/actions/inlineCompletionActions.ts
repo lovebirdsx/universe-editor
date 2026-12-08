@@ -26,6 +26,7 @@ import {
   type InlineCompletionScope,
 } from '../services/ai/InlineCompletionService.js'
 import { buildModelPickItems } from './aiModelPickItems.js'
+import { FILE_INPUT_TEXT_FOCUS } from './editorActionHelpers.js'
 
 const CATEGORY = localize2('command.category.ai', 'AI')
 
@@ -36,7 +37,7 @@ export class TriggerInlineCompletionAction extends Action2 {
       id: TriggerInlineCompletionAction.ID,
       title: localize2('action.ai.inlineCompletion.trigger', 'Trigger Inline Completion'),
       category: CATEGORY,
-      keybinding: { primary: 'alt+\\', when: 'editorTextFocus' },
+      keybinding: { primary: 'alt+\\', when: FILE_INPUT_TEXT_FOCUS },
       f1: true,
     })
   }
@@ -98,7 +99,7 @@ export class CommitInlineCompletionAction extends Action2 {
       keybinding: {
         primary: 'tab',
         weight: KeybindingWeight.ExternalExtension + 1,
-        when: '(inlineSuggestionVisible || tabShouldAcceptInlineEdit) && !tabShouldJumpToInlineEdit && editorTextFocus && !suggestWidgetVisible',
+        when: `(inlineSuggestionVisible || tabShouldAcceptInlineEdit) && !tabShouldJumpToInlineEdit && ${FILE_INPUT_TEXT_FOCUS} && !suggestWidgetVisible`,
       },
     })
   }
@@ -126,7 +127,7 @@ export class JumpToNextInlineEditAction extends Action2 {
       keybinding: {
         primary: 'tab',
         weight: KeybindingWeight.ExternalExtension + 1,
-        when: 'tabShouldJumpToInlineEdit && editorTextFocus && !suggestWidgetVisible',
+        when: `tabShouldJumpToInlineEdit && ${FILE_INPUT_TEXT_FOCUS} && !suggestWidgetVisible`,
       },
     })
   }

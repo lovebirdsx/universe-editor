@@ -80,14 +80,15 @@ export interface IHistoryService {
    */
   readonly onWillNavigate: Event<void>
 
-  /** Record `entry` as the latest navigation point. Drops the forward stack. */
   record(entry: Omit<IHistoryEntry, 'timestamp'>): void
 
-  /** Record both stops of an explicit jump within one input, regardless of replay suppression. */
+  /** The opener will record the revealed position. Skip its synchronous destination tab placeholder. */
+  openJumpTarget<T>(resource: URI, open: () => T): T
+
+  /** Record both successfully revealed stops together, regardless of replay suppression. */
   recordJump(
-    editor: Omit<IHistoryEntry, 'timestamp' | 'selection'>,
-    origin: IHistorySelection,
-    target: IHistorySelection,
+    origin: Omit<IHistoryEntry, 'timestamp'> & { selection: IHistorySelection },
+    target: Omit<IHistoryEntry, 'timestamp'> & { selection: IHistorySelection },
   ): void
 
   /**

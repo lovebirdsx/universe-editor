@@ -566,6 +566,43 @@ describe('openUriWithTarget', () => {
     expect(aux.calls).toHaveLength(0)
   })
 
+  it('activates an occupied side group with the requested file already selected', async () => {
+    const groups = makeGroups()
+    const source = groups.activeGroup
+    const side = groups.addGroup(source, GroupDirection.Right)
+    side.openEditor(new PlainEditor(URI.file('X:/unrelated.ts')))
+    groups.activateGroup(source)
+    const activations: (EditorInput | undefined)[] = []
+    disposables.push(groups.onDidActiveGroupChange((group) => activations.push(group.activeEditor)))
+    const result = await openUriWithTarget(
+      makeServices(groups, new FakeAuxiliaryEditorWindowService(groups), makeResolver()),
+      URI.file('X:/definition.ts'),
+      'side',
+    )
+    expect(activations).toEqual([result.editor])
+  })
+
+  it('routes around a locked side group without visiting its active tab', async () => {
+    const groups = makeGroups()
+    const source = groups.activeGroup
+    const side = groups.addGroup(source, GroupDirection.Right)
+    const unrelated = new PlainEditor(URI.file('X:/unrelated.ts'))
+    side.openEditor(unrelated)
+    side.lock(true)
+    groups.activateGroup(source)
+    const activated = vi.fn()
+    disposables.push(groups.onDidActiveGroupChange(activated))
+    const result = await openUriWithTarget(
+      makeServices(groups, new FakeAuxiliaryEditorWindowService(groups), makeResolver()),
+      URI.file('X:/definition.ts'),
+      'side',
+    )
+    expect(result.group).toBe(source)
+    expect(source.activeEditor).toBe(result.editor)
+    expect(side.activeEditor).toBe(unrelated)
+    expect(activated).not.toHaveBeenCalled()
+  })
+
   it('copies an already-open resource into a new window', async () => {
     const registration = EditorRegistry.registerEditorProvider({
       typeId: CloneableEditor.TYPE_ID,

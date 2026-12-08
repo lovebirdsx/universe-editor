@@ -21,6 +21,7 @@ import {
   KeybindingWeight,
   StatusBarAlignment,
   localize,
+  type IKeybindingContext,
   type IDisposable,
 } from '@universe-editor/platform'
 import { useService } from './useService.js'
@@ -28,6 +29,7 @@ import { isEditableTarget } from './domUtils.js'
 import { formatChord } from './titlebar/keybindingFormat.js'
 import { IKeyboardDebugService } from '../services/keybinding/keyboardDebugService.js'
 import { IUserKeybindingsService } from '../services/keybindings/UserKeybindingsService.js'
+import { getEditorKeybindingContext } from './editor/monaco/editorKeybindingContext.js'
 import { MonacoLoader } from './editor/monaco/MonacoLoader.js'
 import { isVimViewportStroke } from './editor/vim/vimKeymap.js'
 import { recordPerfPhase } from '../services/performance/perfPhases.js'
@@ -186,9 +188,13 @@ export function useGlobalKeybindingHandler(targetDocument: Document = document):
     // Phase attribution for the interaction-perf watchdog: release logs showed
     // this capture handler blocking 120-260ms with no in-window phases, so the
     // resolve/dispatch split is recorded explicitly to localize the cost.
-    const resolveWithPhase = (key: string, pending?: readonly string[]) =>
+    const resolveWithPhase = (
+      key: string,
+      context: IKeybindingContext,
+      pending?: readonly string[],
+    ) =>
       recordPerfPhase('keybinding.resolve', () =>
-        KeybindingsRegistry.resolveKeystroke(key, contextKeyService, pending),
+        KeybindingsRegistry.resolveKeystroke(key, context, pending),
       )
 
     const executeWithPhase = (command: string, args: unknown) =>
@@ -278,7 +284,8 @@ export function useGlobalKeybindingHandler(targetDocument: Document = document):
         return
       }
 
-      if (contextKeyService.get('quickInputVisible') === true) {
+      const context = getEditorKeybindingContext(contextKeyService, e.target)
+      if (context.get('quickInputVisible') === true) {
         clearChord()
         const key = buildKeyString(e)
         if (isQuickInputNativeEditingKey(e) || isQuickInputOwnedKey(e) || isAltRemoveShortcut(e)) {
@@ -293,9 +300,9 @@ export function useGlobalKeybindingHandler(targetDocument: Document = document):
           return
         }
 
-        const result = resolveWithPhase(key)
+        const result = resolveWithPhase(key, context)
         if (dbg) {
-          const trace = KeybindingsRegistry.traceKeystroke(key, contextKeyService, undefined)
+          const trace = KeybindingsRegistry.traceKeystroke(key, context, undefined)
           const note =
             result.kind === 'execute' && e.key.toLowerCase() !== 'escape'
               ? '\n  ⤫ Quick Input is open: only Escape is honored, command not run'
@@ -318,7 +325,7 @@ export function useGlobalKeybindingHandler(targetDocument: Document = document):
       // are the shell's C0 control keys. Anchor on the host as well, so a stale
       // terminalFocus cannot swallow workbench shortcuts outside the terminal.
       const terminalOwnsKeyboard =
-        contextKeyService.get('terminalFocus') === true &&
+        context.get('terminalFocus') === true &&
         isElementLike(e.target) &&
         e.target.closest('[data-terminal-id]') != null
 
@@ -364,11 +371,9 @@ export function useGlobalKeybindingHandler(targetDocument: Document = document):
         // Prevents Monaco from also acting on the keystroke that completes
         // (or aborts) our chord.
         const secondKey = buildKeyString(e)
-        const result = resolveWithPhase(secondKey, [pending.key])
+        const result = resolveWithPhase(secondKey, context, [pending.key])
         if (dbg) {
-          const trace = KeybindingsRegistry.traceKeystroke(secondKey, contextKeyService, [
-            pending.key,
-          ])
+          const trace = KeybindingsRegistry.traceKeystroke(secondKey, context, [pending.key])
           const note =
             result.kind === 'no-match'
               ? '\n  ⤫ second key did not complete a chord — chord cancelled'
@@ -406,10 +411,10 @@ export function useGlobalKeybindingHandler(targetDocument: Document = document):
       // Redo never fire in Normal mode. A User binding still wins: the Vim
       // dispatcher yielded to it, so fall through and execute it here.
       if (
-        contextKeyService.get('vimNormalMode') === true &&
-        contextKeyService.get('editorTextFocus') === true &&
+        context.get('vimNormalMode') === true &&
+        context.get('editorTextFocus') === true &&
         isVimViewportStroke(e) &&
-        !KeybindingsRegistry.hasBindingAtOrAbove(key, KeybindingWeight.User, contextKeyService)
+        !KeybindingsRegistry.hasBindingAtOrAbove(key, KeybindingWeight.User, context)
       ) {
         if (dbg) {
           keyboardDebugService.append(
@@ -421,10 +426,10 @@ export function useGlobalKeybindingHandler(targetDocument: Document = document):
         return
       }
 
-      const result = resolveWithPhase(key)
+      const result = resolveWithPhase(key, context)
       const diag = dbg ? toDiagnostics(e, key) : undefined
       if (dbg && diag) {
-        const trace = KeybindingsRegistry.traceKeystroke(key, contextKeyService, undefined)
+        const trace = KeybindingsRegistry.traceKeystroke(key, context, undefined)
         keyboardDebugService.append(formatKeystrokeTrace(diag, trace))
         if (result.kind === 'no-match') {
           const all = KeybindingsRegistry.getAllKeybindings()
@@ -475,15 +480,15 @@ export function useGlobalKeybindingHandler(targetDocument: Document = document):
       // here would honor neither side.
       const inTextSurface =
         isEditableTarget(e.target) ||
-        contextKeyService.get('editorTextFocus') === true ||
-        contextKeyService.get('acpPromptInputFocused') === true
+        context.get('editorTextFocus') === true ||
+        context.get('acpPromptInputFocused') === true
       const inVimNormalSurface =
-        (contextKeyService.get('vimNormalMode') === true &&
-          (contextKeyService.get('editorTextFocus') === true ||
+        (context.get('vimNormalMode') === true &&
+          (context.get('editorTextFocus') === true ||
             // The ACP prompt is a Monaco editor surface too, but it deliberately
             // does not bridge `editorTextFocus`; its focus key is this one.
-            contextKeyService.get('acpPromptInputFocused') === true)) ||
-        contextKeyService.get('vimTerminalNormalMode') === true
+            context.get('acpPromptInputFocused') === true)) ||
+        context.get('vimTerminalNormalMode') === true
       const userBindingOwnsKey = result.kind === 'execute' && result.weight >= KeybindingWeight.User
       const k = e.key.toLowerCase()
       const isVimUserCommand = inVimNormalSurface && userBindingOwnsKey

@@ -10,7 +10,10 @@
  *  torn-down call lands in the log as a spurious error.
  *--------------------------------------------------------------------------------------------*/
 
-import { onUnexpectedError } from '@universe-editor/platform'
+import { CancellationError, onUnexpectedError } from '@universe-editor/platform'
+
+/** A handled resource open that was cancelled before it revealed an editor. */
+export class CancelledCodeEditorOpen extends CancellationError {}
 
 export interface MonacoErrorsModuleLike {
   errorHandler: { unexpectedErrorHandler: (e: unknown) => void }

@@ -37,6 +37,13 @@ describe('diffMonacoDisabled', () => {
 })
 
 describe('desiredMonacoRules', () => {
+  it('removes the native F12 binding for a symbol Action2 absent from the editor-action registry', () => {
+    const rules = desiredMonacoRules([{ command: 'editor.action.revealDefinition', key: 'f12' }])
+    expect([...rules.values()]).toEqual([
+      { command: 'editor.action.revealDefinition', keybinding: 70 },
+    ])
+  })
+
   it('skips commands with no Monaco default keybinding', () => {
     // 'no.such.command' is not a bridged Monaco default → filtered out.
     const rules = desiredMonacoRules([{ command: 'no.such.command', key: 'f3' }])

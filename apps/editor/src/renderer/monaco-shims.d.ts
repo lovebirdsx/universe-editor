@@ -3,6 +3,45 @@
 // so an empty ambient declaration suffices.
 declare module 'monaco-editor/esm/vs/editor/browser/editorExtensions.js'
 
+// Monaco's scoped editor menu and action types used by the Diff context menu.
+declare module 'monaco-editor/esm/vs/platform/contextkey/common/contextkey.js' {
+  export const IContextKeyService: unknown
+}
+declare module 'monaco-editor/esm/vs/platform/keybinding/common/keybinding.js' {
+  export const IKeybindingService: unknown
+}
+declare module 'monaco-editor/esm/vs/platform/actions/common/actions.js' {
+  export const IMenuService: unknown
+  export const MenuId: { readonly EditorContext: unknown }
+}
+declare module 'monaco-editor/esm/vs/platform/contextview/browser/contextView.js' {
+  export const IContextMenuService: unknown
+}
+declare module 'monaco-editor/esm/vs/base/common/actions.js' {
+  export interface IAction {
+    readonly id: string
+    readonly label: string
+    readonly enabled: boolean
+    run(): unknown
+  }
+  export function toAction(props: Omit<IAction, 'enabled'> & { enabled?: boolean }): IAction
+  export class SubmenuAction implements IAction {
+    constructor(id: string, label: string, actions: readonly IAction[])
+    readonly id: string
+    readonly label: string
+    readonly enabled: boolean
+    readonly actions: readonly IAction[]
+    run(): Promise<void>
+  }
+  export class Separator implements IAction {
+    static join(...groups: (readonly IAction[])[]): IAction[]
+    readonly id: string
+    readonly label: string
+    readonly enabled: boolean
+    run(): Promise<void>
+  }
+}
+
 // Same deal for standaloneServices: no shipped .d.ts. We need
 // StandaloneServices.initialize(overrides) to lock our override services in
 // before any service is first resolved, and StandaloneServices.get(...) to
@@ -19,6 +58,31 @@ declare module 'monaco-editor/esm/vs/editor/standalone/browser/standaloneService
 // as the lookup key for StandaloneServices.get (see MonacoLoader).
 declare module 'monaco-editor/esm/vs/editor/browser/services/codeEditorService.js' {
   export const ICodeEditorService: unknown
+}
+
+declare module 'monaco-editor/esm/vs/editor/standalone/browser/standaloneCodeEditorService.js' {
+  import type { editor } from 'monaco-editor'
+  export class StandaloneCodeEditorService {
+    constructor(contextKeyService: unknown, themeService: unknown)
+    listCodeEditors(): editor.ICodeEditor[]
+    getFocusedCodeEditor(): editor.ICodeEditor | null
+    openCodeEditor(
+      input: import('./workbench/editor/monaco/MonacoLoader.js').ICodeEditorOpenInput,
+      source: editor.ICodeEditor | null,
+      sideBySide?: boolean,
+    ): Promise<editor.ICodeEditor | null>
+    registerCodeEditorOpenHandler(handler: StandaloneCodeEditorService['openCodeEditor']): {
+      dispose(): void
+    }
+    dispose(): void
+  }
+}
+
+declare module 'monaco-editor/esm/vs/platform/instantiation/common/descriptors.js' {
+  export class SyncDescriptor<T extends new (...args: never[]) => unknown> {
+    constructor(ctor: T)
+    readonly ctor: T
+  }
 }
 
 // ICommandService decorator, used as the lookup key for StandaloneServices.get so
@@ -150,7 +214,6 @@ declare module 'monaco-editor/esm/vs/editor/standalone/browser/standaloneThemeSe
   }
 }
 
-
 // IInstantiationService decorator, used as the lookup key for
 // StandaloneServices.get so MonacoLoader can capture the process-level root
 // instantiation service (see monacoHoverDelegateGuard).
@@ -212,9 +275,7 @@ declare module 'monaco-editor/esm/vs/editor/common/languages.js' {
   }
 
   export class LazyTokenizationSupport {
-    constructor(
-      createSupport: () => Promise<(ITokenizationSupport & { dispose(): void }) | null>,
-    )
+    constructor(createSupport: () => Promise<(ITokenizationSupport & { dispose(): void }) | null>)
     readonly tokenizationSupport: Promise<(ITokenizationSupport & { dispose(): void }) | null>
     dispose(): void
   }
@@ -225,10 +286,7 @@ declare module 'monaco-editor/esm/vs/editor/common/languages.js' {
     get(languageId: string): ITokenizationSupport | null
     handleChange(languageIds: string[]): void
     onDidChange(
-      listener: (e: {
-        changedLanguages: readonly string[]
-        changedColorMap: boolean
-      }) => void,
+      listener: (e: { changedLanguages: readonly string[]; changedColorMap: boolean }) => void,
     ): { dispose(): void }
   }
 }
@@ -311,12 +369,15 @@ declare module 'monaco-editor/esm/vs/editor/contrib/codeAction/browser/codeActio
   ): Promise<CodeActionSetLike>
 }
 
-
 // Auxiliary windows register their Window with Monaco's main-window-only registry
 // (see monacoWindowRegistration). Both modules ship no .d.ts.
 declare module 'monaco-editor/esm/vs/base/browser/window.js' {
   export function ensureCodeWindow(targetWindow: Window, windowId: number): void
 }
 declare module 'monaco-editor/esm/vs/base/browser/dom.js' {
-  export function registerWindow(targetWindow: Window): import('@universe-editor/platform').IDisposable
+  export function registerWindow(
+    targetWindow: Window,
+  ): import('@universe-editor/platform').IDisposable
+  export function getWindowsCount(): number
+  export function getActiveDocument(): Document
 }

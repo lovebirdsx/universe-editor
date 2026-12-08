@@ -159,6 +159,8 @@ vi.mock('../vim/attachVim.js', () => ({
   attachVim: vi.fn(() => ({ controller: {}, dispose: vi.fn() })),
 }))
 
+vi.mock('../monaco/attachDiffContextMenu.js', { spy: true })
+
 import { cleanup, render } from '@testing-library/react'
 import {
   ICommandService,
@@ -175,6 +177,7 @@ import { DiffEditorRegistry } from '../../../services/editor/DiffEditorRegistry.
 import { EditorViewStateCache } from '../../../services/editor/EditorViewStateCache.js'
 import { _resetDiffModelCacheForTests } from '../../../services/editor/diffModelCache.js'
 import { MonacoModelRegistry } from '../monaco/MonacoModelRegistry.js'
+import { attachDiffContextMenu } from '../monaco/attachDiffContextMenu.js'
 import { IVimModeService } from '../../../services/vim/vimModeService.js'
 import { IVimInputMethodService } from '../../../../shared/ipc/vimInputMethodService.js'
 import { ServicesContext } from '../../useService.js'
@@ -339,13 +342,30 @@ describe('DiffEditor read-only Vim', () => {
     expect(options.inputMethodService).toBe(vim.vimInputMethodService)
   })
 
-  it('opens the modified pane’s native context menu for m', async () => {
+  it('opens the live modified pane’s Diff menu at the Vim cursor for m', async () => {
+    const openAtCursor = vi.fn().mockReturnValueOnce(true).mockReturnValueOnce(false)
+    vi.mocked(attachDiffContextMenu).mockReturnValueOnce({ openAtCursor, dispose: vi.fn() })
     const vim = createVimServices()
-    renderDiff(createInput(false), createInstantiationService({ vim }), createGroup(12))
+    renderDiff(createInput(true), createInstantiationService({ vim }), createGroup(12))
     await waitForAttachment()
 
-    const editor = monacoTestState.diffEditors.at(-1)!
-    const modified = editor.getModifiedEditor()
+    const modified = monacoTestState.diffEditors.at(-1)!.getModifiedEditor()
+    const showContextMenu = lastAttachmentOptions().showContextMenu
+    expect(showContextMenu?.({ line: 3, column: 5 })).toBe(true)
+    expect(openAtCursor).toHaveBeenCalledWith(modified, { lineNumber: 3, column: 5 })
+    expect(showContextMenu?.({ line: 3, column: 5 })).toBe(false)
+    expect(modified.trigger).not.toHaveBeenCalled()
+  })
+
+  it('falls back to the modified pane’s native menu for m without an editor group', async () => {
+    render(
+      <ServicesContext.Provider value={createInstantiationService({ vim: createVimServices() })}>
+        <DiffEditor input={createInput(false)} />
+      </ServicesContext.Provider>,
+    )
+    await waitForAttachment()
+
+    const modified = monacoTestState.diffEditors.at(-1)!.getModifiedEditor()
     expect(lastAttachmentOptions().showContextMenu?.({ line: 1, column: 1 })).toBe(true)
     expect(modified.trigger).toHaveBeenCalledWith('vim', 'editor.action.showContextMenu', null)
   })

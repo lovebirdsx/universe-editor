@@ -16,6 +16,12 @@ import {
 import { StatusBarService } from '../../services/statusbar/StatusBarService.js'
 import { ServicesContext } from '../useService.js'
 import { useGlobalKeybindingHandler } from '../useGlobalKeybindingHandler.js'
+import {
+  bindEditorKeybindingContext,
+  getEditorKeybindingContext,
+  initializeEditorKeybindingContext,
+} from '../editor/monaco/editorKeybindingContext.js'
+import { resolveActiveShortcut } from '../titlebar/keybindingFormat.js'
 import { IKeyboardDebugService } from '../../services/keybinding/keyboardDebugService.js'
 import { SplitEditorDownAction } from '../../actions/editorActions.js'
 import { OpenKeybindingsEditorAction } from '../../actions/preferencesActions.js'
@@ -97,6 +103,95 @@ describe('useGlobalKeybindingHandler', () => {
     expect(preventDefault).toHaveBeenCalledTimes(1)
     expect(stopPropagation).toHaveBeenCalledTimes(1)
   })
+
+  it('resolves user shortcuts, chord completion and menu labels against the target pane', async () => {
+    const { executeCommand, instantiation, contextKeyService } = createHarness()
+    await initializeEditorKeybindingContext()
+    // The last active group has a different language and provider from the clicked pane.
+    contextKeyService.set('editorLangId', 'plaintext')
+    contextKeyService.set('editorHasDeclarationProvider', false)
+    contextKeyService.set('workspaceTrusted', true)
+    const host = (live: boolean) => {
+      const node = document.createElement('div')
+      node.className = 'monaco-editor'
+      document.body.appendChild(node)
+      const native = {
+        getContext: () => ({
+          getValue: (key: string) => (key === 'editorHasDeclarationProvider' ? true : undefined),
+        }),
+      }
+      const editor = {
+        getDomNode: () => node,
+        hasTextFocus: () => true,
+        getModel: () => ({ getLanguageId: () => 'typescript' }),
+        invokeWithinContext: (fn: (accessor: { get: () => typeof native }) => unknown) =>
+          fn({ get: () => native }),
+      }
+      const unbind = bindEditorKeybindingContext(
+        { typeId: 'diff' } as never,
+        editor as never,
+        2,
+        () => live,
+      )
+      disposables.push({ dispose: unbind })
+      return node
+    }
+    const live = host(true)
+    const snapshot = host(false)
+    const command = 'test.paneDeclaration'
+    disposables.push(CommandsRegistry.registerCommand(command, () => {}))
+    disposables.push(
+      KeybindingsRegistry.registerKeybinding({
+        chords: ['ctrl+k', 'f8'],
+        command,
+        when: "workspaceTrusted && editorTextFocus && !fileEditorTextFocus && editorLangId == 'typescript' && editorHasDeclarationProvider",
+        weight: KeybindingWeight.User,
+      }),
+    )
+    mountHost(instantiation)
+    expect(
+      resolveActiveShortcut(command, getEditorKeybindingContext(contextKeyService, live)),
+    ).toBe('Ctrl+K F8')
+    expect(
+      resolveActiveShortcut(command, getEditorKeybindingContext(contextKeyService, snapshot)),
+    ).toBeUndefined()
+    dispatch({ key: 'k', ctrlKey: true, from: live })
+    dispatch({ key: 'F8', from: snapshot })
+    expect(executeCommand).not.toHaveBeenCalled()
+    dispatch({ key: 'k', ctrlKey: true, from: live })
+    dispatch({ key: 'F8', from: live })
+    expect(executeCommand).toHaveBeenCalledExactlyOnceWith(command)
+
+    const embedded = document.createElement('div')
+    embedded.className = 'monaco-editor'
+    live.appendChild(embedded)
+    const context = getEditorKeybindingContext(contextKeyService, embedded)
+    expect(context.get('editorTextFocus')).toBe(false)
+    expect(context.get('isInEmbeddedEditor')).toBe(true)
+    expect(contextKeyService.get('editorHasDeclarationProvider')).toBe(false)
+  })
+
+  it.each([
+    ['file', true],
+    ['untitled', true],
+    ['schemaViewer', false],
+    ['textSnapshot', false],
+  ])(
+    'distinguishes the mounted FileEditor %s from extension text-editor capability',
+    (typeId, extensionFocus) => {
+      const root = new ContextKeyService()
+      const node = document.createElement('div')
+      node.className = 'monaco-editor'
+      const editor = { getDomNode: () => node, hasTextFocus: () => true, getModel: () => null }
+      const unbind = bindEditorKeybindingContext({ typeId } as never, editor as never, 1)
+      const context = getEditorKeybindingContext(root, node)
+      expect(context.get('fileEditorTextFocus')).toBe(true)
+      expect(context.get('extensionTextEditorFocus')).toBe(extensionFocus)
+      unbind()
+      expect(getEditorKeybindingContext(root, node)).toBe(root)
+      root.dispose()
+    },
+  )
 
   it.each([
     ['ArrowLeft', 'ctrl+left'],

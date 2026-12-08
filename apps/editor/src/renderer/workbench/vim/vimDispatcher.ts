@@ -23,6 +23,7 @@ import {
   KeybindingWeight,
   ContextKeyExpr,
   type ContextKeyExpression,
+  type IKeybindingContext,
 } from '@universe-editor/platform'
 import {
   getActiveVimSurface,
@@ -37,6 +38,7 @@ import {
 import { recordPerfPhase } from '../../services/performance/perfPhases.js'
 import type { IKeyboardDebugService } from '../../services/keybinding/keyboardDebugService.js'
 import { buildKeyString } from '../keybindings/keyEventUtils.js'
+import { getEditorKeybindingContext } from '../editor/monaco/editorKeybindingContext.js'
 import type { IVimModeService, IVimWhichKeyState } from '../../services/vim/vimModeService.js'
 import { resolveVimCommandTitle } from '../../services/vim/vimCommandTitle.js'
 import { isModifierChord } from '../../services/vim/vimKeymapMerge.js'
@@ -390,15 +392,10 @@ export class VimDispatcher {
     const reserved = this.isReserved(token)
     if (!reserved && !sequencePending) {
       const keyString = buildKeyString(event)
-      if (
-        KeybindingsRegistry.hasBindingAtOrAbove(
-          keyString,
-          KeybindingWeight.User,
-          this._options.contextKeyService,
-        )
-      ) {
+      const context = getEditorKeybindingContext(this._options.contextKeyService, event.target)
+      if (KeybindingsRegistry.hasBindingAtOrAbove(keyString, KeybindingWeight.User, context)) {
         if (debug?.enabled) {
-          const command = this.userCommand(keyString)
+          const command = this.userCommand(keyString, context)
           debug.append(formatVimUserShadow(trace, command ?? '<unknown>'))
         }
         return false
@@ -563,11 +560,8 @@ export class VimDispatcher {
     return this._options.vimModeService.reservedKeys.includes(token)
   }
 
-  private userCommand(keyString: string): string | undefined {
-    const resolved = KeybindingsRegistry.resolveKeystroke(
-      keyString,
-      this._options.contextKeyService,
-    )
+  private userCommand(keyString: string, context: IKeybindingContext): string | undefined {
+    const resolved = KeybindingsRegistry.resolveKeystroke(keyString, context)
     return resolved.kind === 'execute' && resolved.weight >= KeybindingWeight.User
       ? resolved.command
       : undefined

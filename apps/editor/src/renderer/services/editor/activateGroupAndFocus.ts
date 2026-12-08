@@ -29,8 +29,8 @@ export function activateGroupAndFocus(
   ctx: ActivateGroupFocusContext,
   editor?: EditorInput,
 ): void {
-  ctx.groups.activateGroup(group)
   if (editor && group.activeEditor !== editor) group.setActive(editor)
+  ctx.groups.activateGroup(group)
   ctx.focusStack?.push({ partId: PartId.EditorArea, groupId: group.id })
   // Fire-and-forget: window focus is asynchronous, DOM focus is not.
   ctx.windowFocus.focusGroup(group)

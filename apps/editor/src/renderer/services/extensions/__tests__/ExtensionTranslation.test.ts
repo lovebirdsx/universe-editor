@@ -4,10 +4,12 @@
  *  MainThreadCommands (runtime command registration from the host).
  *--------------------------------------------------------------------------------------------*/
 
+import { readFileSync } from 'node:fs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   CommandsRegistry,
   ConfigurationRegistry,
+  ContextKeyService,
   JSONContributionRegistry,
   KeybindingsRegistry,
   MenuId,
@@ -20,7 +22,11 @@ import {
   type ILogger,
   type ServicesAccessor,
 } from '@universe-editor/platform'
-import type { IExtensionDescriptionDto, IExtHostCommands } from '@universe-editor/extensions-common'
+import type {
+  IExtensionDescriptionDto,
+  IExtHostCommands,
+  IKeybindingContribution,
+} from '@universe-editor/extensions-common'
 import { ExtensionPointTranslator } from '../ExtensionPointTranslator.js'
 import { MainThreadCommands } from '../MainThreadCommands.js'
 import { EXTENSION_TREE_VIEW_COMPONENT_KEY } from '../../views/extensionViews.js'
@@ -51,6 +57,35 @@ describe('ExtensionPointTranslator', () => {
   afterEach(() => {
     for (const d of disposables.splice(0)) d.dispose()
   })
+
+  it.each(['markdown', 'numbered-bookmarks'])(
+    '%s default shortcuts require a focused file editor exposed to the extension host',
+    (extension) => {
+      const path = new URL(
+        `../../../../../../../extensions/${extension}/package.json`,
+        import.meta.url,
+      )
+      const manifest = JSON.parse(readFileSync(path, 'utf8')) as {
+        contributes: { keybindings: IKeybindingContribution[] }
+      }
+      const { keybindings } = manifest.contributes
+      const translator = new ExtensionPointTranslator(vi.fn(), vi.fn())
+      const context = new ContextKeyService()
+      disposables.push(translator, context)
+      translator.translate([dto({ id: extension, contributes: { keybindings } })])
+
+      context.set('editorLangId', 'markdown')
+      context.set('editorTextFocus', true)
+      context.set('fileEditorTextFocus', true)
+      for (const { key } of keybindings) {
+        expect(KeybindingsRegistry.resolveKeybinding(key, context)).toBeUndefined()
+      }
+      context.set('extensionTextEditorFocus', true)
+      for (const { key, command } of keybindings) {
+        expect(KeybindingsRegistry.resolveKeybinding(key, context)).toBe(command)
+      }
+    },
+  )
 
   it('registers a contributed command with palette metadata', () => {
     const activate = vi.fn().mockResolvedValue(undefined)

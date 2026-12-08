@@ -26,6 +26,7 @@ import {
 import { useOptionalService, useService } from '../useService.js'
 import type { monaco } from '../editor/monaco/MonacoLoader.js'
 import { MonacoLoader } from '../editor/monaco/MonacoLoader.js'
+import { attachDiffContextMenu } from '../editor/monaco/attachDiffContextMenu.js'
 import { attachVim, type VimAttachment } from '../editor/vim/attachVim.js'
 import { openNativeEditorContextMenu } from '../editor/vim/nativeContextMenu.js'
 import { editorVimSurfaceKey } from '../editor/vim/vimSurfaceKeys.js'
@@ -247,6 +248,17 @@ export function SwarmDiffEditor({ input }: { input: IEditorInput }) {
         }),
     )
     DiffEditorRegistry.register(diffInput, ed, group?.id)
+    const contextMenu = group
+      ? attachDiffContextMenu(
+          containerRef.current,
+          ed,
+          diffInput,
+          group.id,
+          monacoNs,
+          commands,
+          contextKeyService,
+        )
+      : undefined
 
     // Vim on the modified side only; the original side stays a plain viewer.
     // Both sides are read-only depot snapshots, so isReadOnly refuses writes
@@ -263,10 +275,16 @@ export function SwarmDiffEditor({ input }: { input: IEditorInput }) {
         vimModeService,
         inputMethodService: vimInputMethodService,
         getLineHeight: () => modifiedEditor.getOption(monacoNs.editor.EditorOption.lineHeight),
-        showContextMenu: () =>
+        showContextMenu: (anchor) =>
+          contextMenu?.openAtCursor(modifiedEditor, {
+            lineNumber: anchor.line,
+            column: anchor.column,
+          }) ??
           openNativeEditorContextMenu(modifiedEditor, monacoNs.editor.EditorOption.contextmenu),
         isReadOnly: () => modifiedEditor.getOption(monacoNs.editor.EditorOption.readOnly) === true,
         executeCommand: (id, args) => commands.executeCommand(id, args),
+        // Both models are depot revisions. A language provider expects workspace coordinates.
+        executeSymbolNavigation: () => undefined,
       })
     }
 
@@ -306,6 +324,7 @@ export function SwarmDiffEditor({ input }: { input: IEditorInput }) {
       vim?.dispose()
       vim = undefined
       DiffEditorRegistry.unregister(diffInput, ed)
+      contextMenu?.dispose()
       if (group !== null && groupsService.groups?.includes?.(group) === false) {
         // The whole group is going away (its closeAll event carries no editor).
         vimModeService?.forgetSurface(vimSurfaceKey())

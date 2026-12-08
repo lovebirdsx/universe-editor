@@ -1435,8 +1435,11 @@ describe('createVimEditorController', () => {
     controller.dispose()
   })
 
-  it('runs code-navigation editor commands from the g prefix', () => {
-    const { fake, controller } = createNormalHarness(['const value = 1'])
+  it('runs symbol-navigation workbench actions from the g prefix', () => {
+    const executeCommand = vi.fn()
+    const { fake, controller } = createNormalHarness(['const value = 1'], {
+      executeSymbolNavigation: executeCommand,
+    })
     const mappings = [
       [['g', 'd'], 'editor.action.revealDefinition'],
       [['g', 'D'], 'editor.action.revealDeclaration'],
@@ -1444,12 +1447,26 @@ describe('createVimEditorController', () => {
       [['g', 'i'], 'editor.action.goToImplementation'],
       [['g', 'r'], 'editor.action.goToReferences'],
       [['g', 'R'], 'editor.action.referenceSearch.trigger'],
-      [['g', 'h'], 'editor.action.showHover'],
     ] as const
     for (const [keys, commandId] of mappings) {
       for (const stroke of keys) controller.handleKeyDown(key(stroke))
-      expect(fake.editor.trigger).toHaveBeenLastCalledWith('vim', commandId, null)
+      expect(executeCommand).toHaveBeenLastCalledWith(commandId)
     }
+    expect(fake.editor.trigger).not.toHaveBeenCalled()
+    controller.handleKeyDown(key('g'))
+    controller.handleKeyDown(key('h'))
+    expect(fake.editor.trigger).toHaveBeenCalledWith('vim', 'editor.action.showHover', null)
+    expect(executeCommand).toHaveBeenCalledTimes(mappings.length)
+    controller.dispose()
+  })
+
+  it('keeps g navigation local on an embedded surface without a workbench symbol target', () => {
+    const executeCommand = vi.fn()
+    const { fake, controller } = createNormalHarness(['x'], { executeCommand })
+    controller.handleKeyDown(key('g'))
+    controller.handleKeyDown(key('d'))
+    expect(fake.editor.trigger).toHaveBeenCalledWith('vim', 'editor.action.revealDefinition', null)
+    expect(executeCommand).not.toHaveBeenCalled()
     controller.dispose()
   })
 

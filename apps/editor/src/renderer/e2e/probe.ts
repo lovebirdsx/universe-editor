@@ -93,6 +93,8 @@ import type { IEditorViewTargetService } from '../services/editor/EditorViewTarg
 import { DiffEditorInput } from '../services/editor/DiffEditorInput.js'
 import { DiffEditorRegistry } from '../services/editor/DiffEditorRegistry.js'
 import { MonacoLoader, type monaco } from '../workbench/editor/monaco/MonacoLoader.js'
+import { getEditorKeybindingContext } from '../workbench/editor/monaco/editorKeybindingContext.js'
+import { getActiveWorkbenchDocument } from '../services/windows/workbenchDocuments.js'
 import type { IOutputModelService } from '../services/output/OutputModelService.js'
 import { revealOutputPanel } from '../services/output/revealOutputPanel.js'
 import { DirtyDiffPeekRegistry } from '../workbench/scm/dirtyDiff/DirtyDiffPeekRegistry.js'
@@ -1085,6 +1087,24 @@ export function installE2EProbeIfEnabled(services: E2EProbeServices): IDisposabl
     hasSymbolLocationProviders: (languageId) =>
       services.languageFeaturesService.hasDefinitionProvider(languageId) &&
       services.languageFeaturesService.hasReferenceProvider(languageId),
+    installDiffDeclarationProvider: (symbol, declarationLine) => {
+      const model = getActiveDiffPane('modified')?.getModel()
+      const ns = MonacoLoader.peek()
+      if (!model || !ns) return false
+      const offset = model.getLineContent(declarationLine).indexOf(symbol)
+      if (offset < 0) return false
+      const column = offset + 1
+      const range = new ns.Range(declarationLine, column, declarationLine, column + symbol.length)
+      ds.add(
+        ns.languages.registerDeclarationProvider(model.getLanguageId(), {
+          provideDeclaration: (source, position) =>
+            source === model && source.getWordAtPosition(position)?.word === symbol
+              ? { uri: model.uri, range }
+              : undefined,
+        }),
+      )
+      return true
+    },
     getActiveDiffContent: () => {
       const group = services.editorGroupsService.activeGroup
       const active = group?.activeEditor
@@ -1099,13 +1119,22 @@ export function installE2EProbeIfEnabled(services: E2EProbeServices): IDisposabl
       if (!(active instanceof DiffEditorInput)) return undefined
       return { editable: active.modifiedEditable, dirty: active.isDirty }
     },
-    setActiveDiffModifiedText: (text: string) => {
+    setActiveDiffModifiedText: async (text: string) => {
       const group = services.editorGroupsService.activeGroup
       const active = group?.activeEditor
       if (!(active instanceof DiffEditorInput) || !active.modifiedEditable) return false
-      const model = DiffEditorRegistry.get(active, group?.id)?.getModel()?.modified
-      if (!model) return false
-      model.setValue(text)
+      const diff = DiffEditorRegistry.get(active, group?.id)
+      const model = diff?.getModel()?.modified
+      if (!diff || !model) return false
+      if (model.getValue() === text) return true
+      // Inline zones move both panes when the diff worker applies the new line mapping.
+      await new Promise<void>((resolve) => {
+        const subscription = diff.onDidUpdateDiff(() => {
+          subscription.dispose()
+          resolve()
+        })
+        model.setValue(text)
+      })
       return true
     },
     openDirtyDiffPeekAtLine: (line: number): boolean =>
@@ -2237,7 +2266,7 @@ export function installE2EProbeIfEnabled(services: E2EProbeServices): IDisposabl
       getCompletionLabels(uri, lineNumber, column),
     getCompletions: (uri: string, lineNumber: number, column: number) =>
       getCompletionLabels(uri, lineNumber, column),
-    getMarkdownReferences: async (
+    getReferences: async (
       uri: string,
       lineNumber: number,
       column: number,
@@ -2536,7 +2565,11 @@ export function installE2EProbeIfEnabled(services: E2EProbeServices): IDisposabl
       }
     },
     traceKeybinding: (key: string, pending?: readonly string[]): E2EKeybindingTrace => {
-      const trace = KeybindingsRegistry.traceKeystroke(key, services.contextKeyService, pending)
+      const context = getEditorKeybindingContext(
+        services.contextKeyService,
+        getActiveWorkbenchDocument().activeElement,
+      )
+      const trace = KeybindingsRegistry.traceKeystroke(key, context, pending)
       const candidates = trace.candidates.map((c) => ({
         command: c.command,
         weight: c.weight,

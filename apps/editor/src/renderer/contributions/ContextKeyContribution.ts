@@ -49,12 +49,19 @@ import {
   isWslAuthority,
 } from '@universe-editor/platform'
 import { FileEditorInput } from '../services/editor/FileEditorInput.js'
+import { UntitledEditorInput } from '../services/editor/UntitledEditorInput.js'
+import { FileEditorRegistry } from '../services/editor/FileEditorRegistry.js'
 import { KeybindingsEditorInput } from '../services/editor/KeybindingsEditorInput.js'
 import { DiffEditorInput } from '../services/editor/DiffEditorInput.js'
+import { DiffEditorRegistry } from '../services/editor/DiffEditorRegistry.js'
 import { MergeEditorInput } from '../services/editor/MergeEditorInput.js'
 import { AcpSessionEditorInput } from '../services/acp/session/acpSessionEditorInput.js'
 import { ILanguageFeaturesService } from '../services/languageFeatures/LanguageFeaturesService.js'
 import { IWorkbenchWindowService } from '../services/windows/workbenchWindowService.js'
+import {
+  getPaneContext,
+  symbolProviderKeys,
+} from '../workbench/editor/monaco/editorKeybindingContext.js'
 
 export class ContextKeyContribution extends Disposable implements IWorkbenchContribution {
   constructor(
@@ -150,7 +157,6 @@ export class ContextKeyContribution extends Disposable implements IWorkbenchCont
           activeEditorId.reset()
           hasActiveEditor.set(false)
         }
-        activeEditorLanguageId.set(editor instanceof FileEditorInput ? editor.language : '')
         activeEditorTypeId.set(editor instanceof EditorInput ? editor.typeId : '')
         inKeybindings.set(
           editor instanceof EditorInput && editor.typeId === KeybindingsEditorInput.TYPE_ID,
@@ -166,10 +172,8 @@ export class ContextKeyContribution extends Disposable implements IWorkbenchCont
       }),
     )
 
-    // -- VSCode-parity editor keys, mirroring monaco's EditorContextKeys. We
-    // derive them from the active FileEditorInput rather than monaco's internal
-    // context-key service so when-clauses resolve the same whether or not monaco
-    // has loaded yet.
+    // Mirror the active pane's Monaco context. Before it mounts, the file input
+    // and the project language registry already know its language and providers.
     //   editorLangId      — active editor language (monaco: editorLangId)
     //   editorReadonly    — active editor is read-only (monaco: editorReadonly)
     //   editorHasDefinitionProvider — a definition provider is registered for the lang
@@ -182,6 +186,25 @@ export class ContextKeyContribution extends Disposable implements IWorkbenchCont
     //     maintain their own scoped context-key service.
     const editorLangId = contextKeyService.createKey<string>('editorLangId', '')
     const editorReadonly = contextKeyService.createKey<boolean>('editorReadonly', false)
+    const editorTextFocus = contextKeyService.createKey<boolean>('editorTextFocus', false)
+    const fileEditorTextFocus = contextKeyService.createKey<boolean>('fileEditorTextFocus', false)
+    const extensionTextEditorFocus = contextKeyService.createKey<boolean>(
+      'extensionTextEditorFocus',
+      false,
+    )
+    const diffEditorTextFocus = contextKeyService.createKey<boolean>('diffEditorTextFocus', false)
+    const diffNavigation = contextKeyService.createKey<boolean>(
+      'diffEditorHasSymbolNavigation',
+      false,
+    )
+    const editorHasDeclarationProvider = contextKeyService.createKey<boolean>(
+      'editorHasDeclarationProvider',
+      false,
+    )
+    const editorHasTypeDefinitionProvider = contextKeyService.createKey<boolean>(
+      'editorHasTypeDefinitionProvider',
+      false,
+    )
     const editorHasDefinitionProvider = contextKeyService.createKey<boolean>(
       'editorHasDefinitionProvider',
       false,
@@ -198,32 +221,109 @@ export class ContextKeyContribution extends Disposable implements IWorkbenchCont
     contextKeyService.createKey<boolean>('isInEmbeddedEditor', false)
     contextKeyService.createKey<boolean>('inReferenceSearchEditor', false)
 
+    let paneContext: ReturnType<typeof getPaneContext>
+    let hadDiffFocus = false
     const syncLanguageFeatureKeys = () => {
       const editor = editorService.activeEditor.get()
-      const lang = editor instanceof FileEditorInput ? editor.language : ''
+      const groupId = editorGroupsService.activeGroup.id
+      const file =
+        editor instanceof EditorInput ? FileEditorRegistry.get(editor, groupId) : undefined
+      const fileFocused = file?.hasTextFocus() === true
+      fileEditorTextFocus.set(fileFocused)
+      extensionTextEditorFocus.set(
+        fileFocused && (editor instanceof FileEditorInput || editor instanceof UntitledEditorInput),
+      )
+      const diff = editor instanceof DiffEditorInput
+      const pane = diff ? DiffEditorRegistry.getSymbolNavigationEditor(editor, groupId) : undefined
+      // Claim symbol defaults on a snapshot before Monaco's local dispatcher can re-run them.
+      const widget = diff ? DiffEditorRegistry.get(editor, groupId) : undefined
+      diffEditorTextFocus.set(
+        !!(
+          widget?.getOriginalEditor().hasTextFocus() || widget?.getModifiedEditor().hasTextFocus()
+        ),
+      )
+      diffNavigation.set(pane !== undefined)
+      if (diff || hadDiffFocus) {
+        hadDiffFocus = !!pane?.hasTextFocus()
+        editorTextFocus.set(hadDiffFocus || fileFocused)
+      }
+      const lang =
+        editor instanceof FileEditorInput
+          ? editor.language
+          : (pane?.getModel()?.getLanguageId() ?? '')
       editorLangId.set(lang)
-      editorReadonly.set(editor instanceof FileEditorInput ? editor.isReadonly : false)
+      activeEditorLanguageId.set(lang)
+      editorReadonly.set(editor instanceof FileEditorInput ? editor.isReadonly : diff && !pane)
+      const context = !diff || pane ? paneContext : undefined
+      editorHasDeclarationProvider.set(
+        context?.getContextKeyValue('editorHasDeclarationProvider') === true,
+      )
+      editorHasTypeDefinitionProvider.set(
+        context?.getContextKeyValue('editorHasTypeDefinitionProvider') === true,
+      )
       editorHasDefinitionProvider.set(
-        lang !== '' && languageFeaturesService.hasDefinitionProvider(lang),
+        context?.getContextKeyValue('editorHasDefinitionProvider') ??
+          (lang !== '' && languageFeaturesService.hasDefinitionProvider(lang)),
       )
       editorHasImplementationProvider.set(
-        lang !== '' && languageFeaturesService.hasImplementationProvider(lang),
+        context?.getContextKeyValue('editorHasImplementationProvider') ??
+          (lang !== '' && languageFeaturesService.hasImplementationProvider(lang)),
       )
       editorHasReferenceProvider.set(
-        lang !== '' && languageFeaturesService.hasReferenceProvider(lang),
+        context?.getContextKeyValue('editorHasReferenceProvider') ??
+          (lang !== '' && languageFeaturesService.hasReferenceProvider(lang)),
       )
     }
     const languageStore = this._register(new DisposableStore())
+    const bindLanguageKeys = () => {
+      languageStore.clear()
+      paneContext = undefined
+      const editor = editorService.activeEditor.get()
+      const groupId = editorGroupsService.activeGroup.id
+      const diff =
+        editor instanceof DiffEditorInput ? DiffEditorRegistry.get(editor, groupId) : undefined
+      const pane =
+        diff?.getModifiedEditor() ??
+        (editor instanceof EditorInput ? FileEditorRegistry.get(editor, groupId) : undefined)
+      for (const child of diff
+        ? [diff.getOriginalEditor(), diff.getModifiedEditor()]
+        : pane
+          ? [pane]
+          : []) {
+        languageStore.add(child.onDidFocusEditorText(syncLanguageFeatureKeys))
+        languageStore.add(child.onDidBlurEditorText(syncLanguageFeatureKeys))
+      }
+      if (pane) {
+        languageStore.add(pane.onDidChangeModelLanguage(syncLanguageFeatureKeys))
+        languageStore.add(pane.onDidChangeModel(syncLanguageFeatureKeys))
+      }
+      if (editor instanceof FileEditorInput) {
+        languageStore.add(editor.onDidChangeLanguage(syncLanguageFeatureKeys))
+      }
+      paneContext = pane && getPaneContext(pane)
+      if (paneContext) {
+        languageStore.add(
+          paneContext.onDidChangeContext((event) => {
+            if (event.affectsSome(symbolProviderKeys)) syncLanguageFeatureKeys()
+          }),
+        )
+      }
+      syncLanguageFeatureKeys()
+    }
     this._register(
       autorun((reader) => {
-        const editor = editorService.activeEditor.read(reader)
-        syncLanguageFeatureKeys()
-        languageStore.clear()
-        if (editor instanceof FileEditorInput) {
-          languageStore.add(editor.onDidChangeLanguage(() => syncLanguageFeatureKeys()))
-        }
+        editorService.activeEditor.read(reader)
+        bindLanguageKeys()
       }),
     )
+    this._register(editorGroupsService.onDidActiveGroupChange(bindLanguageKeys))
+    for (const registry of [FileEditorRegistry, DiffEditorRegistry]) {
+      this._register(
+        registry.onDidChange((input) => {
+          if (input === editorService.activeEditor.get()) bindLanguageKeys()
+        }),
+      )
+    }
     // Provider registrations land asynchronously (LSP spin-up); re-evaluate when
     // the set of providers changes even if the active editor did not.
     this._register(languageFeaturesService.onDidChangeProviders(syncLanguageFeatureKeys))
@@ -236,13 +336,6 @@ export class ContextKeyContribution extends Disposable implements IWorkbenchCont
     // FileEditor / LogOutputView also write it synchronously from their own widget
     // focus events, and focusEditorInput re-reads it in the same task it moves focus.
     contextKeyService.createKey<boolean>('editorFocus', false)
-
-    // True when the code input area (textarea) holds focus, distinct from
-    // editorFocus which covers any monaco widget. Set by Monaco's own
-    // onDidFocusEditorText and cleared by syncEditorFocusContext once no Monaco
-    // holds focus (only cleared, never set — the text-vs-widget split stays
-    // Monaco's job).
-    contextKeyService.createKey<boolean>('editorTextFocus', false)
 
     // The `vim*` mode/surface keys (vimEnabled, vimMode, vimNormalMode, vimVisualMode, vimSurface,
     // vimSurfaceId, vimTerminalNormalMode) are created by IVimModeService, their

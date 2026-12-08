@@ -1,9 +1,8 @@
 /*---------------------------------------------------------------------------------------------
  *  Copyright (c) Universe Editor Authors. All rights reserved.
  *
- *  Opens the Monaco-built context menu for editor surfaces that never replaced
- *  it (diff editors, Output). FileEditor has its own MenuRegistry-driven menu
- *  and injects a different `showContextMenu` callback.
+ *  Opens the Monaco-built context menu when a diff editor has no workbench
+ *  menu adapter attached.
  *--------------------------------------------------------------------------------------------*/
 
 import type { monaco } from '../monaco/MonacoLoader.js'

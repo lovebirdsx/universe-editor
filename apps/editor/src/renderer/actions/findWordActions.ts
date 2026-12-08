@@ -20,7 +20,7 @@ import {
   pickTarget,
 } from '../services/editor/findWordAtCursor.js'
 
-const WHEN = 'editorTextFocus && !findWidgetVisible'
+const WHEN = 'fileEditorTextFocus && !findWidgetVisible'
 
 function runFindWordAtCursor(accessor: ServicesAccessor, direction: 1 | -1): void {
   const groups = accessor.get(IEditorGroupsService)

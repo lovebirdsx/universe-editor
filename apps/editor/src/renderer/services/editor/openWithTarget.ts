@@ -17,6 +17,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import {
+  GroupDirection,
   IEditorGroupsService,
   IInstantiationService,
   IEditorResolverService,
@@ -29,7 +30,7 @@ import {
 import { IAuxiliaryEditorWindowService } from '../windows/auxiliaryEditorWindowService.js'
 import { canCloneEditorInputForSplit, cloneEditorInputForSplit } from './cloneEditorInput.js'
 import { openInLockAwareGroup } from './openInLockAwareGroup.js'
-import { ensureSideGroup } from './openToSide.js'
+import { ensureSideGroup, getOrCreateSideGroup } from './openToSide.js'
 import type { OpenTarget } from './openTarget.js'
 
 export interface OpenTargetServices {
@@ -293,9 +294,16 @@ export async function openUriWithTarget(
   if (!input) return HANDLED_NONE
 
   if (target === 'side') {
-    const side = ensureSideGroup(s.groups, splitSource(s.groups, options.sourceGroup))
-    const opened = openInLockAwareGroup(s.groups, input, groupOpenOptions(options), side)
-    return { handled: true, editor: opened, group: side }
+    // Select the file before activating its group so history never observes
+    // a visit to the unrelated tab that happened to be active on the right.
+    const side = getOrCreateSideGroup(s.groups, splitSource(s.groups, options.sourceGroup))
+    const destination = side.isLocked
+      ? (side.part.groups.find((group) => !group.isLocked) ??
+        s.groups.addGroup(side, GroupDirection.Right))
+      : side
+    if (options.preserveFocus) s.groups.activateGroup(side)
+    const opened = openInLockAwareGroup(s.groups, input, groupOpenOptions(options), destination)
+    return { handled: true, editor: opened, group: destination }
   }
 
   try {

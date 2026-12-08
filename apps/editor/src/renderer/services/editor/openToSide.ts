@@ -23,14 +23,20 @@ import {
   type IEditorGroupsService,
 } from '@universe-editor/platform'
 
-/** The group to the right of {@link source} (default: the open target group),
- *  created and activated when absent. Returns the target group. */
+/** Resolve the group to the right without visiting its previously selected tab. */
+export function getOrCreateSideGroup(
+  groups: IEditorGroupsService,
+  source: IEditorGroup = groups.openTargetGroup,
+): IEditorGroup {
+  const existing = groups.findGroup({ direction: GroupDirection.Right }, source)
+  return existing && existing !== source ? existing : groups.addGroup(source, GroupDirection.Right)
+}
+
 export function ensureSideGroup(
   groups: IEditorGroupsService,
   source: IEditorGroup = groups.openTargetGroup,
 ): IEditorGroup {
-  let target = groups.findGroup({ direction: GroupDirection.Right }, source) ?? source
-  if (target === source) target = groups.addGroup(source, GroupDirection.Right)
+  const target = getOrCreateSideGroup(groups, source)
   groups.activateGroup(target)
   return target
 }

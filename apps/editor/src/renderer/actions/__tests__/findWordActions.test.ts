@@ -5,6 +5,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   CommandsRegistry,
+  ContextKeyService,
   IEditorGroupsService,
   IFileService,
   IInstantiationService,
@@ -184,6 +185,24 @@ describe('findWordAtCursor actions', () => {
     expect(CommandsRegistry.getCommand(FindWordAtCursorPreviousAction.ID)).toBeDefined()
     expect(KeybindingsRegistry.resolveKeybinding('alt+down')).toBe(FindWordAtCursorNextAction.ID)
     expect(KeybindingsRegistry.resolveKeybinding('alt+up')).toBe(FindWordAtCursorPreviousAction.ID)
+  })
+
+  it('leaves Alt+Up and Alt+Down to Monaco when the live Diff pane has text focus', () => {
+    disposables.push(registerAction2(FindWordAtCursorNextAction))
+    disposables.push(registerAction2(FindWordAtCursorPreviousAction))
+    const context = new ContextKeyService()
+    disposables.push(context)
+    context.set('editorTextFocus', true)
+    context.set('hasActiveEditor', true)
+    expect(KeybindingsRegistry.resolveKeybinding('alt+up', context)).toBeUndefined()
+    expect(KeybindingsRegistry.resolveKeybinding('alt+down', context)).toBeUndefined()
+    context.set('fileEditorTextFocus', true)
+    expect(KeybindingsRegistry.resolveKeybinding('alt+up', context)).toBe(
+      FindWordAtCursorPreviousAction.ID,
+    )
+    expect(KeybindingsRegistry.resolveKeybinding('alt+down', context)).toBe(
+      FindWordAtCursorNextAction.ID,
+    )
   })
 
   it('strict next jumps to the next whole-word match keeping the cursor delta', async () => {

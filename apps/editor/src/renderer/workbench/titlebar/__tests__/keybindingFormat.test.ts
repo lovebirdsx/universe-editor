@@ -1,11 +1,17 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { KeybindingsRegistry, type IDisposable } from '@universe-editor/platform'
-import { formatChord, formatKey, resolveShortcut } from '../keybindingFormat.js'
+import { ContextKeyService, KeybindingsRegistry, type IDisposable } from '@universe-editor/platform'
+import {
+  formatChord,
+  formatKey,
+  resolveActiveShortcut,
+  resolveShortcut,
+} from '../keybindingFormat.js'
 
 describe('keybindingFormat', () => {
   it('formats simple key with capitalized modifiers', () => {
     expect(formatKey('ctrl+s')).toBe('Ctrl+S')
     expect(formatKey('ctrl+shift+p')).toBe('Ctrl+Shift+P')
+    expect(formatKey('alt+ctrl+g')).toBe('Ctrl+Alt+G')
   })
 
   it('maps meta to Cmd for mac display', () => {
@@ -37,6 +43,32 @@ describe('resolveShortcut', () => {
       KeybindingsRegistry.registerKeybinding({ key: 'ctrl+k', command: 'test.single' }),
     )
     expect(resolveShortcut('test.single')).toBe('Ctrl+K')
+  })
+
+  it('labels only a shortcut that would actually dispatch in the supplied editor context', () => {
+    const context = new ContextKeyService()
+    const command = 'test.scopedShortcut'
+    const when = 'editorTextFocus'
+    disposables.push(context)
+    disposables.push(KeybindingsRegistry.registerKeybinding({ command, key: 'f12' }))
+    disposables.push(
+      KeybindingsRegistry.registerKeybinding({ command, chords: ['ctrl+k', 'g'], when }),
+    )
+    expect(resolveActiveShortcut(command, context)).toBe('F12')
+    context.set('editorTextFocus', true)
+    expect(resolveActiveShortcut(command, context)).toBe('Ctrl+K G')
+    disposables.push(
+      KeybindingsRegistry.registerKeybinding({
+        command: 'test.other',
+        chords: ['ctrl+k', 'g'],
+        when,
+      }),
+    )
+    expect(resolveActiveShortcut(command, context)).toBe('F12')
+    disposables.push(
+      KeybindingsRegistry.registerKeybinding({ command, key: 'f12', isNegated: true }),
+    )
+    expect(resolveActiveShortcut(command, context)).toBeUndefined()
   })
 
   it('returns formatted chord for a chord binding', () => {

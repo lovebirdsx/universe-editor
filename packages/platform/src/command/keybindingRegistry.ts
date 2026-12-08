@@ -8,6 +8,9 @@ import { IDisposable, toDisposable } from '../base/lifecycle.js'
 import { IContextKeyService } from './contextKey.js'
 import { ContextKeyExpr, ContextKeyExpression } from './contextKeyExpr.js'
 
+/** The resolver only reads keys. A DOM target can provide its own scoped values. */
+export type IKeybindingContext = Pick<IContextKeyService, 'get' | 'contextMatchesRules'>
+
 /**
  * Layered priority for keybindings, mirroring VSCode's KeybindingWeight. Higher
  * wins when several bindings match the same keystroke; within one weight, the
@@ -191,7 +194,7 @@ function evaluateBinding(
   mode: BindingMatchMode,
   strokeNormalized: string,
   pendingFirstNormalized: string | undefined,
-  contextKeyService: IContextKeyService | undefined,
+  contextKeyService: IKeybindingContext | undefined,
 ): { matched: boolean; reason: BindingSkipReason } {
   const expectedLength = mode === 'single' ? 1 : 2
   if (binding.chords.length !== expectedLength) {
@@ -232,7 +235,7 @@ function sameChords(a: readonly string[], b: readonly string[]): boolean {
 function isRemovedByNegation(
   positive: IResolvedKeybindingItem,
   items: readonly IResolvedKeybindingItem[],
-  contextKeyService: IContextKeyService | undefined,
+  contextKeyService: IKeybindingContext | undefined,
 ): boolean {
   for (const other of items) {
     if (!other.isNegated) continue
@@ -306,7 +309,7 @@ class KeybindingsRegistryImpl {
   hasBindingAtOrAbove(
     key: string,
     minWeight: number,
-    contextKeyService?: IContextKeyService,
+    contextKeyService?: IKeybindingContext,
     pending?: readonly string[],
   ): boolean {
     const normalized = normalizeKeybindingString(key)
@@ -355,7 +358,7 @@ class KeybindingsRegistryImpl {
    * Backward-compatible single-stroke lookup; chord items are not considered.
    * Use {@link resolveKeystroke} for chord-aware state-machine resolution.
    */
-  resolveKeybinding(key: string, contextKeyService?: IContextKeyService): string | undefined {
+  resolveKeybinding(key: string, contextKeyService?: IKeybindingContext): string | undefined {
     const normalized = normalizeKeybindingString(key)
     // Iterate in reverse (newest first) so later registrations win.
     for (let i = this._items.length - 1; i >= 0; i--) {
@@ -382,7 +385,7 @@ class KeybindingsRegistryImpl {
    */
   resolveKeystroke(
     key: string,
-    contextKeyService?: IContextKeyService,
+    contextKeyService?: IKeybindingContext,
     pending?: readonly string[],
   ): KeystrokeResolution {
     const normalized = normalizeKeybindingString(key)
@@ -445,7 +448,7 @@ class KeybindingsRegistryImpl {
    */
   traceKeystroke(
     key: string,
-    contextKeyService?: IContextKeyService,
+    contextKeyService?: IKeybindingContext,
     pending?: readonly string[],
   ): KeystrokeTrace {
     const normalized = normalizeKeybindingString(key)
