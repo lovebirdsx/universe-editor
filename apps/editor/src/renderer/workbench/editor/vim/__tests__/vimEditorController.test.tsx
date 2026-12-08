@@ -406,6 +406,35 @@ describe('createVimEditorController', () => {
     expect(() => controller.dropStaleVisual()).not.toThrow()
   })
 
+  it('reports its own surface key while the host already points at the next input', () => {
+    let hostKey = 'editor:1:fileA'
+    const onSubModeChange = vi.fn()
+    const fake = createFakeEditor(['abc'])
+    const controller = createVimEditorController({
+      editor: fake.editor,
+      surfaceKey: () => hostKey,
+      configService: createFakeConfig({ 'vim.enabled': true }) as never,
+      contextKeyService: createContext() as never,
+      vimModeService: createVimModeService() as never,
+      inputMethodService: createInputMethodService() as never,
+      onSubModeChange,
+    })
+    fake.focus()
+    controller.handleKeyDown(key('i'))
+    onSubModeChange.mockClear()
+
+    // The host re-rendered for fileB but Monaco has not swapped the model yet;
+    // a blur in that window must still land on fileA's memory.
+    hostKey = 'editor:1:fileB'
+    fake.blur()
+    expect(onSubModeChange).toHaveBeenLastCalledWith('insert', 'editor:1:fileA')
+
+    // The model lands: only now does the controller adopt fileB's key.
+    fake.modelChange()
+    expect(onSubModeChange).toHaveBeenLastCalledWith('normal', 'editor:1:fileB')
+    controller.dispose()
+  })
+
   it('moves with navigation keys in Normal mode and leaves F-keys to the workbench', () => {
     const fake = createFakeEditor(['abc', '  def', 'ghi'])
     const controller = createVimEditorController({

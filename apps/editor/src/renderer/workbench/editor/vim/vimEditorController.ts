@@ -196,8 +196,13 @@ export interface IVimEditorControllerOptions {
   readonly onPendingKeysChange?: (keys: string) => void
   /** A printable key was swallowed because Vim has no command for it. */
   readonly onUnsupportedKey?: (key: string) => void
-  /** The Normal/Insert/Visual sub-mode of the focused editor changed. */
-  readonly onSubModeChange?: (mode: VimMode) => void
+  /**
+   * The editor's Normal/Insert/Visual sub-mode changed. `surfaceKey` is the
+   * controller's own key (it follows the model swap), not the host's current
+   * input: during a tab switch the host may already report the next file while
+   * this controller still drives the previous one.
+   */
+  readonly onSubModeChange?: (mode: VimMode, surfaceKey: string) => void
   /** The buffer cannot be edited right now: write commands are refused and Insert is left. */
   readonly isReadOnly?: () => boolean
   /**
@@ -433,7 +438,7 @@ export function createVimEditorController(
     // controller's own key only updates its memory; refreshIfActive decides
     // whether the root context keys / status bar need to follow.
     vimModeService.setMode(currentSurfaceKey, state.mode === 'insert' ? 'insert' : 'normal')
-    onSubModeChange?.(state.mode)
+    onSubModeChange?.(state.mode, currentSurfaceKey)
   }
 
   function reportPending(): void {

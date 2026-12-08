@@ -84,7 +84,7 @@ describe('Visual mode (characterwise)', () => {
     h.keys('V')
     expect(h.fake.selection()).toMatchObject({ startColumn: 1, endColumn: 10 })
     h.keys('v')
-    expect(h.callbacks.onSubModeChange).toHaveBeenLastCalledWith('visual')
+    expect(h.callbacks.onSubModeChange).toHaveBeenLastCalledWith('visual', 'editor:test')
   })
 
   it('leaves with Esc or Ctrl+[ and keeps the cursor; gv reselects', () => {
@@ -95,7 +95,7 @@ describe('Visual mode (characterwise)', () => {
     h.keys('gv')
     expect(h.fake.selection()).toMatchObject({ startColumn: 1, endColumn: 4 })
     h.keys('<C-[>')
-    expect(h.callbacks.onSubModeChange).toHaveBeenLastCalledWith('normal')
+    expect(h.callbacks.onSubModeChange).toHaveBeenLastCalledWith('normal', 'editor:test')
   })
 
   it('selecting an empty line then d removes its break', () => {
@@ -127,7 +127,7 @@ describe('Visual mode (linewise and blockwise)', () => {
     const h = createVimHarness(['abcd', 'efgh', 'ijkl'])
     h.keys('l<C-v>jl')
     expect(h.fake.selections()).toHaveLength(2)
-    expect(h.callbacks.onSubModeChange).toHaveBeenLastCalledWith('visual-block')
+    expect(h.callbacks.onSubModeChange).toHaveBeenLastCalledWith('visual-block', 'editor:test')
     h.keys('d')
     expect(h.fake.lines()).toEqual(['ad', 'eh', 'ijkl'])
     expect(getVimRegister()).toEqual({ text: 'bc\nfg', linewise: false, blockwise: true })
@@ -173,9 +173,9 @@ describe('Visual mode (linewise and blockwise)', () => {
   it('toggling the same kind leaves Visual', () => {
     const h = createVimHarness(['abc'])
     h.keys('vv')
-    expect(h.callbacks.onSubModeChange).toHaveBeenLastCalledWith('normal')
+    expect(h.callbacks.onSubModeChange).toHaveBeenLastCalledWith('normal', 'editor:test')
     h.keys('<C-v><C-v>')
-    expect(h.callbacks.onSubModeChange).toHaveBeenLastCalledWith('normal')
+    expect(h.callbacks.onSubModeChange).toHaveBeenLastCalledWith('normal', 'editor:test')
   })
 })
 
@@ -358,14 +358,14 @@ describe('context menu (m)', () => {
 
     expect(h.keys('m')).toBe(true)
     expect(anchors).toEqual([{ line: 1, column: 3 }])
-    expect(h.callbacks.onSubModeChange).toHaveBeenLastCalledWith('visual')
+    expect(h.callbacks.onSubModeChange).toHaveBeenLastCalledWith('visual', 'editor:test')
 
     // The menu closing without changing anything leaves Visual intact.
     const before = h.fake.directedSelection().positionColumn
     h.controller.dropStaleVisual()
     h.keys('l')
     expect(h.fake.directedSelection().positionColumn).toBe(before + 1)
-    expect(h.callbacks.onSubModeChange).toHaveBeenLastCalledWith('visual')
+    expect(h.callbacks.onSubModeChange).toHaveBeenLastCalledWith('visual', 'editor:test')
   })
 
   it('anchors linewise Visual at column 1 of its top line', () => {
@@ -389,7 +389,7 @@ describe('context menu (m)', () => {
   it('drops Visual when a menu command changes the buffer, keeping gv', () => {
     const { h } = harnessWithMenu(['abc', 'def'])
     h.keys('vll')
-    expect(h.callbacks.onSubModeChange).toHaveBeenLastCalledWith('visual')
+    expect(h.callbacks.onSubModeChange).toHaveBeenLastCalledWith('visual', 'editor:test')
 
     // An equal-length replacement leaves Monaco's tracked selection identical;
     // the content-version check has to notice the edit by itself.
@@ -401,7 +401,7 @@ describe('context menu (m)', () => {
     ])
 
     return Promise.resolve().then(() => {
-      expect(h.callbacks.onSubModeChange).toHaveBeenLastCalledWith('normal')
+      expect(h.callbacks.onSubModeChange).toHaveBeenLastCalledWith('normal', 'editor:test')
       h.keys('gv')
       expect(h.fake.selection()).toMatchObject({ startColumn: 1, endColumn: 4 })
     })
@@ -421,7 +421,7 @@ describe('context menu (m)', () => {
     ])
     h.controller.dropStaleVisual()
 
-    expect(h.callbacks.onSubModeChange).toHaveBeenLastCalledWith('normal')
+    expect(h.callbacks.onSubModeChange).toHaveBeenLastCalledWith('normal', 'editor:test')
     h.keys('gv')
     expect(h.fake.selection()).toMatchObject({ startColumn: 1, endColumn: 4 })
   })

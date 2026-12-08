@@ -118,7 +118,7 @@ describe('asynchronous clipboard paste', () => {
     h.keys('vlp')
     expect(h.fake.lines()).toEqual(['abcd'])
     expect(h.fake.selection()).toMatchObject({ startColumn: 1, endColumn: 1 })
-    expect(h.callbacks.onSubModeChange).toHaveBeenLastCalledWith('normal')
+    expect(h.callbacks.onSubModeChange).toHaveBeenLastCalledWith('normal', 'editor:test')
   })
 
   it('a paste that did nothing does not replace the change `.` repeats', () => {
@@ -270,7 +270,7 @@ describe('gv', () => {
     h.keys('ggdG')
     expect(() => h.keys('gv')).not.toThrow()
     expect(h.fake.lines()).toEqual([''])
-    expect(h.callbacks.onSubModeChange).toHaveBeenLastCalledWith('visual')
+    expect(h.callbacks.onSubModeChange).toHaveBeenLastCalledWith('visual', 'editor:test')
   })
 
   it('reselects what a click dropped', () => {
@@ -416,7 +416,7 @@ describe('read-only buffers', () => {
     h.keys('vlc')
     expect(h.fake.lines()).toEqual(['abc'])
     expect(h.vim.modes.get('editor:test')).toBe('normal')
-    expect(h.callbacks.onSubModeChange).toHaveBeenLastCalledWith('normal')
+    expect(h.callbacks.onSubModeChange).toHaveBeenLastCalledWith('normal', 'editor:test')
   })
 
   it('refuses every surround command', () => {
