@@ -10,7 +10,8 @@
  *    inside the preview so its Monaco model stays alive through the toggle.
  *    The preview inherits the source tab's pin state (a preview-slot source
  *    yields a preview in the slot), and a preview of the same file already open
- *    in another group is focused instead of duplicated — see openPreviewInGroup.
+ *    in another group of the same window is focused instead of duplicated — see
+ *    openPreviewInGroup. Previews in other editor windows are left alone.
  *
  *  OpenHtmlPreviewToSideAction (Ctrl+K Ctrl+V):
  *    Opens the preview in the right group alongside the source.
@@ -68,7 +69,7 @@ function openPreview(accessor: ServicesAccessor, toSide: boolean, arg?: unknown)
     togglePreviewInGroup(groups, source, new HtmlPreviewInput(active), active, windowFocus)
 
   if (placement === 'newWindow') {
-    // The preview is globally unique: an open one is moved, never duplicated.
+    // An already-open preview is moved into the new window, never duplicated.
     void openSingletonEditor(
       targets,
       'newWindow',

@@ -17,7 +17,7 @@
 
 `id` 隔离只保证「同一文件的预览与源各占一 tab」，**表达不了任何跨 tab 的数量约束**——这类约束必须在打开入口显式实现，别指望 id 命名空间。
 
-- **当前不变量**（`services/editor/openPreviewInGroup.ts`）：**同一文件的预览全局唯一**（任意组已有则聚焦该 tab，不新开）；**不同文件的预览可以同组共存**（`2026-08-27 72793afc` 起）。
+- **当前不变量**（`services/editor/openPreviewInGroup.ts`）：**同一文件的预览在同一个编辑器窗口（`EditorPart`）内唯一**（同窗口任意组已有则聚焦该 tab，不新开；不同窗口可各有一份，2026-12-08 起对齐 VSCode 辅助窗口语义）；**不同文件的预览可以同组共存**（`2026-08-27 72793afc` 起）。
 - **已被推翻的旧结论（勿改回去）**：`2026-08-25 b6b905a7` 曾把渲染预览做成 VSCode dynamic preview——「同组同 kind 最多一个，开新预览时显式 retarget 替换旧 tab」，当时三处同构逻辑各自只 `findEditor(同 id)` 而漏掉替换，[a 预览][a 源] 下开 b 预览会堆出第三个 tab。两天后按产品需要改成「不同文件预览各自成 tab」，`openPreviewInGroup` 里的 retarget 分支与 `previewReplace` 处理随之删除。**看到旧笔记/旧注释提「同组同 kind 只留一个」时，先读 `openPreviewInGroup.test.ts` 的 "lets previews of different files coexist" 再动手。**
 - **唯一入口仍是这两个函数**：`openPreviewInGroup`（非 toggle）与 `togglePreviewInGroup`（Ctrl+Shift+V）。所有入口都汇到它——Ctrl+Shift+V、预览内链接（`workbench/markdown/useMarkdownFileLink.ts:240`）、历史前进后退（`actions/historyActions.ts:64`，`pinned:false` 落预览槽）、hover「Open Preview」（`services/resourcePreview/openResourcePreview.ts`）、markdown/html 预览 Action。
 - **唯一刻意不走的例外**：`MarkdownPreviewInput.deserialize` / `HtmlPreviewInput.deserialize`（工作区恢复走 `EditorGroupsService.ts:454` 的 `EditorRegistry.deserialize` → 各自 `deserialize`）——恢复的语义是「原样还原用户的 tab」，不能做唯一化合并。恢复后短暂的重名预览会在下一次 preview 打开时收敛。

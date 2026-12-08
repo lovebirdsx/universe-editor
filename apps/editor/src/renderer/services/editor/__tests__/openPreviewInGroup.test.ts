@@ -1,7 +1,8 @@
 /*---------------------------------------------------------------------------------------------
- *  Tests for openPreviewInGroup — a preview of a given file is globally unique
- *  (opening it while another group shows it focuses that tab instead of opening
- *  a second one), previews of different files coexist in one group, and a
+ *  Tests for openPreviewInGroup — a preview of a given file is unique within
+ *  one editor window (opening it while another group in that window shows it
+ *  focuses that tab instead of opening a second one), previews of different
+ *  files coexist in one group, another window keeps its own preview, and a
  *  toggle preview inherits the source tab's pin state.
  *
  *  Regression guard: a toggle-mode preview holds its source FileEditorInput
@@ -24,7 +25,11 @@ import { EditorGroupsService } from '../EditorGroupsService.js'
 import { FileEditorInput } from '../FileEditorInput.js'
 import { HtmlPreviewInput } from '../HtmlPreviewInput.js'
 import { MarkdownPreviewInput } from '../MarkdownPreviewInput.js'
-import { openPreviewInGroup, togglePreviewInGroup } from '../openPreviewInGroup.js'
+import {
+  openPreviewInGroup,
+  openPreviewToSide,
+  togglePreviewInGroup,
+} from '../openPreviewInGroup.js'
 import { MonacoModelRegistry } from '../../../workbench/editor/monaco/MonacoModelRegistry.js'
 
 function makeFs(initial: Record<string, string>): IFileServiceType {
@@ -87,6 +92,11 @@ describe('openPreviewInGroup', () => {
     MonacoModelRegistry._resetForTests()
   })
 
+  /** A second workbench window (auxiliary editor part) on the same service. */
+  function createAuxGroup() {
+    return groups.createAuxiliaryPart({ activate: false }).activeGroup
+  }
+
   /** A source sitting in the group's preview slot with unsaved model edits. */
   async function openDirtySourceInSlot(dirtyText: string): Promise<FileEditorInput> {
     const source = inst.createInstance(FileEditorInput, uriA)
@@ -113,7 +123,7 @@ describe('openPreviewInGroup', () => {
     expect(first.isDisposed).toBe(false)
   })
 
-  it('focuses the existing preview in another group instead of opening a duplicate', () => {
+  it('focuses the existing preview in another group of the same window instead of opening a duplicate', () => {
     const existing = new MarkdownPreviewInput(uriA)
     side.openEditor(existing, { activate: true, pinned: true })
     groups.activateGroup(group)
@@ -126,6 +136,90 @@ describe('openPreviewInGroup', () => {
     expect(duplicate.isDisposed).toBe(true)
     expect(existing.isDisposed).toBe(false)
     expect(group.editors).toHaveLength(0)
+  })
+
+  it('opens a second preview in the target window when the same file is previewed in an auxiliary window', () => {
+    const aux = createAuxGroup()
+    const auxPreview = new MarkdownPreviewInput(uriA)
+    aux.openEditor(auxPreview, { activate: true, pinned: true })
+    groups.activateGroup(group)
+
+    const preview = new MarkdownPreviewInput(uriA)
+    openPreviewInGroup(groups, group, preview)
+
+    expect(group.contains(preview)).toBe(true)
+    expect(groups.activeGroup).toBe(group)
+    expect(aux.contains(auxPreview)).toBe(true)
+    expect(auxPreview.isDisposed).toBe(false)
+  })
+
+  it('dedupes within an auxiliary window without consulting the main window', () => {
+    const auxPart = groups.createAuxiliaryPart({ activate: false })
+    const auxGroup = auxPart.activeGroup
+    const auxSide = auxPart.addGroup(auxGroup, GroupDirection.Right)
+    const existing = new MarkdownPreviewInput(uriA)
+    auxSide.openEditor(existing, { activate: true, pinned: true })
+    groups.activateGroup(auxGroup)
+
+    const duplicate = new MarkdownPreviewInput(uriA)
+    openPreviewInGroup(groups, auxGroup, duplicate)
+
+    expect(groups.openTargetGroup).toBe(auxSide)
+    expect(auxSide.activeEditor).toBe(existing)
+    expect(duplicate.isDisposed).toBe(true)
+    expect(existing.isDisposed).toBe(false)
+  })
+
+  it('toggle in the main window does not reuse an auxiliary-window preview', () => {
+    const aux = createAuxGroup()
+    const auxPreview = new MarkdownPreviewInput(uriA)
+    aux.openEditor(auxPreview, { activate: true, pinned: true })
+    groups.activateGroup(group)
+
+    const source = inst.createInstance(FileEditorInput, uriA)
+    group.openEditor(source, { activate: true, pinned: true })
+    const preview = new MarkdownPreviewInput(source)
+    togglePreviewInGroup(groups, group, preview, source)
+
+    expect(group.editors).toEqual([preview])
+    expect(preview.sourceInput).toBe(source)
+    expect(source.isDisposed).toBe(false)
+    expect(aux.contains(auxPreview)).toBe(true)
+    expect(auxPreview.isDisposed).toBe(false)
+    expect(groups.activeGroup).toBe(group)
+  })
+
+  it('side-opens in the source window instead of focusing an auxiliary-window preview', () => {
+    const aux = createAuxGroup()
+    const auxPreview = new MarkdownPreviewInput(uriA)
+    aux.openEditor(auxPreview, { activate: true, pinned: true })
+    groups.activateGroup(group)
+
+    const source = inst.createInstance(FileEditorInput, uriA)
+    group.openEditor(source, { activate: true, pinned: true })
+    const preview = new MarkdownPreviewInput(uriA)
+    openPreviewToSide(groups, group, source, preview)
+
+    const openSide = groups.mainPart.groups.find((g) => g !== group)
+    expect(openSide).toBeDefined()
+    expect(openSide!.contains(preview)).toBe(true)
+    expect(groups.activeGroup).toBe(openSide)
+    expect(aux.contains(auxPreview)).toBe(true)
+    expect(auxPreview.isDisposed).toBe(false)
+  })
+
+  it('opening in an auxiliary group leaves a main-window preview alone', () => {
+    const mainPreview = new MarkdownPreviewInput(uriA)
+    group.openEditor(mainPreview, { activate: true, pinned: true })
+    const aux = createAuxGroup()
+
+    const auxPreview = new MarkdownPreviewInput(uriA)
+    openPreviewInGroup(groups, aux, auxPreview)
+
+    expect(aux.contains(auxPreview)).toBe(true)
+    expect(group.contains(mainPreview)).toBe(true)
+    expect(mainPreview.isDisposed).toBe(false)
+    expect(groups.openTargetGroup).toBe(aux)
   })
 
   it('lets previews of different files coexist in the same group', () => {
@@ -220,7 +314,7 @@ describe('openPreviewInGroup', () => {
     expect(group.previewEditor).toBe(other)
   })
 
-  it('toggle focuses a preview already open in another group and leaves the source alone', () => {
+  it('toggle focuses a preview already open in another group of the same window and leaves the source alone', () => {
     const source = inst.createInstance(FileEditorInput, uriA)
     group.openEditor(source, { activate: true, pinned: true })
     const existingPreview = new MarkdownPreviewInput(uriA)

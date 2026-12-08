@@ -45,7 +45,7 @@ export interface OpenTargetOptions {
   readonly preserveFocus?: boolean
   /** Group to split from; defaults to the active group. */
   readonly sourceGroup?: IEditorGroup
-  /** Globally unique inputs (sessions/previews): side/newWindow move, never copy. */
+  /** Inputs whose open instance should move rather than copy (sessions/previews). */
   readonly singleton?: boolean
   /** Fresh instance for an existing input that cannot be cloned. */
   readonly createFresh?: () => EditorInput
@@ -299,9 +299,11 @@ export async function openUriWithTarget(
 }
 
 /**
- * Globally unique inputs (previews, graphs, settings): an already-open one is
- * moved (never copied); otherwise the caller's factory builds the one instance
- * to mount.
+ * Inputs that expose an already-open singleton (sessions, previews, graphs,
+ * settings): an existing instance is moved (never copied); otherwise the
+ * caller's factory builds the one instance to mount. Previews dedupe per
+ * editor window, but an explicit side/new-window gesture still moves the
+ * instance it finds rather than cloning it.
  */
 export async function openSingletonWithTarget(
   s: OpenTargetServices,

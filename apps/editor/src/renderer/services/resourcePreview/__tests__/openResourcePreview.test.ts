@@ -1,7 +1,8 @@
 /*---------------------------------------------------------------------------------------------
  *  Tests for openResourcePreviewInGroup — the hover "Open Preview" button every
  *  file list shares. Both flavors route through openPreviewInGroup, so a preview
- *  of the same file is globally unique and previews of different files coexist.
+ *  of the same file is unique within one editor window, previews of different
+ *  files coexist, and other windows keep their own preview.
  *--------------------------------------------------------------------------------------------*/
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'

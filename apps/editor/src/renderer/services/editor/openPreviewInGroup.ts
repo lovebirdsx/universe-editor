@@ -5,9 +5,11 @@
  *  back/forward navigation and the hover "Open Preview" button.
  *
  *  Invariants:
- *  - A preview of a given file is globally unique: opening it while any group
- *    already shows that preview focuses the existing tab instead of opening a
- *    second one.
+ *  - A preview of a given file is unique within one editor window (part):
+ *    opening it while any group in that window already shows that preview
+ *    focuses the existing tab instead of opening a second one. Different
+ *    windows may each hold their own preview of the same file, matching
+ *    VSCode's auxiliary-window behavior.
  *  - Previews of *different* files may coexist in the same group.
  *  - A toggle preview inherits the source tab's pin state: a preview-slot
  *    source yields a preview in the slot, a pinned source a pinned preview.
@@ -15,7 +17,7 @@
  *  Exception — workspace restore means "bring back exactly this tab" and must
  *  respect the user's layout, so it opens previews directly and a restored
  *  group may briefly hold duplicate previews; the uniqueness invariant
- *  re-establishes itself on the next preview open.
+ *  re-establishes itself on the next preview open in that window.
  *--------------------------------------------------------------------------------------------*/
 
 import type { EditorInput, IEditorGroup, IEditorGroupsService } from '@universe-editor/platform'
@@ -29,9 +31,12 @@ import { MarkdownPreviewInput } from './MarkdownPreviewInput.js'
 export type SourcePreviewInput = MarkdownPreviewInput | HtmlPreviewInput
 
 /**
- * The tab showing this exact preview, if any — {@link targetGroup} first, then
- * the other groups. `findEditor` matches by input id (`markdown-preview:<uri>` /
- * `html-preview:<uri>`), which naturally isolates the two kinds.
+ * The tab showing this exact preview in the target group's window, if any —
+ * {@link targetGroup} first, then the other groups of the same part.
+ * `findEditor` matches by input id (`markdown-preview:<uri>` /
+ * `html-preview:<uri>`), which naturally isolates the two kinds. Scoping to the
+ * part is deliberate: another editor window showing the same file's preview is
+ * a separate tab and must not be revealed from here.
  */
 function findExistingPreview(
   groups: IEditorGroupsService,
@@ -40,7 +45,10 @@ function findExistingPreview(
 ): { group: IEditorGroup; editor: EditorInput } | undefined {
   const found = targetGroup.findEditor(preview)
   if (found) return { group: targetGroup, editor: found }
-  for (const g of groups.getGroups()) {
+  // `part` is required by the IEditorGroup contract, but older single-window
+  // test doubles omit it; fall back to their full group list there.
+  const siblings = targetGroup.part?.groups ?? groups.getGroups()
+  for (const g of siblings) {
     if (g === targetGroup) continue
     const editor = g.findEditor(preview)
     if (editor) return { group: g, editor }
@@ -67,8 +75,9 @@ function focusExistingPreview(
 /**
  * Open {@link preview} in {@link group} without touching the source tab — for
  * link clicks, history navigation and hover "Open Preview" buttons. A preview
- * of the same file already open in another group is focused instead. Pinned by
- * default; pass `pinned: false` to land in the group's preview slot.
+ * of the same file already open in another group of the same window is focused
+ * instead. Pinned by default; pass `pinned: false` to land in the group's
+ * preview slot.
  */
 export function openPreviewInGroup(
   groups: IEditorGroupsService,
@@ -100,8 +109,9 @@ export function openPreviewInGroup(
 /**
  * "Open Preview to the Side": open {@link preview} in the group right of
  * {@link sourceGroup}, inheriting the {@link source} tab's pin state. A preview
- * already open anywhere is focused *before* any side group is created — a
- * group created and then left unused would stay on screen empty.
+ * already open in the same window is focused *before* any side group is created
+ * — a group created and then left unused would stay on screen empty. A preview
+ * in another window is left alone: side-open stays in the source window.
  */
 export function openPreviewToSide(
   groups: IEditorGroupsService,
@@ -128,8 +138,9 @@ export function openPreviewToSide(
  * same group (no extra tab). The source is detached — not disposed — and held by
  * the preview so its Monaco model survives until the user toggles back.
  *
- * When a group already shows this file's preview, that tab is just activated
- * and the source tab stays put (there is nothing to toggle).
+ * When another group in the same window already shows this file's preview, that
+ * tab is just activated and the source tab stays put (there is nothing to
+ * toggle). A preview in another window is ignored.
  */
 export function togglePreviewInGroup(
   groups: IEditorGroupsService,

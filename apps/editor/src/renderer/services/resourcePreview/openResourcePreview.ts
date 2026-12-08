@@ -26,7 +26,7 @@ import { IWindowFocusService } from '../windows/windowFocusService.js'
 import { previewLanguageForResource } from './resourcePreviewSupport.js'
 
 /** A previewable resource's tab id + factory, for target-aware opens that must
- *  reuse a globally unique preview instead of instantiating a second one. */
+ *  reuse the window's preview instead of instantiating a second one. */
 export function resourcePreviewDescriptor(
   resource: URI,
 ): { readonly id: string; readonly create: () => EditorInput } | undefined {
@@ -47,7 +47,8 @@ export function resourcePreviewDescriptor(
  * Open the preview of {@link resource} in {@link group}, pinned. Returns false
  * when the resource has no preview flavor, so callers can stay unconditional.
  * See {@link openPreviewInGroup} for the tab-reuse semantics (a preview of the
- * same file open in another group is focused instead of duplicated).
+ * same file open in another group of the same window is focused instead of
+ * duplicated; other windows keep their own preview).
  */
 export function openResourcePreviewInGroup(
   groups: IEditorGroupsService,

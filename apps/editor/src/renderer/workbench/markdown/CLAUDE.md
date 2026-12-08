@@ -98,7 +98,7 @@ contributions/MarkdownPasteContribution.ts / MarkdownDropContribution.ts  注册
 8. **host stdout 就是 RPC 线，禁止任何 console.log**（已修勿回退）：`protectStdout()`（`packages/extension-host/src/stdoutProtection.ts`）把 host console 重定向 stderr。
 9. **header-fragment 链接 setSelection 崩溃**（已修勿回退）：`EditorOpenerContribution.normalizeOpenRange` 把缺省 end 补成 start，再 setSelection/reveal。
 10. **provider vs 文档同步防抖竞态**（已修勿回退）：补全 / code action / documentSymbol 等 provider 调前先 `await PendingDocumentSync.flush(uri)`；漏掉会用宿主旧镜像算树并被版本缓存固化。
-11. **预览链接点击不走 LSP documentLink**：`MarkdownView`/`SafeLink` 自路由；`./foo.md#hello` 拆「文件路径+fragment」先开 MarkdownPreviewInput 再 `MarkdownPreviewRegistry.revealAnchor`；`@path` mention 解析前剥 `@`（别让 `#fragment`/`@` 进 `markdownLinkCandidates`）。链接手势（Ctrl/Alt+点击、修饰键回车）统一 `resolveOpenTarget` → `openWithTarget`（`MarkdownLinkHandler` opts 为 `{ target }`），预览唯一性只 move/fresh。
+11. **预览链接点击不走 LSP documentLink**：`MarkdownView`/`SafeLink` 自路由；`./foo.md#hello` 拆「文件路径+fragment」先开 MarkdownPreviewInput 再 `MarkdownPreviewRegistry.revealAnchor`；`@path` mention 解析前剥 `@`（别让 `#fragment`/`@` 进 `markdownLinkCandidates`）。链接手势（Ctrl/Alt+点击、修饰键回车）统一 `resolveOpenTarget` → `openWithTarget`；预览唯一性是**窗口内**去重，显式侧开/新窗口仍只 move。
 12. **vim 导览键吞预览内输入框字符**（已修勿回退）：容器级键盘监听开头 `if (isEditableTarget(e.target)) return`；`isEditableTarget` 在共享 `renderer/workbench/domUtils.ts`。
 13. **预览本地链接 %20 空格**（已修勿回退）：decodeURIComponent 只在 `workbench/markdown/markdownLinkResolve.ts` 的文件路径候选做（解码优先、原样兜底去重）；别在 parser 阶段全局 decode href、别改 `URI.file`。
 14. **成链相对路径基准**（已修勿回退）：用 `dirname(mdUri.fsPath)`（目标文档自身目录）+ platform `relativePath`（允许 `../`）；勿回退工作区根（`relativePathUnder` 爬不出根，目标不在根目录必 404）。

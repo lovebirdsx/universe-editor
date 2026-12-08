@@ -383,10 +383,10 @@ export function useMarkdownFileLink(
           return
         }
         // A markdown→markdown link in the preview opens as another pinned
-        // preview tab (the same-file one is focused instead — previews are
-        // globally unique), in the side group or an auxiliary window when a
-        // modified click asked for it. A `:line` location means the user wants
-        // the source at that line, so fall through.
+        // preview tab (an existing one in the same window is focused instead —
+        // previews are unique per window), in the side group or an auxiliary
+        // window when a modified click asked for it. A `:line` location means
+        // the user wants the source at that line, so fall through.
         if (
           previewLinks &&
           groupsService &&
