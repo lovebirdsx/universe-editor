@@ -56,15 +56,16 @@ const FALLBACK_INSET = 8
 export function computeEditorContextMenuAnchor(
   editor: ContextMenuAnchorEditor,
   scrollType: monaco.editor.ScrollType,
+  position?: { readonly lineNumber: number; readonly column: number },
 ): { readonly x: number; readonly y: number } | null {
-  const position = editor.getPosition()
-  if (!position) return null
-  editor.revealPosition(position, scrollType)
+  const target = position ?? editor.getPosition()
+  if (!target) return null
+  editor.revealPosition(target, scrollType)
   editor.render()
   const domNode = editor.getDomNode()
   if (!domNode) return null
   const rect = domNode.getBoundingClientRect()
-  const caret = editor.getScrolledVisiblePosition(position)
+  const caret = editor.getScrolledVisiblePosition(target)
   if (!caret) return { x: rect.left + FALLBACK_INSET, y: rect.top + FALLBACK_INSET }
   return { x: rect.left + caret.left, y: rect.top + caret.top + caret.height }
 }

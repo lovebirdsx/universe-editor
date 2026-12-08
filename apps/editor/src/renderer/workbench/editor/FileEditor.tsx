@@ -35,6 +35,7 @@ import type { monaco } from './monaco/MonacoLoader.js'
 import { MonacoLoader } from './monaco/MonacoLoader.js'
 import { createWorkbenchEditor } from './monaco/workbenchEditorFactory.js'
 import { attachVim } from './vim/attachVim.js'
+import type { IVimEditorController } from './vim/vimEditorController.js'
 import { editorVimSurfaceKey } from './vim/vimSurfaceKeys.js'
 import { useSuggestWidgetCtrlNavigation } from './useSuggestWidgetCtrlNavigation.js'
 import { IVimInputMethodService } from '../../../shared/ipc/vimInputMethodService.js'
@@ -152,6 +153,7 @@ export function FileEditor({ input }: { input: IEditorInput }) {
   const group = useContext(EditorGroupContext)
   const containerRef = useRef<HTMLDivElement | null>(null)
   const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | null>(null)
+  const vimControllerRef = useRef<IVimEditorController | null>(null)
   // Every surface key this editor has driven, so closing the group (whose
   // closeAll event carries no editor) can still drop all of its memories.
   const knownSurfaceKeysRef = useRef<Set<string>>(new Set())
@@ -348,6 +350,15 @@ export function FileEditor({ input }: { input: IEditorInput }) {
       vimModeService,
       inputMethodService: vimInputMethodService,
       executeCommand: (id, args) => commandService.executeCommand(id, args),
+      showContextMenu: (anchor) => {
+        const at = computeEditorContextMenuAnchor(ed, monacoNs.editor.ScrollType.Immediate, {
+          lineNumber: anchor.line,
+          column: anchor.column,
+        })
+        if (at === null) return false
+        setContextMenu({ ...at, keyboard: true })
+        return true
+      },
       getLineHeight: () => ed.getOption(MonacoLoader.get().editor.EditorOption.lineHeight),
       isReadOnly: () => ed.getOption(MonacoLoader.get().editor.EditorOption.readOnly) === true,
       flash: {
@@ -365,12 +376,14 @@ export function FileEditor({ input }: { input: IEditorInput }) {
         },
       },
     })
+    vimControllerRef.current = vim.controller
     editorRef.current = ed
     return () => {
       dropContainer.removeEventListener('dragover', armDropIntoEditorOnShift, true)
       dropContainer.removeEventListener('contextmenu', onContextMenu)
       contextMenuKeySub.dispose()
       hoverGuard.dispose()
+      vimControllerRef.current = null
       vim.dispose()
       // A closed group leaves the service before React unmounts it, and its
       // closeAll event carries no editor: drop every key this editor saw. A swap
@@ -727,7 +740,13 @@ export function FileEditor({ input }: { input: IEditorInput }) {
           commandService={commandService}
           contextKeyService={contextKeyService}
           targetDocument={containerRef.current?.ownerDocument}
-          onClose={() => setContextMenu(null)}
+          onClose={() => {
+            setContextMenu(null)
+            // ContextMenu runs onClose() before the picked command. Defer the
+            // stale-Visual check so a command that moved the selection (Cut,
+            // Sort, …) has run; Copy / dismiss leaves the Visual range intact.
+            queueMicrotask(() => vimControllerRef.current?.dropStaleVisual())
+          }}
         />
       )}
     </div>

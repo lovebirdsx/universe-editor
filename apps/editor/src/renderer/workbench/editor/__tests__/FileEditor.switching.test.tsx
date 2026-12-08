@@ -329,6 +329,7 @@ describe('FileEditor tab switching', () => {
     services.set(IVimModeService, {
       _serviceBrand: undefined,
       setMode: () => {},
+      setEditorSubMode: () => {},
       getMode: (_key: string, fallback: string) => fallback,
       forgetSurface,
       activateSurface,

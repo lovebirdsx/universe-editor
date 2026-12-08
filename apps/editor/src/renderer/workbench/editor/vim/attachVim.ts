@@ -36,7 +36,7 @@ export function attachVim(options: AttachVimOptions): VimAttachment {
     ...options,
     onPendingKeysChange: (keys) => vimModeService.setPendingKeys(keys),
     onUnsupportedKey: (key) => vimModeService.reportUnsupportedKey(key),
-    onSubModeChange: (mode) => vimModeService.setEditorSubMode(mode),
+    onSubModeChange: (mode) => vimModeService.setEditorSubMode(mode, options.surfaceKey()),
   })
   const registration = registerVimSurface({
     get id() {

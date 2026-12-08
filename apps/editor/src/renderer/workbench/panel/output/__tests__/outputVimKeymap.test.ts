@@ -208,6 +208,13 @@ describe('reduceOutputVimKey', () => {
     })
   })
 
+  it('maps m to the native context menu and ignores a count', () => {
+    expect(press(INITIAL_OUTPUT_VIM_STATE, key('m')).command).toEqual({ type: 'context-menu' })
+    expect(press(INITIAL_OUTPUT_VIM_STATE, key('3'), key('m')).command).toEqual({
+      type: 'context-menu',
+    })
+  })
+
   it('treats Ctrl+[ like Escape and leaves it to Monaco', () => {
     expect(reduceOutputVimKey(INITIAL_OUTPUT_VIM_STATE, key('[', { ctrl: true })).handled).toBe(
       false,

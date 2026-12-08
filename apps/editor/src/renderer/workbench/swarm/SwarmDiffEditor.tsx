@@ -27,6 +27,7 @@ import { useOptionalService, useService } from '../useService.js'
 import type { monaco } from '../editor/monaco/MonacoLoader.js'
 import { MonacoLoader } from '../editor/monaco/MonacoLoader.js'
 import { attachVim, type VimAttachment } from '../editor/vim/attachVim.js'
+import { openNativeEditorContextMenu } from '../editor/vim/nativeContextMenu.js'
 import { editorVimSurfaceKey } from '../editor/vim/vimSurfaceKeys.js'
 import { IVimInputMethodService } from '../../../shared/ipc/vimInputMethodService.js'
 import { IVimModeService } from '../../services/vim/vimModeService.js'
@@ -262,6 +263,8 @@ export function SwarmDiffEditor({ input }: { input: IEditorInput }) {
         vimModeService,
         inputMethodService: vimInputMethodService,
         getLineHeight: () => modifiedEditor.getOption(monacoNs.editor.EditorOption.lineHeight),
+        showContextMenu: () =>
+          openNativeEditorContextMenu(modifiedEditor, monacoNs.editor.EditorOption.contextmenu),
         isReadOnly: () => modifiedEditor.getOption(monacoNs.editor.EditorOption.readOnly) === true,
         executeCommand: (id, args) => commands.executeCommand(id, args),
       })

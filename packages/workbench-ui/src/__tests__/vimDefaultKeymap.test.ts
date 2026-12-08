@@ -83,6 +83,16 @@ describe('VIM_DEFAULT_KEYMAP', () => {
     }
   })
 
+  it('binds m to a context menu on lists and tabs only', () => {
+    expect(commandFor('list', ['m'])).toBe('list.contextMenu')
+    expect(commandFor('tabs', ['m'])).toBe('list.contextMenu')
+    // Menus / overlays implement no `actions.contextMenu`; leaving m unbound
+    // surfaces `Unsupported: m` instead of swallowing it as a silent no-op.
+    for (const kind of ['menu', 'overlay', 'reader', 'activityBar', 'viewContainerTabs'] as const) {
+      expect(commandFor(kind, ['m'])).toBeUndefined()
+    }
+  })
+
   it('scrolls list/overlay viewports with Ctrl+e/y but leaves menus alone', () => {
     for (const kind of ['list', 'overlay'] as const) {
       expect(commandFor(kind, ['ctrl+e'])).toBe('list.scrollViewportDown')

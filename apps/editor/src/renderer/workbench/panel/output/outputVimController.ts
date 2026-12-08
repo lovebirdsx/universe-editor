@@ -111,6 +111,13 @@ export function createOutputVimController(
         moveCursorTo(command.target === 'first' ? 1 : model.getLineCount())
         return
       }
+      case 'context-menu':
+        try {
+          editor.trigger('vim', 'editor.action.showContextMenu', null)
+        } catch (error) {
+          console.error('[vim] output context menu failed', error)
+        }
+        return
     }
   }
 

@@ -44,6 +44,8 @@ export type OutputVimCommand =
     }
   /** `gg` / `G`; a count is a target line number, like Vim. */
   | { readonly type: 'goto'; readonly target: 'first' | 'last'; readonly line: number | null }
+  /** `m`: open Monaco's native context menu at the cursor. */
+  | { readonly type: 'context-menu' }
 
 export interface OutputVimKeyResult {
   readonly state: OutputVimState
@@ -57,6 +59,8 @@ function project(command: VimCommand): OutputVimCommand | null {
   switch (command.type) {
     case 'scroll-viewport':
       return { type: 'scroll-viewport', direction: command.direction, count: command.count }
+    case 'context-menu':
+      return { type: 'context-menu' }
     case 'motion': {
       const count = Math.max(1, command.count)
       switch (command.motion) {

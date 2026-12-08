@@ -284,6 +284,7 @@ function makeServices() {
   services.set(IVimModeService, {
     _serviceBrand: undefined,
     setMode: () => {},
+    setEditorSubMode: () => {},
     getMode: (_key: string, fallback: string) => fallback,
     forgetSurface: () => {},
     getUserKeymap: () => [],

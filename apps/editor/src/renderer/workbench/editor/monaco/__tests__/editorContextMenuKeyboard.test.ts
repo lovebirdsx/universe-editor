@@ -46,6 +46,26 @@ describe('editorContextMenuKeyboard', () => {
     expect(order).toEqual(['reveal', 'render', 'caret'])
   })
 
+  it('uses an explicit position instead of the live cursor', () => {
+    const seen: unknown[] = []
+    const editor = makeEditor([], {
+      revealPosition: (position) => seen.push(['reveal', position]),
+      getScrolledVisiblePosition: (position) => {
+        seen.push(['caret', position])
+        return { top: 1, left: 2, height: 3 }
+      },
+    })
+
+    expect(computeEditorContextMenuAnchor(editor, IMMEDIATE, { lineNumber: 9, column: 2 })).toEqual(
+      { x: 102, y: 204 },
+    )
+    const target = { lineNumber: 9, column: 2 }
+    expect(seen).toEqual([
+      ['reveal', target],
+      ['caret', target],
+    ])
+  })
+
   it('returns null without a cursor or a dom node', () => {
     expect(
       computeEditorContextMenuAnchor(makeEditor([], { getPosition: () => null }), IMMEDIATE),

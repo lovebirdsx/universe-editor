@@ -127,6 +127,12 @@ export interface IVimEditorController extends IDisposable {
   hasTextFocus(): boolean
   /** Route one keydown; returns true when Vim consumed it. */
   handleKeyDown(event: KeyboardEvent): boolean
+  /**
+   * End Visual mode when Monaco's live selection no longer matches the one Vim
+   * rendered (a menu command, a mouse click, an external edit). Safe to call at
+   * any time; a no-op when nothing changed or the controller is disposed.
+   */
+  dropStaleVisual(): void
   /** The next key is consumed as the argument of `f`/`t`/`r`/`"`/`i`/`a` (a leader key must not steal it). */
   isAwaitingCharArg(): boolean
   /** The shared engine is about to take a leader / chord stroke: drop flash labels the core only overlays. */
@@ -170,6 +176,12 @@ export interface IVimEditorControllerOptions {
    * commands registry is not ready yet.
    */
   readonly executeCommand?: (id: string, args?: unknown) => unknown
+  /**
+   * Editor-surface hook for `m`. Receives the Normal caret or the Visual
+   * selection's top-left corner. Return true when a menu was opened; false
+   * makes the key report `Unsupported` instead of being swallowed silently.
+   */
+  readonly showContextMenu?: (anchor: VimPosition) => boolean
   /**
    * Monaco's configured line height. Only the sticky-scroll row math needs it;
    * call sites pass `editor.getOption(EditorOption.lineHeight)` and fakes may
@@ -274,6 +286,7 @@ export function createVimEditorController(
     vimModeService,
     inputMethodService,
     executeCommand: runPlatformCommand,
+    showContextMenu,
     getLineHeight,
     clipboard = defaultClipboard,
     flash: flashOptions,
@@ -334,6 +347,9 @@ export function createVimEditorController(
   let visual: VimVisualSelection | null = null
   let lastVisual: VimVisualSelection | null = null
   let renderedSelectionKey: string | null = null
+  // Monaco keeps a tracked selection identical across an equal-length edit, so
+  // an external change (Sort, replace) needs the content version to be noticed.
+  let renderedContentVersion = 0
 
   // `.` bookkeeping.
   let replaying = false
@@ -412,12 +428,12 @@ export function createVimEditorController(
   function syncContextKeys(): void {
     syncInputMethod()
     syncCursorStyle()
-    // Blur keeps this surface's mode memory; while it does not hold text focus
-    // the service's active-surface snapshot owns the root context keys.
-    if (textFocused) {
-      vimModeService.setMode(currentSurfaceKey, state.mode === 'insert' ? 'insert' : 'normal')
-      onSubModeChange?.(state.mode)
-    }
+    // Never gate this on text focus: a menu (or another surface) may own the
+    // keyboard while this editor's Visual state is being cleaned up. Writing the
+    // controller's own key only updates its memory; refreshIfActive decides
+    // whether the root context keys / status bar need to follow.
+    vimModeService.setMode(currentSurfaceKey, state.mode === 'insert' ? 'insert' : 'normal')
+    onSubModeChange?.(state.mode)
   }
 
   function reportPending(): void {
@@ -459,6 +475,15 @@ export function createVimEditorController(
     return visual !== null ? visual.cursor : editorPosition()
   }
 
+  /** `m` opens its menu at the Visual selection's top-left, or under the Normal caret. */
+  function contextMenuAnchor(): VimPosition {
+    if (visual === null) return getCursor()
+    const at = visualStartPosition(visual)
+    // A linewise selection starts at column 1 even when the anchor was placed
+    // mid-line; the menu belongs at the line's left edge.
+    return visual.mode === 'visual-line' ? { line: at.line, column: 1 } : at
+  }
+
   function selectionKey(): string {
     return JSON.stringify(editor.getSelections() ?? [])
   }
@@ -468,6 +493,7 @@ export function createVimEditorController(
     if (model === null || visual === null) return
     editor.setSelections(visualMonacoSelections(model, visual), 'vim')
     renderedSelectionKey = selectionKey()
+    renderedContentVersion = contentVersion
     editor.revealPosition({
       lineNumber: visual.cursor.line,
       column: visual.cursor.column,
@@ -1256,6 +1282,15 @@ export function createVimEditorController(
       renderedSelectionKey = null
       edits.visualBlockInsert(selection, command.at)
     },
+    'context-menu': () => {
+      let opened = false
+      try {
+        opened = showContextMenu?.(contextMenuAnchor()) === true
+      } catch (error) {
+        console.error('[vim] showContextMenu failed', error)
+      }
+      if (!opened) onUnsupportedKey?.('m')
+    },
   }
 
   /** The change `.` would replay for this command, or null when it is not repeatable. */
@@ -1378,6 +1413,7 @@ export function createVimEditorController(
       case 'visual-enter':
       case 'visual-exit':
       case 'visual-reselect':
+      case 'context-menu':
         return null
       // These move Monaco's single primary cursor, silently dropping the rest.
       case 'goto-viewport-line':
@@ -1484,9 +1520,11 @@ export function createVimEditorController(
     pasteGeneration++
   }
 
-  /** A mouse click or an external selection change ends Visual mode, like Vim. */
+  /** A mouse click, an external selection change or an external edit ends Visual mode, like Vim. */
   function dropStaleVisual(): void {
-    if (visual === null || selectionKey() === renderedSelectionKey) return
+    if (disposed) return
+    if (visual === null || renderedSelectionKey === null) return
+    if (selectionKey() === renderedSelectionKey && contentVersion === renderedContentVersion) return
     const at = editorPosition()
     // `gv` still finds what the user had selected, as after `<Esc>`.
     lastVisual = visual
@@ -1607,6 +1645,10 @@ export function createVimEditorController(
         else flash.refresh()
       } else if (flash.active) flash.cancel()
       search.onContentChange()
+      // A menu command / external edit changed the buffer under a Visual range;
+      // Vim's own Visual actions clear `visual` before editing, so this only
+      // catches changes made by someone else. Defer until the edit finished.
+      if (visual !== null) queueMicrotask(dropStaleVisual)
     }),
     configService.onDidChangeConfiguration((event) => {
       if (event.affectsConfiguration('vim.useSystemClipboard')) {
@@ -1662,6 +1704,7 @@ export function createVimEditorController(
     isEnabled: active,
     hasTextFocus: () => textFocused,
     handleKeyDown,
+    dropStaleVisual,
     isAwaitingCharArg: () =>
       active() &&
       textFocused &&

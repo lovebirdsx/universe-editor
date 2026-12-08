@@ -26,6 +26,7 @@ import { useOptionalService, useService } from '../useService.js'
 import type { monaco } from './monaco/MonacoLoader.js'
 import { MonacoLoader } from './monaco/MonacoLoader.js'
 import { attachVim, type VimAttachment } from './vim/attachVim.js'
+import { openNativeEditorContextMenu } from './vim/nativeContextMenu.js'
 import { editorVimSurfaceKey } from './vim/vimSurfaceKeys.js'
 import { IVimInputMethodService } from '../../../shared/ipc/vimInputMethodService.js'
 import { IVimModeService } from '../../services/vim/vimModeService.js'
@@ -293,6 +294,11 @@ export function DiffEditor({ input }: { input: IEditorInput }) {
         inputMethodService: vimInputMethodService,
         getLineHeight: () =>
           modifiedEditor.getOption(MonacoLoader.get().editor.EditorOption.lineHeight),
+        showContextMenu: () =>
+          openNativeEditorContextMenu(
+            modifiedEditor,
+            MonacoLoader.get().editor.EditorOption.contextmenu,
+          ),
         isReadOnly: () =>
           modifiedEditor.getOption(MonacoLoader.get().editor.EditorOption.readOnly) === true,
         ...(commandService !== undefined

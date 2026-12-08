@@ -15,6 +15,7 @@ interface CodeEditorStub {
   readOnly: boolean
   hasTextFocus(): boolean
   getOption(option: number): unknown
+  trigger(source: string, handlerId: string, payload: unknown): void
   onDidChangeCursorPosition(listener: Listener): { dispose(): void }
   onDidScrollChange(): { dispose(): void }
   getPosition(): { lineNumber: number; column: number }
@@ -54,6 +55,7 @@ vi.mock('../monaco/MonacoLoader.js', () => {
       readOnly: true,
       hasTextFocus: () => monacoTestState.textFocused,
       getOption: (option: number) => (option === EDITOR_OPTION.lineHeight ? 23 : editor.readOnly),
+      trigger: vi.fn(),
       onDidChangeCursorPosition: (listener: Listener) => {
         listener()
         return disposable()
@@ -335,6 +337,17 @@ describe('DiffEditor read-only Vim', () => {
     expect(options.getLineHeight?.()).toBe(23)
     expect(options.vimModeService).toBe(vim.vimModeService)
     expect(options.inputMethodService).toBe(vim.vimInputMethodService)
+  })
+
+  it('opens the modified pane’s native context menu for m', async () => {
+    const vim = createVimServices()
+    renderDiff(createInput(false), createInstantiationService({ vim }), createGroup(12))
+    await waitForAttachment()
+
+    const editor = monacoTestState.diffEditors.at(-1)!
+    const modified = editor.getModifiedEditor()
+    expect(lastAttachmentOptions().showContextMenu?.({ line: 1, column: 1 })).toBe(true)
+    expect(modified.trigger).toHaveBeenCalledWith('vim', 'editor.action.showContextMenu', null)
   })
 
   it('routes ]c / [c through the command service', async () => {

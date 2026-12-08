@@ -1372,3 +1372,43 @@ describe('flash keys', () => {
     })
   })
 })
+
+describe('context menu key', () => {
+  it('maps Normal m to context-menu without waiting for a count', () => {
+    const result = press(INITIAL_VIM_STATE, 'm')
+    expect(result.command).toEqual({ type: 'context-menu' })
+    expect(result.handled).toBe(true)
+    expect(result.state.mode).toBe('normal')
+  })
+
+  it('runs a counted m once and clears the count', () => {
+    const counted = press(press(INITIAL_VIM_STATE, '3').state, 'm')
+    expect(counted.command).toEqual({ type: 'context-menu' })
+    expect(counted.state).toEqual(INITIAL_VIM_STATE)
+  })
+
+  it('stays in Visual after opening the menu', () => {
+    for (const enter of ['v', 'V'] as const) {
+      const visual = press(INITIAL_VIM_STATE, enter).state
+      const result = press(visual, 'm')
+      expect(result.command).toEqual({ type: 'context-menu' })
+      expect(result.state.mode).toBe(visual.mode)
+    }
+    const block = press(INITIAL_VIM_STATE, 'v', { ctrl: true }).state
+    expect(block.mode).toBe('visual-block')
+    expect(press(block, 'm').state.mode).toBe('visual-block')
+  })
+
+  it('leaves Insert m to Monaco', () => {
+    const insert = { ...INITIAL_VIM_STATE, mode: 'insert' as const }
+    expect(press(insert, 'm')).toMatchObject({ handled: false, command: null })
+  })
+
+  it('rejects m while an operator is pending', () => {
+    const waiting = press(INITIAL_VIM_STATE, 'd').state
+    const result = press(waiting, 'm')
+    expect(result.command).toBeNull()
+    expect(result.unsupported).toBe('m')
+    expect(result.state).toEqual(INITIAL_VIM_STATE)
+  })
+})

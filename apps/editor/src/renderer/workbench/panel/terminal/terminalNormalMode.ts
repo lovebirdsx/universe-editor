@@ -86,6 +86,11 @@ function clamp(value: number, min: number, max: number): number {
  * `list.pageDown`, `list.scrollViewportDown` ... land here, so the keymap reuses
  * the list command ids instead of a parallel `normalScroll*` family.
  */
+export interface TerminalSurfaceActionOptions {
+  /** Open the terminal's Copy / Paste menu; `count` is the Vim count. */
+  readonly contextMenu?: (count: number) => void
+}
+
 export function createTerminalSurfaceActions(
   controller: Pick<
     TerminalNormalModeController,
@@ -96,6 +101,7 @@ export function createTerminalSurfaceActions(
     | 'scrollToBufferLine'
     | 'exitNormalMode'
   >,
+  options: TerminalSurfaceActionOptions = {},
 ): IVimSurfaceActions {
   return {
     move: (direction, count) => {
@@ -110,6 +116,7 @@ export function createTerminalSurfaceActions(
       count >= 1 ? controller.scrollToBufferLine(count) : controller.scrollToTop(),
     last: (count) =>
       count >= 1 ? controller.scrollToBufferLine(count) : controller.scrollToBottom(),
+    contextMenu: (count) => options.contextMenu?.(count),
     escape: () => {
       controller.exitNormalMode()
     },

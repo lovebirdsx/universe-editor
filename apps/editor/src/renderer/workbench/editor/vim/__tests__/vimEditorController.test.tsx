@@ -335,6 +335,77 @@ describe('createVimEditorController', () => {
     controller.dispose()
   })
 
+  it('opens the context menu at the caret on m', () => {
+    const showContextMenu = vi.fn(() => true)
+    const onUnsupportedKey = vi.fn()
+    const { fake, controller } = createNormalHarness(['abc', 'def'], {
+      showContextMenu,
+      onUnsupportedKey,
+    })
+    fake.editor.setPosition({ lineNumber: 2, column: 2 })
+
+    expect(controller.handleKeyDown(key('m'))).toBe(true)
+    expect(showContextMenu).toHaveBeenCalledWith({ line: 2, column: 2 })
+    expect(onUnsupportedKey).not.toHaveBeenCalled()
+    controller.dispose()
+  })
+
+  it('reports Unsupported when the surface has no context menu', () => {
+    const onUnsupportedKey = vi.fn()
+    const { controller } = createNormalHarness(['abc'], { onUnsupportedKey })
+
+    expect(controller.handleKeyDown(key('m'))).toBe(true)
+    expect(onUnsupportedKey).toHaveBeenCalledWith('m')
+    controller.dispose()
+  })
+
+  it('reports Unsupported when the host refuses to open the menu', () => {
+    const onUnsupportedKey = vi.fn()
+    const { controller } = createNormalHarness(['abc'], {
+      showContextMenu: () => false,
+      onUnsupportedKey,
+    })
+
+    expect(controller.handleKeyDown(key('m'))).toBe(true)
+    expect(onUnsupportedKey).toHaveBeenCalledWith('m')
+    controller.dispose()
+  })
+
+  it('reports Unsupported when the host menu throws', () => {
+    const onUnsupportedKey = vi.fn()
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const { controller } = createNormalHarness(['abc'], {
+        showContextMenu: () => {
+          throw new Error('menu host is gone')
+        },
+        onUnsupportedKey,
+      })
+
+      expect(controller.handleKeyDown(key('m'))).toBe(true)
+      expect(onUnsupportedKey).toHaveBeenCalledWith('m')
+      controller.dispose()
+    } finally {
+      consoleError.mockRestore()
+    }
+  })
+
+  it('does not replay m with dot', () => {
+    const showContextMenu = vi.fn(() => true)
+    const { controller } = createNormalHarness(['abc'], { showContextMenu })
+
+    controller.handleKeyDown(key('m'))
+    controller.handleKeyDown(key('.'))
+    expect(showContextMenu).toHaveBeenCalledTimes(1)
+    controller.dispose()
+  })
+
+  it('keeps dropStaleVisual safe after dispose', () => {
+    const { controller } = createNormalHarness(['abc'])
+    controller.dispose()
+    expect(() => controller.dropStaleVisual()).not.toThrow()
+  })
+
   it('moves with navigation keys in Normal mode and leaves F-keys to the workbench', () => {
     const fake = createFakeEditor(['abc', '  def', 'ghi'])
     const controller = createVimEditorController({

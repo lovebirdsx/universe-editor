@@ -558,6 +558,7 @@ export const ZH_CN_MESSAGES: MessageMap = {
   'vim.keyHelp.Surround_the_selection_with_a_delimiter': '用包围符包裹选区',
   'vim.whichKey.surroundLine': '包裹当前行',
   'vim.keyHelp.Leave_Insert_mode': '退出插入模式',
+  'vim.keyHelp.Open_the_context_menu': '打开右键菜单',
   'vim.keyHelp.group.motions': '移动',
   'vim.keyHelp.group.operators': '操作符',
   'vim.keyHelp.group.textObjects': '文本对象',

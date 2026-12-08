@@ -26,10 +26,19 @@ class FakeCommandService {
   }
 }
 
-function fakeEditor(overrides: { selectionEmpty?: boolean; langId?: string } = {}) {
-  const selection = { isEmpty: () => overrides.selectionEmpty ?? false }
+function fakeEditor(
+  overrides: {
+    selectionEmpty?: boolean
+    selectionsEmpty?: readonly boolean[]
+    langId?: string
+  } = {},
+) {
+  const selections = (overrides.selectionsEmpty ?? [overrides.selectionEmpty ?? false]).map(
+    (isEmpty) => ({ isEmpty: () => isEmpty }),
+  )
   const editor = {
-    getSelection: () => selection,
+    getSelection: () => selections[0],
+    getSelections: () => selections,
     getModel: () => ({ getLanguageId: () => overrides.langId ?? 'plaintext' }),
   }
   return editor as unknown as monaco.editor.IStandaloneCodeEditor
@@ -112,6 +121,40 @@ describe('EditorContextMenu', () => {
           y={0}
           resource={resource}
           editor={fakeEditor({ selectionEmpty: false })}
+          isReadonly={false}
+          keyboard={false}
+          commandService={commandService as unknown as ICommandService}
+          contextKeyService={contextKeyService}
+          onClose={() => {}}
+        />,
+      )
+      expect(screen.getByText('With Sel')).toBeDefined()
+    } finally {
+      contextKeyService.dispose()
+      menu.dispose()
+      cmd.dispose()
+    }
+  })
+
+  it('shows selection-gated items when only a secondary selection is non-empty', () => {
+    const cmdId = 'test.editorContext.secondarySelection'
+    const cmd = CommandsRegistry.registerCommand(cmdId, () => {}, { description: 'With Sel' })
+    const menu = MenuRegistry.addMenuItem(MenuId.EditorContext, {
+      command: cmdId,
+      title: 'With Sel',
+      when: 'editorHasSelection',
+    })
+    const contextKeyService = new ContextKeyService()
+
+    try {
+      const commandService = new FakeCommandService()
+      render(
+        <EditorContextMenu
+          x={0}
+          y={0}
+          resource={URI.file('/ws/src/main.ts')}
+          // Block Visual may leave the primary selection empty on a short row.
+          editor={fakeEditor({ selectionsEmpty: [true, false] })}
           isReadonly={false}
           keyboard={false}
           commandService={commandService as unknown as ICommandService}

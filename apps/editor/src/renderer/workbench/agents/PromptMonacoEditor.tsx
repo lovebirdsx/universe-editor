@@ -469,6 +469,8 @@ export function PromptMonacoEditor({
           scrollbar: { vertical: 'auto', horizontal: 'hidden', useShadows: false },
           suggestOnTriggerCharacters: false,
           quickSuggestions: false,
+          // The prompt owns its own target-specific menu (image / ref chips) and
+          // has no general editor menu; Vim's `m` therefore reports Unsupported.
           contextmenu: false,
           occurrencesHighlight: 'off',
           selectionHighlight: false,

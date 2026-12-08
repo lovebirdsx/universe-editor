@@ -336,3 +336,93 @@ describe('Visual mode (display rows)', () => {
     expect(getVimRegister()).toEqual({ text: 'abcdefghij', linewise: false })
   })
 })
+
+describe('context menu (m)', () => {
+  function harnessWithMenu(lines: string[]) {
+    const anchors: { line: number; column: number }[] = []
+    const h = createVimHarness(lines, {
+      controller: {
+        showContextMenu: (anchor) => {
+          anchors.push(anchor)
+          return true
+        },
+      },
+    })
+    return { h, anchors }
+  }
+
+  it('anchors characterwise Visual at the selection top-left and keeps Visual', () => {
+    const { h, anchors } = harnessWithMenu(['abcdef'])
+    h.fake.setCursor(1, 3)
+    h.keys('vll')
+
+    expect(h.keys('m')).toBe(true)
+    expect(anchors).toEqual([{ line: 1, column: 3 }])
+    expect(h.callbacks.onSubModeChange).toHaveBeenLastCalledWith('visual')
+
+    // The menu closing without changing anything leaves Visual intact.
+    const before = h.fake.directedSelection().positionColumn
+    h.controller.dropStaleVisual()
+    h.keys('l')
+    expect(h.fake.directedSelection().positionColumn).toBe(before + 1)
+    expect(h.callbacks.onSubModeChange).toHaveBeenLastCalledWith('visual')
+  })
+
+  it('anchors linewise Visual at column 1 of its top line', () => {
+    const { h, anchors } = harnessWithMenu(['abcdef', 'ghijkl'])
+    h.fake.setCursor(1, 3)
+    h.keys('Vj')
+
+    h.keys('m')
+    expect(anchors).toEqual([{ line: 1, column: 1 }])
+  })
+
+  it('anchors blockwise Visual at the block top-left', () => {
+    const { h, anchors } = harnessWithMenu(['abcdef', 'ghijkl'])
+    h.fake.setCursor(1, 2)
+    h.keys('<C-v>jl')
+
+    h.keys('m')
+    expect(anchors).toEqual([{ line: 1, column: 2 }])
+  })
+
+  it('drops Visual when a menu command changes the buffer, keeping gv', () => {
+    const { h } = harnessWithMenu(['abc', 'def'])
+    h.keys('vll')
+    expect(h.callbacks.onSubModeChange).toHaveBeenLastCalledWith('visual')
+
+    // An equal-length replacement leaves Monaco's tracked selection identical;
+    // the content-version check has to notice the edit by itself.
+    h.fake.editor.executeEdits('menu', [
+      {
+        range: { startLineNumber: 1, startColumn: 1, endLineNumber: 1, endColumn: 4 },
+        text: 'XYZ',
+      },
+    ])
+
+    return Promise.resolve().then(() => {
+      expect(h.callbacks.onSubModeChange).toHaveBeenLastCalledWith('normal')
+      h.keys('gv')
+      expect(h.fake.selection()).toMatchObject({ startColumn: 1, endColumn: 4 })
+    })
+  })
+
+  it('drops Visual when the host reports the menu closed after a selection change', () => {
+    const { h } = harnessWithMenu(['abcdef'])
+    h.keys('vll')
+
+    h.fake.editor.setSelections([
+      {
+        selectionStartLineNumber: 1,
+        selectionStartColumn: 1,
+        positionLineNumber: 1,
+        positionColumn: 1,
+      },
+    ])
+    h.controller.dropStaleVisual()
+
+    expect(h.callbacks.onSubModeChange).toHaveBeenLastCalledWith('normal')
+    h.keys('gv')
+    expect(h.fake.selection()).toMatchObject({ startColumn: 1, endColumn: 4 })
+  })
+})

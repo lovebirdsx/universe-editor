@@ -214,6 +214,29 @@ describe('VimModeService', () => {
     expect(status.records[0]?.entry).toMatchObject({ text: 'NORMAL' })
   })
 
+  it('updates an explicit editor sub-mode while a menu owns the active surface', () => {
+    const { service, status, context } = create()
+    service.activateSurface(EDITOR)
+    service.setEditorSubMode('visual')
+    expect(context.get('vimVisualMode')).toBe(true)
+
+    service.activateSurface({
+      surfaceKey: 'menu:1',
+      kind: 'menu',
+      id: 'menu',
+      defaultMode: 'normal',
+    })
+    // The editor keeps reporting its own cleanup after the menu took focus.
+    service.setEditorSubMode('normal', EDITOR.surfaceKey)
+    expect(service.getEditorSubMode(EDITOR.surfaceKey)).toBe('normal')
+    // The root keys still describe the menu, not the background editor.
+    expect(status.records[0]?.entry).toMatchObject({ text: 'NORMAL' })
+
+    service.activateSurface(EDITOR)
+    expect(context.get('vimVisualMode')).toBe(false)
+    expect(status.records[0]?.entry).toMatchObject({ text: 'NORMAL' })
+  })
+
   it('distinguishes terminal Normal from editor Normal', () => {
     const { service, status } = create()
     service.activateSurface({

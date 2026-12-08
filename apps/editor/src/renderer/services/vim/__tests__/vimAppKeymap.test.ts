@@ -109,6 +109,7 @@ describe('VIM_APP_KEYMAP', () => {
     expect(commandFor('terminal', ['ctrl+y'])).toBe('list.scrollViewportUp')
     expect(commandFor('terminal', ['g', 'g'])).toBe('list.focusFirst')
     expect(commandFor('terminal', ['G'])).toBe('list.focusLast')
+    expect(commandFor('terminal', ['m'])).toBe('list.contextMenu')
     expect(commandFor('terminal', ['v'])).toBe('workbench.action.terminal.normalStartSelection')
     expect(commandFor('terminal', ['escape'])).toBe('surface.escape')
   })

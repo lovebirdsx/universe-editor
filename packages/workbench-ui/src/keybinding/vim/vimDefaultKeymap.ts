@@ -70,7 +70,9 @@ export const VIM_DEFAULT_KEYMAP: readonly IVimKeymapEntry[] = [
   { id: 'list.toggle', keys: ['z', 'a'], command: 'list.toggle', surfaces: LIST_LIKE },
   { id: 'list.expand', keys: ['z', 'o'], command: 'list.expand', surfaces: LIST_LIKE },
   { id: 'list.collapse', keys: ['z', 'c'], command: 'list.collapse', surfaces: LIST_LIKE },
-  { id: 'list.contextMenu', keys: ['m'], command: 'list.contextMenu', surfaces: LIST_LIKE },
+  // Only surfaces that actually implement `actions.contextMenu` advertise this
+  // key; menu / overlay would otherwise swallow `m` silently.
+  { id: 'list.contextMenu', keys: ['m'], command: 'list.contextMenu', surfaces: ['list'] },
   // Only trees that own a filter box implement `find`; elsewhere it is a no-op.
   { id: 'list.find', keys: ['/'], command: 'list.find', surfaces: ['list'] },
   // `K` mirrors the editor's show-hover on row lists; no other kind maps it.

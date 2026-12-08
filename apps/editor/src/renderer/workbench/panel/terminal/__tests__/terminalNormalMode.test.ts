@@ -418,6 +418,20 @@ describe('createTerminalSurfaceActions', () => {
     expect(target.scrollToLineCalls).toEqual([0, 0, 44])
   })
 
+  it('forwards the context menu request with its count', () => {
+    const { controller } = makeController()
+    const contextMenu = vi.fn()
+
+    createTerminalSurfaceActions(controller, { contextMenu }).contextMenu?.(3)
+
+    expect(contextMenu).toHaveBeenCalledWith(3)
+  })
+
+  it('keeps contextMenu a no-op when the host supplies no menu', () => {
+    const { controller } = makeController()
+    expect(() => createTerminalSurfaceActions(controller).contextMenu?.(1)).not.toThrow()
+  })
+
   it('escape leaves Normal mode, or just clears a selection first', () => {
     const { controller, vim } = makeController()
     const actions = createTerminalSurfaceActions(controller)

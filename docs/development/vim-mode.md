@@ -82,11 +82,11 @@ Vim 模式是**工作台级**能力，不在 Monaco 内注册原生命令，也�
 | `vimKeyUtils.ts` | `isFunctionKeyName` / `accumulateCount` / `consumeEvent` / `toVimKeyInput`（含 AltGr / Option 产生的字符）/ `scrollViewportPayload` / `pageScrollPayload`，编辑器与 Output 共用 |
 | `vimKeyHelp.ts` | 速查表里的编辑器键位说明——**从上面的注册表派生**（motion / operator / 文本对象 / 前缀表 / 简单命令 / Visual 键），加键位自动出现在速查表；`EXTRA_ROWS` 只放 reducer 内联处理的键（`.` `v` `"x` `r`…）。描述用英文，`vim.keyHelp.<slug>` 本地化；`describeVimKeyHelp()` 同时供 which-key 使用 |
 | `vimPendingHints.ts` | 纯函数 `computeVimPendingHint(state)`：从同一批注册表派生编辑器内核前缀的 which-key 候选（`g` / `z` / `[` / `]`、操作符等待、`i`/`a` 文本对象、Visual `g`），静态表按类别 memo；等待字符参数（`f` / `r` / `"`）与纯计数返回 undefined |
-| `vimEditorController.ts` | 把 reducer 的输出绑到 Monaco：`COMMAND_HANDLERS`（`Record` 覆盖每个 `VimCommand['type']`，缺一个编译器就报）、Visual 状态（anchor + cursor）、`.` 重放、Insert 会话记录（`3ifoo<Esc>`）、块状光标、`"+`/`"*`/`vim.useSystemClipboard` |
-| `attachVim.ts` | 一次调用接好 controller + surface 注册；`FileEditor` / `DiffEditor` / `SwarmDiffEditor` / session 输入框共用。可选 `defaultMode`（默认 `normal`）与 `idleEscapeCommand`（默认聚焦编辑器标签栏）：session 输入框的 `defaultMode` 取自 `vim.prompt.defaultMode`，`idleEscapeCommand` 传 `workbench.action.agent.focusTimeline`。通用 `DiffEditor` 与 `SwarmDiffEditor` 都在 modified 侧挂 Vim；可编辑 working-tree diff 与只读快照 diff（提交变更、时间线已提交修订、Perforce shelved/提交、Explorer 对比）走同一条接入，只读快照靠 `isReadOnly` 拒绝写命令 |
+| `vimEditorController.ts` | 把 reducer 的输出绑到 Monaco：`COMMAND_HANDLERS`（`Record` 覆盖每个 `VimCommand['type']`，缺一个编译器就报）、Visual 状态（anchor + cursor）、`.` 重放、Insert 会话记录（`3ifoo<Esc>`）、块状光标、`"+`/`"*`/`vim.useSystemClipboard`；`m` 只算出锚点（Normal 光标 / Visual 左上角）并调宿主注入的 `showContextMenu`，不自己弹菜单 |
+| `attachVim.ts` | 一次调用接好 controller + surface 注册；`FileEditor` / `DiffEditor` / `SwarmDiffEditor` / session 输入框共用。可选 `defaultMode`（默认 `normal`）与 `idleEscapeCommand`（默认聚焦编辑器标签栏）：session 输入框的 `defaultMode` 取自 `vim.prompt.defaultMode`，`idleEscapeCommand` 传 `workbench.action.agent.focusTimeline`。`showContextMenu` 由宿主注入（FileEditor 弹 MenuRegistry 菜单，diff 用 `openNativeEditorContextMenu`，prompt 不传 → `Unsupported`）。通用 `DiffEditor` 与 `SwarmDiffEditor` 都在 modified 侧挂 Vim；可编辑 working-tree diff 与只读快照 diff（提交变更、时间线已提交修订、Perforce shelved/提交、Explorer 对比）走同一条接入，只读快照靠 `isReadOnly` 拒绝写命令 |
 | `vimSurfaceKeys.ts` | `editorVimSurfaceKey(groupId, inputId)` |
-| `workbench/panel/output/outputVimKeymap.ts` | Output 只读编辑器：**复用 `reduceVimKey`** 再 `project()` 成可执行子集（`j/k`、`gj/gk`、`Ctrl+E/Y/D/U/F/B`、`gg/G`），其余吞掉；要多支持一个 motion 就在 `project` 加 `case`，不要另写键表 |
-| `workbench/panel/output/outputVimController.ts` | 把投影后的命令绑到 Output 的 Monaco 实例；只跟踪 text focus 与 blur 重置 |
+| `workbench/panel/output/outputVimKeymap.ts` | Output 只读编辑器：**复用 `reduceVimKey`** 再 `project()` 成可执行子集（`j/k`、`gj/gk`、`Ctrl+E/Y/D/U/F/B`、`gg/G`、`m`），其余吞掉；要多支持一个 motion 就在 `project` 加 `case`，不要另写键表 |
+| `workbench/panel/output/outputVimController.ts` | 把投影后的命令绑到 Output 的 Monaco 实例；`m` 直接 `editor.trigger('vim', 'editor.action.showContextMenu', null)` 弹原生菜单；只跟踪 text focus 与 blur 重置 |
 
 ## 唯一入口与分发顺序
 
@@ -316,7 +316,7 @@ Monaco 原生支持多选区、多光标输入与 undo 的 selection 快照，Vi
 
 `LogOutputView` 以 `kind: 'editor'`、`defaultMode: 'normal'` 注册，surfaceKey 为 `editor:${viewId ?? 'output'}`，`actions.handleStroke` 转发给 `outputVimController`。它与文件编辑器**共用 reducer**、只投影可执行子集：
 
-- 只支持滚动类命令（`j/k`、`gj/gk`、`Ctrl+E/Y`、`Ctrl+D/U`、`Ctrl+F/B`、`gg/G`），不会产生编辑 / 搜索 / Insert 命令；`v` / `V` / `Ctrl+V` 被吞掉并把共享 reducer 的状态拉回 Normal（只读缓冲区没有 Visual），不会再留下隐藏的 Visual 状态；未映射的可打印键吞掉，`Esc`（含 `Ctrl+[`）、方向键、`PageUp/PageDown` 仍交给 Monaco（查找框已打开时的 `Esc` 必须能关自己）。Normal 下 `Ctrl+F` 是整页下滚，不能用来打开查找框。
+- 只支持滚动类命令（`j/k`、`gj/gk`、`Ctrl+E/Y`、`Ctrl+D/U`、`Ctrl+F/B`、`gg/G`）与 `m`（弹 Monaco 原生菜单），不会产生编辑 / 搜索 / Insert 命令；`v` / `V` / `Ctrl+V` 被吞掉并把共享 reducer 的状态拉回 Normal（只读缓冲区没有 Visual），不会再留下隐藏的 Visual 状态；未映射的可打印键吞掉，`Esc`（含 `Ctrl+[`）、方向键、`PageUp/PageDown` 仍交给 Monaco（查找框已打开时的 `Esc` 必须能关自己）。Normal 下 `Ctrl+F` 是整页下滚，不能用来打开查找框。
 - 起了 operator 或除 `g` 外的前缀（`d`、`z`、`f` 等）会被立即丢弃，避免等待一个本 surface 永远不会执行的键。
 - 翻页走 Monaco `editorScroll` 的 `by: 'halfPage' | 'page'`，按**视觉行**计量；Output 强制 `wordWrap: 'on'`，若用可见逻辑行数会把一条折成 20 行的日志算成 1 行。
 - `gj/gk` 触发 Monaco `cursorMove`（`by: 'wrappedLine'`、`noHistory: true`），按视觉行移动并由 Monaco 保持期望列；它不调用 `onViewportScroll`——光标移动仍在跟随输出，只有 `Ctrl+E/Y` 这种纯视口滚动才需要释放 follow-tail。
@@ -333,6 +333,18 @@ AI session 的输入框（`PromptMonacoEditor`）是内嵌 Monaco，直接接入
 - 浮层打开期间 dispatcher 对 editor kind 放行（分发顺序第 7 步）：方向键 / `Tab` / `Enter` 归 suggestion 命令，`Esc` 先关浮层且模式不变，再按一次才退出 Insert。
 - 空闲 Normal `Esc` 执行 `workbench.action.agent.focusTimeline`，从时间线按 `i` 可回到输入框（`vimAppKeymap` 已有）。
 - 焦点键仍是 `acpPromptInputFocused`，不桥接 `editorTextFocus`（见 `docs/development/monaco-embedding.md`）；因此 `useGlobalKeybindingHandler` 的 `inVimNormalSurface` 显式把 prompt 的 Normal 算进去，否则 User 键位让行后会被文本输入守卫吞掉。
+- 没有通用编辑器菜单（只有图片 / 引用 chip 的鼠标菜单），因此**不注入** `showContextMenu`：Normal / Visual 下 `m` 走 `onUnsupportedKey('m')` 提示，Insert 下 `m` 正常输入。
+
+### 右键菜单（`m`）
+
+`m` 在编辑器内核里是一个普通命令（`VimCommand` 的 `context-menu`）：键盘只决定「何时、锚在哪」，菜单本身由宿主提供。
+
+- **宿主契约**：`IVimEditorControllerOptions.showContextMenu?(anchor: VimPosition): boolean`。controller 在 Normal 用主光标、Visual 用选区左上角（`visual-line` 固定第 1 列）调用；返回 `true` 表示已打开。未注入或返回 `false` 时走 `onUnsupportedKey('m')`，状态栏提示 `Unsupported: m`，不静默吞键。`m` 不进 `isRepeatableChange`，`.` 不重放，也不接受计数（`3m` 只开一次）。
+- **FileEditor**：复用 `MenuId.EditorContext` 菜单（与鼠标右键同一份内容），`computeEditorContextMenuAnchor(editor, scrollType, position?)` 的第三参把菜单锚到 Visual 左上角，不传时保持 Shift+F10 的光标锚点。菜单的 `editorHasSelection` / `contextTag` 从 `getSelections()` 聚合，块选择主选区为空时不会漏掉选择类菜单项。
+- **Visual 生命周期**：打开菜单不退出 Visual。FileEditor 的 `EditorContextMenu` 在 `onClose` 后一个 microtask 调 `dropStaleVisual()`；controller 另在 `onDidChangeModelContent` 后一个 microtask 检查 Monaco 选区与内容版本是否仍等于渲染时的快照。复制 / 取消保持 Visual；菜单命令改了选区（Select All、Cut）或内容（Sort 等，即使 Monaco 跟踪出的选区不变）时清掉 Visual，`lastVisual` 保留供 `gv`。
+- **菜单打开期间的子模式记忆**：菜单持有键盘时 active surface 不再是编辑器，`syncContextKeys()` 仍始终用自身 surfaceKey 写模式；`attachVim` 的 `onSubModeChange` 带显式 key 调 `setEditorSubMode(mode, key)`。`refreshIfActive` 只在编辑器活跃时刷新根 context key / 状态栏，所以后台清理不会污染菜单的模式显示，菜单关闭重新激活后也不会残留 `VISUAL`。
+- **Diff / Swarm / Output**：保留 Monaco 原生菜单。Diff / Swarm 注入 `openNativeEditorContextMenu(editor, EditorOption.contextmenu)`：`contextmenu: false` 时返回 false → `Unsupported`，否则 `editor.trigger('vim', 'editor.action.showContextMenu', null)`。Output 未关闭原生菜单，由 `outputVimController` 直接 trigger（异常仅 console.error，不向外抛）。Monaco 的 action 没有锚点参数，**只能锚在光标**；Visual 菜单命令若只改选区不改内容，没有 onClose 钩子，Visual 会在下一次按键的 `dropStaleVisual()` 时清理（已知限制）。
+- **列表 / 菜单 / 浮层**：`list.contextMenu` 只绑定 `list`（含树）与编辑器标签栏（`tabs.contextMenu`）。`menu` / `overlay` 没有实现 `actions.contextMenu`，此前按 `m` 是静默 no-op，收窄 surfaces 后改为提示 `Unsupported: m`。终端 Normal 通过 `createTerminalSurfaceActions(controller, { contextMenu })` 打开终端自己的 Copy / Paste `ListMenu`（键盘打开时 `autoFocusFirst`），锚在终端左上角。
 
 ## User 让行与保留集
 
@@ -406,10 +418,10 @@ KeybindingsRegistry.hasBindingAtOrAbove(
 
 终端 surface 每个实例注册 `kind: 'terminal'`、`defaultMode: 'insert'`，`actions` 来自 `createTerminalSurfaceActions(controller)`；实际行为由 `TerminalNormalModeController` 实现，controller 注册到 `terminalNormalModeRegistry`，命令按「当前 DOM 焦点所在的终端」找到它。
 
-- **键位走通用 `list.*`**：`vimAppKeymap.ts` 的 `TERMINAL_ENTRIES` 把 `j/k`、`Ctrl+E/Y`、`Ctrl+D/U`、`gg/G` 映射到 `list.focusDown/Up`、`list.scrollViewportDown/Up`、`list.pageDown/Up`、`list.focusFirst/Last`（所以 count 语义与列表一致）；只有 `Ctrl+F/B`（整页）、`v`、`y`、`i/a/q` 保留终端专用命令，`Esc` 走 `surface.escape` → `exitNormalMode`。
+- **键位走通用 `list.*`**：`vimAppKeymap.ts` 的 `TERMINAL_ENTRIES` 把 `j/k`、`Ctrl+E/Y`、`Ctrl+D/U`、`gg/G`、`m` 映射到 `list.focusDown/Up`、`list.scrollViewportDown/Up`、`list.pageDown/Up`、`list.focusFirst/Last`、`list.contextMenu`（所以 count 语义与列表一致）；只有 `Ctrl+F/B`（整页）、`v`、`y`、`i/a/q` 保留终端专用命令，`Esc` 走 `surface.escape` → `exitNormalMode`。
 - 进入：`workbench.action.terminal.enterNormalMode`，默认 `ctrl+shift+\`，`when: 'terminalFocus'`。
 - 状态：模式写进 `IVimModeService`（`terminal-normal`）；组件同步 `data-vim-normal`。
-- 操作：`j/k` 行滚动、`Ctrl+E/Y` 纯视口行滚动（不移动光标）、`Ctrl+D/U` 半页、`Ctrl+F/B` 整页、`gg/G` 边界（`NG` / `Ngg` 跳到第 N 行 buffer 行）、`v` 开始按行选择（`j/k` 扩展）、`y` 复制并退出。
+- 操作：`j/k` 行滚动、`Ctrl+E/Y` 纯视口行滚动（不移动光标）、`Ctrl+D/U` 半页、`Ctrl+F/B` 整页、`gg/G` 边界（`NG` / `Ngg` 跳到第 N 行 buffer 行）、`m` 打开 Copy / Paste 菜单（保持 Normal）、`v` 开始按行选择（`j/k` 扩展）、`y` 复制并退出。
 - 退出：`i` / `a` / `q` / `Esc`。有选区时先清除选区并保持 Normal（`i/a/q/Esc` 都走同一个 `exitNormalMode`），再按一次才回到 shell；`dispose()` 只是 **detach**（面板 ↔ 编辑器区 reparent 或卸载）：释放输入法、清选区状态，但**保留已记住的 Normal 模式**（xterm holder 与模式都比视图活得久），重新挂载后若焦点仍在则继续持有英文。模式记忆只在终端进程真正被移除时 `forgetSurface`。
 - 输入法：Normal **且持有焦点**时按 `vim.autoSwitchInputMethod` 切英文，owner 是 controller 实例（见下节）；宿主通过 `handleFocusIn/Out` 与窗口 `blur` / `focus` 报告焦点，失焦即归还。
 

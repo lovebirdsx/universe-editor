@@ -59,6 +59,7 @@ vi.mock('../../editor/monaco/MonacoLoader.js', () => {
       getPosition: () => ({ lineNumber: 1, column: 1 }),
       setPosition: () => {},
       revealLineInCenter: () => {},
+      trigger: vi.fn(),
       getOption: (option: number) => (option === EDITOR_OPTION.lineHeight ? 23 : true),
     }
   }
@@ -526,6 +527,23 @@ describe('SwarmDiffEditor', () => {
     expect(options.getLineHeight?.()).toBe(23)
     expect(options.vimModeService).toBe(vim.vimModeService)
     expect(options.inputMethodService).toBe(vim.vimInputMethodService)
+  })
+
+  it('opens the modified pane’s native context menu for m', async () => {
+    const vim = createVimServices()
+    render(
+      <ServicesContext.Provider value={createInstantiationService({ vim })}>
+        <EditorGroupContext.Provider value={createGroup(19) as never}>
+          <SwarmDiffEditor input={createInput()} />
+        </EditorGroupContext.Provider>
+      </ServicesContext.Provider>,
+    )
+    const editor = await waitForDiffEditor()
+
+    const options = vi.mocked(attachVim).mock.calls[0]![0]
+    expect(options.showContextMenu?.({ line: 1, column: 1 })).toBe(true)
+    const modified = editor.getModifiedEditor() as { trigger: ReturnType<typeof vi.fn> }
+    expect(modified.trigger).toHaveBeenCalledWith('vim', 'editor.action.showContextMenu', null)
   })
 
   it('routes ]c / [c through the command service', async () => {

@@ -133,11 +133,11 @@ export interface IVimModeService {
   /** Caps Lock state reported by the dispatcher; drives the `CAPS` status entry. */
   reportCapsLock(open: boolean): void
   /**
-   * Fine-grained mode of the active editor surface. A visual flavour counts as
-   * `normal` for `setMode` / `vimNormalMode` and additionally sets `vimVisualMode`.
-   * Ignored while the active surface is not an editor.
+   * Record the editor's Visual sub-mode. `surfaceKey` is explicit so a menu /
+   * another surface holding the keyboard cannot make the update land on the
+   * wrong surface; omitted falls back to the active editor.
    */
-  setEditorSubMode(mode: VimEditorMode): void
+  setEditorSubMode(mode: VimEditorMode, surfaceKey?: string): void
   getEditorSubMode(surfaceKey: string): VimEditorMode
 
   getWhichKeyEnabled(): boolean
@@ -415,10 +415,11 @@ export class VimModeService extends Disposable implements IVimModeService {
     this.refreshIfActive(surfaceKey)
   }
 
-  setEditorSubMode(mode: VimEditorMode): void {
-    const surface = this._activeSurface
-    if (surface === undefined || surface.kind !== 'editor') return
-    const key = surface.surfaceKey
+  setEditorSubMode(mode: VimEditorMode, surfaceKey?: string): void {
+    const key =
+      surfaceKey ??
+      (this._activeSurface?.kind === 'editor' ? this._activeSurface.surfaceKey : undefined)
+    if (key === undefined) return
     const changed = this.writeMode(key, mode === 'insert' ? 'insert' : 'normal')
     const before = this._subModeBySurface.get(key)
     const visual = mode !== 'normal' && mode !== 'insert'

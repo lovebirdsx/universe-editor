@@ -376,6 +376,8 @@ export type VimCommand =
     }
   /** Block `I` / `A`: insert at every row's left edge / right edge. */
   | { readonly type: 'visual-block-insert'; readonly at: 'start' | 'end' }
+  /** `m`: open the host's context menu at the caret or the Visual selection's top-left. */
+  | { readonly type: 'context-menu' }
 
 export interface VimKeyInput {
   readonly key: string

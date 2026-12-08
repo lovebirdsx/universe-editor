@@ -605,6 +605,14 @@ export const SIMPLE_COMMANDS: ReadonlyMap<string, VimSimpleCommandDef> = new Map
     },
   ],
   [
+    'm',
+    {
+      create: () => ({ type: 'context-menu' }),
+      description: 'Open the context menu',
+      visual: true,
+    },
+  ],
+  [
     'C',
     {
       create: (count) => ({ type: 'operator', operator: 'c', motion: '$', count }),

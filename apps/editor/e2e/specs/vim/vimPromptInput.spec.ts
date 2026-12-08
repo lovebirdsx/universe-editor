@@ -19,6 +19,7 @@ import {
   expectStableFor,
   setVimEnabled,
   setVimPromptDefaultMode,
+  feedbackText,
   statusIcon,
   statusText,
 } from '../../pages/vimHelpers.js'
@@ -73,6 +74,11 @@ test.describe('vim prompt input', () => {
     // A printable key is a Vim command in Normal, not text.
     await page.keyboard.type('x')
     await expectStableFor(() => promptText(page), '', 500)
+
+    // Prompt has no general editor menu (only image / ref chips own one), so
+    // `m` reports Unsupported instead of silently doing nothing.
+    await page.keyboard.press('m')
+    await expect.poll(() => feedbackText(page), POLL).toBe('Unsupported: m')
 
     await page.keyboard.press('i')
     await expect.poll(() => statusIcon(page), POLL).toBe('vim-insert')

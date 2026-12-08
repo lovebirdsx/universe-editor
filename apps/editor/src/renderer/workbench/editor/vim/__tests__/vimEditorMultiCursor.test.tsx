@@ -282,3 +282,34 @@ describe('multi-cursor Esc and refusals', () => {
     }
   })
 })
+
+describe('multi-cursor context menu', () => {
+  function harnessWithMenu() {
+    const anchors: VimPosition[] = []
+    const h = createVimHarness(['abcdef', 'ghijkl'], {
+      controller: {
+        showContextMenu: (anchor) => {
+          anchors.push(anchor)
+          return true
+        },
+      },
+    })
+    return { h, anchors }
+  }
+
+  it('opens at the primary caret instead of refusing with multiple carets', () => {
+    const { h, anchors } = harnessWithMenu()
+    setCarets(h.fake, { line: 1, column: 2 }, { line: 2, column: 2 })
+
+    expect(h.keys('m')).toBe(true)
+    expect(anchors).toEqual([{ line: 1, column: 2 }])
+  })
+
+  it('opens at the primary selection end instead of refusing with multiple selections', () => {
+    const { h, anchors } = harnessWithMenu()
+    setRanges(h.fake, range(1, 1, 4), range(2, 1, 3))
+
+    expect(h.keys('m')).toBe(true)
+    expect(anchors).toEqual([{ line: 1, column: 4 }])
+  })
+})

@@ -43,6 +43,8 @@ export interface TerminalInstanceProps {
   openFile: (uri: URI, line?: number, col?: number, endLine?: number, target?: OpenTarget) => void
 }
 
+const TERMINAL_MENU_INSET = 8
+
 export function TerminalInstance({
   id,
   active,
@@ -124,7 +126,11 @@ export function TerminalInstance({
   const homeRef = useRef(home)
   homeRef.current = home
 
-  const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null)
+  const [contextMenu, setContextMenu] = useState<{
+    x: number
+    y: number
+    keyboard: boolean
+  } | null>(null)
   const [hasSelection, setHasSelection] = useState(false)
   const [dropActive, setDropActive] = useState(false)
 
@@ -177,7 +183,18 @@ export function TerminalInstance({
             focus: 'within',
             getSurfaceKey: () => surfaceKey,
             defaultMode: 'insert',
-            actions: createTerminalSurfaceActions(normalMode),
+            actions: createTerminalSurfaceActions(normalMode, {
+              contextMenu: () => {
+                const host = hostRef.current
+                if (host === null) return
+                const rect = host.getBoundingClientRect()
+                setContextMenu({
+                  x: rect.left + TERMINAL_MENU_INSET,
+                  y: rect.top + TERMINAL_MENU_INSET,
+                  keyboard: true,
+                })
+              },
+            }),
           })
     const normalModeRegistration =
       normalMode === undefined ? undefined : registerTerminalNormalModeController(normalMode)
@@ -294,7 +311,7 @@ export function TerminalInstance({
 
   const handleContextMenu = (e: React.MouseEvent) => {
     e.preventDefault()
-    setContextMenu({ x: e.clientX, y: e.clientY })
+    setContextMenu({ x: e.clientX, y: e.clientY, keyboard: false })
   }
 
   const menuItems = useMemo<readonly ListMenuEntry[]>(
@@ -366,6 +383,7 @@ export function TerminalInstance({
         <ListMenu
           items={menuItems}
           anchor={{ x: contextMenu.x, y: contextMenu.y }}
+          autoFocusFirst={contextMenu.keyboard}
           renderIcon={renderMenuIcon}
           {...(hostRef.current?.ownerDocument
             ? { targetDocument: hostRef.current.ownerDocument }

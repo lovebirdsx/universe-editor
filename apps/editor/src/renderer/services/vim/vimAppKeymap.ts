@@ -94,6 +94,7 @@ const TERMINAL_ENTRIES = surfaceRows('terminal', [
   ['terminal.scrollPageUp', ['ctrl+b'], 'workbench.action.terminal.normalScrollPageUp'],
   ['terminal.scrollToTop', ['g', 'g'], 'list.focusFirst'],
   ['terminal.scrollToBottom', ['G'], 'list.focusLast'],
+  ['terminal.contextMenu', ['m'], 'list.contextMenu'],
   ['terminal.startSelection', ['v'], 'workbench.action.terminal.normalStartSelection'],
   ['terminal.copySelection', ['y'], 'workbench.action.terminal.normalCopySelection'],
   ['terminal.exitNormal.i', ['i'], 'workbench.action.terminal.exitNormalMode'],

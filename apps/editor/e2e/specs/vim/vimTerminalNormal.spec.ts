@@ -91,6 +91,18 @@ test.describe('@p1 vim terminal normal mode', () => {
       await expect.poll(() => viewportY(page, id)).toBeGreaterThan(0)
     })
 
+    await test.step('m opens the terminal Copy / Paste menu and keeps Normal mode', async () => {
+      await page.keyboard.press('m')
+      const menu = page.getByRole('menu')
+      await expect(menu).toHaveCount(1)
+      await expect(page.getByRole('menuitem', { name: 'Copy' })).toBeVisible()
+
+      await page.keyboard.press('Escape')
+      await expect(menu).toHaveCount(0)
+      await expect.poll(() => workbench.getContextKey<boolean>('vimTerminalNormalMode')).toBe(true)
+      await expect(terminalHost).toHaveAttribute('data-vim-normal', 'true')
+    })
+
     await test.step('v + k + y copies the linewise selection and exits Normal', async () => {
       await electronApp.evaluate(
         ({ clipboard }, sentinel) => clipboard.writeText(sentinel),

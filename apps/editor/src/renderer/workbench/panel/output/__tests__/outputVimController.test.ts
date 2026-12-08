@@ -132,6 +132,14 @@ describe('createOutputVimController', () => {
     expect(h.positions.at(-1)).toEqual({ lineNumber: 5, column: 3 })
   })
 
+  it('opens Monaco’s native context menu on m', () => {
+    const h = setup()
+    h.focus()
+
+    expect(h.controller.handleKeyDown(keyEvent('m'))).toBe(true)
+    expect(h.trigger).toHaveBeenCalledWith('vim', 'editor.action.showContextMenu', null)
+  })
+
   it('moves the cursor to the first non-blank column and reveals it', () => {
     const h = setup()
     h.focus()

@@ -53,12 +53,14 @@ export function EditorContextMenu({
 }: Props) {
   const resourceScheme = resource.scheme
   const resourceExtname = extensionOfBasename(basenameOfResource(resource)) ?? ''
-  const selection = editor.getSelection()
+  // Block Visual is rendered as one selection per row; the primary one may be
+  // empty on a short row while the others carry text, so inspect all of them.
+  const hasSelection = editor.getSelections()?.some((selection) => !selection.isEmpty()) ?? false
 
   const scopedContext = useScopedContextKey(contextKeyService, {
     resourceScheme,
     resourceExtname,
-    editorHasSelection: selection !== null && !selection.isEmpty(),
+    editorHasSelection: hasSelection,
     editorLangId: editor.getModel()?.getLanguageId() ?? '',
     editorReadonly: isReadonly,
   })
@@ -74,7 +76,7 @@ export function EditorContextMenu({
       {...(memory ? { memory } : {})}
       // copy/paste-style commands only exist in the selection bucket — keep
       // the two shapes from overwriting each other's last pick.
-      contextTag={selection !== null && !selection.isEmpty() ? 'selection' : 'noSelection'}
+      contextTag={hasSelection ? 'selection' : 'noSelection'}
       commandService={commandService}
       contextKeyService={scopedContext}
       {...(targetDocument ? { targetDocument } : {})}
