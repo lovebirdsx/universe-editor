@@ -130,7 +130,7 @@ describe('useMarkdownLinkHints — listener scope', () => {
     const rootRef = { current: root }
     const { result } = renderHook(() => useMarkdownLinkHints(rootRef), { container: doc.body })
 
-    act(() => result.current.show(false))
+    act(() => result.current.show('default'))
     expect(result.current.markers).toHaveLength(2)
 
     // The label for the first link is a single home-row character; pressing it
@@ -181,7 +181,7 @@ describe('useMarkdownLinkHints — listener scope', () => {
 
     const rootRef = { current: root }
     const { result } = renderHook(() => useMarkdownLinkHints(rootRef), { container: doc.body })
-    act(() => result.current.show(false))
+    act(() => result.current.show('default'))
 
     const label = generateHintLabels(1, DEFAULT_HINT_CHARS)[0]!
     act(() => {
@@ -220,7 +220,7 @@ describe('useMarkdownLinkHints — action targets', () => {
     const rootRef = { current: root }
     const { result } = renderHook(() => useMarkdownLinkHints(rootRef), { container: doc.body })
 
-    act(() => result.current.show(false))
+    act(() => result.current.show('default'))
     expect(result.current.markers).toHaveLength(1)
     expect(result.current.markers[0]?.label).toBe('i')
     expect(root.hasAttribute('data-hint-mode')).toBe(true)
@@ -231,9 +231,44 @@ describe('useMarkdownLinkHints — action targets', () => {
     expect(root.hasAttribute('data-hint-mode')).toBe(false)
 
     // The standard zoom-in shortcut still works as an alias.
-    act(() => result.current.show(false))
+    act(() => result.current.show('default'))
     press(win, doc, '+')
     expect(clicks).toEqual(['zoom-in', 'zoom-in'])
+  })
+})
+
+describe('useMarkdownLinkHints — open targets', () => {
+  it('re-dispatches the trigger target as click modifiers', () => {
+    const win = new Window()
+    const doc = win.document as unknown as Document
+    const root = doc.createElement('div') as HTMLElement
+    root.getBoundingClientRect = () => rect(0, 0, 1000, 1000)
+    doc.body.appendChild(root)
+
+    const clicks: MouseEvent[] = []
+    const anchor = doc.createElement('a')
+    anchor.setAttribute('href', 'https://example.com/a')
+    anchor.getBoundingClientRect = () => rect(10, 10, 100, 20)
+    anchor.addEventListener('click', (e) => clicks.push(e as MouseEvent))
+    root.appendChild(anchor)
+
+    const rootRef = { current: root }
+    const { result } = renderHook(() => useMarkdownLinkHints(rootRef), { container: doc.body })
+
+    act(() => result.current.show('side'))
+    press(win, doc, 'a')
+    expect(clicks).toHaveLength(1)
+    expect(clicks[0]).toMatchObject({ ctrlKey: true, metaKey: true, altKey: false })
+
+    act(() => result.current.show('newWindow'))
+    press(win, doc, 'a')
+    expect(clicks).toHaveLength(2)
+    expect(clicks[1]).toMatchObject({ ctrlKey: false, metaKey: false, altKey: true })
+
+    act(() => result.current.show('default'))
+    press(win, doc, 'a')
+    expect(clicks).toHaveLength(3)
+    expect(clicks[2]).toMatchObject({ ctrlKey: false, metaKey: false, altKey: false })
   })
 })
 
@@ -254,7 +289,7 @@ describe('useMarkdownLinkHints — input guards', () => {
 
     const rootRef = { current: root }
     const { result } = renderHook(() => useMarkdownLinkHints(rootRef), { container: doc.body })
-    act(() => result.current.show(false))
+    act(() => result.current.show('default'))
     expect(result.current.active).toBe(true)
 
     // A composed `a` belongs to the IME session, not to the hint filter.

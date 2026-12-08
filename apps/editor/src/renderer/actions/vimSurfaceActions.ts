@@ -224,7 +224,7 @@ export class ListShowLinkHintsAction extends VimSurfaceCommandAction {
   static readonly ID = 'list.showLinkHints'
   constructor() {
     super(options(ListShowLinkHintsAction.ID, 'Show Link Hints'), (actions) =>
-      actions.showLinkHints?.(false),
+      actions.showLinkHints?.('default'),
     )
   }
 }
@@ -233,7 +233,7 @@ export class ListShowLinkHintsToSideAction extends VimSurfaceCommandAction {
   static readonly ID = 'list.showLinkHintsToSide'
   constructor() {
     super(options(ListShowLinkHintsToSideAction.ID, 'Show Link Hints to Side'), (actions) =>
-      actions.showLinkHints?.(true),
+      actions.showLinkHints?.('side'),
     )
   }
 }

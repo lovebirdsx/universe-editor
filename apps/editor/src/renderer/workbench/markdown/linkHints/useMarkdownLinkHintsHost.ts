@@ -83,7 +83,7 @@ export function useMarkdownLinkHintsHost<T extends HTMLElement>({
       closeFind: () => {},
       findNext: () => {},
       findPrev: () => {},
-      showLinkHints: (inNewTab: boolean) => linkHintsRef.current.show(inNewTab),
+      showLinkHints: (target) => linkHintsRef.current.show(target),
       hideLinkHints: () => linkHintsRef.current.hide(),
       toggleHelp: () => {},
     }

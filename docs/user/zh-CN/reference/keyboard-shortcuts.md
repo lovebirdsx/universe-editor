@@ -230,7 +230,7 @@ Swarm 审核列表的 `Enter` 用来跳到 **Swarm 更改** 子视图（不打�
 | 会话时间线到顶 / 到底        | `a` / `e`                                         |
 | 会话时间线翻页               | `Shift+K` / `Shift+J`                             |
 | 上一张 / 下一张子 Agent 卡片 | `Alt+Shift+K` / `Alt+Shift+J`                     |
-| 折叠 / 展开当前卡片          | `Alt+F`                                           |
+| 折叠 / 展开当前卡片          | `Alt+C`                                           |
 | 切换时间线显示方式（循环）   | `Ctrl+Alt+F`（会话编辑器聚焦时）                  |
 | 回退 Agent 会话…（选择消息） | `Ctrl+Alt+Shift+Z`（会话编辑器聚焦时）            |
 | 分叉 Agent 会话…（选择消息） | `Ctrl+Alt+Shift+F`（会话编辑器聚焦时）            |
@@ -270,7 +270,7 @@ Swarm 审核列表的 `Enter` 用来跳到 **Swarm 更改** 子视图（不打�
 | 升级 / 降级标题 | `Ctrl+Shift+]` / `Ctrl+Shift+[` |
 | 切换任务勾选    | `Alt+C`                         |
 | 格式化表格      | `Ctrl+Alt+T`                    |
-| 预览内链接导航  | `F`（预览焦点）                 |
+| 预览内链接导航  | `f`（预览焦点）；`Shift+F` 侧开；`Alt+F` 新辅助窗口 |
 
 > 更多见 [Markdown 编辑与预览](../editing/markdown.md)。部分格式命令在命令面板里显示英文名，见 [命令速查表 · Markdown](./command-reference.md#markdown)。
 

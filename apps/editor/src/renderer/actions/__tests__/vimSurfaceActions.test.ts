@@ -140,8 +140,8 @@ describe('Vim surface commands', () => {
       [ListActivatePreviewAction, ['activate']],
       [ListContextMenuAction, ['contextMenu']],
       [ListShowHoverAction, ['showHover']],
-      [ListShowLinkHintsAction, ['showLinkHints', false]],
-      [ListShowLinkHintsToSideAction, ['showLinkHints', true]],
+      [ListShowLinkHintsAction, ['showLinkHints', 'default']],
+      [ListShowLinkHintsToSideAction, ['showLinkHints', 'side']],
       [ListCopyAction, ['copy']],
       [ListDeleteAction, ['remove']],
       [SurfaceNextAction, ['next']],
@@ -162,8 +162,8 @@ describe('Vim surface commands', () => {
     expect(handlers.get('move')).toHaveBeenCalledWith('down', 1)
     expect(handlers.get('move')).toHaveBeenCalledWith('left', 1)
     expect(handlers.get('move')).toHaveBeenCalledWith('right', 1)
-    expect(handlers.get('showLinkHints')).toHaveBeenCalledWith(false)
-    expect(handlers.get('showLinkHints')).toHaveBeenCalledWith(true)
+    expect(handlers.get('showLinkHints')).toHaveBeenCalledWith('default')
+    expect(handlers.get('showLinkHints')).toHaveBeenCalledWith('side')
   })
 
   describe('Escape with nothing left to escape', () => {

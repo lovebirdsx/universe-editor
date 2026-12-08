@@ -375,10 +375,11 @@ export class MarkdownPreviewFindCloseAction extends Action2 {
 // ---------------------------------------------------------------------------
 // In-preview link hints (vimium-style). `f` overlays a short label on every
 // visible link; typing the label follows it in place. `Shift+F` follows it to
-// the side (like Ctrl/Cmd+click). Gated by `markdownLinkHintsAvailable`, which
-// every markdown reader (preview, doc center, trigger report, AI chat,
-// extension README) sets while focused, and suppressed while the find bar or
-// hints are already up so letters aren't stolen.
+// the side (like Ctrl/Cmd+click) and `Alt+F` into a new auxiliary window (like
+// Alt+click). Gated by `markdownLinkHintsAvailable`, which every markdown reader
+// (preview, doc center, trigger report, AI chat, extension README) sets while
+// focused, and suppressed while the find bar or hints are already up so letters
+// aren't stolen.
 // ---------------------------------------------------------------------------
 
 const LINK_HINTS_WHEN =
@@ -400,7 +401,7 @@ export class MarkdownPreviewLinkHintsAction extends Action2 {
     })
   }
   override run(accessor: ServicesAccessor, arg?: unknown): void {
-    activePreviewController(accessor, arg)?.showLinkHints(false)
+    activePreviewController(accessor, arg)?.showLinkHints('default')
   }
 }
 
@@ -415,7 +416,25 @@ export class MarkdownPreviewLinkHintsToSideAction extends Action2 {
     })
   }
   override run(accessor: ServicesAccessor, arg?: unknown): void {
-    activePreviewController(accessor, arg)?.showLinkHints(true)
+    activePreviewController(accessor, arg)?.showLinkHints('side')
+  }
+}
+
+export class MarkdownPreviewLinkHintsToNewWindowAction extends Action2 {
+  static readonly ID = 'workbench.action.markdownPreview.linkHintsToNewWindow'
+  constructor() {
+    super({
+      id: MarkdownPreviewLinkHintsToNewWindowAction.ID,
+      title: localize2(
+        'action.markdownPreview.linkHintsToNewWindow.title',
+        'Show Link Hints (to New Window)',
+      ),
+      category: FIND_CATEGORY,
+      keybinding: { primary: 'alt+f', when: LINK_HINTS_WHEN },
+    })
+  }
+  override run(accessor: ServicesAccessor, arg?: unknown): void {
+    activePreviewController(accessor, arg)?.showLinkHints('newWindow')
   }
 }
 

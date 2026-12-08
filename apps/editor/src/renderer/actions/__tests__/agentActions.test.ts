@@ -225,6 +225,15 @@ describe('Agent timeline navigation actions', () => {
     expect(bottom.scrollTimeline).not.toHaveBeenCalled()
   })
 
+  it('binds card collapse to Alt+C and frees Alt+F for link hints', () => {
+    disposables.push(registerAction2(ToggleAcpTimelineItemCollapseAction))
+    const ctx = focusedContext()
+    expect(KeybindingsRegistry.resolveKeybinding('alt+c', ctx)).toBe(
+      ToggleAcpTimelineItemCollapseAction.ID,
+    )
+    expect(KeybindingsRegistry.resolveKeybinding('alt+f', ctx)).toBeUndefined()
+  })
+
   it('binds Alt+P to jump to the plan card', () => {
     disposables.push(registerAction2(JumpToAcpPlanAction))
     const ctx = focusedContext()

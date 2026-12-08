@@ -31,6 +31,13 @@ function shortcuts(): readonly Shortcut[] {
       keys: 'F',
       desc: localize('markdownPreview.help.linkHintsSide', 'Link hints (open to the side)'),
     },
+    {
+      keys: 'Alt+F',
+      desc: localize(
+        'markdownPreview.help.linkHintsNewWindow',
+        'Link hints (open in a new window)',
+      ),
+    },
     { keys: 'j / k', desc: localize('markdownPreview.help.scrollLine', 'Scroll down / up a line') },
     {
       keys: 'h / l',

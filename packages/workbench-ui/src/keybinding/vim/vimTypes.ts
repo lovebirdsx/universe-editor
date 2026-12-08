@@ -80,6 +80,9 @@ export interface IVimPendingHint {
   readonly items: readonly IVimPendingHintItem[]
 }
 
+/** Where a link hint activation opens its target (mirrors the editor's OpenTarget). */
+export type LinkHintsTarget = 'default' | 'side' | 'newWindow'
+
 export interface IVimSurfaceActions {
   readonly move?: (direction: VimDirection, count: number) => void
   /**
@@ -118,10 +121,11 @@ export interface IVimSurfaceActions {
   readonly showHover?: () => void
   /**
    * `f` / `F`: show vimium-style link hints over the surface's visible links.
-   * `inNewTab` follows the chosen link to the side (mirrors Ctrl/Cmd+click).
-   * Only read-only readers and the chat timeline implement it.
+   * The target follows the chosen link in place, to the side (Ctrl/Cmd+click) or
+   * into a new auxiliary window (Alt+click). Only read-only readers and the chat
+   * timeline implement it.
    */
-  readonly showLinkHints?: (inNewTab: boolean) => void
+  readonly showLinkHints?: (target: LinkHintsTarget) => void
   /**
    * Editor surfaces only. Receives the raw keydown while the surface owns the
    * keyboard; returning true means Vim consumed the stroke. The editor's Vim

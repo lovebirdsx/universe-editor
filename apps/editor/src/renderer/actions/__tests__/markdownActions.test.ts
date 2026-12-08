@@ -30,6 +30,8 @@ import {
   MarkdownPreviewFindAction,
   MarkdownPreviewHelpAction,
   MarkdownPreviewLinkHintsAction,
+  MarkdownPreviewLinkHintsToNewWindowAction,
+  MarkdownPreviewLinkHintsToSideAction,
   OpenMarkdownPreviewAction,
   OpenMarkdownPreviewToSideAction,
   OpenMarkdownSourceAction,
@@ -48,6 +50,7 @@ import {
   MarkdownPreviewRegistry,
   type IMarkdownPreviewController,
 } from '../../services/editor/MarkdownPreviewRegistry.js'
+import type { OpenTarget } from '../../services/editor/openTarget.js'
 
 function makeFakeFileService(): IFileServiceType {
   return {
@@ -564,9 +567,9 @@ describe('Markdown preview commands fall back to the active preview when focus l
 
   function makeController(): {
     controller: IMarkdownPreviewController
-    calls: { openFind: number; toggleHelp: number; showLinkHints: number }
+    calls: { openFind: number; toggleHelp: number; showLinkHints: OpenTarget[] }
   } {
-    const calls = { openFind: 0, toggleHelp: 0, showLinkHints: 0 }
+    const calls = { openFind: 0, toggleHelp: 0, showLinkHints: [] as OpenTarget[] }
     const onDidScroll = new Emitter<void>()
     const controller: IMarkdownPreviewController = {
       scrollToLine: () => {},
@@ -581,8 +584,8 @@ describe('Markdown preview commands fall back to the active preview when focus l
       closeFind: () => {},
       findNext: () => {},
       findPrev: () => {},
-      showLinkHints: () => {
-        calls.showLinkHints += 1
+      showLinkHints: (target) => {
+        calls.showLinkHints.push(target)
       },
       hideLinkHints: () => {},
       toggleHelp: () => {
@@ -617,7 +620,26 @@ describe('Markdown preview commands fall back to the active preview when focus l
 
     expect(calls.openFind).toBe(1)
     expect(calls.toggleHelp).toBe(1)
-    expect(calls.showLinkHints).toBe(1)
+    expect(calls.showLinkHints).toHaveLength(1)
+  })
+
+  it('binds f / Shift+F / Alt+F to the three link-hint targets', () => {
+    disposables.push(registerAction2(MarkdownPreviewLinkHintsAction))
+    disposables.push(registerAction2(MarkdownPreviewLinkHintsToSideAction))
+    disposables.push(registerAction2(MarkdownPreviewLinkHintsToNewWindowAction))
+    const ctx = new ContextKeyService()
+    ctx.createKey('markdownLinkHintsAvailable', true)
+    ctx.createKey('markdownPreviewFindVisible', false)
+    ctx.createKey('markdownPreviewLinkHintsVisible', false)
+    ctx.createKey('acpChatFindVisible', false)
+
+    expect(KeybindingsRegistry.resolveKeybinding('f', ctx)).toBe(MarkdownPreviewLinkHintsAction.ID)
+    expect(KeybindingsRegistry.resolveKeybinding('shift+f', ctx)).toBe(
+      MarkdownPreviewLinkHintsToSideAction.ID,
+    )
+    expect(KeybindingsRegistry.resolveKeybinding('alt+f', ctx)).toBe(
+      MarkdownPreviewLinkHintsToNewWindowAction.ID,
+    )
   })
 
   it('registers `?` as the Keyboard Shortcuts keybinding when the preview is focused', () => {

@@ -491,7 +491,7 @@ export class ScrollAcpTimelineToBottomAction extends Action2 {
   }
 }
 
-// Alt+F toggles whatever card holds the keyboard cursor. The context menu can
+// Alt+C toggles whatever card holds the keyboard cursor. The context menu can
 // name a specific card instead — and its two rows read "Collapse Card" /
 // "Expand Card", so they need the *stated* end state (menu labels are fixed when
 // the menu opens; a toggle could fold the wrong way if the state moved on).
@@ -504,7 +504,7 @@ export class ToggleAcpTimelineItemCollapseAction extends Action2 {
       title: localize2('action.agent.toggleTimelineItemCollapse', 'Toggle Timeline Item Collapse'),
       category: CATEGORY,
       icon: 'collapse-all',
-      keybinding: { primary: 'alt+f', when: ACP_NAV_WHEN },
+      keybinding: { primary: 'alt+c', when: ACP_NAV_WHEN },
       precondition: ACP_NAV_WHEN,
       menu: [
         {

@@ -2,8 +2,9 @@
  *  Copyright (c) Universe Editor Authors. All rights reserved.
  *  useMarkdownLinkHints — vimium-style keyboard navigation for markdown readers.
  *  Press the trigger key, every visible link gets a short overlaid label; type
- *  the label to follow that link. `inNewTab` (Shift+F) follows it to the side,
- *  mirroring a Ctrl/Cmd+click.
+ *  the label to follow that link. The trigger picks the target: `f` opens in
+ *  place, `Shift+F` to the side (Ctrl/Cmd+click) and `Alt+F` in a new auxiliary
+ *  window (Alt+click).
  *
  *  Elements carrying `data-hint-keys` (comma-separated, first = displayed) join
  *  the same hint mode with their own fixed keys — e.g. Mermaid controls expose
@@ -17,6 +18,7 @@
 
 import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react'
 import { isElementLike } from '@universe-editor/workbench-ui'
+import type { OpenTarget } from '../../../services/editor/openTarget.js'
 import { DEFAULT_HINT_CHARS, generateHintLabels } from './markdownLinkHints.js'
 
 export interface LinkHintMarker {
@@ -35,7 +37,7 @@ export interface MarkdownLinkHintsState {
   readonly typed: string
   /** Markers still matching the typed prefix (what the overlay renders). */
   readonly markers: readonly LinkHintMarker[]
-  show(inNewTab: boolean): void
+  show(target: OpenTarget): void
   hide(): void
 }
 
@@ -134,14 +136,16 @@ function selectActionTargets(root: HTMLElement, candidates: HintTarget[]): HintT
   return [...anchors, ...(nearest ?? actions)]
 }
 
-function activate(el: HTMLElement, inNewTab: boolean): void {
+function activate(el: HTMLElement, target: OpenTarget): void {
   const EventCtor = el.ownerDocument.defaultView?.MouseEvent ?? MouseEvent
+  const side = target === 'side'
   el.dispatchEvent(
     new EventCtor('click', {
       bubbles: true,
       cancelable: true,
-      ctrlKey: inNewTab,
-      metaKey: inNewTab,
+      ctrlKey: side,
+      metaKey: side,
+      altKey: target === 'newWindow',
     }),
   )
 }
@@ -172,7 +176,7 @@ export function useMarkdownLinkHints<T extends HTMLElement>(
   // per activation) always reads current values without re-subscribing.
   const allMarkersRef = useRef<readonly LinkHintMarker[]>([])
   const typedRef = useRef('')
-  const inNewTabRef = useRef(false)
+  const openTargetRef = useRef<OpenTarget>('default')
   const activeRef = useRef(false)
   activeRef.current = active
 
@@ -185,7 +189,7 @@ export function useMarkdownLinkHints<T extends HTMLElement>(
   }, [])
 
   const show = useCallback(
-    (inNewTab: boolean) => {
+    (target: OpenTarget) => {
       const root = rootRef.current
       if (!root) return
       const targets = collectHintTargets(root)
@@ -212,7 +216,7 @@ export function useMarkdownLinkHints<T extends HTMLElement>(
           el: target.el,
         })
       }
-      inNewTabRef.current = inNewTab
+      openTargetRef.current = target
       allMarkersRef.current = next
       typedRef.current = ''
       setMarkers(next)
@@ -281,10 +285,10 @@ export function useMarkdownLinkHints<T extends HTMLElement>(
       e.preventDefault()
       e.stopPropagation()
       if (matches.length === 1) {
-        const target = matches[0]!.el
-        const inNewTab = inNewTabRef.current
+        const el = matches[0]!.el
+        const openTarget = openTargetRef.current
         hide()
-        activate(target, inNewTab)
+        activate(el, openTarget)
         return
       }
       typedRef.current = next

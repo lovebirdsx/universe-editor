@@ -122,7 +122,7 @@ describe('useMarkdownLinkHintsHost', () => {
     focusIn(root)
     const controller = MarkdownPreviewRegistry.getActive()!
 
-    act(() => controller.showLinkHints(false))
+    act(() => controller.showLinkHints('default'))
     expect(state().linkHints.active).toBe(true)
     expect(contextKeys.get('markdownPreviewLinkHintsVisible')).toBe(true)
 
@@ -134,7 +134,7 @@ describe('useMarkdownLinkHintsHost', () => {
   it('dismisses live hints when the content signature changes', () => {
     const { root, state, rerender } = setup(0)
     focusIn(root)
-    act(() => MarkdownPreviewRegistry.getActive()!.showLinkHints(false))
+    act(() => MarkdownPreviewRegistry.getActive()!.showLinkHints('default'))
     expect(state().linkHints.active).toBe(true)
 
     rerender(1)

@@ -799,7 +799,7 @@ function ChatScroll({
         const target = direction === 'down' ? 'down' : 'up'
         for (let i = 0; i < Math.max(1, count); i++) handleRef.current.scrollTimeline(target)
       },
-      // Deterministic fold state for z o / z c; Enter / o toggle like Alt+F.
+      // Deterministic fold state for z o / z c; Enter / o toggle like Alt+C.
       expand: () => {
         const key = handleRef.current.getFocusedKey()
         if (key !== null) handleRef.current.setSlotCollapsed(new Map([[key, false]]))
@@ -825,7 +825,7 @@ function ChatScroll({
         const text = handleRef.current.getFocusedText()
         if (text) void writeClipboardText(text)
       },
-      showLinkHints: (inNewTab) => linkHintsRef.current.show(inNewTab),
+      showLinkHints: (target) => linkHintsRef.current.show(target),
     },
   })
   const saved = AcpChatViewStateCache.load(viewKey)

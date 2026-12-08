@@ -17,6 +17,7 @@
 import { Emitter, type URI } from '@universe-editor/platform'
 import { currentWorkbenchDocumentOrUndefined } from '../windows/workbenchDocuments.js'
 import { MarkdownPreviewViewStateCache } from './MarkdownPreviewViewStateCache.js'
+import type { OpenTarget } from './openTarget.js'
 
 export interface IMarkdownPreviewRegistrationOptions {
   /** Editor group that mounted this preview (unique across editor windows). */
@@ -52,10 +53,11 @@ export interface IMarkdownPreviewController {
   /** Move to the previous find match. */
   findPrev(): void
   /**
-   * Show vimium-style link hints over every visible link. `inNewTab` follows the
-   * chosen link to the side (mirrors Ctrl/Cmd+click); otherwise opens in place.
+   * Show vimium-style link hints over every visible link. The target opens the
+   * chosen link in place (`default`), to the side (`side`, like Ctrl/Cmd+click)
+   * or in a new auxiliary window (`newWindow`, like Alt+click).
    */
-  showLinkHints(inNewTab: boolean): void
+  showLinkHints(target: OpenTarget): void
   /** Dismiss link hints without following any link. */
   hideLinkHints(): void
   /** Toggle the keyboard-shortcut help overlay. */

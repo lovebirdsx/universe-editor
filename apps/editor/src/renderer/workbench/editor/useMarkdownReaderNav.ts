@@ -169,7 +169,7 @@ export function useMarkdownReaderNav<T extends HTMLElement>({
       },
       findNext: () => findRef.current.next(),
       findPrev: () => findRef.current.prev(),
-      showLinkHints: (inNewTab: boolean) => linkHintsRef.current.show(inNewTab),
+      showLinkHints: (target) => linkHintsRef.current.show(target),
       hideLinkHints: () => linkHintsRef.current.hide(),
       toggleHelp: () => toggleHelpRef.current(),
     }

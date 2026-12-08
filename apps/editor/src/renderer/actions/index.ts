@@ -338,6 +338,7 @@ import {
   MarkdownPreviewFindCloseAction,
   MarkdownPreviewLinkHintsAction,
   MarkdownPreviewLinkHintsToSideAction,
+  MarkdownPreviewLinkHintsToNewWindowAction,
   MarkdownPreviewHelpAction,
 } from './markdownActions.js'
 import {
@@ -867,6 +868,7 @@ registerAction2(MarkdownPreviewFindPreviousAction)
 registerAction2(MarkdownPreviewFindCloseAction)
 registerAction2(MarkdownPreviewLinkHintsAction)
 registerAction2(MarkdownPreviewLinkHintsToSideAction)
+registerAction2(MarkdownPreviewLinkHintsToNewWindowAction)
 registerAction2(MarkdownPreviewHelpAction)
 registerAction2(OpenHtmlPreviewAction)
 registerAction2(OpenHtmlPreviewToSideAction)
