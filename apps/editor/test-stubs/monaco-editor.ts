@@ -726,6 +726,7 @@ function makePromptEditor(
     onKeyDown: () => noopDisposable,
     updateOptions: () => {},
     revealLine: () => {},
+    revealPosition: () => {},
     revealPositionInCenterIfOutsideViewport: () => {},
     getDomNode: () => container,
     getScrollTop: () => scrollGeometry.scrollTop,

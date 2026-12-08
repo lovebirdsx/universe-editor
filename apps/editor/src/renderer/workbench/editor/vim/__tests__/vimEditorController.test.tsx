@@ -104,6 +104,7 @@ function createFakeEditor(lines: string[], doc: Document = document) {
     executeEdits: vi.fn(() => true),
     pushUndoStop: vi.fn(() => true),
     trigger: vi.fn(),
+    revealPosition: vi.fn(),
     revealPositionInCenterIfOutsideViewport: vi.fn(),
     getTopForLineNumber: vi.fn((lineNumber: number) => (lineNumber - 1) * 20),
     getBottomForLineNumber: vi.fn((lineNumber: number) => lineNumber * 20),
@@ -1479,6 +1480,31 @@ describe('createVimEditorController', () => {
     press(input, 'Enter')
     expect(fake.selection()).toMatchObject({ startLineNumber: 1, startColumn: 3 })
     expect(getLastVimSearch()).toMatchObject({ text: 'foo', wholeWord: false })
+    controller.dispose()
+  })
+
+  it('reveals j/k moves minimally instead of centering the viewport', () => {
+    const { fake, controller } = createNormalHarness(['one', 'two', 'three'])
+    vi.mocked(fake.editor.revealPosition).mockClear()
+    vi.mocked(fake.editor.revealPositionInCenterIfOutsideViewport).mockClear()
+
+    controller.handleKeyDown(key('j'))
+    expect(fake.editor.revealPosition).toHaveBeenLastCalledWith({ lineNumber: 2, column: 1 })
+    controller.handleKeyDown(key('k'))
+    expect(fake.editor.revealPosition).toHaveBeenLastCalledWith({ lineNumber: 1, column: 1 })
+    expect(fake.editor.revealPositionInCenterIfOutsideViewport).not.toHaveBeenCalled()
+    controller.dispose()
+  })
+
+  it('reveals Visual movement minimally too', () => {
+    const { fake, controller } = createNormalHarness(['one', 'two', 'three'])
+    vi.mocked(fake.editor.revealPosition).mockClear()
+    vi.mocked(fake.editor.revealPositionInCenterIfOutsideViewport).mockClear()
+
+    controller.handleKeyDown(key('v'))
+    controller.handleKeyDown(key('j'))
+    expect(fake.editor.revealPosition).toHaveBeenLastCalledWith({ lineNumber: 2, column: 1 })
+    expect(fake.editor.revealPositionInCenterIfOutsideViewport).not.toHaveBeenCalled()
     controller.dispose()
   })
 

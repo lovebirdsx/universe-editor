@@ -412,6 +412,7 @@ export function createTextEditor(initial: string[], doc: Document = document, wr
       return true
     }),
     trigger,
+    revealPosition: vi.fn(),
     revealPositionInCenterIfOutsideViewport: vi.fn(),
     getTopForLineNumber: (line: number) => firstRowTop(line),
     getBottomForLineNumber: (line: number) => firstRowTop(line) + rowsOf(line) * 20,

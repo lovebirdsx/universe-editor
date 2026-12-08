@@ -482,6 +482,8 @@ export interface VimEditor {
   executeEdits(source: string, edits: VimEdit[]): boolean
   pushUndoStop(): boolean
   trigger(source: string, handlerId: string, payload: unknown): void
+  /** Minimal reveal (Monaco `Simple`): leave the viewport alone while the target is visible. */
+  revealPosition(position: VimMonacoPosition, scrollType?: number): void
   revealPositionInCenterIfOutsideViewport(position: VimMonacoPosition, scrollType?: number): void
   /** Content Y of a line's top edge; used for exact `zt` / `zb` alignment. */
   getTopForLineNumber(lineNumber: number): number

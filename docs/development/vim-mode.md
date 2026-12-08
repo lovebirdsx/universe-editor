@@ -289,6 +289,8 @@ Monaco 原生支持多选区、多光标输入与 undo 的 selection 快照，Vi
 | `reveal-line` | `zt` / `zz` / `zb` | `center` 用 `revealLine`；`top`/`bottom` 用 `setScrollTop`（见下） | 目标行 `target` 默认光标行；**带计数时 count 是目标行号，并把光标移到该行（保持列）**；不带计数时光标不动 |
 | `goto-viewport-line` | `H` / `M` / `L`（`H`/`L` 可带计数） | 控制器内 `setPosition`，不 reveal | 从 `getVisibleRanges()` 展开可见行序列：`H = 第 count 个可见行`、`L = 倒数第 count 个`、`M = 中间一个（忽略 count，同 Vim）`；列取首个非空白字符。直接调 `editor.setPosition` 而非会 reveal 的包装，避免二次滚动 |
 
+普通移动（`j/k`、`w/b`、`gg/G`…）由 `moveCursor` / `renderVisual` 调 `editor.revealPosition`（Monaco `Simple`）：目标在视口内时视口不动，越界时只滚刚好容纳光标的最小距离，对齐 Vim `scrolloff=0` 的贴边滚动。不要换回 `revealPositionInCenterIfOutsideViewport`——那会在光标每次越界时把视图居中跳半屏；后者只保留给 flash 跨分屏落地这类显式跳转。Simple reveal 与 `zt/zb` 一样叠加粘性滚动的 padding（见下），开着粘性滚动时提前约 5 行开始逐行滚；要严格贴边可关 `editor.stickyScroll.enabled`。
+
 `zt` / `zb` **不能**直接用 `revealLine` 的 `top` / `bottom`：Monaco 会在目标侧叠加 `cursorSurroundingLines` 与粘性滚动（`stickyScroll.maxLineCount`，默认 5）的 padding（`viewLines.js` 的 `_computeScrollTopToRevealRange`），目标行距边缘 5 行。改用 `setScrollTop(editor.getTopForLineNumber(target) - stickyScrollHeight)` / `setScrollTop(editor.getBottomForLineNumber(target) - editor.getLayoutInfo().height)`；`center` 不受该 padding 影响，仍走 `revealLine`（`lineNumber` 0-based）。
 
 粘性滚动默认开启（`editor.stickyScroll.enabled`），它是不透明 overlay，`getVisibleRanges()` 仍会算上被盖住的行。控制器通过 `getContribution('store.contrib.stickyScrollController').stickyScrollWidgetHeight` 取实际高度：`zt` 从 `scrollTop` 里减掉它，`H`/`M` 的可见行索引起点也跳过这些行。`H/M/L` 遍历可见 ranges 而不是直接做 `first + count` 算术，折叠造成的空洞不会成为目标行。

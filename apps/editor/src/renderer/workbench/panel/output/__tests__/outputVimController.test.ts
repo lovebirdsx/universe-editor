@@ -42,7 +42,7 @@ function setup(lineCount = 100, options: OutputVimControllerOptions = {}) {
     executeEdits: () => false,
     pushUndoStop: () => true,
     trigger,
-    revealPositionInCenterIfOutsideViewport: (position: { lineNumber: number; column: number }) => {
+    revealPosition: (position: { lineNumber: number; column: number }) => {
       reveals.push({ ...position })
     },
     getVisibleRanges: () => [

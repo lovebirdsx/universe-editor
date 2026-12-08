@@ -468,7 +468,7 @@ export function createVimEditorController(
     if (model === null || visual === null) return
     editor.setSelections(visualMonacoSelections(model, visual), 'vim')
     renderedSelectionKey = selectionKey()
-    editor.revealPositionInCenterIfOutsideViewport({
+    editor.revealPosition({
       lineNumber: visual.cursor.line,
       column: visual.cursor.column,
     })
@@ -486,7 +486,7 @@ export function createVimEditorController(
     }
     const monacoPosition = { lineNumber: position.line, column: position.column }
     editor.setPosition(monacoPosition, 'vim')
-    editor.revealPositionInCenterIfOutsideViewport(monacoPosition)
+    editor.revealPosition(monacoPosition)
   }
 
   /** One caret per position, deduped and clamped; a single position keeps the old scroll behaviour. */
@@ -504,7 +504,7 @@ export function createVimEditorController(
       return
     }
     editor.setSelections(clamped.map(caretSelection), 'vim')
-    editor.revealPositionInCenterIfOutsideViewport(toMonaco(first))
+    editor.revealPosition(toMonaco(first))
   }
 
   /** Esc with several cursors: keep the primary one, drop the rest. */

@@ -60,7 +60,7 @@ export function createOutputVimController(
       column: firstNonBlankColumn(model.getLineContent(lineNumber)),
     }
     editor.setPosition(position, 'vim')
-    editor.revealPositionInCenterIfOutsideViewport(position)
+    editor.revealPosition(position)
   }
 
   function execute(command: OutputVimCommand): void {

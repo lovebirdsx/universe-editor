@@ -969,7 +969,7 @@ export function createVimEdits(options: VimEditsOptions): VimEdits {
       if (positions.length > 0) {
         editor.setSelections(positions.map(caretSelection), 'vim')
         const first = positions[0]!
-        editor.revealPositionInCenterIfOutsideViewport(toMonaco(first))
+        editor.revealPosition(toMonaco(first))
       }
       setMode('insert')
       return
