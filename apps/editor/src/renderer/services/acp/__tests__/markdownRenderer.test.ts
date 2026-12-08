@@ -754,6 +754,49 @@ describe('parseInline — inline layer', () => {
     ])
   })
 
+  it('links a bare Windows path with spaces in intermediate segments whole', () => {
+    const path = String.raw`C:\Users\testuser\AppData\Roaming\Universe Editor\triggers\runs\dbe01ea7-5ea8-4e72-840b-96872a4fa6bd`
+    expect(parseInline(`运行目录：${path}`)).toEqual<readonly MdInline[]>([
+      text('运行目录：'),
+      { type: 'filepath', path },
+    ])
+  })
+
+  it('links Program Files paths whole but stops before trailing prose', () => {
+    const path = String.raw`C:\Program Files\Universe Editor\resources\a.md`
+    expect(parseInline(path)).toEqual<readonly MdInline[]>([{ type: 'filepath', path }])
+    expect(parseInline(String.raw`E:\repo\release 目录`)).toEqual<readonly MdInline[]>([
+      { type: 'filepath', path: String.raw`E:\repo\release` },
+      text(' 目录'),
+    ])
+    expect(parseInline(String.raw`C:\repo is great`)).toEqual<readonly MdInline[]>([
+      { type: 'filepath', path: String.raw`C:\repo` },
+      text(' is great'),
+    ])
+  })
+
+  it('parses angle-wrapped spaced destinations in explicit links', () => {
+    expect(parseInline('[x](<./my file.md>)')).toEqual<readonly MdInline[]>([
+      { type: 'link', href: './my file.md', children: [text('x')] },
+    ])
+    expect(parseInline('<./my file.md>')).toEqual<readonly MdInline[]>([
+      { type: 'link', href: './my file.md', children: [text('./my file.md')] },
+    ])
+  })
+
+  it('parses angle-wrapped spaced image destinations', () => {
+    expect(parseInline('![a](<assets/my pic.png>)')).toEqual<readonly MdInline[]>([
+      { type: 'image', src: 'assets/my pic.png', alt: 'a' },
+    ])
+  })
+
+  it('keeps dangerous schemes literal after unwrapping angle destinations', () => {
+    const link = '[x](<javascript:alert(1)>)'
+    expect(parseInline(link)).toEqual<readonly MdInline[]>([text(link)])
+    const image = '![a](<javascript:alert(1)>)'
+    expect(parseInline(image)).toEqual<readonly MdInline[]>([text(image)])
+  })
+
   it('parses bare URLs', () => {
     expect(parseInline('visit https://example.com today')).toEqual<readonly MdInline[]>([
       text('visit '),

@@ -25,4 +25,19 @@ describe('resolvePath', () => {
   it('normalizes a Windows drive absolute path untouched', () => {
     expect(resolvePath('/home/u/proj', 'D:\\repo\\a.ts', '/home/u')).toBe('D:/repo/a.ts')
   })
+
+  it('keeps spaces in an absolute path intact', () => {
+    expect(resolvePath('/home/u/proj', '/Users/testuser/My Documents/a.md', '/home/u')).toBe(
+      '/Users/testuser/My Documents/a.md',
+    )
+    expect(resolvePath('/home/u/proj', 'C:\\Program Files\\a.md', '/home/u')).toBe(
+      'C:/Program Files/a.md',
+    )
+  })
+
+  it('joins a relative path containing spaces to cwd', () => {
+    expect(resolvePath('/home/u/proj', 'assets/my pic.png', '/home/u')).toBe(
+      '/home/u/proj/assets/my pic.png',
+    )
+  })
 })

@@ -72,4 +72,22 @@ describe('terminal file-link resolution', () => {
     const links = provideLinks('at C:/repo/src/a.ts:12', resolveFile)
     expect(links.map((l) => l.text)).toEqual(['C:/repo/src/a.ts:12'])
   })
+
+  it('links a Windows path with a space in an intermediate segment whole', () => {
+    const resolveFile = vi.fn<ResolveTerminalFile>(async () => null)
+    const links = provideLinks(String.raw`at C:\repo\Universe Editor\src\a.ts:10`, resolveFile)
+    expect(links.map((l) => l.text)).toEqual([String.raw`C:\repo\Universe Editor\src\a.ts:10`])
+  })
+
+  it('links a POSIX path with spaces whole', () => {
+    const resolveFile = vi.fn<ResolveTerminalFile>(async () => null)
+    const links = provideLinks('/Users/testuser/My Documents/notes/readme.md', resolveFile)
+    expect(links.map((l) => l.text)).toEqual(['/Users/testuser/My Documents/notes/readme.md'])
+  })
+
+  it('does not swallow terminal prose after a spaced path', () => {
+    const resolveFile = vi.fn<ResolveTerminalFile>(async () => null)
+    const links = provideLinks(String.raw`E:\repo\release 目录`, resolveFile)
+    expect(links.map((l) => l.text)).toEqual([String.raw`E:\repo\release`])
+  })
 })

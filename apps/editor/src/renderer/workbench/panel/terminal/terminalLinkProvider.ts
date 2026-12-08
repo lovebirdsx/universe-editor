@@ -1,17 +1,16 @@
 import type { Terminal, ILinkProvider, ILink } from '@xterm/xterm'
 import { expandHomeDir, type URI, normalizeFsPath } from '@universe-editor/platform'
-import { FILE_PATH_PATTERN, parseFilePathLocation } from '../../../services/acp/filePathLink.js'
+import { findFilePaths } from '../../../services/acp/filePathLink.js'
 import { mapStringIndexToCell, readWrappedWindow } from './terminalBufferText.js'
 import { resolveOpenTarget, type OpenTarget } from '../../../services/editor/openTarget.js'
 
-// Reuse the same path grammar as rendered markdown so terminal and markdown
-// links recognize exactly the same set of files (extensions, location suffixes).
-// The `u` flag is required — FILE_PATH_PATTERN embeds Unicode property classes
-// (\p{L}\p{N}) so CJK file names are recognized.
-const FILE_LINK_RE = new RegExp(FILE_PATH_PATTERN, 'gu')
-// The path grammar also matches the tail of a URL (`https://aka.ms/pscore6` in the
-// PowerShell banner); the token leading up to the match decides. Two+ letter
-// schemes only, so `C:/x` drive paths stay links.
+// Reuse the same space-aware path scanner as rendered markdown so terminal and
+// markdown links recognize exactly the same set of files (extensions, location
+// suffixes, conservative spaces). The scanner also applies the parser's
+// mid-word / URL-tail guards, which the old raw regex did not. The path grammar
+// can still match the tail of a URL (`https://aka.ms/pscore6` in the PowerShell
+// banner); the token leading up to the match decides. Two+ letter schemes only,
+// so `C:/x` drive paths stay links.
 const URL_PREFIX_RE = /[A-Za-z][\w+.-]+:\/\S*$/
 
 /**
@@ -56,18 +55,14 @@ export function createFileLinkProvider(
       }
 
       const matches: MatchInfo[] = []
-      FILE_LINK_RE.lastIndex = 0
-      let m: RegExpExecArray | null
-      while ((m = FILE_LINK_RE.exec(win.text)) !== null) {
-        const full = m[0] ?? ''
-        const filePath = m[1] ?? ''
+      for (const match of findFilePaths(win.text)) {
+        const full = match.full
         const tokenStart = Math.max(
-          win.text.lastIndexOf(' ', m.index - 1),
-          win.text.lastIndexOf('\t', m.index - 1),
+          win.text.lastIndexOf(' ', match.index - 1),
+          win.text.lastIndexOf('\t', match.index - 1),
         )
-        if (URL_PREFIX_RE.test(win.text.slice(tokenStart + 1, m.index))) continue
-        const { line: lineNum, col: colNum, endLine: endLineNum } = parseFilePathLocation(m)
-        const start = mapStringIndexToCell(buf, win.startLineIndex, 0, m.index)
+        if (URL_PREFIX_RE.test(win.text.slice(tokenStart + 1, match.index))) continue
+        const start = mapStringIndexToCell(buf, win.startLineIndex, 0, match.index)
         if (!start) continue
         // Walk on from `start` rather than re-walking the match prefix from the
         // window origin — same cell either way, one less pass.
@@ -75,10 +70,10 @@ export function createFileLinkProvider(
         if (!end) continue
         matches.push({
           full,
-          absPath: resolvePath(cwd, filePath, home),
-          lineNum,
-          colNum,
-          endLineNum,
+          absPath: resolvePath(cwd, match.path, home),
+          lineNum: match.line,
+          colNum: match.col,
+          endLineNum: match.endLine,
           start,
           end,
         })

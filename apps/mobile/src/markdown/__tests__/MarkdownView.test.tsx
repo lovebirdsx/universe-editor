@@ -83,6 +83,29 @@ describe('MarkdownView', () => {
     expect(filepath.className).toContain('md-filepath')
   })
 
+  it('keeps a spaced path whole and inert', () => {
+    const { container } = render(<MarkdownView text="/Users/me/My Documents/a.ts" />)
+    expect(container.querySelector('a')).toBeNull()
+    const filepath = screen.getByText('/Users/me/My Documents/a.ts')
+    expect(filepath.tagName).toBe('SPAN')
+    expect(filepath.className).toContain('md-filepath')
+  })
+
+  it('parses an angle-destination file link and keeps it inert', () => {
+    const { container } = render(<MarkdownView text="[x](<./my file.md>)" />)
+    expect(container.querySelector('a')).toBeNull()
+    expect(container.textContent).not.toContain('<')
+    const filepath = screen.getByText('x')
+    expect(filepath.tagName).toBe('SPAN')
+    expect(filepath.className).toContain('md-filepath')
+  })
+
+  it('parses an angle-destination image and falls back to the placeholder', () => {
+    const { container } = render(<MarkdownView text="![a](<assets/my pic.png>)" />)
+    expect(container.querySelector('img')).toBeNull()
+    expect(screen.getByText(strings.markdownImage('a'))).toBeTruthy()
+  })
+
   it('renders images as a placeholder instead of loading external resources', () => {
     const { container } = render(
       <MarkdownView text="![screenshot](https://example.com/shot.png)" />,

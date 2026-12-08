@@ -1,5 +1,6 @@
 export {
   FILE_PATH_PATTERN,
+  findFilePaths,
   isWindowsDrivePath,
   looksLikeFilePath,
   matchFilePathAt,
@@ -8,7 +9,9 @@ export {
   splitFilePathLocation,
   splitFilePathTarget,
   stripFilePathLinkPrefix,
+  unwrapAngleDestination,
   type FilePathLocation,
   type FilePathMatch,
+  type FilePathScanMatch,
   type FilePathTarget,
 } from '@universe-editor/acp-view-model'

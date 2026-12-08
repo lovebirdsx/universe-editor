@@ -6,11 +6,13 @@
 
 import { describe, expect, it } from 'vitest'
 import {
+  findFilePaths,
   looksLikeFilePath,
   matchFilePathAt,
   matchFullFilePath,
   splitFilePathLocation,
   splitFilePathTarget,
+  unwrapAngleDestination,
 } from '../filePathLink.js'
 
 describe('matchFilePathAt', () => {
@@ -255,6 +257,66 @@ describe('matchFilePathAt', () => {
   })
 })
 
+describe('matchFilePathAt — conservative spaces', () => {
+  it('links a Windows path with spaces in intermediate segments whole', () => {
+    const path = String.raw`C:\Users\testuser\AppData\Roaming\Universe Editor\triggers\runs\dbe01ea7-5ea8-4e72-840b-96872a4fa6bd`
+    expect(matchFilePathAt(path, 0)?.path).toBe(path)
+  })
+
+  it('links Program Files install paths whole', () => {
+    const path = String.raw`C:\Program Files\Universe Editor\resources\docs\a.md`
+    expect(matchFilePathAt(path, 0)?.path).toBe(path)
+  })
+
+  it('links POSIX paths with spaces in intermediate segments', () => {
+    const path = '/Users/testuser/My Documents/notes/readme.md'
+    expect(matchFilePathAt(path, 0)?.path).toBe(path)
+  })
+
+  it('links relative paths whose space word ends in a known extension', () => {
+    expect(matchFilePathAt('assets/my pic.png', 0)?.path).toBe('assets/my pic.png')
+    expect(matchFilePathAt('docs/My Folder/readme.md', 0)?.path).toBe('docs/My Folder/readme.md')
+  })
+
+  it('captures a location suffix after a spaced segment', () => {
+    expect(matchFilePathAt(String.raw`C:\Program Files\a.ts:10:5`, 0)).toEqual({
+      full: String.raw`C:\Program Files\a.ts:10:5`,
+      path: String.raw`C:\Program Files\a.ts`,
+      line: 10,
+      col: 5,
+      endLine: undefined,
+    })
+    expect(matchFilePathAt(String.raw`C:\Program Files:12`, 0)).toEqual({
+      full: String.raw`C:\Program Files:12`,
+      path: String.raw`C:\Program Files`,
+      line: 12,
+      col: undefined,
+      endLine: undefined,
+    })
+  })
+
+  it('does not swallow prose after a path', () => {
+    expect(matchFilePathAt(String.raw`E:\repo\release 目录`, 0)?.path).toBe(
+      String.raw`E:\repo\release`,
+    )
+    expect(matchFilePathAt(String.raw`C:\repo is great`, 0)?.path).toBe(String.raw`C:\repo`)
+    expect(matchFilePathAt(String.raw`C:\repo is\ great`, 0)?.path).toBe(String.raw`C:\repo`)
+  })
+
+  it('does not join a file-shaped strict prefix across a space', () => {
+    expect(matchFilePathAt(String.raw`C:\a\b.md c/d.ts`, 0)?.path).toBe(String.raw`C:\a\b.md`)
+  })
+
+  it('pins the single trailing segment ambiguity', () => {
+    // Conservative policy: an isolated final segment with spaces is ambiguous
+    // with prose, so use backticks/angle brackets/an explicit link for these.
+    expect(matchFilePathAt(String.raw`C:\Program Files`, 0)?.path).toBe(String.raw`C:\Program`)
+    expect(matchFilePathAt(String.raw`C:\Program Files\Universe Editor`, 0)?.path).toBe(
+      String.raw`C:\Program Files\Universe`,
+    )
+  })
+})
+
 describe('matchFullFilePath', () => {
   it('matches when the whole string is a path (backtick-wrapped case)', () => {
     expect(matchFullFilePath('packages/workbench-ui/src/tree/Tree.tsx')?.path).toBe(
@@ -273,6 +335,30 @@ describe('matchFullFilePath', () => {
 
   it('still requires a dir separator for a bare filename with a location', () => {
     expect(matchFullFilePath('a.ts:196')).toBeNull()
+  })
+
+  it('accepts bounded paths with spaces and parens', () => {
+    expect(matchFullFilePath('./my file.md')?.path).toBe('./my file.md')
+    expect(matchFullFilePath('assets/my pic.png')?.path).toBe('assets/my pic.png')
+    expect(matchFullFilePath(String.raw`C:\Program Files`)?.path).toBe(String.raw`C:\Program Files`)
+    expect(matchFullFilePath(String.raw`C:\Program Files (x86)\a.md`)?.path).toBe(
+      String.raw`C:\Program Files (x86)\a.md`,
+    )
+  })
+
+  it('unwraps an angle-wrapped whole path', () => {
+    expect(matchFullFilePath('<./my file.md>')?.path).toBe('./my file.md')
+  })
+
+  it('rejects prose that merely contains path-like words', () => {
+    expect(matchFullFilePath('see src/a.ts')).toBeNull()
+    expect(matchFullFilePath('My Folder/file.md')).toBeNull()
+  })
+
+  it('rejects a bare spaced filename even with a known extension', () => {
+    // Inline code can be prose; same-directory spaced files must use an explicit
+    // href (`[x](<my doc.md>)`) or a directory separator.
+    expect(matchFullFilePath('my file.md')).toBeNull()
   })
 })
 
@@ -321,6 +407,25 @@ describe('looksLikeFilePath', () => {
 
   it('rejects non-path text', () => {
     expect(looksLikeFilePath('just some words')).toBe(false)
+  })
+
+  it('accepts angle-wrapped spaced paths in explicit hrefs', () => {
+    expect(looksLikeFilePath('<./my file.md>')).toBe(true)
+    expect(looksLikeFilePath('<assets/my pic.png>')).toBe(true)
+    expect(looksLikeFilePath(String.raw`<C:\Program Files (x86)\a.md>`)).toBe(true)
+  })
+
+  it('accepts a same-directory spaced filename in an explicit href', () => {
+    // Paste/drop emits `[x](<my doc.md>)` for a file right next to the target doc.
+    expect(looksLikeFilePath('<my doc.md>')).toBe(true)
+    expect(looksLikeFilePath('my doc.md')).toBe(true)
+    // Prose-like words without a known extension stay out.
+    expect(looksLikeFilePath('my folder')).toBe(false)
+  })
+
+  it('rejects dangerous schemes after unwrapping angle brackets', () => {
+    expect(looksLikeFilePath('<javascript:alert(1)>')).toBe(false)
+    expect(looksLikeFilePath('<data:text/html,x>')).toBe(false)
   })
 })
 
@@ -371,5 +476,62 @@ describe('splitFilePathTarget', () => {
       endLine: 17,
       fragment: 'hello',
     })
+  })
+
+  it('unwraps angle destinations before splitting', () => {
+    expect(splitFilePathTarget('<./my file.md>')).toEqual({ path: './my file.md' })
+    expect(splitFilePathTarget(String.raw`<C:\Program Files\a.md:10>`)).toEqual({
+      path: String.raw`C:\Program Files\a.md`,
+      line: 10,
+    })
+  })
+})
+
+describe('unwrapAngleDestination', () => {
+  it('strips one outer pair only', () => {
+    expect(unwrapAngleDestination('<./my file.md>')).toBe('./my file.md')
+    expect(unwrapAngleDestination(' ./my file.md ')).toBe(' ./my file.md ')
+    expect(unwrapAngleDestination('<<a>>')).toBe('<a>')
+  })
+})
+
+describe('findFilePaths', () => {
+  it('finds a spaced Windows path inside surrounding prose', () => {
+    const path = String.raw`C:\Users\testuser\AppData\Roaming\Universe Editor\triggers\runs\dbe01ea7-5ea8-4e72-840b-96872a4fa6bd`
+    const text = `运行目录：${path} 完成`
+    expect(findFilePaths(text)).toEqual([
+      expect.objectContaining({ index: 5, end: 5 + path.length, full: path, path }),
+    ])
+  })
+
+  it('finds two independent paths', () => {
+    const first = 'src/a.ts'
+    const second = String.raw`C:\Program Files\b.md`
+    expect(findFilePaths(`${first} and ${second}`).map((m) => m.full)).toEqual([first, second])
+  })
+
+  it('does not link a URL tail or an XML closing tag', () => {
+    expect(findFilePaths('see https://host/src/a.ts now')).toEqual([])
+    expect(findFilePaths('</etc/app/config>')).toEqual([])
+  })
+
+  it('finds the path inside angle brackets without consuming them', () => {
+    const path = String.raw`C:\Program Files\a.md`
+    expect(findFilePaths(`<${path}>`).map((m) => m.full)).toEqual([path])
+  })
+
+  it('does not emit overlapping matches inside an extended path', () => {
+    const path = String.raw`C:\Program Files\Universe Editor\a.md`
+    expect(findFilePaths(path).map((m) => m.full)).toEqual([path])
+  })
+
+  it('stays linear on adversarial inputs', () => {
+    const base64 = Array.from({ length: 4000 }, (_, i) => 'ab/cd+ef'[i % 8]).join('')
+    const spaced = `${String.raw`C:\repo is great `}`.repeat(450)
+    for (const input of [`data:image/png;base64,${base64}`, spaced]) {
+      const start = Date.now()
+      findFilePaths(input)
+      expect(Date.now() - start).toBeLessThan(1000)
+    }
   })
 })

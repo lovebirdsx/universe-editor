@@ -3,9 +3,9 @@
  *  codeBlockLinks — turn bare file paths inside a rendered code block into
  *  clickable links. Runs as a DOM post-processor over the block's content (plain
  *  escaped text or Monaco's colorized HTML), so paths become links without
- *  disturbing the surrounding syntax highlighting. Reuses the same grammar as
- *  rendered prose and the terminal link provider (FILE_PATH_PATTERN), so exactly
- *  the same set of paths is recognized everywhere.
+ *  disturbing the surrounding syntax highlighting. Reuses the same grammar and
+ *  space-aware scanner as rendered prose and the terminal link provider
+ *  (findFilePaths), so exactly the same set of paths is recognized everywhere.
  *
  *  A bare, unquoted path tokenized into differently styled spans (e.g. TS
  *  identifiers vs delimiters) stays plain because matching is per text node and
@@ -16,11 +16,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { isElementLike } from '@universe-editor/workbench-ui'
-import { FILE_PATH_PATTERN, parseFilePathLocation } from '../../services/acp/filePathLink.js'
-
-// `u` flag: FILE_PATH_PATTERN embeds Unicode property classes (\p{L}\p{N}) so
-// CJK file names are recognized. `g` so we can scan a text node left-to-right.
-const FILE_LINK_RE = new RegExp(FILE_PATH_PATTERN, 'gu')
+import { findFilePaths, type FilePathScanMatch } from '../../services/acp/filePathLink.js'
 
 const LINK_MARKER = 'codelink'
 
@@ -120,45 +116,33 @@ function absorbSpan(target: Element, source: Element): void {
 
 function replaceTextNode(textNode: Text, linkClass: string, doc: Document): void {
   const text = textNode.data
-  FILE_LINK_RE.lastIndex = 0
-  let frag: DocumentFragment | null = null
+  const matches = findFilePaths(text)
+  if (matches.length === 0) return
+  const frag = doc.createDocumentFragment()
   let lastIndex = 0
-  let m: RegExpExecArray | null
-  while ((m = FILE_LINK_RE.exec(text)) !== null) {
-    const full = m[0] ?? ''
-    if (full.length === 0) {
-      FILE_LINK_RE.lastIndex++
-      continue
-    }
-    if (frag === null) frag = doc.createDocumentFragment()
-    const before = text.slice(lastIndex, m.index)
+  for (const match of matches) {
+    if (match.index < lastIndex) continue
+    const before = text.slice(lastIndex, match.index)
     if (before.length > 0) frag.appendChild(doc.createTextNode(before))
-    frag.appendChild(makeAnchor(full, m, linkClass, doc))
-    lastIndex = m.index + full.length
+    frag.appendChild(makeAnchor(match, linkClass, doc))
+    lastIndex = match.end
   }
-  if (frag === null) return
   const rest = text.slice(lastIndex)
   if (rest.length > 0) frag.appendChild(doc.createTextNode(rest))
   textNode.parentNode?.replaceChild(frag, textNode)
 }
 
-function makeAnchor(
-  full: string,
-  m: RegExpExecArray,
-  linkClass: string,
-  doc: Document,
-): HTMLAnchorElement {
+function makeAnchor(match: FilePathScanMatch, linkClass: string, doc: Document): HTMLAnchorElement {
   const a = doc.createElement('a')
   a.className = linkClass
-  a.href = full
-  a.textContent = full
+  a.href = match.full
+  a.textContent = match.full
   a.setAttribute(`data-${LINK_MARKER}`, '1')
   a.setAttribute('data-testid', 'md-codeblock-filepath')
-  a.dataset['path'] = m[1] ?? full
-  const { line, col, endLine } = parseFilePathLocation(m)
-  if (line !== undefined) a.dataset['line'] = String(line)
-  if (col !== undefined) a.dataset['col'] = String(col)
-  if (endLine !== undefined) a.dataset['endline'] = String(endLine)
+  a.dataset['path'] = match.path
+  if (match.line !== undefined) a.dataset['line'] = String(match.line)
+  if (match.col !== undefined) a.dataset['col'] = String(match.col)
+  if (match.endLine !== undefined) a.dataset['endline'] = String(match.endLine)
   return a
 }
 

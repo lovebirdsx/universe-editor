@@ -30,7 +30,7 @@
  *    - `\\` escapes the next punctuation char
  *--------------------------------------------------------------------------------------------*/
 
-import { looksLikeFilePath, matchFilePathAt } from './filePathLink.js'
+import { looksLikeFilePath, matchFilePathAt, unwrapAngleDestination } from './filePathLink.js'
 
 export type MdNode =
   | { readonly type: 'paragraph'; readonly children: readonly MdInline[]; readonly line?: number }
@@ -811,7 +811,10 @@ export function parseInline(text: string, options?: ParseMarkdownOptions): reado
         const urlEnd = findMatching(text, labelEnd + 1, '(', ')')
         if (urlEnd !== -1) {
           const alt = text.slice(i + 2, labelEnd)
-          const src = text.slice(labelEnd + 2, urlEnd).trim()
+          // CommonMark allows `<...>` around a destination containing spaces or
+          // parens; paste/drop link generation emits that form. Strip it before
+          // the image-src safety check so the rendered src is a real path.
+          const src = unwrapAngleDestination(text.slice(labelEnd + 2, urlEnd).trim())
           if (isImageSrc(src)) {
             flush()
             out.push({ type: 'image', src, alt })
@@ -1044,7 +1047,9 @@ export function matchMarkdownLinkAt(
   // An empty label would render as a zero-width anchor, hiding the text it
   // swallowed — `[](file:///x)` stays literal.
   if (label.trim().length === 0) return null
-  const href = text.slice(labelEnd + 2, urlEnd).trim()
+  // CommonMark angle destination: `[x](<my file.md>)`. The outer brackets only
+  // delimit the target; the acceptance predicates still see the raw href.
+  const href = unwrapAngleDestination(text.slice(labelEnd + 2, urlEnd).trim())
   const isImage = isImageDataUrl(href)
   const accepted =
     isImage ||

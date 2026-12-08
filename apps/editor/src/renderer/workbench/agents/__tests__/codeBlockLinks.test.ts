@@ -147,6 +147,48 @@ describe('linkifyFilePathsInCode', () => {
     )
   })
 
+  it('links a Windows path with spaces in intermediate segments whole', () => {
+    const path = String.raw`C:\Users\testuser\AppData\Roaming\Universe Editor\triggers\runs\abc`
+    const el = makeCode(escapeHtmlText(path))
+    linkifyFilePathsInCode(el, 'lnk')
+    const links = el.querySelectorAll('a')
+    expect(links).toHaveLength(1)
+    expect(links[0]?.textContent).toBe(path)
+    expect(links[0]?.dataset['path']).toBe(path)
+  })
+
+  it('captures a location after a spaced segment', () => {
+    const el = makeCode(escapeHtmlText(String.raw`see C:\Program Files\a b.md:10 here`))
+    linkifyFilePathsInCode(el, 'lnk')
+    const a = el.querySelector('a')
+    expect(a?.dataset['path']).toBe(String.raw`C:\Program Files\a b.md`)
+    expect(a?.dataset['line']).toBe('10')
+    expect(el.textContent).toBe(String.raw`see C:\Program Files\a b.md:10 here`)
+  })
+
+  it('does not swallow prose after a spaced path', () => {
+    const el = makeCode(escapeHtmlText(String.raw`E:\repo\release 目录`))
+    linkifyFilePathsInCode(el, 'lnk')
+    expect(el.querySelector('a')?.textContent).toBe(String.raw`E:\repo\release`)
+    expect(el.textContent).toBe(String.raw`E:\repo\release 目录`)
+  })
+
+  it('does not link the tail of a URL', () => {
+    const el = makeCode(escapeHtmlText('see https://host/src/a.ts now'))
+    linkifyFilePathsInCode(el, 'lnk')
+    expect(el.querySelector('a')).toBeNull()
+  })
+
+  it('links an angle-wrapped path without consuming the brackets', () => {
+    const path = String.raw`C:\Program Files\a.md`
+    const el = makeCode(escapeHtmlText(`<${path}>`))
+    linkifyFilePathsInCode(el, 'lnk')
+    const links = el.querySelectorAll('a')
+    expect(links).toHaveLength(1)
+    expect(links[0]?.textContent).toBe(path)
+    expect(el.textContent).toBe(`<${path}>`)
+  })
+
   it('is idempotent — a second pass does not double-wrap', () => {
     const el = makeCode(escapeHtmlText('src/a/b.ts'))
     linkifyFilePathsInCode(el, 'lnk')

@@ -564,6 +564,34 @@ describe('MessageContent', () => {
       expect(screen.getByTestId('md-filepath').textContent).toBe(String.raw`C:\Users\dev\foo.ts`)
     })
 
+    it('linkifies a Windows path with spaces in intermediate segments whole', () => {
+      const path = String.raw`C:\Users\testuser\AppData\Roaming\Universe Editor\triggers\runs\dbe01ea7-5ea8-4e72-840b-96872a4fa6bd`
+      renderPlain([{ type: 'text', text: `运行目录：${path}` }])
+      const links = screen.getAllByTestId('md-filepath')
+      expect(links).toHaveLength(1)
+      expect(links[0]!.textContent).toBe(path)
+      expect(screen.getByTestId('acp-plaintext').textContent).toBe(`运行目录：${path}`)
+    })
+
+    it('does not swallow prose after a spaced Windows path', () => {
+      renderPlain([{ type: 'text', text: String.raw`C:\repo is great` }])
+      expect(screen.getByTestId('md-filepath').textContent).toBe(String.raw`C:\repo`)
+      expect(screen.getByTestId('acp-plaintext').textContent).toBe(String.raw`C:\repo is great`)
+    })
+
+    it('renders an angle-wrapped spaced markdown link in a user prompt', () => {
+      renderPlain([{ type: 'text', text: '见 [文档](<./my file.md>) 末尾' }])
+      const link = screen.getByRole('link', { name: '文档' })
+      expect(link.getAttribute('href')).toBe('./my file.md')
+      expect(screen.getByTestId('acp-plaintext').textContent).toBe('见 文档 末尾')
+    })
+
+    it('clicking a spaced Windows path link does not crash', () => {
+      const path = String.raw`C:\Users\testuser\AppData\Roaming\Universe Editor\triggers\runs\abc`
+      renderPlain([{ type: 'text', text: `运行目录：${path}` }])
+      fireEvent.click(screen.getByTestId('md-filepath'))
+    })
+
     it('a path directly after a CJK char links whole (CJK-aware relative path)', () => {
       // The CJK prefix is swallowed into the relative path — the intended
       // markdown behavior (`见项目/子级/结构` starts at `见`, not at `项`).

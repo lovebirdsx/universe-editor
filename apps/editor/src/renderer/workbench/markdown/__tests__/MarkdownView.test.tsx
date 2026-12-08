@@ -386,6 +386,84 @@ describe('MarkdownView', () => {
     expect(link.getAttribute('href')).toBe(winPath)
   })
 
+  it('renders a backticked path with spaces as one clickable file link', async () => {
+    const { resolverOpen } = renderFileLink('运行 `./my file.md`', ['/repo/docs/my file.md'])
+
+    const link = screen.getByTestId('md-filepath')
+    expect(link.textContent).toBe('./my file.md')
+    link.click()
+    await waitFor(() => expect(resolverOpen).toHaveBeenCalledTimes(1))
+    expect(resolverOpen.mock.calls[0]?.[0]?.path).toBe('/repo/docs/my file.md')
+  })
+
+  it('opens the inner path of an angle-wrapped backticked Windows path', async () => {
+    const winPath = String.raw`C:\Program Files\a.md`
+    const { resolverOpen } = renderFileLink(`\`<${winPath}>\``, ['/C:/Program Files/a.md'])
+
+    const link = screen.getByTestId('md-filepath')
+    expect(link.textContent).toBe(`<${winPath}>`)
+    link.click()
+    await waitFor(() => expect(resolverOpen).toHaveBeenCalledTimes(1))
+    expect(resolverOpen.mock.calls[0]?.[0]?.fsPath).toBe('C:/Program Files/a.md')
+  })
+
+  it('renders an angle-destination markdown link and opens the spaced path', async () => {
+    const { resolverOpen } = renderFileLink('[文档](<./my file.md>)', ['/repo/docs/my file.md'])
+
+    const link = screen.getByRole('link', { name: '文档' })
+    expect(link.getAttribute('href')).toBe('./my file.md')
+    link.click()
+    await waitFor(() => expect(resolverOpen).toHaveBeenCalledTimes(1))
+    expect(resolverOpen.mock.calls[0]?.[0]?.path).toBe('/repo/docs/my file.md')
+  })
+
+  it('strips angle brackets from an image destination before rendering', () => {
+    const services = new ServiceCollection()
+    services.set(IEditorResolverService, makeResolver())
+    services.set(IConfigurationService, makeConfig())
+    const inst = new InstantiationService(services)
+    render(
+      <ServicesContext.Provider value={inst}>
+        <MarkdownView
+          text="![a](<assets/my pic.png>)"
+          baseUri={URI.file('/repo/docs')}
+          renderImage={(src, alt) => (
+            <span data-testid="custom-img" data-src={src} data-alt={alt} />
+          )}
+        />
+      </ServicesContext.Provider>,
+    )
+    const el = screen.getByTestId('custom-img')
+    expect(el.getAttribute('data-src')).toBe(
+      'universe-app://root/_resource_/repo/docs/assets/my%20pic.png',
+    )
+    expect(el.getAttribute('data-alt')).toBe('a')
+  })
+
+  it('linkifies a spaced Windows path inside a fenced code block', async () => {
+    const winPath = String.raw`C:\Program Files\a.md`
+    const resolverOpen = vi.fn().mockResolvedValue(undefined)
+    const exists = vi.fn((resource: URI) => resource.fsPath === 'C:/Program Files/a.md')
+    const services = new ServiceCollection()
+    services.set(IEditorResolverService, makeResolver(resolverOpen))
+    services.set(IConfigurationService, makeConfig())
+    services.set(IFileService, makeFileService(exists))
+    services.set(IEditorService, makeEditorService())
+    const inst = new InstantiationService(services)
+
+    render(
+      <ServicesContext.Provider value={inst}>
+        <MarkdownView text={`\`\`\`\n${winPath}\n\`\`\``} />
+      </ServicesContext.Provider>,
+    )
+
+    const link = screen.getByTestId('md-codeblock-filepath')
+    expect(link.textContent).toBe(winPath)
+    link.click()
+    await waitFor(() => expect(resolverOpen).toHaveBeenCalledTimes(1))
+    expect(resolverOpen.mock.calls[0]?.[0]?.fsPath).toBe('C:/Program Files/a.md')
+  })
+
   it('renders a data:image embed as a plain <img> by default', () => {
     const dataUrl = 'data:image/png;base64,iVBORw0KGgo='
     const { container } = renderMarkdown(`![shot](${dataUrl})`)

@@ -6,6 +6,7 @@
 
 import { describe, expect, it } from 'vitest'
 import { markdownLinkFromUrl, markdownLinksFromUriList } from '../markdownPasteLinks.js'
+import { parseMarkdown } from '../../services/acp/markdownRenderer.js'
 
 const TARGET_DIR = 'C:/work/project'
 
@@ -71,6 +72,36 @@ describe('markdownLinksFromUriList', () => {
   it('handles a posix target directory', () => {
     const out = markdownLinksFromUriList('file:///home/u/proj/a.md', '/home/u/proj', 'linux')
     expect(out).toBe('[${1:text}](a.md)')
+  })
+})
+
+describe('paste snippets round-trip through the shared parser', () => {
+  it('parses a spaced file target back to a link with the full path', () => {
+    const snippet = markdownLinksFromUriList(
+      'file:///C:/work/project/my%20doc.md',
+      TARGET_DIR,
+      'win32',
+    )
+    expect(snippet).toBe('[${1:text}](<my doc.md>)')
+
+    const node = parseMarkdown(snippet!.replace('${1:text}', 'text'))[0]
+    expect(node?.type).toBe('paragraph')
+    if (node?.type !== 'paragraph') throw new Error('expected a paragraph')
+    expect(node.children[0]).toMatchObject({ type: 'link', href: 'my doc.md' })
+  })
+
+  it('parses a spaced image target back to an image with the full src', () => {
+    const snippet = markdownLinksFromUriList(
+      'file:///C:/work/project/img/my%20pic.png',
+      TARGET_DIR,
+      'win32',
+    )
+    expect(snippet).toBe('![${1:alt text}](<img/my pic.png>)')
+
+    const node = parseMarkdown(snippet!.replace('${1:alt text}', 'alt'))[0]
+    expect(node?.type).toBe('paragraph')
+    if (node?.type !== 'paragraph') throw new Error('expected a paragraph')
+    expect(node.children[0]).toMatchObject({ type: 'image', src: 'img/my pic.png' })
   })
 })
 

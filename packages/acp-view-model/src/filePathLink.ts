@@ -3,20 +3,37 @@
  *  File-path detection for rendered markdown — recognizes bare filesystem paths
  *  in plain text (e.g. `src/foo/bar.ts:10:5`) so they can become clickable links.
  *
- *  The grammar mirrors the terminal's link provider: Windows/Unix absolute paths,
- *  relative paths that carry at least one directory separator, and an optional
- *  `:line:col` / `(line,col)` location suffix. The directory-separator rule is
- *  deliberate — it keeps bare words like `package.json` or `index.ts` from being
- *  mistaken for links. Explicit markdown links (`[x](index.ts)`) bypass this and
- *  are always treated as paths, since they signal intent.
+ *  Two layers on purpose:
+ *    - The strict regex grammar below is the fast pre-filter. It never lets a
+ *      space into a path segment, because `(SEG+ ?)*`-style quantifiers would
+ *      re-introduce the `(a+)+` catastrophic backtracking that once froze the
+ *      renderer on an 8KB base64 data URL (see filePathLink.test.ts).
+ *    - `matchFilePathAt` / `findFilePaths` then extend a strict match across
+ *      spaces with a deterministic, single-pass scanner. A space-separated word
+ *      is absorbed only when it is followed by a directory separator, a known
+ *      extension, or a `:line[:col]` suffix — so `C:\repo is great` stops at
+ *      `C:\repo` while `…\Universe Editor\triggers\runs\…` links whole.
+ *
+ *  Bounded contexts (explicit markdown links, images, angle autolinks, inline
+ *  code, `@` mentions) already have a delimiter, so they use the looser
+ *  `parseBoundedPath`: spaces and ASCII parens are allowed inside segments.
+ *
+ *  The grammar mirrors the terminal's link provider: Windows/Unix absolute
+ *  paths, relative paths that carry at least one directory separator, and an
+ *  optional `:line:col` / `(line,col)` location suffix. The directory-separator
+ *  rule is deliberate — it keeps bare words like `package.json` or `index.ts`
+ *  from being mistaken for links. Explicit markdown links (`[x](index.ts)`)
+ *  bypass this and are always treated as paths, since they signal intent.
  *--------------------------------------------------------------------------------------------*/
 
 // Known file extensions, alphabetical. Order is irrelevant because EXT_TAIL
 // anchors the end of the extension (see below) — the regex backtracks to the
 // longest valid extension regardless of listing order.
-const EXTS = [
+const EXT_LIST = [
   'astro',
+  'avif',
   'bash',
+  'bmp',
   'c',
   'cc',
   'cfg',
@@ -33,6 +50,7 @@ const EXTS = [
   'ex',
   'exs',
   'fish',
+  'gif',
   'go',
   'gradle',
   'graphql',
@@ -41,8 +59,11 @@ const EXTS = [
   'hs',
   'htm',
   'html',
+  'ico',
   'ini',
   'java',
+  'jpeg',
+  'jpg',
   'js',
   'json',
   'json5',
@@ -59,6 +80,7 @@ const EXTS = [
   'mts',
   'php',
   'pl',
+  'png',
   'properties',
   'proto',
   'ps1',
@@ -74,6 +96,7 @@ const EXTS = [
   'sql',
   'styl',
   'svelte',
+  'svg',
   'swift',
   'tf',
   'toml',
@@ -81,12 +104,16 @@ const EXTS = [
   'tsx',
   'txt',
   'vue',
+  'webp',
   'xml',
   'yaml',
   'yml',
   'zig',
   'zsh',
-].join('|')
+] as const
+
+const EXTS = EXT_LIST.join('|')
+const EXT_SET: ReadonlySet<string> = new Set(EXT_LIST)
 
 // The extension must be followed by a non-extension character (or end / a
 // location suffix). Without this, `.jsonl` matches `js` and leaves `onl`, and
@@ -155,26 +182,44 @@ const UNIX_ABS_DIR = `\\.{0,2}/(?:${CJK_REL_SEG}+/)*${CJK_REL_SEG}+`
 // Optional :line[:col] | :line-endLine | (line,col). The colon form accepts either
 // a column (`:9:17`) or an end line for a range (`:9-17`); the paren form stays
 // `(line,col)` only — a `(9,17)` range would be ambiguous with column 17.
-const LOC = `(?::(\\d+)(?::(\\d+)|-(\\d+))?|\\((\\d+)(?:,(\\d+))?\\))?`
+const LOC_BODY = '(?::(\\d+)(?::(\\d+)|-(\\d+))?|\\((\\d+)(?:,(\\d+))?\\))'
+const LOC = `(?:${LOC_BODY})?`
 
 /**
- * The path-with-optional-location pattern, for reuse (e.g. the terminal link
- * provider). Relative paths stay extension-anchored — a terminal dump can't
- * disambiguate `读/写` from prose — but absolute (drive / leading-slash) paths
- * match without an extension since they may point at a directory.
+ * The path-with-optional-location pattern, for consumers that need the raw
+ * strict grammar. This is the STRICT, space-free pre-filter — new consumers
+ * should use {@link matchFilePathAt} / {@link findFilePaths}, which extend
+ * matches across conservative spaces.
  */
 export const FILE_PATH_PATTERN = `(${WIN_ABS_DIR}|${UNIX_ABS_DIR}|${WIN_ABS}|${UNIX_ABS}|${REL})${LOC}`
 
-// Anchored at the start of a slice so callers can probe position-by-position.
-// Both flavors carry NAL, so both need the `u` flag.
+// Anchored at a caller-chosen index (sticky flag `y`) so the scanner never has
+// to slice the remaining text. Both flavors carry NAL, so both need `u`.
 const FILE_PATH_AT_RE = new RegExp(
-  `^(${WIN_ABS_DIR}|${UNIX_ABS_DIR}|${WIN_ABS}|${UNIX_ABS}|${REL})${LOC}`,
-  'u',
+  `(${WIN_ABS_DIR}|${UNIX_ABS_DIR}|${WIN_ABS}|${UNIX_ABS}|${REL})${LOC}`,
+  'uy',
 )
 const AT_FILE_PATH_AT_RE = new RegExp(
-  `^@(${WIN_ABS_NO_EXT}|${UNIX_ABS_NO_EXT}|${REL_NO_EXT})${LOC}`,
-  'u',
+  `@(${WIN_ABS_NO_EXT}|${UNIX_ABS_NO_EXT}|${REL_NO_EXT})${LOC}`,
+  'uy',
 )
+// Extension-less relative prefixes are tried only after the strict grammar
+// fails. They let `assets/my pic.png` / `docs/My Folder/readme.md` start a
+// match; buildMatch rejects the prefix again unless the space scanner finds a
+// path signal, so `and/or` / `2024/01/02` stay text.
+const RELAXED_PATH_AT_RE = new RegExp(
+  `(${WIN_ABS_DIR}|${UNIX_ABS_DIR}|${WIN_ABS}|${UNIX_ABS}|${REL_NO_EXT})`,
+  'uy',
+)
+// Must-hit location suffix, used by the space scanner at the end of a word.
+const LOC_AT_RE = new RegExp(LOC_BODY, 'uy')
+// Candidate discovery for findFilePaths: REL_NO_EXT is a superset of REL, so a
+// single global pass sees both strict and space-extendable starts.
+const SCAN_RE = new RegExp(
+  `(${WIN_ABS_DIR}|${UNIX_ABS_DIR}|${WIN_ABS}|${UNIX_ABS}|${REL_NO_EXT})${LOC}`,
+  'gu',
+)
+
 // Preceding-char guard: a CJK letter/number just before the match means we're
 // mid-word (`我的读/写` must not start a path at `读`). ASCII word chars are
 // handled by a separate cheap test.
@@ -188,6 +233,12 @@ export interface FilePathMatch {
   readonly line: number | undefined
   readonly col: number | undefined
   readonly endLine: number | undefined
+}
+
+/** A {@link FilePathMatch} found by {@link findFilePaths}, with its text range. */
+export interface FilePathScanMatch extends FilePathMatch {
+  readonly index: number
+  readonly end: number
 }
 
 export interface FilePathTarget {
@@ -205,6 +256,17 @@ export interface FilePathLocation {
   readonly endLine: number | undefined
 }
 
+interface LocationMatch extends FilePathLocation {
+  readonly end: number
+}
+
+interface SpacedExtension extends FilePathLocation {
+  /** End of the path (before any location suffix). */
+  readonly pathEnd: number
+  /** End of the whole match (including any location suffix). */
+  readonly fullEnd: number
+}
+
 /**
  * Extract (line, col, endLine) from a match of any regex that embeds {@link LOC}.
  * The path is always capture group 1; {@link LOC}'s own groups are 2..6 — the
@@ -217,8 +279,30 @@ export function parseFilePathLocation(m: RegExpExecArray): FilePathLocation {
   return { line, col, endLine }
 }
 
+/** Extract LOC fields from a bare {@link LOC_BODY} match (groups 1..5). */
+function parseLocationGroups(m: RegExpExecArray): FilePathLocation {
+  const line = parseInt(m[1] ?? m[4] ?? '', 10) || undefined
+  const col = parseInt(m[2] ?? m[5] ?? '', 10) || undefined
+  const endLine = parseInt(m[3] ?? '', 10) || undefined
+  return { line, col, endLine }
+}
+
 export function stripFilePathLinkPrefix(href: string): string {
   return href.startsWith('@') && href.length > 1 ? href.slice(1) : href
+}
+
+/**
+ * Unwrap a CommonMark angle-wrapped destination: `[x](<my file.md>)` stores the
+ * target as `<my file.md>`, and paste/drop link generation (`encodeLinkTarget`)
+ * emits exactly that form for paths with spaces or parens. Only one outer pair is
+ * removed; the result still goes through the normal safety predicates.
+ */
+export function unwrapAngleDestination(href: string): string {
+  const trimmed = href.trim()
+  if (trimmed.length >= 2 && trimmed.startsWith('<') && trimmed.endsWith('>')) {
+    return trimmed.slice(1, -1).trim()
+  }
+  return href
 }
 
 /** True for a Windows drive-absolute path like `C:\foo` or `D:/foo` (one letter + `:` + separator). */
@@ -232,36 +316,25 @@ export function isWindowsDrivePath(p: string): boolean {
  * scan so it runs once per character at most.
  */
 export function matchFilePathAt(text: string, i: number): FilePathMatch | null {
-  // Avoid matching mid-token: a preceding ASCII word char (`xsrc/a.ts`) or a
-  // preceding CJK letter/number (so `我的读/写` doesn't start a path at `读`).
-  if (i > 0 && /[A-Za-z0-9_]/.test(text[i - 1] ?? '')) return null
-  if (i > 0 && PREV_CJK_RE.test(text[i - 1] ?? '')) return null
-  // A preceding '/' means we're the tail of something already scanned past —
-  // e.g. the `/path` part of `https://host/path` — not a path start. (Interior
-  // positions of a real match are never probed: the parser jumps past a match.)
-  if (i > 0 && text[i - 1] === '/') return null
-  // A preceding '<' means we're inside an XML/HTML-style closing tag
-  // (`</summary>`): the '/' is tag syntax, not a path start.
-  if (i > 0 && text[i - 1] === '<') return null
-  const slice = text.slice(i)
-  const atPrefixed = slice.startsWith('@')
-  const m = atPrefixed ? AT_FILE_PATH_AT_RE.exec(slice) : FILE_PATH_AT_RE.exec(slice)
-  if (!m) return null
-  const full = m[0]
-  const path = m[1] ?? ''
-  const { line, col, endLine } = parseFilePathLocation(m)
-  return { full, path, line, col, endLine }
+  if (!passesStartGuards(text, i)) return null
+  const atPrefixed = text[i] === '@'
+  const strict = execAt(atPrefixed ? AT_FILE_PATH_AT_RE : FILE_PATH_AT_RE, text, i)
+  if (strict) return buildMatch(text, i, atPrefixed, strict)
+  if (atPrefixed) return null
+  const relaxed = execAt(RELAXED_PATH_AT_RE, text, i)
+  return relaxed ? buildMatch(text, i, false, relaxed) : null
 }
 
 /**
  * Match when the *entire* string is exactly one file path (plus optional
  * location). Used for backtick-wrapped inline code like `` `src/a.ts` `` — the
  * directory-separator rule still applies, so a bare `` `package.json` `` is not
- * treated as a link.
+ * treated as a link. Because the whole string is already bounded, this form
+ * allows spaces and ASCII parens inside segments (`./my file.md`,
+ * `C:\Program Files (x86)`).
  */
 export function matchFullFilePath(text: string): FilePathMatch | null {
-  const m = matchFilePathAt(text, 0)
-  return m && m.full === text ? m : null
+  return parseBoundedPath(text, { requireCleanFirstSegment: true })
 }
 
 /**
@@ -274,8 +347,9 @@ export function matchFullFilePath(text: string): FilePathMatch | null {
  * (`[vscode](D:/workspace/vscode)`).
  */
 export function looksLikeFilePath(href: string): boolean {
-  const atPrefixed = href.startsWith('@')
-  const target = stripFilePathLinkPrefix(href)
+  const unwrapped = unwrapAngleDestination(href)
+  const atPrefixed = unwrapped.startsWith('@')
+  const target = stripFilePathLinkPrefix(unwrapped)
   // A Windows drive path (`D:\…`) superficially matches the URL-scheme test
   // below (`D:` reads as a scheme), so short-circuit it as a path first.
   if (isWindowsDrivePath(target)) return true
@@ -292,7 +366,9 @@ export function looksLikeFilePath(href: string): boolean {
   // extension — they too may point at a directory.
   if (pathWithLocation.startsWith('/')) return true
   if (/^[a-z][a-z0-9+.-]*:/i.test(target)) return false // has a URL scheme
-  return false
+  // Space-bearing paths are only accepted here (explicit hrefs / autolinks),
+  // never by the bare-text scanner unless the space word carries a path signal.
+  return parseBoundedPath(pathWithLocation, { requireCleanFirstSegment: false }) !== null
 }
 
 /** Split a `path:line[:col]` / `path:line-endLine` / `path(line,col)` href into its parts. */
@@ -310,7 +386,7 @@ export function splitFilePathLocation(href: string): {
 
 /** Split an explicit markdown file href into path, optional location, and optional #fragment. */
 export function splitFilePathTarget(href: string): FilePathTarget {
-  const target = stripFilePathLinkPrefix(href)
+  const target = stripFilePathLinkPrefix(unwrapAngleDestination(href))
   const { pathWithLocation, fragment } = splitFilePathFragment(target)
   const { path, line, col, endLine } = splitFilePathLocation(pathWithLocation)
   return {
@@ -320,6 +396,42 @@ export function splitFilePathTarget(href: string): FilePathTarget {
     ...(endLine !== undefined ? { endLine } : {}),
     ...(fragment !== undefined ? { fragment } : {}),
   }
+}
+
+/**
+ * Find every bare file path in {@link text}, left to right. Used by the code
+ * block post-processor and the terminal link provider so both get the same
+ * space-aware grammar (and the same mid-word / URL-tail guards) as rendered
+ * prose. Matches never overlap: after an accepted match the scan jumps past it.
+ */
+export function findFilePaths(text: string): readonly FilePathScanMatch[] {
+  const out: FilePathScanMatch[] = []
+  SCAN_RE.lastIndex = 0
+  let m: RegExpExecArray | null
+  while ((m = SCAN_RE.exec(text)) !== null) {
+    const start = m.index
+    const candidateLength = m[0].length
+    if (candidateLength === 0) {
+      SCAN_RE.lastIndex = start + 1
+      continue
+    }
+    if (!passesStartGuards(text, start)) {
+      SCAN_RE.lastIndex = start + candidateLength
+      continue
+    }
+    const match = buildMatch(text, start, false, m)
+    if (match) {
+      out.push({ ...match, index: start, end: start + match.full.length })
+      SCAN_RE.lastIndex = start + match.full.length
+    } else {
+      // Rejected candidates are extension-less relative prefixes (`and/or`,
+      // `2024/01/02`). Skipping the whole candidate keeps the scan linear; any
+      // valid path inside it would itself end in a known extension and would
+      // therefore have been accepted as the longer match.
+      SCAN_RE.lastIndex = start + candidateLength
+    }
+  }
+  return out
 }
 
 function splitFilePathFragment(href: string): {
@@ -333,4 +445,274 @@ function splitFilePathFragment(href: string): {
     pathWithLocation: href.slice(0, index),
     fragment: fragment.length > 0 ? fragment : undefined,
   }
+}
+
+function passesStartGuards(text: string, i: number): boolean {
+  // Avoid matching mid-token: a preceding ASCII word char (`xsrc/a.ts`) or a
+  // preceding CJK letter/number (so `我的读/写` doesn't start a path at `读`).
+  if (i > 0 && /[A-Za-z0-9_]/.test(text[i - 1] ?? '')) return false
+  if (i > 0 && PREV_CJK_RE.test(text[i - 1] ?? '')) return false
+  // A preceding '/' means we're the tail of something already scanned past —
+  // e.g. the `/path` part of `https://host/path` — not a path start. (Interior
+  // positions of a real match are never probed: the parser jumps past a match.)
+  if (i > 0 && text[i - 1] === '/') return false
+  // `</summary>` / `</etc/app/config>`: the '/' is XML closing-tag syntax, not
+  // a path root. Only the `</` shape is blocked; `<C:\…>` (angle autolink) and
+  // `<C:/…>` must still be able to start at the drive letter.
+  if (i > 0 && text[i - 1] === '<' && text[i] === '/') return false
+  return true
+}
+
+function execAt(re: RegExp, text: string, i: number): RegExpExecArray | null {
+  re.lastIndex = i
+  const m = re.exec(text)
+  return m && m.index === i ? m : null
+}
+
+/**
+ * Build a match from a regex hit and, when the hit is a directory-shaped prefix,
+ * try to extend it across spaces. Strict hits that already end in a known
+ * extension are never extended — `C:\a\b.md c/d.ts` must stay two things, not
+ * one path.
+ */
+function buildMatch(
+  text: string,
+  start: number,
+  atPrefixed: boolean,
+  m: RegExpExecArray,
+): FilePathMatch | null {
+  const basePath = m[1] ?? ''
+  if (basePath.length === 0) return null
+  const pathStart = start + (atPrefixed ? 1 : 0)
+  const baseEnd = pathStart + basePath.length
+  const fullEnd = start + m[0].length
+  const baseLocation = parseFilePathLocation(m)
+  const strict: FilePathMatch = {
+    full: text.slice(start, fullEnd),
+    path: basePath,
+    line: baseLocation.line,
+    col: baseLocation.col,
+    endLine: baseLocation.endLine,
+  }
+  if (fullEnd > baseEnd) return strict // already carries a location suffix
+  if (endsWithKnownExtension(basePath)) return strict
+
+  const rooted = atPrefixed || isRootedPath(basePath)
+  if (!rooted && !basePath.includes('/') && !basePath.includes('\\')) return null
+
+  const extension = extendSpacedPath(text, baseEnd)
+  if (extension) {
+    const candidatePath = text.slice(pathStart, extension.pathEnd)
+    if (rooted || endsWithKnownExtension(candidatePath)) {
+      return {
+        full: text.slice(start, extension.fullEnd),
+        path: candidatePath,
+        line: extension.line,
+        col: extension.col,
+        endLine: extension.endLine,
+      }
+    }
+    return null
+  }
+  return rooted ? strict : null
+}
+
+/**
+ * Conservative space extension. Walks forward from the end of a strict match
+ * and absorbs:
+ *   - ordinary separator + segment runs (`…\Universe Editor\triggers`);
+ *   - a space word followed by `/`/`\` and a non-space segment char;
+ *   - a space word followed by a location suffix;
+ *   - a space word that itself ends in a known extension (`my report.md`).
+ * Everything else stops the match, so prose after a path is preserved:
+ * `E:\repo\release 目录` and `C:\repo is great` stop before the space word.
+ */
+function extendSpacedPath(text: string, baseEnd: number): SpacedExtension | null {
+  let pos = baseEnd
+  let lastEnd = baseEnd
+  let extended = false
+  while (pos < text.length) {
+    const ch = text[pos]
+    if (ch === '/' || ch === '\\') {
+      const next = scanSegment(text, pos + 1)
+      if (next === pos + 1) break
+      pos = next
+      lastEnd = pos
+      continue
+    }
+    if (ch !== ' ') break
+
+    let wordStart = pos
+    while (wordStart < text.length && text[wordStart] === ' ') wordStart++
+    const wordEnd = scanSegment(text, wordStart)
+    if (wordEnd === wordStart) break
+    const after = text[wordEnd]
+
+    if ((after === '/' || after === '\\') && text[wordEnd + 1] !== ' ') {
+      extended = true
+      lastEnd = wordEnd
+      pos = wordEnd
+      continue
+    }
+    const loc = matchLocationAt(text, wordEnd)
+    if (loc) {
+      return {
+        pathEnd: wordEnd,
+        fullEnd: loc.end,
+        line: loc.line,
+        col: loc.col,
+        endLine: loc.endLine,
+      }
+    }
+    if (endsWithKnownExtensionAt(text, wordStart, wordEnd)) {
+      return {
+        pathEnd: wordEnd,
+        fullEnd: wordEnd,
+        line: undefined,
+        col: undefined,
+        endLine: undefined,
+      }
+    }
+    break
+  }
+  if (!extended) return null
+  const loc = matchLocationAt(text, lastEnd)
+  return {
+    pathEnd: lastEnd,
+    fullEnd: loc?.end ?? lastEnd,
+    line: loc?.line,
+    col: loc?.col,
+    endLine: loc?.endLine,
+  }
+}
+
+/** Scan one path segment, returning the index just past it. */
+function scanSegment(text: string, start: number): number {
+  let i = start
+  while (i < text.length) {
+    const cp = text.codePointAt(i)
+    if (cp === undefined) break
+    const ch = String.fromCodePoint(cp)
+    if (!isSegmentChar(ch)) break
+    i += ch.length
+  }
+  return i
+}
+
+/**
+ * A path-segment character: ASCII printable except whitespace, quotes, angle
+ * brackets, shell/markdown delimiters; non-ASCII only letters/numbers (CJK is
+ * allowed, full-width punctuation and emoji are boundaries).
+ */
+function isSegmentChar(ch: string): boolean {
+  if (ch === '/' || ch === '\\' || ch === ':') return false
+  const cp = ch.codePointAt(0)
+  if (cp === undefined) return false
+  if (cp < 0x80) return !/[\s\x00-\x1f"'`<>|*?,;{}()\[\]]/.test(ch)
+  return /^[\p{L}\p{N}]$/u.test(ch)
+}
+
+/** Bounded contexts additionally accept spaces and ASCII parentheses. */
+function isBoundedSegmentChar(ch: string): boolean {
+  return isSegmentChar(ch) || ch === ' ' || ch === '(' || ch === ')'
+}
+
+function isRootedPath(p: string): boolean {
+  return isWindowsDrivePath(p) || p.startsWith('/') || p.startsWith('./') || p.startsWith('../')
+}
+
+function matchLocationAt(text: string, i: number): LocationMatch | null {
+  LOC_AT_RE.lastIndex = i
+  const m = LOC_AT_RE.exec(text)
+  if (!m) return null
+  return { ...parseLocationGroups(m), end: i + m[0].length }
+}
+
+/** True when the final segment ends in one of {@link EXT_LIST}. */
+function endsWithKnownExtension(path: string): boolean {
+  let end = path.length
+  while (end > 0 && (path[end - 1] === '/' || path[end - 1] === '\\')) end--
+  const dot = path.lastIndexOf('.', end - 1)
+  if (dot < 0) return false
+  const separator = Math.max(path.lastIndexOf('/', dot), path.lastIndexOf('\\', dot))
+  if (dot <= separator + 1) return false
+  return EXT_SET.has(path.slice(dot + 1, end))
+}
+
+function endsWithKnownExtensionAt(text: string, start: number, end: number): boolean {
+  return endsWithKnownExtension(text.slice(start, end))
+}
+
+interface BoundedPathOptions {
+  readonly splitFragment?: boolean
+  /** Inline code may be prose: reject a first segment that itself contains a space. */
+  readonly requireCleanFirstSegment?: boolean
+}
+
+/**
+ * Validate an already-delimited path (explicit href, image src, autolink,
+ * inline code). Spaces and ASCII parens are allowed inside segments; absolute
+ * paths may omit an extension (directory), relative paths still need a directory
+ * separator (except an explicit href naming a spaced same-directory file with a
+ * known extension) and — unless they are `@` mentions — a known extension.
+ */
+function parseBoundedPath(input: string, options?: BoundedPathOptions): FilePathMatch | null {
+  const target = unwrapAngleDestination(input)
+  if (target.length === 0) return null
+  const atPrefixed = target.startsWith('@')
+  let body = stripFilePathLinkPrefix(target)
+  if (options?.splitFragment === true) {
+    body = splitFilePathFragment(body).pathWithLocation
+  }
+  const { path, line, col, endLine } = splitFilePathLocation(body)
+  if (!isBoundedPathBody(path, atPrefixed, options?.requireCleanFirstSegment === true)) {
+    return null
+  }
+  return { full: target, path, line, col, endLine }
+}
+
+function isBoundedPathBody(
+  path: string,
+  atPrefixed: boolean,
+  requireCleanFirstSegment: boolean,
+): boolean {
+  if (path.length === 0) return false
+  const drive = isWindowsDrivePath(path)
+  // A non-drive scheme (`javascript:`, `file:`, `data:`) is never a path.
+  if (!drive && /^[a-z][a-z0-9+.-]*:/i.test(path)) return false
+
+  let rest = path
+  let rooted = false
+  if (drive) {
+    rooted = true
+    rest = path.slice(3)
+  } else if (path.startsWith('/')) {
+    rooted = true
+    rest = path.slice(1)
+  } else if (path.startsWith('./') || path.startsWith('../')) {
+    rooted = true
+  }
+
+  const segments = rest.split(/[/\\]/)
+  if (segments.length === 0) return false
+  for (const segment of segments) {
+    if (segment.length === 0) return false
+    if (segment !== segment.trim()) return false
+    for (const ch of segment) {
+      if (!isBoundedSegmentChar(ch)) return false
+    }
+  }
+
+  if (!rooted) {
+    const hasSeparator = path.includes('/') || path.includes('\\')
+    if (!hasSeparator) {
+      // A delimited explicit href may name a same-directory file with a space
+      // (`[x](<my doc.md>)`, what paste/drop emits). Inline code stays stricter:
+      // its whole span can be prose, so only its clean-first-segment form passes.
+      return !requireCleanFirstSegment && path.includes(' ') && endsWithKnownExtension(path)
+    }
+    if (!atPrefixed && !endsWithKnownExtension(path)) return false
+    if (requireCleanFirstSegment && (segments[0]?.includes(' ') ?? false)) return false
+  }
+  return true
 }
