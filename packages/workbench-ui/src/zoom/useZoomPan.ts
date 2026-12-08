@@ -44,6 +44,8 @@ export interface UseZoomPanResult {
   readonly zoomIn: () => void
   readonly zoomOut: () => void
   readonly zoomBy: (factor: number) => void
+  /** Jump to an absolute scale (clamped), optionally recentering the content. */
+  readonly zoomTo: (scale: number, options?: { readonly resetPan?: boolean | undefined }) => void
   readonly panBy: (dx: number, dy: number) => void
 }
 
@@ -189,6 +191,28 @@ export function useZoomPan({
     [contentRef, maxScale, minScale, viewportRef],
   )
 
+  const zoomTo = useCallback(
+    (scale: number, options?: { readonly resetPan?: boolean | undefined }): void => {
+      const viewport = viewportRef.current
+      if (!viewport) return
+      const content = contentRef?.current ?? viewport
+      const viewportRect = viewport.getBoundingClientRect()
+      const contentRect = content.getBoundingClientRect()
+      // Anchor on the viewport centre so an absolute jump (e.g. image 100%)
+      // does not drift with the current pan.
+      const qx =
+        viewportRect.left + viewportRect.width / 2 - (contentRect.left + contentRect.width / 2)
+      const qy =
+        viewportRect.top + viewportRect.height / 2 - (contentRect.top + contentRect.height / 2)
+      setTransform((prev) => {
+        const nextScale = clampZoom(scale, minScale, maxScale)
+        if (options?.resetPan === true) return { scale: nextScale, x: 0, y: 0 }
+        return anchoredZoom(prev, nextScale, qx, qy)
+      })
+    },
+    [contentRef, maxScale, minScale, viewportRef],
+  )
+
   const reset = useCallback((): void => setTransform(IDENTITY_ZOOM), [])
   const zoomIn = useCallback((): void => zoomBy(ZOOM_IN_FACTOR), [zoomBy])
   const zoomOut = useCallback((): void => zoomBy(ZOOM_OUT_FACTOR), [zoomBy])
@@ -206,6 +230,7 @@ export function useZoomPan({
     zoomIn,
     zoomOut,
     zoomBy,
+    zoomTo,
     panBy,
   }
 }

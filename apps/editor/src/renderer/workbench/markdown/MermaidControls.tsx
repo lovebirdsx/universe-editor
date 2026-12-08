@@ -1,11 +1,18 @@
 /*---------------------------------------------------------------------------------------------
  *  Copyright (c) Universe Editor Authors. All rights reserved.
- *  Toolbar shared by the inline Mermaid viewport and the expanded overlay.
+ *  Toolbar shared by the inline Mermaid viewport and the expanded overlay. The
+ *  zoom buttons come from the shared ZoomControls builder; icons, labels, CSS
+ *  classes and test ids stay app-specific.
  *--------------------------------------------------------------------------------------------*/
 
 import { Maximize2, RotateCcw, X, ZoomIn, ZoomOut } from 'lucide-react'
 import { localize } from '@universe-editor/platform'
-import type { UseZoomPanResult } from '@universe-editor/workbench-ui'
+import {
+  createZoomControlButtons,
+  ZoomControls,
+  type UseZoomPanResult,
+  type ZoomControlButton,
+} from '@universe-editor/workbench-ui'
 import styles from './markdown.module.css'
 
 export interface MermaidControlsProps {
@@ -26,73 +33,56 @@ export function MermaidControls({ variant, zoom, onExpand, onClose }: MermaidCon
   const closeLabel = localize('markdown.mermaid.close', 'Close')
   // Inline buttons also advertise the keys the `f` hint mode overlays on them.
   const hintKeys = variant === 'inline'
+
+  const buttons: ZoomControlButton[] = []
+  if (variant === 'overlay' && onClose !== undefined) {
+    buttons.push({
+      key: 'close',
+      icon: <X size={14} strokeWidth={2} aria-hidden="true" />,
+      label: closeLabel,
+      tooltip: `${closeLabel} (q)`,
+      ariaKeyshortcuts: 'q Escape',
+      onClick: onClose,
+      testId: 'mermaid-close',
+    })
+  }
+  buttons.push(
+    ...createZoomControlButtons({
+      zoom,
+      labels: { zoomOut: zoomOutLabel, zoomIn: zoomInLabel, reset: resetLabel },
+      icons: {
+        zoomOut: <ZoomOut size={14} strokeWidth={2} aria-hidden="true" />,
+        zoomIn: <ZoomIn size={14} strokeWidth={2} aria-hidden="true" />,
+        reset: <RotateCcw size={14} strokeWidth={2} aria-hidden="true" />,
+      },
+      testIdFor: (kind) =>
+        kind === 'zoomOut'
+          ? `mermaid-zoom-out-${variant}`
+          : kind === 'zoomIn'
+            ? `mermaid-zoom-in-${variant}`
+            : `mermaid-reset-${variant}`,
+      hintKeys,
+    }),
+  )
+  if (variant === 'inline' && onExpand !== undefined) {
+    buttons.push({
+      key: 'expand',
+      icon: <Maximize2 size={14} strokeWidth={2} aria-hidden="true" />,
+      label: expandLabel,
+      tooltip: `${expandLabel} (e)`,
+      ariaKeyshortcuts: 'e',
+      hintKeys: 'e',
+      onClick: onExpand,
+      testId: 'mermaid-expand',
+    })
+  }
+
   return (
-    <div className={styles['mermaidControls']} data-testid={`mermaid-controls-${variant}`}>
-      {variant === 'overlay' && onClose !== undefined ? (
-        <button
-          type="button"
-          className={styles['mermaidControlButton']}
-          data-tooltip={`${closeLabel} (q)`}
-          aria-label={closeLabel}
-          aria-keyshortcuts="q Escape"
-          onClick={onClose}
-          data-testid="mermaid-close"
-        >
-          <X size={14} strokeWidth={2} aria-hidden="true" />
-        </button>
-      ) : null}
-      <button
-        type="button"
-        className={styles['mermaidControlButton']}
-        data-tooltip={`${zoomOutLabel} (o)`}
-        aria-label={zoomOutLabel}
-        aria-keyshortcuts="o -"
-        data-hint-keys={hintKeys ? 'o,-' : undefined}
-        onClick={zoom.zoomOut}
-        disabled={!zoom.canZoomOut}
-        data-testid={`mermaid-zoom-out-${variant}`}
-      >
-        <ZoomOut size={14} strokeWidth={2} aria-hidden="true" />
-      </button>
-      <button
-        type="button"
-        className={styles['mermaidControlButton']}
-        data-tooltip={`${zoomInLabel} (i)`}
-        aria-label={zoomInLabel}
-        aria-keyshortcuts="i + ="
-        data-hint-keys={hintKeys ? 'i,+,=' : undefined}
-        onClick={zoom.zoomIn}
-        disabled={!zoom.canZoomIn}
-        data-testid={`mermaid-zoom-in-${variant}`}
-      >
-        <ZoomIn size={14} strokeWidth={2} aria-hidden="true" />
-      </button>
-      <button
-        type="button"
-        className={styles['mermaidControlButton']}
-        data-tooltip={`${resetLabel} (r)`}
-        aria-label={resetLabel}
-        aria-keyshortcuts="r 0"
-        data-hint-keys={hintKeys ? 'r,0' : undefined}
-        onClick={zoom.reset}
-        data-testid={`mermaid-reset-${variant}`}
-      >
-        <RotateCcw size={14} strokeWidth={2} aria-hidden="true" />
-      </button>
-      {variant === 'inline' && onExpand !== undefined ? (
-        <button
-          type="button"
-          className={styles['mermaidControlButton']}
-          data-tooltip={`${expandLabel} (e)`}
-          aria-label={expandLabel}
-          aria-keyshortcuts="e"
-          data-hint-keys="e"
-          onClick={onExpand}
-          data-testid="mermaid-expand"
-        >
-          <Maximize2 size={14} strokeWidth={2} aria-hidden="true" />
-        </button>
-      ) : null}
-    </div>
+    <ZoomControls
+      buttons={buttons}
+      className={styles['mermaidControls']}
+      buttonClassName={styles['mermaidControlButton']}
+      testId={`mermaid-controls-${variant}`}
+    />
   )
 }

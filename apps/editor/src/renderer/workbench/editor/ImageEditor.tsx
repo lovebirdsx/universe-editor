@@ -4,9 +4,12 @@
  *
  *  Renders the picture centered over a checkerboard transparency background,
  *  loaded via the `ue-file:` custom protocol (see main/ipc/imageProtocol.ts).
- *  Mirrors VSCode's media-preview: click toggles fit <-> 100%, Ctrl/Cmd+wheel
- *  zooms at the cursor, and the status bar shows pixel dimensions, byte size and
- *  the current zoom level while this editor is active.
+ *  The bitmap is laid out at its fit size and transformed by the shared
+ *  wheel-zoom / drag-pan controller, so identity means "fit window". Plain wheel
+ *  zooms at the cursor, dragging pans, double-click refits, and the same local
+ *  Vim-style keys as the expanded Mermaid viewer are accepted while the preview
+ *  has focus. The status bar shows pixel dimensions, file size and the natural
+ *  pixel zoom percentage while this editor is active.
  *--------------------------------------------------------------------------------------------*/
 
 import {
@@ -16,7 +19,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
-  type WheelEvent,
+  type SyntheticEvent,
 } from 'react'
 import {
   IEditorGroupsService,
@@ -27,19 +30,26 @@ import {
   type IEditorInput,
   type IStatusBarEntryAccessor,
 } from '@universe-editor/platform'
+import {
+  createZoomControlButtons,
+  useZoomPan,
+  useZoomViewKeyboard,
+  ZoomControls,
+} from '@universe-editor/workbench-ui'
+import { Maximize2, RotateCcw, ZoomIn, ZoomOut } from 'lucide-react'
 import { fileUriToImageUrl } from '../../../shared/imageResource.js'
 import { ImageEditorInput } from '../../services/editor/ImageEditorInput.js'
+import { ImageEditorFocusRegistry } from '../../services/editor/ImageEditorFocusRegistry.js'
 import { EditorGroupContext } from './EditorGroupContext.js'
 import { isEditorActivationPreservingFocus } from './editorTabsFocus.js'
 import { useService } from '../useService.js'
+import {
+  computeImageFitScale,
+  imageZoomPercent,
+  zoomLimitsForFitScale,
+  type ImageSize,
+} from './imageFit.js'
 import styles from './ImageEditor.module.css'
-
-const MIN_SCALE = 0.1
-const MAX_SCALE = 32
-
-function clamp(v: number, min: number, max: number): number {
-  return v < min ? min : v > max ? max : v
-}
 
 function formatSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
@@ -47,10 +57,13 @@ function formatSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 }
 
-interface NaturalSize {
-  readonly width: number
-  readonly height: number
+interface IStatusEntries {
+  dimensions: IStatusBarEntryAccessor | null
+  size: IStatusBarEntryAccessor | null
+  zoom: IStatusBarEntryAccessor | null
 }
+
+const NO_STATUS_ENTRIES: IStatusEntries = { dimensions: null, size: null, zoom: null }
 
 export function ImageEditor({ input }: { input: IEditorInput }) {
   const imageInput = input as ImageEditorInput
@@ -62,27 +75,73 @@ export function ImageEditor({ input }: { input: IEditorInput }) {
   const groupsService = useService(IEditorGroupsService)
   const group = useContext(EditorGroupContext)
 
-  const containerRef = useRef<HTMLDivElement | null>(null)
+  const rootRef = useRef<HTMLDivElement | null>(null)
+  // The viewport must exist on the first render: useZoomPan binds its native
+  // wheel/pointer listeners once on mount and never re-binds to a later element.
+  const viewportRef = useRef<HTMLDivElement | null>(null)
+  const contentRef = useRef<HTMLImageElement | null>(null)
 
-  const [natural, setNatural] = useState<NaturalSize | null>(null)
+  const [natural, setNatural] = useState<ImageSize | null>(null)
+  const [viewportSize, setViewportSize] = useState<ImageSize>({ width: 0, height: 0 })
   const [byteSize, setByteSize] = useState<number | null>(null)
   // null = stat has not answered yet. Render <img> only after the file is known
   // to exist; a restored tab whose image was deleted would otherwise fire a
   // `ue-file:` request on the first frame and log net::ERR_FILE_NOT_FOUND.
   const [available, setAvailable] = useState<boolean | null>(null)
   const [error, setError] = useState(false)
-  // `null` scale means "fit to viewport"; a number is an explicit zoom factor.
-  const [scale, setScale] = useState<number | null>(null)
 
   const activeGroup = groupsService.activeGroup
   const isActive = activeGroup === group && activeGroup.activeEditor === imageInput
 
+  const fitScale = natural === null ? 1 : computeImageFitScale(natural, viewportSize)
+  const { minScale, maxScale } = zoomLimitsForFitScale(fitScale)
+
+  const zoom = useZoomPan({
+    viewportRef,
+    contentRef,
+    wheelZoom: 'always',
+    minScale,
+    maxScale,
+  })
+  const { reset: resetZoom, zoomTo } = zoom
+
+  const actualSize = useCallback((): void => {
+    zoomTo(1 / fitScale, { resetPan: true })
+  }, [fitScale, zoomTo])
+
+  useZoomViewKeyboard({
+    targetRef: rootRef,
+    viewportRef,
+    zoom,
+    enableActualSize: true,
+    onActualSize: actualSize,
+    enabled: isActive && available === true && !error,
+  })
+
+  useLayoutEffect(() => {
+    const element = viewportRef.current
+    if (!element) return
+    const update = (): void => {
+      setViewportSize((prev) =>
+        prev.width === element.clientWidth && prev.height === element.clientHeight
+          ? prev
+          : { width: element.clientWidth, height: element.clientHeight },
+      )
+    }
+    update()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(update)
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [])
+
   useEffect(() => {
-    let cancelled = false
+    resetZoom()
     setAvailable(null)
     setNatural(null)
     setByteSize(null)
     setError(false)
+    let cancelled = false
     void fileService
       .stat(resource)
       .then((stat) => {
@@ -98,137 +157,167 @@ export function ImageEditor({ input }: { input: IEditorInput }) {
     return () => {
       cancelled = true
     }
-  }, [fileService, resource])
+  }, [fileService, resetZoom, resource])
 
-  const onLoad = useCallback((e: React.SyntheticEvent<HTMLImageElement>) => {
+  const onLoad = useCallback((e: SyntheticEvent<HTMLImageElement>) => {
     const img = e.currentTarget
     setNatural({ width: img.naturalWidth, height: img.naturalHeight })
     setError(false)
   }, [])
 
-  const zoomAt = useCallback((factor: number) => {
-    setScale((prev) => {
-      const base = prev ?? 1
-      return clamp(base * factor, MIN_SCALE, MAX_SCALE)
-    })
-  }, [])
-
-  const onWheel = useCallback(
-    (e: WheelEvent<HTMLDivElement>) => {
-      // Match VSCode: only zoom when Ctrl/Cmd is held, so a plain wheel scrolls.
-      if (!e.ctrlKey && !e.metaKey) return
-      e.preventDefault()
-      zoomAt(Math.exp(-e.deltaY * 0.002))
-    },
-    [zoomAt],
-  )
-
-  // Click toggles between fit and 100%, like VSCode's image preview.
-  const onClickImage = useCallback(() => {
-    setScale((prev) => (prev === null ? 1 : null))
-  }, [])
-
-  // Keyboard zoom while this editor is active (Ctrl/Cmd +/-/0).
-  useEffect(() => {
-    if (!isActive) return
-    const el = containerRef.current
-    if (!el) return
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (!e.ctrlKey && !e.metaKey) return
-      if (e.key === '=' || e.key === '+') {
-        e.preventDefault()
-        zoomAt(1.2)
-      } else if (e.key === '-') {
-        e.preventDefault()
-        zoomAt(1 / 1.2)
-      } else if (e.key === '0') {
-        e.preventDefault()
-        setScale(null)
-      }
-    }
-    el.addEventListener('keydown', onKeyDown)
-    return () => el.removeEventListener('keydown', onKeyDown)
-  }, [isActive, zoomAt])
-
-  // Status-bar entries — only while this editor is the active one.
-  const sizeEntry = useRef<IStatusBarEntryAccessor | null>(null)
-  const zoomEntry = useRef<IStatusBarEntryAccessor | null>(null)
-  const byteEntry = useRef<IStatusBarEntryAccessor | null>(null)
+  // Status-bar entries — only while this editor is the active one. Values are
+  // updated in place so panning/zooming does not churn the status bar.
+  const entriesRef = useRef<IStatusEntries>(NO_STATUS_ENTRIES)
+  const dimensionsText = natural ? `${natural.width}x${natural.height}` : '—'
+  const sizeText = byteSize !== null ? formatSize(byteSize) : '—'
+  const zoomText =
+    zoom.transform.scale === 1
+      ? localize('image.status.fit', 'Fit')
+      : `${imageZoomPercent(fitScale, zoom.transform.scale)}%`
 
   useEffect(() => {
     if (!isActive) return
-    const size = statusBarService.addEntry({
-      text: natural ? `${natural.width}x${natural.height}` : '—',
+    const dimensions = statusBarService.addEntry({
+      id: 'image.status.dimensions',
+      text: '—',
       tooltip: localize('image.status.dimensions', 'Image dimensions'),
       alignment: StatusBarAlignment.Right,
       priority: 101,
     })
-    const bytes = statusBarService.addEntry({
-      text: byteSize !== null ? formatSize(byteSize) : '—',
+    const size = statusBarService.addEntry({
+      id: 'image.status.size',
+      text: '—',
       tooltip: localize('image.status.size', 'File size'),
       alignment: StatusBarAlignment.Right,
       priority: 100,
     })
-    const zoom = statusBarService.addEntry({
-      text: scale === null ? localize('image.status.fit', 'Fit') : `${Math.round(scale * 100)}%`,
+    const zoomEntry = statusBarService.addEntry({
+      id: 'image.status.zoom',
+      text: localize('image.status.fit', 'Fit'),
       tooltip: localize('image.status.zoom', 'Zoom level'),
       alignment: StatusBarAlignment.Right,
       priority: 99,
     })
-    sizeEntry.current = size
-    byteEntry.current = bytes
-    zoomEntry.current = zoom
+    entriesRef.current = { dimensions, size, zoom: zoomEntry }
     return () => {
+      dimensions.dispose()
       size.dispose()
-      bytes.dispose()
-      zoom.dispose()
-      sizeEntry.current = null
-      byteEntry.current = null
-      zoomEntry.current = null
+      zoomEntry.dispose()
+      entriesRef.current = NO_STATUS_ENTRIES
     }
-    // Recreate whenever the displayed values change; cheap and keeps text fresh.
-  }, [isActive, statusBarService, natural, byteSize, scale])
+  }, [isActive, statusBarService])
+
+  useEffect(() => {
+    entriesRef.current.dimensions?.update({
+      id: 'image.status.dimensions',
+      text: dimensionsText,
+      tooltip: localize('image.status.dimensions', 'Image dimensions'),
+      alignment: StatusBarAlignment.Right,
+      priority: 101,
+    })
+    entriesRef.current.size?.update({
+      id: 'image.status.size',
+      text: sizeText,
+      tooltip: localize('image.status.size', 'File size'),
+      alignment: StatusBarAlignment.Right,
+      priority: 100,
+    })
+    entriesRef.current.zoom?.update({
+      id: 'image.status.zoom',
+      text: zoomText,
+      tooltip: localize('image.status.zoom', 'Zoom level'),
+      alignment: StatusBarAlignment.Right,
+      priority: 99,
+    })
+    // isActive re-runs this after the add effect created the entries.
+  }, [dimensionsText, isActive, sizeText, zoomText])
 
   // Focus the container on activation so keyboard zoom works without a click.
   // The Vim tab strip keeps the keyboard while h/l moves between tabs; Enter or
   // Escape re-activates the editor (activationId bumps) and focus lands here.
+  // The registry lets ImageEditorInput.focus() reach this root before mount.
   const activationId = group?.activationId
+  useLayoutEffect(() => {
+    const root = rootRef.current
+    if (!root) return
+    const registration = ImageEditorFocusRegistry.register(
+      resource,
+      { focus: () => root.focus() },
+      { groupId: group?.id, ownerDocument: root.ownerDocument },
+    )
+    return () => registration.dispose()
+  }, [group?.id, resource])
+
   useLayoutEffect(() => {
     if (!isActive) return
     if (isEditorActivationPreservingFocus(group)) return
-    containerRef.current?.focus()
+    rootRef.current?.focus()
   }, [isActive, group, activationId])
 
-  const imgStyle =
-    scale === null
-      ? undefined
-      : { width: natural ? `${natural.width * scale}px` : undefined, maxWidth: 'none' as const }
+  const zoomButtons = createZoomControlButtons({
+    zoom,
+    labels: {
+      zoomOut: localize('image.zoom.out', 'Zoom out'),
+      zoomIn: localize('image.zoom.in', 'Zoom in'),
+      reset: localize('image.zoom.fit', 'Fit to window'),
+    },
+    icons: {
+      zoomOut: <ZoomOut size={14} strokeWidth={2} aria-hidden="true" />,
+      zoomIn: <ZoomIn size={14} strokeWidth={2} aria-hidden="true" />,
+      reset: <RotateCcw size={14} strokeWidth={2} aria-hidden="true" />,
+    },
+    testIdFor: (kind) =>
+      kind === 'zoomOut' ? 'image-zoom-out' : kind === 'zoomIn' ? 'image-zoom-in' : 'image-fit',
+    actualSize: {
+      label: localize('image.zoom.actualSize', 'Actual size'),
+      icon: <Maximize2 size={14} strokeWidth={2} aria-hidden="true" />,
+      onClick: actualSize,
+      testId: 'image-actual-size',
+    },
+  })
 
   return (
     <div
-      ref={containerRef}
+      ref={rootRef}
       className={styles['imageEditorRoot']}
       data-testid="image-editor"
       tabIndex={0}
-      onWheel={onWheel}
+      onPointerDownCapture={() => rootRef.current?.focus({ preventScroll: true })}
     >
-      {error ? (
-        <div className={styles['imageEditorMessage']}>
-          {localize('image.load.failed', 'Cannot display this image.')}
-        </div>
-      ) : available === true ? (
-        <div className={styles['imageEditorStage']}>
+      <div ref={viewportRef} className={styles['imageViewport']} data-testid="image-viewport">
+        {error ? (
+          <div className={styles['imageEditorMessage']}>
+            {localize('image.load.failed', 'Cannot display this image.')}
+          </div>
+        ) : available === true ? (
           <img
+            ref={contentRef}
             src={src}
             alt={imageInput.getName()}
-            className={scale === null ? styles['imageFit'] : styles['imageZoomed']}
+            className={styles['imageContent']}
+            data-testid="image-content"
             draggable={false}
             onLoad={onLoad}
             onError={() => setError(true)}
-            onClick={onClickImage}
-            {...(imgStyle ? { style: imgStyle } : {})}
+            style={{
+              ...(natural === null
+                ? {}
+                : {
+                    width: `${natural.width * fitScale}px`,
+                    height: `${natural.height * fitScale}px`,
+                  }),
+              transform: `translate(${zoom.transform.x}px, ${zoom.transform.y}px) scale(${zoom.transform.scale})`,
+            }}
           />
-        </div>
+        ) : null}
+      </div>
+      {available === true && !error ? (
+        <ZoomControls
+          buttons={zoomButtons}
+          className={styles['imageZoomControls']}
+          buttonClassName={styles['imageZoomButton']}
+          testId="image-zoom-controls"
+        />
       ) : null}
     </div>
   )

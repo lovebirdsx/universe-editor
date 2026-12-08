@@ -33,6 +33,8 @@ function Harness({
       <button data-testid="zoom-in" onClick={zoom.zoomIn} />
       <button data-testid="zoom-out" onClick={zoom.zoomOut} />
       <button data-testid="reset" onClick={zoom.reset} />
+      <button data-testid="zoom-to" onClick={() => zoom.zoomTo(2)} />
+      <button data-testid="zoom-to-reset-pan" onClick={() => zoom.zoomTo(3, { resetPan: true })} />
     </div>
   )
 }
@@ -200,5 +202,25 @@ describe('useZoomPan controls', () => {
     expect(state().scale).toBeGreaterThan(1)
     fireEvent.click(screen.getByTestId('reset'))
     expect(state()).toEqual({ scale: 1, x: 0, y: 0 })
+  })
+
+  it('jumps to an absolute scale and clamps it', () => {
+    render(<Harness minScale={0.5} maxScale={2} />)
+    fireEvent.click(screen.getByTestId('zoom-to'))
+    expect(state().scale).toBe(2)
+    fireEvent.click(screen.getByTestId('zoom-to-reset-pan'))
+    expect(state()).toEqual({ scale: 2, x: 0, y: 0 })
+  })
+
+  it('can reset the pan when jumping to a scale', () => {
+    render(<Harness />)
+    const viewport = screen.getByTestId('viewport')
+    fireEvent.pointerDown(viewport, { button: 0, pointerId: 1, clientX: 0, clientY: 0 })
+    fireEvent.pointerMove(document, { pointerId: 1, clientX: 10, clientY: 10 })
+    fireEvent.pointerUp(document, { pointerId: 1 })
+    expect(state()).toMatchObject({ x: 10, y: 10 })
+
+    fireEvent.click(screen.getByTestId('zoom-to-reset-pan'))
+    expect(state()).toEqual({ scale: 3, x: 0, y: 0 })
   })
 })

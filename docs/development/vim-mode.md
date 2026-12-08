@@ -120,6 +120,12 @@ Vim 模式是**工作台级**能力，不在 Monaco 内注册原生命令，也�
 
 surface 仲裁优先级（`vimSurfaceRegistry.ts` 的 `KIND_PRIORITY`）：`menu(8) > overlay(7) > list(6) = reader(6) > terminal(5) > editor(4) > tabs/activityBar/viewContainerTabs(3) > editorArea(2)`。同 kind 取嵌套更深者，再取后挂载者。菜单以虚拟焦点工作，注册后**始终 active**，因此零行菜单必须用 `enabled: false` 卸下。`editorArea` 是空编辑组的兜底 surface（有 active editor 时 `enabled: false`），优先级压到最低，任何真实 surface 都优先。
 
+### 局部缩放键盘（图片预览 / Mermaid 全屏）
+
+图片预览与 Mermaid 全屏**不注册 Vim surface**：它们把焦点放在自己的容器上（图片经 `ImageEditorInput.focus()` → `ImageEditorFocusRegistry`，Mermaid 全屏是模态 panel），分发器在上面的步骤 6 找不到 active surface，自然放行；按键由 `@universe-editor/workbench-ui` 的 `useZoomViewKeyboard`（`reduceZoomViewKey` + `useZoomPan`）在容器局部处理：`i`/`+`/`=` 放大、`o`/`-` 缩小、`r`/`0` 适应、`h`/`j`/`k`/`l` 平移、`d`/`u` 半屏；图片另有 `1` 切 100%。
+
+**不要给这两个视图再注册 surface**：局部监听与 Vim 分发会双处理同一击。若以后要纳入 Vim 键位表，必须同时移除局部 `keydown`，改走 `useVimSurface` + 命令。裸 `1` 在图片预览固定为 100%，因此其计数前缀不能以 `1` 开头（`2`–`9` 正常）。
+
 ## Surface 注册 API
 
 ```ts

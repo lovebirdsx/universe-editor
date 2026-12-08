@@ -4480,6 +4480,10 @@ export const ZH_CN_MESSAGES: MessageMap = {
   'image.status.fit': '适应窗口',
   'image.status.size': '文件大小',
   'image.status.zoom': '缩放级别',
+  'image.zoom.actualSize': '原始大小',
+  'image.zoom.fit': '适应窗口',
+  'image.zoom.in': '放大',
+  'image.zoom.out': '缩小',
 
   // --- Theme errors ---
   'error.cannotParseJson': '解析 JSON 主题文件时出错：{errors}',

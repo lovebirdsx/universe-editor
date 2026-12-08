@@ -1,12 +1,14 @@
 /*---------------------------------------------------------------------------------------------
  *  Copyright (c) Universe Editor Authors. All rights reserved.
  *  ImageEditor styles — centered picture over a checkerboard transparency
- *  backdrop, mirroring VSCode's image preview.
+ *  backdrop, mirroring VSCode's image preview. The viewport stays fixed; the
+ *  image itself is transformed by useZoomPan (fit = identity).
  *--------------------------------------------------------------------------------------------*/
 
 .imageEditorRoot {
+  position: relative;
   height: 100%;
-  overflow: auto;
+  overflow: hidden;
   outline: none;
   background-color: var(--vscode-editor-background, #1e1e1e);
   /* Checkerboard so transparent regions read as transparent, not black. */
@@ -23,28 +25,34 @@
     -10px 0;
 }
 
-.imageEditorStage {
-  min-height: 100%;
+.imageViewport {
+  position: absolute;
+  inset: 0;
   display: flex;
   align-items: center;
   justify-content: center;
   padding: 16px;
   box-sizing: border-box;
+  overflow: hidden;
+  cursor: grab;
+  touch-action: none;
 }
 
-/* Fit mode: never exceed the viewport, keep aspect ratio, cursor hints zoom-in. */
-.imageFit {
+.imageViewport:active {
+  cursor: grabbing;
+}
+
+/* pre-load fallback keeps the bitmap inside the padded viewport; after load the
+   inline width/height pin the fit size, and the transform applies zoom/pan. */
+.imageContent {
+  flex: none;
   max-width: 100%;
   max-height: 100%;
   object-fit: contain;
-  cursor: zoom-in;
+  transform-origin: 50% 50%;
   image-rendering: auto;
-}
-
-/* Explicit-zoom mode: width is driven inline; cursor hints zoom-out. */
-.imageZoomed {
-  cursor: zoom-out;
-  image-rendering: auto;
+  user-select: none;
+  -webkit-user-drag: none;
 }
 
 .imageEditorMessage {
@@ -55,4 +63,50 @@
   color: var(--vscode-editor-foreground, #d4d4d4);
   opacity: 0.7;
   font-size: 13px;
+  cursor: default;
+}
+
+.imageZoomControls {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 1;
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--vscode-menu-border, #454545);
+  border-radius: 4px;
+  background: var(--vscode-menu-background, #252526);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms ease;
+}
+
+.imageEditorRoot:hover .imageZoomControls,
+.imageEditorRoot:focus-within .imageZoomControls {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.imageZoomButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--vscode-foreground, #cccccc);
+  cursor: pointer;
+}
+
+.imageZoomButton:hover:not(:disabled) {
+  background: var(--vscode-toolbar-hoverBackground, rgba(255, 255, 255, 0.1));
+}
+
+.imageZoomButton:disabled {
+  opacity: 0.4;
+  cursor: default;
 }

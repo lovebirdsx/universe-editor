@@ -7,6 +7,7 @@
 
 import { EditorInput, URI, type UriComponents } from '@universe-editor/platform'
 import { basenameOfResource } from '../../workbench/files/resourceInfo.js'
+import { ImageEditorFocusRegistry } from './ImageEditorFocusRegistry.js'
 
 interface ISerializedImageEditor {
   readonly resource: UriComponents
@@ -41,6 +42,15 @@ export class ImageEditorInput extends EditorInput {
 
   override getName(): string {
     return basenameOfResource(this._resource)
+  }
+
+  /**
+   * Route focus into the preview root (not the editor-group body) so the local
+   * zoom/pan keys work as soon as the tab opens. The preview mounts after the
+   * group's focus pass, so the registry queues the request until it registers.
+   */
+  override focus(groupId?: number): boolean {
+    return ImageEditorFocusRegistry.requestFocus(this._resource, groupId)
   }
 
   override serialize(): ISerializedImageEditor {

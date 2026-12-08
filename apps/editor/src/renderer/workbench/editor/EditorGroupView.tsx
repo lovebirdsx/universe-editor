@@ -78,6 +78,7 @@ import { readDroppedResources } from '../../services/dnd/resourceDropTransfer.js
 import { openDroppedResource } from '../../services/dnd/openDroppedResource.js'
 import { FileEditorInput } from '../../services/editor/FileEditorInput.js'
 import { PerforceGraphEditorInput } from '../../services/editor/PerforceGraphEditorInput.js'
+import { ImageEditorInput } from '../../services/editor/ImageEditorInput.js'
 import { isFileSystemUri } from '../../services/files/fileSystemScheme.js'
 import {
   IScmDecorationsService,
@@ -1140,6 +1141,7 @@ export const EditorGroupView = memo(function EditorGroupView({
       provider.componentKey === 'markdown.preview' ||
       provider.componentKey === 'doc' ||
       provider.componentKey === 'swarmReview' ||
+      provider.componentKey === ImageEditorInput.TYPE_ID ||
       provider.componentKey === PerforceGraphEditorInput.TYPE_ID
     ) {
       return (
