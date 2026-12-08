@@ -88,6 +88,7 @@ class FakeAuxiliaryEditorWindowService {
     options: OpenEditorInNewWindowOptions | undefined
   }> = []
   failModes = new Set<string>()
+  group: IEditorGroup | undefined
 
   constructor(private readonly _groups: EditorGroupsService) {}
 
@@ -104,6 +105,7 @@ class FakeAuxiliaryEditorWindowService {
         part: { activeGroup: this._groups.activeGroup },
       } as never,
       editor,
+      ...(this.group ? { group: this.group } : {}),
     }
   }
 }
@@ -203,7 +205,24 @@ describe('openFreshInputWithTarget', () => {
 
     expect(result.handled).toBe(true)
     expect(aux.calls).toHaveLength(1)
-    expect(aux.calls[0]!.options).toMatchObject({ mode: 'open', pinned: true })
+    expect(aux.calls[0]!.options).toMatchObject({
+      mode: 'open',
+      pinned: true,
+      reuseExisting: true,
+    })
+  })
+
+  it('reports the group the reused window actually opened into', async () => {
+    const groups = makeGroups()
+    const aux = new FakeAuxiliaryEditorWindowService(groups)
+    const input = new PlainEditor()
+    const reused = groups.addGroup(groups.activeGroup, GroupDirection.Right)
+    aux.group = reused
+
+    const result = await openFreshInputWithTarget(makeServices(groups, aux), input, 'newWindow')
+
+    expect(result.handled).toBe(true)
+    expect(result.group).toBe(reused)
   })
 
   it('reports unhandled when the new window fails', async () => {

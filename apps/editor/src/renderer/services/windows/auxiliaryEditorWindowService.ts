@@ -98,6 +98,15 @@ export interface OpenEditorInNewWindowOptions {
   readonly preferOtherDisplayMaximized?: boolean
   /** Activate/focus the new window (default true). */
   readonly activate?: boolean
+  /**
+   * Reuse a live auxiliary window instead of always creating one, for the
+   * Alt+click / Alt+Enter gestures (default false: drag-out, restore and
+   * explicit "new window" keep creating). When true: an editor already open in
+   * an auxiliary window is focused there; otherwise the most recently focused
+   * auxiliary window receives the editor as a new tab; only with none open is a
+   * window created. `bounds`/`preferOtherDisplayMaximized` apply to creation.
+   */
+  readonly reuseExisting?: boolean
 }
 
 export type OpenEditorInNewWindowResult =
@@ -106,6 +115,8 @@ export type OpenEditorInNewWindowResult =
       readonly window: IAuxiliaryEditorWindow
       /** The instance in the target group (the clone for `copy`). */
       readonly editor: EditorInput
+      /** The group that received the editor (reuse may not target `activeGroup`). */
+      readonly group?: IEditorGroup
     }
   | { readonly ok: false; readonly reason: 'uncopyable' | 'error' }
 
@@ -144,7 +155,9 @@ export interface IAuxiliaryEditorWindowService {
    * that case. The refusal is by instance, not by id: a fresh/clone input that
    * merely shares an open editor's id is exactly what `open` is for. On failure
    * an `open` input is left untouched (the caller may fall back and owns
-   * disposal).
+   * disposal). With `reuseExisting: true` (Alt+click / Alt+Enter), a live
+   * auxiliary window is reused instead: one already showing the editor is
+   * focused, otherwise the most recently focused one gets a new tab.
    */
   openEditorInNewWindow(
     editor: EditorInput,
@@ -278,6 +291,7 @@ export class AuxiliaryEditorWindowService
   declare readonly _serviceBrand: undefined
 
   private readonly _entries: WindowEntry[] = []
+  private readonly _focusMru: WindowEntry[] = []
   private readonly _onDidChangeWindows = this._register(new Emitter<void>())
   readonly onDidChangeWindows: Event<void> = this._onDidChangeWindows.event
   private readonly _logger: ILogger
@@ -339,6 +353,8 @@ export class AuxiliaryEditorWindowService
         // also hosts the sidebar/panel — `EditorArea` retargets opens itself
         // (VSCode parity: main chrome keeps opens in the last-used editor
         // window).
+        const entry = this._entryForWindow(window)
+        if (entry) this._rememberFocusedEntry(entry)
         this._groups.activatePart(window.part, {
           preserveFocus: true,
           updateOpenTarget: !window.isMain,
@@ -401,6 +417,13 @@ export class AuxiliaryEditorWindowService
       return { ok: false, reason: 'error' }
     }
 
+    if (options.reuseExisting === true) {
+      const hit = this._findAuxiliaryWindowShowing(editor)
+      if (hit) return this._focusAuxiliaryWindowShowing(hit, editor, options)
+      const reusable = this._reusableEntry()
+      if (reusable) return this._openInReusedEntry(reusable, editor, mode, source, options)
+    }
+
     const sticky = mode === 'copy' && source ? source.isSticky(editor) : false
     let clone: EditorInput | undefined
     if (mode === 'copy') {
@@ -435,7 +458,7 @@ export class AuxiliaryEditorWindowService
         this._copyViewState(editor, source, target)
         this._groups.copyEditor(clone!, target, { sticky })
         entry.explicitEmpty = false
-        return { ok: true, window: this._toPublic(entry), editor: clone! }
+        return { ok: true, window: this._toPublic(entry), editor: clone!, group: target }
       }
       if (mode === 'move') {
         if (!source || !this._isMoveSourceValid(editor, source) || !this._isEntryOpen(entry)) {
@@ -445,7 +468,7 @@ export class AuxiliaryEditorWindowService
         this._copyViewState(editor, source, target)
         this._moveEditorOrThrow(editor, target, source)
         entry.explicitEmpty = false
-        return { ok: true, window: this._toPublic(entry), editor }
+        return { ok: true, window: this._toPublic(entry), editor, group: target }
       }
       if (!this._isEntryOpen(entry) || editor.isDisposed) {
         await this._discardFailedTarget(entry)
@@ -453,7 +476,7 @@ export class AuxiliaryEditorWindowService
       }
       target.openEditor(editor, { activate: true, pinned: options.pinned !== false })
       entry.explicitEmpty = false
-      return { ok: true, window: this._toPublic(entry), editor }
+      return { ok: true, window: this._toPublic(entry), editor, group: target }
     } catch (err) {
       this._logger.warn(`${mode} editor in new window failed: ${String(err)}`)
       // A clone that never landed is owned by this call; a moved/opened input
@@ -943,6 +966,48 @@ export class AuxiliaryEditorWindowService
     return this._entries.find((entry) => entry.token === token)
   }
 
+  private _entryForWindow(window: IWorkbenchWindow): WindowEntry | undefined {
+    return window.token === undefined ? undefined : this.getEntry(window.token)
+  }
+
+  private _rememberFocusedEntry(entry: WindowEntry): void {
+    const index = this._focusMru.indexOf(entry)
+    if (index !== -1) this._focusMru.splice(index, 1)
+    this._focusMru.unshift(entry)
+  }
+
+  private _forgetEntry(entry: WindowEntry): void {
+    const index = this._focusMru.indexOf(entry)
+    if (index !== -1) this._focusMru.splice(index, 1)
+  }
+
+  /**
+   * Live auxiliary windows by focus recency. Focus history survives returning
+   * to the main window (unlike `WorkbenchWindowService.activeWindow`); windows
+   * with no recorded focus fall back to newest-created first.
+   */
+  private _entriesByFocusRecency(): WindowEntry[] {
+    const ordered = this._focusMru.filter((entry) => this._isEntryOpen(entry))
+    const seen = new Set(ordered)
+    for (let i = this._entries.length - 1; i >= 0; i--) {
+      const entry = this._entries[i]
+      if (!entry || seen.has(entry) || !this._isEntryOpen(entry)) continue
+      ordered.push(entry)
+    }
+    const active = this._workbenchWindows.activeWindow
+    const activeEntry = active.token === undefined ? undefined : this.getEntry(active.token)
+    const activeIndex = activeEntry ? ordered.indexOf(activeEntry) : -1
+    if (activeEntry && activeIndex > 0) {
+      ordered.splice(activeIndex, 1)
+      ordered.unshift(activeEntry)
+    }
+    return ordered
+  }
+
+  private _reusableEntry(): WindowEntry | undefined {
+    return this._entriesByFocusRecency()[0]
+  }
+
   private _isPartLive(part: EditorPart): boolean {
     return this._groups.parts.includes(part)
   }
@@ -986,6 +1051,7 @@ export class AuxiliaryEditorWindowService
   }
 
   private _activateEntry(entry: WindowEntry): void {
+    this._rememberFocusedEntry(entry)
     this._workbenchWindows.setActiveWindow(entry.window)
     this._groups.activatePart(entry.part, { preserveFocus: true, updateOpenTarget: true })
   }
@@ -1151,6 +1217,129 @@ export class AuxiliaryEditorWindowService
 
   private _isEntryOpen(entry: WindowEntry): boolean {
     return this._entries.includes(entry) && !entry.closing
+  }
+
+  /** An auxiliary window already showing this editor: exact instance first, then id. */
+  private _findAuxiliaryWindowShowing(
+    editor: EditorInput,
+  ): { entry: WindowEntry; group: IEditorGroup; editor: EditorInput } | undefined {
+    const entries = this._entriesByFocusRecency()
+    for (const entry of entries) {
+      for (const group of entry.part.getGroups(GroupsOrder.MostRecentlyActive)) {
+        if (group.editors.includes(editor)) return { entry, group, editor }
+      }
+    }
+    for (const entry of entries) {
+      for (const group of entry.part.getGroups(GroupsOrder.MostRecentlyActive)) {
+        const existing = group.findEditor(editor)
+        if (existing) return { entry, group, editor: existing }
+      }
+    }
+    return undefined
+  }
+
+  /** Focus the auxiliary window that already shows the editor; copy/move does not re-transfer it. */
+  private _focusAuxiliaryWindowShowing(
+    hit: { entry: WindowEntry; group: IEditorGroup; editor: EditorInput },
+    editor: EditorInput,
+    options: OpenEditorInNewWindowOptions,
+  ): OpenEditorInNewWindowResult {
+    const { entry, group } = hit
+    if (!this._isEntryOpen(entry)) return { ok: false, reason: 'error' }
+    let mounted = hit.editor
+    // A fresh input only sharing an open editor's id upgrades the existing tab.
+    if ((options.mode ?? 'open') === 'open' && hit.editor !== editor) {
+      if (editor.isDisposed) return { ok: false, reason: 'error' }
+      try {
+        group.openEditor(editor, {
+          activate: options.activate !== false,
+          pinned: options.pinned !== false,
+        })
+      } catch (err) {
+        this._logger.warn(`focus auxiliary window showing editor failed: ${String(err)}`)
+        return { ok: false, reason: 'error' }
+      }
+      mounted = group.findEditor(editor) ?? hit.editor
+    }
+    entry.explicitEmpty = false
+    if (options.activate !== false) this._activateReusedWindow(entry, group, mounted)
+    return { ok: true, window: this._toPublic(entry), editor: mounted, group }
+  }
+
+  /**
+   * Activation is fire-and-forget once the editor has landed: a throwing
+   * listener must not turn a successful open into a failure, or the caller
+   * falls back and opens a duplicate.
+   */
+  private _activateReusedWindow(
+    entry: WindowEntry,
+    group: IEditorGroup,
+    editor?: EditorInput,
+  ): void {
+    try {
+      this._activateWindowAfterMove(entry.window, group, editor)
+    } catch (err) {
+      this._logger.warn(`activate auxiliary window failed: ${String(err)}`)
+    }
+  }
+
+  /** Open into a live auxiliary window's lock-aware target group. Never closes it on failure. */
+  private _openInReusedEntry(
+    entry: WindowEntry,
+    editor: EditorInput,
+    mode: OpenEditorInNewWindowMode,
+    source: IEditorGroup | undefined,
+    options: OpenEditorInNewWindowOptions,
+  ): OpenEditorInNewWindowResult {
+    if (!this._isEntryOpen(entry)) return { ok: false, reason: 'error' }
+    const activate = options.activate !== false
+    let clone: EditorInput | undefined
+    try {
+      if (mode !== 'open' && (!source || !this._isMoveSourceValid(editor, source))) {
+        return { ok: false, reason: 'error' }
+      }
+      if (mode === 'open' && editor.isDisposed) return { ok: false, reason: 'error' }
+      if (mode === 'copy') {
+        clone = this._cloneForCopy(editor)
+        if (!clone) {
+          this._notifyUncopyable([editor.label])
+          return { ok: false, reason: 'uncopyable' }
+        }
+      }
+      // Resolve the target only after validation: `activeGroupForOpen` creates a
+      // split when every group is locked, which a failed open must not leave behind.
+      const target = entry.part.activeGroupForOpen
+      const sticky = mode === 'copy' && source ? source.isSticky(editor) : false
+      if (mode === 'copy' && source) {
+        this._copyViewState(editor, source, target)
+        this._groups.copyEditor(clone!, target, { sticky })
+        entry.explicitEmpty = false
+        const mounted = target.findEditor(clone!) ?? clone!
+        if (activate) this._activateReusedWindow(entry, target, mounted)
+        return { ok: true, window: this._toPublic(entry), editor: mounted, group: target }
+      }
+      if (mode === 'move' && source) {
+        this._copyViewState(editor, source, target)
+        this._moveEditorOrThrow(editor, target, source)
+        entry.explicitEmpty = false
+        if (activate) this._activateReusedWindow(entry, target, editor)
+        return { ok: true, window: this._toPublic(entry), editor, group: target }
+      }
+      // Keep existing tabs: never let the preview replacement rule take one.
+      const pinned = options.pinned !== false || target.previewEditor !== undefined
+      target.openEditor(editor, { activate, pinned })
+      entry.explicitEmpty = false
+      const mounted = target.findEditor(editor) ?? editor
+      if (activate) this._activateReusedWindow(entry, target, mounted)
+      return { ok: true, window: this._toPublic(entry), editor: mounted, group: target }
+    } catch (err) {
+      this._logger.warn(`reuse auxiliary window failed: ${String(err)}`)
+      const pendingClone = clone
+      if (pendingClone && !this._groups.groups.some((group) => group.contains(pendingClone))) {
+        pendingClone.dispose()
+      }
+      return { ok: false, reason: 'error' }
+    }
   }
 
   private _snapshotGroup(group: IEditorGroup): {
@@ -1332,6 +1521,7 @@ export class AuxiliaryEditorWindowService
     if (entry && this._entries.includes(entry)) {
       const index = this._entries.indexOf(entry)
       this._entries.splice(index, 1)
+      this._forgetEntry(entry)
       entry.closing = true
       entry.disposables.dispose()
       this._workbenchWindows.unregisterWindow(entry.window)
@@ -1397,6 +1587,7 @@ export class AuxiliaryEditorWindowService
     const index = this._entries.indexOf(entry)
     if (index === -1) return
     this._entries.splice(index, 1)
+    this._forgetEntry(entry)
     this._onDidChangeWindows.fire()
     entry.closing = true
     entry.disposables.dispose()

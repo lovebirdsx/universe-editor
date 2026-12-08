@@ -136,11 +136,14 @@ function auxOptions(options: OpenTargetOptions): {
   pinned?: boolean
   activate?: boolean
   preferOtherDisplayMaximized: boolean
+  reuseExisting: true
 } {
   return {
     ...(options.pinned !== undefined ? { pinned: options.pinned } : {}),
     ...(options.preserveFocus === true ? { activate: false } : {}),
     preferOtherDisplayMaximized: true,
+    // Alt gestures reuse a live auxiliary window instead of stacking new ones.
+    reuseExisting: true,
   }
 }
 
@@ -174,7 +177,11 @@ export async function openFreshInputWithTarget(
       ...auxOptions(options),
     })
     if (result.ok) {
-      return { handled: true, editor: result.editor, group: result.window.part.activeGroup }
+      return {
+        handled: true,
+        editor: result.editor,
+        group: result.group ?? result.window.part.activeGroup,
+      }
     }
   } catch {
     // The caller falls back to its default path with a fresh instance.
@@ -233,7 +240,11 @@ export async function openExistingInputWithTarget(
         ...auxOptions(options),
       })
       if (copied.ok) {
-        return { handled: true, editor: copied.editor, group: copied.window.part.activeGroup }
+        return {
+          handled: true,
+          editor: copied.editor,
+          group: copied.group ?? copied.window.part.activeGroup,
+        }
       }
     }
     const moved = await s.aux.openEditorInNewWindow(input, {
@@ -242,7 +253,11 @@ export async function openExistingInputWithTarget(
       ...auxOptions(options),
     })
     if (moved.ok) {
-      return { handled: true, editor: moved.editor, group: moved.window.part.activeGroup }
+      return {
+        handled: true,
+        editor: moved.editor,
+        group: moved.group ?? moved.window.part.activeGroup,
+      }
     }
   } catch {
     // fall through
@@ -289,7 +304,11 @@ export async function openUriWithTarget(
       ...auxOptions(options),
     })
     if (result.ok) {
-      return { handled: true, editor: result.editor, group: result.window.part.activeGroup }
+      return {
+        handled: true,
+        editor: result.editor,
+        group: result.group ?? result.window.part.activeGroup,
+      }
     }
   } catch {
     // fall through to cleanup

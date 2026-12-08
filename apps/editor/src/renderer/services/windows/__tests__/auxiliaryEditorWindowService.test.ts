@@ -1053,4 +1053,231 @@ describe('AuxiliaryEditorWindowService failure paths', () => {
       expect(ctx.groups.activePart).toBe(window.part)
     })
   })
+
+  describe('reuse existing auxiliary window', () => {
+    afterEach(() => EditorViewStateCache._resetForTests())
+
+    async function openAux(
+      input: TestInput,
+      reuseExisting = true,
+    ): Promise<IAuxiliaryEditorWindow> {
+      const result = await ctx.service.openEditorInNewWindow(input, { reuseExisting })
+      if (!result.ok) throw new Error('auxiliary window creation failed')
+      return result.window
+    }
+
+    it('opens a second Alt gesture as a new tab in the same window', async () => {
+      const first = new TestInput('/reuse-first')
+      const firstWindow = await openAux(first)
+      const second = new TestInput('/reuse-second')
+
+      const result = await ctx.service.openEditorInNewWindow(second, { reuseExisting: true })
+
+      expect(result.ok).toBe(true)
+      if (!result.ok) return
+      expect(ctx.aux.prepareOpen).toHaveBeenCalledTimes(1)
+      expect(ctx.service.windows).toHaveLength(1)
+      expect(result.window.token).toBe(firstWindow.token)
+      const target = result.group ?? result.window.part.activeGroup
+      expect(target.contains(first)).toBe(true)
+      expect(target.contains(second)).toBe(true)
+      expect(target.activeEditor).toBe(second)
+      expect(ctx.windowFocus.focusedWindows).toContain(firstWindow.window)
+    })
+
+    it('focuses the window already showing an exact open instance instead of moving it', async () => {
+      const input = new TestInput('/reuse-exact')
+      const window = await openAux(input)
+      const source = window.part.activeGroup
+      ctx.windows.setActiveWindow(ctx.windows.mainWindow)
+      const focusCount = ctx.windowFocus.focusedWindows.length
+
+      const result = await ctx.service.openEditorInNewWindow(input, {
+        mode: 'move',
+        source,
+        reuseExisting: true,
+      })
+
+      expect(result.ok).toBe(true)
+      if (!result.ok) return
+      expect(ctx.aux.prepareOpen).toHaveBeenCalledTimes(1)
+      expect(result.window.token).toBe(window.token)
+      expect(source.contains(input)).toBe(true)
+      expect(ctx.windows.activeWindow).toBe(window.window)
+      expect(ctx.windowFocus.focusedWindows.length).toBe(focusCount + 1)
+    })
+
+    it('upgrades an existing tab when a fresh input shares its id', async () => {
+      const original = new TestInput('/reuse-by-id')
+      const window = await openAux(original)
+      const fresh = new TestInput('/reuse-by-id')
+
+      const result = await ctx.service.openEditorInNewWindow(fresh, { reuseExisting: true })
+
+      expect(result.ok).toBe(true)
+      if (!result.ok) return
+      expect(ctx.aux.prepareOpen).toHaveBeenCalledTimes(1)
+      expect(ctx.service.windows).toHaveLength(1)
+      expect(result.window.token).toBe(window.token)
+      expect(result.editor).toBe(original)
+      expect(window.part.activeGroup.editors).toHaveLength(1)
+    })
+
+    it('prefers the window showing the target over the most recently focused one', async () => {
+      const first = new TestInput('/prefer-target-first')
+      const firstWindow = await openAux(first)
+      const second = new TestInput('/prefer-target-second')
+      const secondWindow = await openAux(second, false)
+      expect(ctx.windows.activeWindow).toBe(secondWindow.window)
+
+      const fresh = new TestInput('/prefer-target-first')
+      const result = await ctx.service.openEditorInNewWindow(fresh, { reuseExisting: true })
+
+      expect(result.ok).toBe(true)
+      if (!result.ok) return
+      expect(result.window.token).toBe(firstWindow.token)
+      expect(ctx.service.windows).toHaveLength(2)
+      expect(ctx.windows.activeWindow).toBe(firstWindow.window)
+      expect(secondWindow.part.activeGroup.activeEditor).toBe(second)
+    })
+
+    it('falls back to the most recently focused window after returning to main', async () => {
+      const first = new TestInput('/mru-first')
+      const firstWindow = await openAux(first)
+      const second = new TestInput('/mru-second')
+      await openAux(second, false)
+      ctx.windows.setActiveWindow(firstWindow.window)
+      ctx.windows.setActiveWindow(ctx.windows.mainWindow)
+      const third = new TestInput('/mru-third')
+
+      const result = await ctx.service.openEditorInNewWindow(third, { reuseExisting: true })
+
+      expect(result.ok).toBe(true)
+      if (!result.ok) return
+      expect(result.window.token).toBe(firstWindow.token)
+      expect(firstWindow.part.activeGroup.contains(third)).toBe(true)
+      expect(ctx.windows.activeWindow).toBe(firstWindow.window)
+    })
+
+    it('falls back to the newest live window without any focus history', async () => {
+      const firstWindow = (
+        await ctx.service.createEmptyWindow({ activate: false, explicitEmpty: true })
+      ).window!
+      const secondWindow = (
+        await ctx.service.createEmptyWindow({ activate: false, explicitEmpty: true })
+      ).window!
+      const input = new TestInput('/no-history')
+
+      const result = await ctx.service.openEditorInNewWindow(input, {
+        reuseExisting: true,
+        activate: false,
+      })
+
+      expect(result.ok).toBe(true)
+      if (!result.ok) return
+      expect(result.window.token).toBe(secondWindow.token)
+      expect(secondWindow.part.activeGroup.contains(input)).toBe(true)
+      expect(firstWindow.part.isEmpty).toBe(true)
+    })
+
+    it('keeps the reused window and its tabs when a copy cannot be cloned', async () => {
+      const existing = new TestInput('/reuse-uncopyable-kept')
+      const window = await openAux(existing)
+      const mainGroup = ctx.groups.mainPart.activeGroup
+      const uncopyable = new TestInput('/reuse-uncopyable-source')
+      mainGroup.openEditor(uncopyable)
+
+      const result = await ctx.service.openEditorInNewWindow(uncopyable, {
+        mode: 'copy',
+        source: mainGroup,
+        reuseExisting: true,
+      })
+
+      expect(result.ok).toBe(false)
+      if (result.ok) return
+      expect(result.reason).toBe('uncopyable')
+      expect(ctx.service.windows).toHaveLength(1)
+      expect(window.part.activeGroup.contains(existing)).toBe(true)
+      expect(mainGroup.contains(uncopyable)).toBe(true)
+      expect(ctx.notifications.notify).toHaveBeenCalled()
+    })
+
+    it('does not activate the reused window with activate:false', async () => {
+      const first = new TestInput('/reuse-inactive-first')
+      const window = await openAux(first)
+      const focusedBefore = ctx.windowFocus.focusedWindows.length
+      const second = new TestInput('/reuse-inactive-second')
+
+      const result = await ctx.service.openEditorInNewWindow(second, {
+        reuseExisting: true,
+        activate: false,
+      })
+
+      expect(result.ok).toBe(true)
+      if (!result.ok) return
+      expect(window.part.activeGroup.contains(second)).toBe(true)
+      expect(window.part.activeGroup.activeEditor).toBe(first)
+      expect(ctx.windowFocus.focusedWindows).toHaveLength(focusedBefore)
+      expect(ctx.windows.activeWindow).toBe(window.window)
+      expect(result.group).toBe(window.part.activeGroup)
+    })
+
+    it('reuses an explicit empty window and clears its linger flag', async () => {
+      const empty = (await ctx.service.createEmptyWindow({ explicitEmpty: true })).window!
+      const input = new TestInput('/reuse-empty')
+
+      const result = await ctx.service.openEditorInNewWindow(input, { reuseExisting: true })
+
+      expect(result.ok).toBe(true)
+      if (!result.ok) return
+      expect(result.window.token).toBe(empty.token)
+      expect(result.window.explicitEmpty).toBe(false)
+      expect(empty.part.activeGroup.contains(input)).toBe(true)
+    })
+
+    it('still creates a new window for drag-out when one is already open', async () => {
+      const first = new TestInput('/drag-out-first')
+      await openAux(first)
+      const mainGroup = ctx.groups.mainPart.activeGroup
+      const dragged = new TestInput('/drag-out-second')
+      mainGroup.openEditor(dragged)
+
+      expect(await ctx.service.moveEditorToNewWindow(dragged, mainGroup)).toBe(true)
+      expect(ctx.aux.prepareOpen).toHaveBeenCalledTimes(2)
+      expect(ctx.service.windows).toHaveLength(2)
+    })
+
+    it('copies into the reused window and keeps the source tab', async () => {
+      const registration = EditorRegistry.registerEditorProvider({
+        typeId: TestInput.TYPE_ID,
+        componentKey: TestInput.TYPE_ID,
+        deserialize: (data) => new TestInput((data as { path: string }).path),
+      })
+      try {
+        const anchor = new TestInput('/reuse-copy-anchor')
+        const window = await openAux(anchor)
+        const mainGroup = ctx.groups.mainPart.activeGroup
+        const source = new TestInput('/reuse-copy-source')
+        mainGroup.openEditor(source)
+
+        const result = await ctx.service.openEditorInNewWindow(source, {
+          mode: 'copy',
+          source: mainGroup,
+          reuseExisting: true,
+        })
+
+        expect(result.ok).toBe(true)
+        if (!result.ok) return
+        expect(result.window.token).toBe(window.token)
+        expect(mainGroup.contains(source)).toBe(true)
+        const copied = result.editor
+        expect(copied).not.toBe(source)
+        expect(window.part.activeGroup.contains(copied)).toBe(true)
+        expect(window.part.activeGroup.contains(anchor)).toBe(true)
+        expect(ctx.aux.prepareOpen).toHaveBeenCalledTimes(1)
+      } finally {
+        registration.dispose()
+      }
+    })
+  })
 })

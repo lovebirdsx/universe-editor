@@ -38,15 +38,23 @@ renderer（主窗口，唯一运行时）
 
 旧版本（全屏路径）已经持久化到 workspace state 的辅助窗口几何会以「normal rect 完全等于 displayBounds」为特征被 `_migrateLegacyAuxiliaryFullscreen` 迁成最大化；该迁移只在非 macOS 生效（macOS 红绿灯全屏是合法用户入口），其他形态的 fullscreen 状态原样保留。这是按几何特征识别的永久启发式（没有一次性 schema 版本门槛）：以后若给辅助窗口新增真正的全屏入口，必须同步调整该判定，否则以 displayBounds 为 normal rect 的合法全屏会被误迁。
 
-## 在新窗口打开编辑器
+## 在新窗口打开编辑器（Alt 手势复用已有窗口）
 
-`IAuxiliaryEditorWindowService.openEditorInNewWindow(editor, options)` 是「把某个 `EditorInput` 放进新建辅助窗口」的统一入口，替代调用方自己拼 `_createWindow` + `openEditor`：
+`IAuxiliaryEditorWindowService.openEditorInNewWindow(editor, options)` 是「把某个 `EditorInput` 放进辅助窗口」的统一入口，替代调用方自己拼 `_createWindow` + `openEditor`：
 
 - `mode: 'open'`（默认）：用于尚未打开的 input（新建的 `FileEditorInput`、`AcpSessionEditorInput` 等）。若该**实例**已属于任何组则拒绝——两个组共享同一 input 会在关闭一个时 dispose 掉另一个的标签页。拒绝条件是实例身份而非 id：id 相同但实例不同的 fresh/clone（如带 `:line` 的链接重新构造的 `FileEditorInput`）必须放行，否则「文件已在别组打开 + Alt+点击带行号链接开新窗口」会被误拒并回退到默认落点。失败时由调用方 dispose 自己创建的 input。
 - `mode: 'move'`：把已在 `source` 组里的编辑器移过去，source 必须仍在且确实包含它。Agent 会话用它保持全局唯一标签页。
 - `mode: 'copy'`：先 clone（要求 input 可 `serialize` 且注册了对应 `deserialize`），成功后在目标组打开 clone；clone 不可用时返回 `reason: 'uncopyable'`（已通知用户）。普通文件在新窗口打开时走这条，原标签页保留。
 
-返回值 `{ ok: true, window, editor }` 里的 `editor` 是目标组中的实例（copy 时是 clone）。建窗过程中以 `explicitEmpty: true` 防止窗口因空 part 自动关闭，落位成功后才置 false；失败统一走 `_discardFailedTarget`（空窗关闭、已有内容则保留）。`moveEditorToNewWindow` / `copyEditorToNewWindow` 只是该 API 的 boolean 薄封装，拖出建窗行为不变。
+返回值 `{ ok: true, window, editor, group? }` 里的 `editor` 是目标组中的实例（copy 时是 clone），`group` 是实际落点组（复用窗口或 `activate:false` 时未必等于 `window.part.activeGroup`，调用方应优先用它）。建窗过程中以 `explicitEmpty: true` 防止窗口因空 part 自动关闭，落位成功后才置 false；失败统一走 `_discardFailedTarget`（空窗关闭、已有内容则保留）。`moveEditorToNewWindow` / `copyEditorToNewWindow` 只是该 API 的 boolean 薄封装，拖出建窗行为不变。
+
+**`reuseExisting: true`（Alt+点击 / Alt+Enter 手势）**：默认 false，拖出、恢复、显式新建窗口保持每次新建。为 true 时在创建前同步选择窗口：
+
+1. 目标已在某个辅助窗口（先按精确实例、再按 id 匹配，组按 part 内 MRU 遍历）→ 聚焦该窗口并激活标签，不移动、不复制；
+2. 否则复用**最近聚焦的存活辅助窗口**（服务内维护辅助窗口 MRU；切回主窗口不丢历史，无历史时取最新创建）——用其 `activeGroupForOpen` 组，以新标签打开并保留已有标签；
+3. 都没有才新建。`bounds` / `preferOtherDisplayMaximized` 仅在新建时生效；`activate: false` 只抑制窗口聚焦（不 `activateGroup/activatePart`、不请求窗口焦点，open 模式也不切换活动标签），copy/move 的底层转移仍可能切换组内活动标签。
+
+复用分支与选择在首个 `await` 前完成，失败返回 `{ ok: false, reason: 'error' | 'uncopyable' }` 且**绝不** `_discardFailedTarget`——复用窗口属于用户。接入方：`openWithTarget.ts` 的 `auxOptions` 与 Quick Open 文件/符号、快速搜索、Agent 会话等直接调用点；`moveEditorToNewWindow` / `copyEditorToNewWindow` / `restore` / `createEmptyWindow` / `openEditorInWindow` 不传。
 
 ## 将编辑器移回主窗口
 
@@ -62,7 +70,7 @@ renderer（主窗口，唯一运行时）
 
 ## 将编辑器 / 组移动到已打开的窗口
 
-`openEditorInWindow(editor, source, target, { mode })` / `openGroupInWindow(group, target, { mode })` 把编辑器送到一个**已存在**的 `IWorkbenchWindow`（主窗口或辅助窗口）。与 `*ToNewWindow` 不同，这两个 API 是**同步**的：不建窗，没有 await 竞态；`mode` 默认 `'move'`，copy 走 `_cloneForCopy`。它们不替代 `moveEditorToMainWindow` —— move 到主窗口仍委托给后者以保持既有语义，copy 到主窗口才走通用路径。
+`openEditorInWindow(editor, source, target, { mode })` / `openGroupInWindow(group, target, { mode })` 把编辑器送到一个**已存在**的 `IWorkbenchWindow`（主窗口或辅助窗口）。与 `*ToNewWindow` 不同，这两个 API 是**同步**的：不建窗，没有 await 竞态；`mode` 默认 `'move'`，copy 走 `_cloneForCopy`。它们不替代 `moveEditorToMainWindow` —— move 到主窗口仍委托给后者以保持既有语义，copy 到主窗口才走通用路径。这两个**显式窗口选择**入口永不复用、失败永不关窗；Alt 手势的自动复用走 `openEditorInNewWindow(reuseExisting: true)`（见上节）。
 
 - 目标组解析 `_targetGroupForWindow`：主窗口 `_mainTargetGroup()`；辅助窗口用该 part 的 `activeGroupForOpen`（锁感知，必要时新建组）。目标窗口被排除在源 part 之外，服务层还会复核 `getEntry(token)` + `_isEntryOpen`（选择器打开期间窗口可能已关）。
 - 落位仍走 `_moveEditorOrThrow`；失败只记日志并返回 false，**绝不** `_discardFailedTarget`——目标窗口是用户的，不能被失败清理关掉。组 copy 先 clone 全部 input，不可复制时统一提示并全部 dispose，目标不会出现半组内容。
@@ -209,6 +217,7 @@ main 进程有两处不能只看"当前窗口 id"：
 - **窗口激活不是编辑器聚焦意图**：辅助窗口被激活时 `AuxiliaryEditorWindowService` 调 `activatePart(part, { preserveFocus: true, updateOpenTarget: true })`，平台侧落到组的 `preserveFocusOnActivation()`；`EditorGroupView` / `FileEditor` 的自动聚焦据此跳过。否则激活链路会在 `focusView` 之后把焦点抢进编辑器（表现为"命令执行了，焦点却不在目标视图"）。这是意图区分，**不要用延时规避**。
 - **后台文档的 Part 不算聚焦**：Part 容器的 `isFocused()` 读自己的 `ownerDocument.activeElement`，但失去 OS 焦点的文档会保留最后的 activeElement。凡是"当前是否聚焦在某 Part/视图"的产品判定（context key、`Ctrl+Shift+E` 等 toggle 命令）必须在 `isFocused()` 之外再要求该 Part 的 document 等于当前 active workbench document（`services/focus/partFocus.ts` 的 `isPartFocusedInActiveDocument`），否则在辅助窗口打字时主窗口会误判侧栏仍聚焦，命令执行成"关闭侧栏"而不是"显示 Explorer"。
 - **焦点竞争还来自两处细节**：`LayoutService.focusView` 的落点确认读元素自己的 `ownerDocument.activeElement`（主文档判定对辅助元素恒 false）；`_focusPart` 只在没有显式目标视图时才委派给该 Part 上次记住的视图，显式 `focusView(A)` 不能先打开/聚焦记住的视图 B。
+- **复用辅助窗口的激活顺序与迁移一致**：`_openInReusedEntry` / `_focusAuxiliaryWindowShowing` 成功后走 `_activateWindowAfterMove`（`setActive → activateGroup → activatePart(preserveFocus) → focusWindow`）；`activate: false`（Alt 打开但保留焦点）只抑制窗口聚焦与组/part 激活，copy/move 的底层转移仍可能切换组内活动标签；返回的真实 `group` 不受影响。
 
 两个关键细节：
 

@@ -120,6 +120,7 @@ describe('openDocWithTarget', () => {
       mode: 'open',
       pinned: true,
       preferOtherDisplayMaximized: true,
+      reuseExisting: true,
     })
   })
 })

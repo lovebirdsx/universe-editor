@@ -570,6 +570,7 @@ export class FileQuickAccessProvider implements IQuickAccessProvider {
         mode: 'open',
         pinned,
         preferOtherDisplayMaximized: true,
+        reuseExisting: true,
       })
       if (result.ok) return
       // The closed entry was already consumed; land it in the open target group
@@ -588,6 +589,7 @@ export class FileQuickAccessProvider implements IQuickAccessProvider {
         mode: canCloneEditorInputForSplit(found.editor) ? 'copy' : 'move',
         source: found.group,
         preferOtherDisplayMaximized: true,
+        reuseExisting: true,
       })
       if (result.ok) return
       activateGroupAndFocus(found.group, this._focusContext(), found.editor)
@@ -603,6 +605,7 @@ export class FileQuickAccessProvider implements IQuickAccessProvider {
       mode: 'open',
       pinned,
       preferOtherDisplayMaximized: true,
+      reuseExisting: true,
     })
     if (result.ok) return
     if (!input.isDisposed && !this._groups.groups.some((group) => group.contains(input))) {
@@ -761,6 +764,7 @@ export class FileQuickAccessProvider implements IQuickAccessProvider {
         mode,
         source: group,
         preferOtherDisplayMaximized: true,
+        reuseExisting: true,
       })
       .then((result) => {
         if (!result.ok) activateGroupAndFocus(group, this._focusContext(), editor)

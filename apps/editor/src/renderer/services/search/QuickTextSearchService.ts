@@ -576,6 +576,7 @@ export class QuickTextSearchService implements IQuickTextSearchService {
           mode: canCloneEditorInputForSplit(existing.editor) ? 'copy' : 'move',
           source: existing.group,
           preferOtherDisplayMaximized: true,
+          reuseExisting: true,
         })
         if (result.ok) return result.editor
       } catch {
@@ -589,6 +590,7 @@ export class QuickTextSearchService implements IQuickTextSearchService {
         mode: 'open',
         pinned: false,
         preferOtherDisplayMaximized: true,
+        reuseExisting: true,
       })
       if (result.ok) return result.editor
     } catch {

@@ -436,6 +436,7 @@ export class WorkspaceSymbolQuickAccessProvider implements IQuickAccessProvider 
               mode: canCloneEditorInputForSplit(editor) ? 'copy' : 'move',
               source: group,
               preferOtherDisplayMaximized: true,
+              reuseExisting: true,
             })
             if (result.ok) return result.editor
           } catch {
@@ -451,6 +452,7 @@ export class WorkspaceSymbolQuickAccessProvider implements IQuickAccessProvider 
         mode: 'open',
         pinned: true,
         preferOtherDisplayMaximized: true,
+        reuseExisting: true,
       })
       if (result.ok) return result.editor
     } catch {

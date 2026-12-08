@@ -1543,9 +1543,10 @@ export async function openSessionInNewWindow(
       mode: 'move',
       source: found.group,
       preferOtherDisplayMaximized: true,
+      reuseExisting: true,
     })
     if (!result.ok) return false
-    closeDuplicateSessionEditors(groups, result.window.part.activeGroup, session.id)
+    closeDuplicateSessionEditors(groups, result.group ?? result.window.part.activeGroup, session.id)
     return true
   }
 
@@ -1553,12 +1554,13 @@ export async function openSessionInNewWindow(
   const result = await auxWindows.openEditorInNewWindow(input, {
     mode: 'open',
     preferOtherDisplayMaximized: true,
+    reuseExisting: true,
   })
   if (!result.ok) {
     if (!input.isDisposed) input.dispose()
     return false
   }
-  closeDuplicateSessionEditors(groups, result.window.part.activeGroup, session.id)
+  closeDuplicateSessionEditors(groups, result.group ?? result.window.part.activeGroup, session.id)
   return true
 }
 
