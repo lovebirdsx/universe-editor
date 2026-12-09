@@ -40,6 +40,7 @@ import { Maximize2, RotateCcw, ZoomIn, ZoomOut } from 'lucide-react'
 import { fileUriToImageUrl } from '../../../shared/imageResource.js'
 import { ImageEditorInput } from '../../services/editor/ImageEditorInput.js'
 import { ImageEditorFocusRegistry } from '../../services/editor/ImageEditorFocusRegistry.js'
+import { ImageEditorViewStateCache } from '../../services/editor/ImageEditorViewStateCache.js'
 import { EditorGroupContext } from './EditorGroupContext.js'
 import { isEditorActivationPreservingFocus } from './editorTabsFocus.js'
 import { useService } from '../useService.js'
@@ -102,6 +103,7 @@ export function ImageEditor({ input }: { input: IEditorInput }) {
     wheelZoom: 'always',
     minScale,
     maxScale,
+    initialTransform: ImageEditorViewStateCache.load(resource.toString()),
   })
   const { reset: resetZoom, zoomTo } = zoom
 
@@ -135,8 +137,14 @@ export function ImageEditor({ input }: { input: IEditorInput }) {
     return () => observer.disconnect()
   }, [])
 
+  // Switching the input in place (only possible without a keyed remount) starts
+  // fitted; a remount with the same input restores the saved transform instead.
+  const previousResourceRef = useRef(resource)
   useEffect(() => {
-    resetZoom()
+    if (previousResourceRef.current !== resource) {
+      previousResourceRef.current = resource
+      resetZoom()
+    }
     setAvailable(null)
     setNatural(null)
     setByteSize(null)
@@ -158,6 +166,12 @@ export function ImageEditor({ input }: { input: IEditorInput }) {
       cancelled = true
     }
   }, [fileService, resetZoom, resource])
+
+  // Switching tabs unmounts this view; remember the transform so returning to
+  // the tab restores it instead of refitting.
+  useEffect(() => {
+    ImageEditorViewStateCache.save(resource.toString(), zoom.transform)
+  }, [resource, zoom.transform])
 
   const onLoad = useCallback((e: SyntheticEvent<HTMLImageElement>) => {
     const img = e.currentTarget

@@ -8,6 +8,7 @@
 import { EditorInput, URI, type UriComponents } from '@universe-editor/platform'
 import { basenameOfResource } from '../../workbench/files/resourceInfo.js'
 import { ImageEditorFocusRegistry } from './ImageEditorFocusRegistry.js'
+import { ImageEditorViewStateCache } from './ImageEditorViewStateCache.js'
 
 interface ISerializedImageEditor {
   readonly resource: UriComponents
@@ -62,7 +63,9 @@ export class ImageEditorInput extends EditorInput {
     retarget: (resource: URI) => URI | undefined,
   ): EditorInput | undefined {
     const next = retarget(this._resource)
-    return next ? new ImageEditorInput(next) : undefined
+    if (!next) return undefined
+    ImageEditorViewStateCache.move(this._resource.toString(), next.toString())
+    return new ImageEditorInput(next)
   }
 
   static deserialize(data: unknown): ImageEditorInput | null {

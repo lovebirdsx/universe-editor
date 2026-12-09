@@ -32,6 +32,12 @@ export interface UseZoomPanOptions {
   readonly minScale?: number | undefined
   readonly maxScale?: number | undefined
   readonly wheelSensitivity?: number | undefined
+  /**
+   * Transform to start from, read once on mount. Hosts whose surface is
+   * remounted on tab switch (e.g. the image preview) pass their saved state so
+   * zoom/pan survives the round trip; later changes are ignored.
+   */
+  readonly initialTransform?: ZoomTransform | undefined
 }
 
 export interface UseZoomPanResult {
@@ -71,8 +77,9 @@ export function useZoomPan({
   minScale = DEFAULT_MIN_ZOOM,
   maxScale = DEFAULT_MAX_ZOOM,
   wheelSensitivity = DEFAULT_WHEEL_ZOOM_SENSITIVITY,
+  initialTransform,
 }: UseZoomPanOptions): UseZoomPanResult {
-  const [transform, setTransform] = useState<ZoomTransform>(IDENTITY_ZOOM)
+  const [transform, setTransform] = useState<ZoomTransform>(() => initialTransform ?? IDENTITY_ZOOM)
 
   useEffect(() => {
     const viewport = viewportRef.current

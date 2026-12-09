@@ -1,7 +1,7 @@
 /*---------------------------------------------------------------------------------------------
  *  Image preview interaction (@p1): plain-wheel zoom, drag pan, double-click
  *  refit, the shared Vim-style keys, the floating toolbar, natural-pixel status
- *  percentages, tab-switch reset and coexistence with global Vim mode.
+ *  percentages, tab-switch restore and coexistence with global Vim mode.
  *  Runs against real Electron geometry.
  *--------------------------------------------------------------------------------------------*/
 
@@ -206,12 +206,15 @@ test.describe('image editor zoom/pan', () => {
     expect(Math.abs(actualViaKey.iw - 1600)).toBeLessThanOrEqual(2)
     await page.keyboard.press('r')
 
-    // Opening another image starts fitted; re-activating the first tab remounts
-    // its preview instead of inheriting the old zoom.
+    // A newly opened image starts fitted; re-activating a tab restores the
+    // zoom/pan it had when it was switched away from.
     await page.locator(ROOT).click({ position: { x: 10, y: 10 } })
     await page.keyboard.press('2')
     await page.keyboard.press('i')
-    expect((await readTransform(page)).scale).toBeCloseTo(1.5625, 3)
+    await page.keyboard.press('j')
+    const saved = await readTransform(page)
+    expect(saved.scale).toBeCloseTo(1.5625, 3)
+    expect(saved.y).toBeCloseTo(-40, 0)
 
     await page.evaluate((p) => window.__E2E__!.openFileUri(p), smallFsPath)
     await waitForImageEditor(page, 'small.svg')
@@ -221,7 +224,9 @@ test.describe('image editor zoom/pan', () => {
     await page.evaluate((p) => window.__E2E__!.openFileUri(p), bigFsPath)
     await waitForImageEditor(page, 'big.svg')
     await waitForNaturalSize(page, 1600, 1200)
-    expect(await readTransform(page)).toEqual({ x: 0, y: 0, scale: 1 })
+    const restored = await readTransform(page)
+    expect(restored.scale).toBeCloseTo(1.5625, 3)
+    expect(restored.y).toBeCloseTo(-40, 0)
 
     // With global Vim on, the preview still owns its local keys: no active Vim
     // surface, so the dispatcher yields and no "Unsupported" feedback appears.

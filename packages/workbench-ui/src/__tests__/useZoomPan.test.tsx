@@ -6,19 +6,29 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { useRef } from 'react'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { useZoomPan, type WheelZoomMode } from '../zoom/useZoomPan.js'
+import type { ZoomTransform } from '../zoom/zoomTransform.js'
 
 function Harness({
   wheelZoom = 'modifier',
   minScale,
   maxScale,
+  initialTransform,
 }: {
   readonly wheelZoom?: WheelZoomMode | undefined
   readonly minScale?: number | undefined
   readonly maxScale?: number | undefined
+  readonly initialTransform?: ZoomTransform | undefined
 }) {
   const viewportRef = useRef<HTMLDivElement | null>(null)
   const contentRef = useRef<HTMLDivElement | null>(null)
-  const zoom = useZoomPan({ viewportRef, contentRef, wheelZoom, minScale, maxScale })
+  const zoom = useZoomPan({
+    viewportRef,
+    contentRef,
+    wheelZoom,
+    minScale,
+    maxScale,
+    initialTransform,
+  })
   return (
     <div data-testid="viewport" ref={viewportRef}>
       <div
@@ -173,6 +183,15 @@ describe('useZoomPan drag-to-pan', () => {
 })
 
 describe('useZoomPan controls', () => {
+  it('starts from the provided transform and ignores later prop changes', () => {
+    const saved = { scale: 2, x: 12, y: -8 }
+    const { rerender } = render(<Harness initialTransform={saved} />)
+    expect(state()).toEqual(saved)
+
+    rerender(<Harness initialTransform={{ scale: 4, x: 0, y: 0 }} />)
+    expect(state()).toEqual(saved)
+  })
+
   it('resets on double-click', () => {
     render(<Harness />)
     const viewport = screen.getByTestId('viewport')

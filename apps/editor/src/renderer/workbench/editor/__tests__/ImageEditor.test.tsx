@@ -22,6 +22,7 @@ import {
 } from '@universe-editor/platform'
 import { StatusBarService } from '../../../services/statusbar/StatusBarService.js'
 import { ImageEditorInput } from '../../../services/editor/ImageEditorInput.js'
+import { ImageEditorViewStateCache } from '../../../services/editor/ImageEditorViewStateCache.js'
 import { EditorGroupContext } from '../EditorGroupContext.js'
 import { ServicesContext } from '../../useService.js'
 import { ImageEditor } from '../ImageEditor.js'
@@ -46,6 +47,7 @@ class FakeResizeObserver {
 let realResizeObserver: typeof ResizeObserver | undefined
 
 beforeEach(() => {
+  ImageEditorViewStateCache._resetForTests()
   realResizeObserver = globalThis.ResizeObserver
   globalThis.ResizeObserver = FakeResizeObserver as unknown as typeof ResizeObserver
 })
@@ -95,7 +97,7 @@ function makeHarness(initial: ImageEditorInput) {
   const renderTree = (input: ImageEditorInput) => (
     <ServicesContext.Provider value={services}>
       <EditorGroupContext.Provider value={group}>
-        <ImageEditor input={input} />
+        <ImageEditor key={input.id} input={input} />
       </EditorGroupContext.Provider>
     </ServicesContext.Provider>
   )
@@ -288,5 +290,29 @@ describe('ImageEditor zoom and pan', () => {
     expect(harness.stat).toHaveBeenLastCalledWith(second.resource)
     expect(image.getAttribute('src')).toContain('second.png')
     expect(transform()).toEqual({ scale: 1, x: 0, y: 0 })
+  })
+
+  it('restores zoom and pan after switching tabs away and back', async () => {
+    const first = makeInput('first.png')
+    const harness = makeHarness(first)
+    setViewportSize(400, 600)
+    await loadImage(100, 100)
+    const root = screen.getByTestId('image-editor')
+
+    fireEvent.keyDown(root, { key: 'i' })
+    fireEvent.keyDown(root, { key: 'j' })
+    const saved = transform()
+    expect(saved.scale).toBeCloseTo(1.25, 5)
+    expect(saved.y).not.toBe(0)
+
+    const second = makeInput('second.png')
+    ;(harness.group as { activeEditor?: unknown }).activeEditor = second
+    harness.rerender(harness.renderTree(second))
+    await loadImage(100, 100)
+    expect(transform()).toEqual({ scale: 1, x: 0, y: 0 })
+    ;(harness.group as { activeEditor?: unknown }).activeEditor = first
+    harness.rerender(harness.renderTree(first))
+    await loadImage(100, 100)
+    expect(transform()).toEqual(saved)
   })
 })
