@@ -117,6 +117,23 @@ describe('vimSurfaceRegistry', () => {
     expect(getActiveVimSurface(document)).toBeUndefined()
   })
 
+  it('prefers the empty editor area and real surfaces over the workbench fallback', () => {
+    const root = element()
+    const body = element()
+    const listEl = element()
+    root.appendChild(body)
+    body.appendChild(listEl)
+    registerVimSurface(surface('fallback', root, 'fallback'))
+    registerVimSurface(surface('editorArea', body, 'editorArea:1'))
+    registerVimSurface(surface('list', listEl, 'list:1'))
+
+    body.focus()
+    expect(getActiveVimSurface(document)?.surfaceKey).toBe('editorArea:1')
+
+    listEl.focus()
+    expect(getActiveVimSurface(document)?.surfaceKey).toBe('list:1')
+  })
+
   it('gives each surface its own sequence engine', () => {
     const a = element()
     const b = element()

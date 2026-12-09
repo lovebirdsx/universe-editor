@@ -13,6 +13,7 @@ import { PerfMarks } from '../../shared/perf/marks.js'
 import { ServicesContext, useService, useObservable } from './useService.js'
 import { useGlobalKeybindingHandler } from './useGlobalKeybindingHandler.js'
 import { useVimDispatcher } from './vim/useVimDispatcher.js'
+import { useWorkbenchVimFallback } from './vim/useWorkbenchVimFallback.js'
 import { VimWhichKey } from './vim/VimWhichKey.js'
 import {
   DragSessionProvider,
@@ -65,6 +66,7 @@ function useFileIconsEnabledGate(): void {
 function WorkbenchShell() {
   useGlobalKeybindingHandler(document)
   useVimDispatcher(document)
+  useWorkbenchVimFallback(document)
   useFileIconsEnabledGate()
 
   const layoutService = useService(ILayoutService)

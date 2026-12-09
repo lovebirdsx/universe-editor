@@ -660,6 +660,17 @@ describe('VimModeService', () => {
     expect(service.isSurfaceEnabled('editorArea')).toBe(false)
   })
 
+  it('has its own switch for the workbench fallback', () => {
+    const { service, config } = create({ 'vim.enabled': true })
+    expect(service.isSurfaceEnabled('fallback')).toBe(true)
+    config.set('vim.surfaces.editor', false)
+    config.fire('vim.surfaces.editor')
+    expect(service.isSurfaceEnabled('fallback')).toBe(true)
+    config.set('vim.surfaces.fallback', false)
+    config.fire('vim.surfaces.fallback')
+    expect(service.isSurfaceEnabled('fallback')).toBe(false)
+  })
+
   describe('surface keymaps', () => {
     const SURFACE: readonly IVimKeymapEntry[] = [
       { id: 'x.focusSearch', keys: ['/'], command: 'workbench.action.focusSettingsSearch' },

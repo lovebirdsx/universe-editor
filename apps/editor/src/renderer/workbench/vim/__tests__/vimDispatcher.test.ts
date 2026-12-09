@@ -622,6 +622,61 @@ describe('VimDispatcher', () => {
     })
   })
 
+  describe('fallback surface', () => {
+    const fallbackKeymap: readonly IVimKeymapEntry[] = [
+      { id: 'explorer', keys: ['space', 'e'], command: 'workbench.view.explorer' },
+    ]
+
+    function focusedFallback(): void {
+      const el = element()
+      registerVimSurface(surface('fallback', el, { allowCounts: false }), doc)
+      el.focus()
+    }
+
+    it('runs leader sequences', () => {
+      focusedFallback()
+      const vim = createVim({ getEffectiveKeymap: () => fallbackKeymap })
+      const { dispatcher, commands } = createDispatcher({ vim })
+
+      expect(dispatcher.handleKeyDown(doc, press(' '))).toBe(true)
+      expect(dispatcher.handleKeyDown(doc, press('e'))).toBe(true)
+      expect(commands).toHaveBeenCalledWith('workbench.view.explorer', { count: 1 })
+    })
+
+    it('passes unmapped keys and idle digits through instead of reporting them', () => {
+      focusedFallback()
+      const vim = createVim({ getEffectiveKeymap: () => fallbackKeymap })
+      const { dispatcher, commands } = createDispatcher({ vim })
+
+      expect(dispatcher.handleKeyDown(doc, press('j'))).toBe(false)
+      expect(dispatcher.handleKeyDown(doc, press('i'))).toBe(false)
+      expect(dispatcher.handleKeyDown(doc, press('3'))).toBe(false)
+      expect(dispatcher.handleKeyDown(doc, press('0'))).toBe(false)
+      expect(commands).not.toHaveBeenCalled()
+      expect(vim.unsupported).toEqual([])
+    })
+
+    it('does not claim modifier chords the fallback table omits', () => {
+      focusedFallback()
+      const vim = createVim({ getEffectiveKeymap: () => fallbackKeymap })
+      const { dispatcher, commands } = createDispatcher({ vim })
+
+      expect(dispatcher.handleKeyDown(doc, press('o', { ctrlKey: true }))).toBe(false)
+      expect(commands).not.toHaveBeenCalled()
+    })
+
+    it('passes everything when the surface is switched off', () => {
+      focusedFallback()
+      const vim = createVim({
+        getEffectiveKeymap: () => fallbackKeymap,
+        isSurfaceEnabled: (kind) => kind !== 'fallback',
+      })
+      const { dispatcher } = createDispatcher({ vim })
+      expect(dispatcher.handleKeyDown(doc, press(' '))).toBe(false)
+      expect(dispatcher.handleKeyDown(doc, press('e'))).toBe(false)
+    })
+  })
+
   it('prefers a scoped `when` entry over an earlier unscoped one', () => {
     const el = element()
     registerVimSurface(surface('list', el), doc)

@@ -6,7 +6,7 @@
 
 Vim 模式是**工作台级**能力，不在 Monaco 内注册原生命令，也不依赖扩展。所有第一方界面以「surface」接入同一套状态与分发：
 
-- `vim.enabled` 是总开关；`vim.surfaces.*`（`lists` / `menus` / `overlays` / `tabs` / `activityBar` / `terminalNormalMode` / `editor`）按界面组关闭。`lists` 同时管 `list` 与 `reader`（Markdown 预览、文档中心、Trigger 报告、AI 聊天）。
+- `vim.enabled` 是总开关；`vim.surfaces.*`（`lists` / `menus` / `overlays` / `tabs` / `activityBar` / `terminalNormalMode` / `editor` / `fallback`）按界面组关闭。`lists` 同时管 `list` 与 `reader`（Markdown 预览、文档中心、Trigger 报告、AI 聊天）。
 - 工作台 surface（列表 / 菜单 / 标签栏 / 终端…）的 Normal 键映射为**命令 id**，经 `ICommandService.executeCommand` 执行，因此命令面板、用户键位与扩展看到的是同一套命令。
 - **编辑器文本是例外**：裸键由编辑器 Vim 内核（reducer + controller）直接处理，不进键位表；只有 leader 与已开始的序列走工作台序列引擎。
 - 唯一入口是 `packages/workbench-ui/src/keybinding/ctrlNavigationRegistry.ts` 的 window-capture 监听；各 surface 只注册声明，不自行安装监听。
@@ -39,6 +39,7 @@ Vim 模式是**工作台级**能力，不在 Monaco 内注册原生命令，也�
 | `services/vim/vimCheatSheet.ts` / `vimCommandTitle.ts` | 速查表的分组与行格式化（纯函数）；命令 id → 展示标题 |
 | `workbench/vim/vimDispatcher.ts` | 纯决策类：这一击是否归 Vim、归哪个 surface、执行哪条命令；计时器、which-key 调度（工作台引擎与编辑器内核共用同一浮层、延迟与归属） |
 | `workbench/vim/useVimDispatcher.ts` | 把 dispatcher 装成 provider，按 Document 隔离并维护 focus 事件 |
+| `workbench/vim/useWorkbenchVimFallback.ts` | 在 `#root` 注册 `fallback` surface（leader-only、不计数、动态让行给 webview 与原生控件） |
 | `workbench/vim/vimWhichKeyItems.ts` / `VimWhichKey.tsx` | which-key 的候选计算（纯函数）与浮层（`Workbench.tsx` 挂载，pointer-events none，不抢键） |
 | `workbench/vim/vimImeCoordinator.ts` | 非编辑器 / 非终端 surface 的输入法自动切换（Normal→英文，离开归还）；跟踪所有工作台窗口的焦点（窗口失焦释放、回焦重新声明，多窗口）；由 `VimModeContribution` 创建 |
 | `workbench/vim/webviewFocus.ts` | `isWebviewFocus` / `isWebviewElement`：dispatcher 与 `webviewFocus` context key 共用的 webview 判定 |
@@ -118,13 +119,26 @@ Vim 模式是**工作台级**能力，不在 Monaco 内注册原生命令，也�
 
 `runMatches` 的候选排序：surface 自己声明的（`scope: 'surface'`）> 带 `when` > 通用默认；取第一条 `when` 成立的。全部不成立时消费并提示 `Unsupported`，不执行。
 
-surface 仲裁优先级（`vimSurfaceRegistry.ts` 的 `KIND_PRIORITY`）：`menu(8) > overlay(7) > list(6) = reader(6) > terminal(5) > editor(4) > tabs/activityBar/viewContainerTabs(3) > editorArea(2)`。同 kind 取嵌套更深者，再取后挂载者。菜单以虚拟焦点工作，注册后**始终 active**，因此零行菜单必须用 `enabled: false` 卸下。`editorArea` 是空编辑组的兜底 surface（有 active editor 时 `enabled: false`），优先级压到最低，任何真实 surface 都优先。
+surface 仲裁优先级（`vimSurfaceRegistry.ts` 的 `KIND_PRIORITY`）：`menu(8) > overlay(7) > list(6) = reader(6) > terminal(5) > editor(4) > tabs/activityBar/viewContainerTabs(3) > editorArea(2) > fallback(1)`。同 kind 取嵌套更深者，再取后挂载者。菜单以虚拟焦点工作，注册后**始终 active**，因此零行菜单必须用 `enabled: false` 卸下。`editorArea` 是空编辑组的兜底 surface（有 active editor 时 `enabled: false`）。
+
+`fallback(1)` 是**整个工作台根**的兜底（注册在 `#root`，见[工作台兜底 surface](#工作台兜底-surfacefallback)），优先级低于所有真实 surface，只认 leader 和弦，未映射键与数字一律透传。
+
+### 工作台兜底 surface（`fallback`）
+
+`workbench/vim/useWorkbenchVimFallback.ts` 在工作台内容根 `#root` 上注册唯一一个 `fallback` surface（`Workbench.tsx` 与辅助窗口 `AuxiliaryWindowHost.tsx` 各注册自己 document 的那一个），让**没有专属 surface 的焦点位置**也能用 leader：图片预览、纯 React 编辑器、侧栏 / 面板空白、标题栏 / 状态栏背景。没有它时这些位置在步骤 6 找不到 surface，`<leader>` 链（`<leader>f` / `<leader>e` …）完全失效。
+
+- **只认 leader**：`LEADER_ENTRIES` 不带 `surfaces`，对所有非 editor kind 可见；用户 `vim.keymap` 中未限定 `surfaces` 的条目同样会命中兜底。`NAVIGATION_ENTRIES`（`Ctrl+O/I`）与通用裸键表都显式列 surfaces，不含 `fallback`，因此兜底区域 `Ctrl+O` 仍是全局「打开文件」。
+- **未映射键透传**：`fallback` 刻意**不在** `PRINTABLE_SWALLOW_KINDS` 里，未映射的可打印键放行给宿主局部 handler，也不报 `Unsupported`。
+- **不计数**：注册时 `allowCounts: false`，序列引擎不把 `1`–`9` 当 count 前缀；图片预览的 `3i`、裸 `1`（100%）原样送到局部键盘。
+- **动态让行**（`enabled` getter，不是渲染期布尔）：`#root` 不存在、`isWebviewFocus(doc)`（iframe / `[data-vim-surface="webview"]`）、或 `isInteractiveElement(doc.activeElement)`（button / a[href] / input / select / textarea / summary / contenteditable / 常见 ARIA 控件）时失效——Space / Enter 留给原生控件。必须是 getter：`useVimDispatcher` 在 focusin 时直接 `getActiveVimSurface` 发布 `vimSurface` / 状态栏，不走 dispatcher 的守卫，判定写在别处会让三处结论不一致。
+- **`getElement` 严格取 `#root`，不退回 `body`**：QuickInput / Dialog / Toast 都 portal 到 `body`，退回 body 会让浮层里的按键被兜底认领。
+- 开关 `vim.surfaces.fallback`（默认开）关掉即回到旧行为。
 
 ### 局部缩放键盘（图片预览 / Mermaid 全屏）
 
-图片预览与 Mermaid 全屏**不注册 Vim surface**：它们把焦点放在自己的容器上（图片经 `ImageEditorInput.focus()` → `ImageEditorFocusRegistry`，Mermaid 全屏是模态 panel），分发器在上面的步骤 6 找不到 active surface，自然放行；按键由 `@universe-editor/workbench-ui` 的 `useZoomViewKeyboard`（`reduceZoomViewKey` + `useZoomPan`）在容器局部处理：`i`/`+`/`=` 放大、`o`/`-` 缩小、`r`/`0` 适应、`h`/`j`/`k`/`l` 平移、`d`/`u` 半屏；图片另有 `1` 切 100%。
+图片预览与 Mermaid 全屏**不注册自己的 surface**：焦点在自己的容器上（图片经 `ImageEditorInput.focus()` → `ImageEditorFocusRegistry`，Mermaid 全屏是模态 panel）。图片预览在工作台根内，全局 Vim 开启时由 `fallback` 认领 leader；Mermaid 全屏 portal 到 `body` 且带 `data-renderer-dialog`，dispatcher 在对话框守卫处直接放行，由局部键盘完全独占（兜底碰不到它）。两者的局部键位都由 `@universe-editor/workbench-ui` 的 `useZoomViewKeyboard`（`reduceZoomViewKey` + `useZoomPan`）在容器上处理：`i`/`+`/`=` 放大、`o`/`-` 缩小、`r`/`0` 适应、`h`/`j`/`k`/`l` 平移、`d`/`u` 半屏；图片另有 `1` 切 100%。兜底只吃 leader、不吞未映射键、`allowCounts: false`，所以图片预览的这些局部键（含数字前缀）原样到达。
 
-**不要给这两个视图再注册 surface**：局部监听与 Vim 分发会双处理同一击。若以后要纳入 Vim 键位表，必须同时移除局部 `keydown`，改走 `useVimSurface` + 命令。裸 `1` 在图片预览固定为 100%，因此其计数前缀不能以 `1` 开头（`2`–`9` 正常）。
+**不要给这两个视图再注册 surface**：局部监听与 Vim 分发会双处理同一击。若以后要纳入 Vim 键位表，必须同时移除局部 `keydown`，改走 `useVimSurface` + 命令。
 
 ## Surface 注册 API
 
@@ -152,12 +166,13 @@ useVimSurface({
 | 字段 | 说明 |
 | --- | --- |
 | `id` | 诊断 / context key / sidecar 键位匹配用的 id；常与 surfaceKey 相同 |
-| `kind` | `editor` / `editorArea` / `list` / `reader` / `menu` / `overlay` / `tabs` / `activityBar` / `viewContainerTabs` / `terminal` / `webview` |
+| `kind` | `editor` / `editorArea` / `list` / `reader` / `menu` / `overlay` / `tabs` / `activityBar` / `viewContainerTabs` / `terminal` / `webview` / `fallback` |
 | `getElement` | 在**击键时**读取宿主元素；callback ref 后挂载也能生效 |
 | `focus` | `self`（默认给 list/tabs/activityBar/viewContainerTabs）要求容器自身是 `activeElement`；`within` 接受后代焦点 |
 | `getSurfaceKey` | 在击键时解析实例键，用于模式记忆与 trace |
 | `enabled` | 为 `false` 时保持注册但不参与仲裁（菜单零行、关闭的标题栏、link hints 期间的 reader / 聊天列表） |
 | `defaultMode` | `normal` / `insert` / `terminal-normal`；无记忆时的初始值 |
+| `allowCounts` | 默认 `true`；`false` 时引擎不把 `1`–`9` 当 count 前缀，数字直接走条目匹配（供 `fallback` 透传给局部键盘） |
 | `actions` | 可选操作集合；未实现的命令会静默 no-op（但仍被消费） |
 | `keymap` | 只有这个 surface 认的键（见下）。**数组引用必须稳定**（模块常量或 `useMemo`），否则有效键位缓存每击重建 |
 

@@ -52,7 +52,10 @@ export class VimSequenceEngine {
   private _prefix: readonly string[] = []
   private _deferred: DeferredMatch | undefined
 
-  constructor(entries: readonly IVimKeymapEntry[] = []) {
+  constructor(
+    entries: readonly IVimKeymapEntry[] = [],
+    private readonly _allowCounts = true,
+  ) {
     this._entries = entries
   }
 
@@ -95,8 +98,9 @@ export class VimSequenceEngine {
     }
 
     // Counts only start a command and only continue one; a bare `0` is the
-    // line-start motion and must stay available to the keymap.
-    if (this._prefix.length === 0) {
+    // line-start motion and must stay available to the keymap. Surfaces that
+    // own their digits opt out entirely.
+    if (this._allowCounts && this._prefix.length === 0) {
       if (token.length === 1 && token >= '1' && token <= '9') {
         this._count = this._count * 10 + Number(token)
         return { kind: 'pending', count: this._count, prefix: this._prefix }

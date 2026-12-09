@@ -591,6 +591,14 @@ export class SettingsContribution extends Disposable implements IWorkbenchContri
               'Enable Vim keys in text editors, the agent chat prompt, the Output panel, and the empty editor area (Welcome page). When off, editors behave as plain Monaco even while vim.enabled is on; the leader chords stay inactive there too.',
             ),
           },
+          'vim.surfaces.fallback': {
+            type: 'boolean',
+            default: true,
+            description: localize(
+              'settings.vim.surfaces.fallback.description',
+              'Enable the workbench fallback: leader chords work where no dedicated Vim surface owns focus (image preview, pure React editors, sidebar or panel background). Unmapped keys and idle digits still pass through to the host, and focused controls keep Space and Enter.',
+            ),
+          },
           'vim.prompt.defaultMode': {
             type: 'string',
             default: 'normal',

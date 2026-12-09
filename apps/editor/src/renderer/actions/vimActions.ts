@@ -100,6 +100,7 @@ const CHEAT_SHEET_KINDS: readonly VimSurfaceKind[] = [
   'viewContainerTabs',
   'terminal',
   'reader',
+  'fallback',
 ]
 
 /**

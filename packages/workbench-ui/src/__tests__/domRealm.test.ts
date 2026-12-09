@@ -9,6 +9,7 @@ import {
   isEditableElement,
   isElementLike,
   isHTMLElementLike,
+  isInteractiveElement,
   isNodeLike,
   isTagElement,
 } from '../dom/domRealm.js'
@@ -60,5 +61,33 @@ describe('domRealm', () => {
     expect(isTagElement({ nodeType: 1, tagName: 'TEXTAREA' }, 'textarea')).toBe(true)
     expect(isTagElement(document.createElement('div'), 'input')).toBe(false)
     expect(isTagElement(text, 'input')).toBe(false)
+  })
+
+  it('detects native controls and interactive ARIA roles', () => {
+    const button = document.createElement('button')
+    const label = document.createElement('span')
+    button.appendChild(label)
+    const link = document.createElement('a')
+    link.setAttribute('href', '#')
+    const option = document.createElement('div')
+    option.setAttribute('role', 'option')
+    const roleLink = document.createElement('span')
+    roleLink.setAttribute('role', 'link')
+    const treeItem = document.createElement('div')
+    treeItem.setAttribute('role', 'treeitem')
+    const gridCell = document.createElement('div')
+    gridCell.setAttribute('role', 'gridcell')
+    const plain = document.createElement('div')
+    plain.tabIndex = 0
+
+    expect(isInteractiveElement(button)).toBe(true)
+    expect(isInteractiveElement(label)).toBe(true)
+    expect(isInteractiveElement(link)).toBe(true)
+    expect(isInteractiveElement(option)).toBe(true)
+    expect(isInteractiveElement(roleLink)).toBe(true)
+    expect(isInteractiveElement(treeItem)).toBe(true)
+    expect(isInteractiveElement(gridCell)).toBe(true)
+    expect(isInteractiveElement(plain)).toBe(false)
+    expect(isInteractiveElement(null)).toBe(false)
   })
 })

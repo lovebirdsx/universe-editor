@@ -129,6 +129,7 @@ describe('ShowVimCheatSheetAction', () => {
       'viewContainerTabs',
       'terminal',
       'reader',
+      'fallback',
     ])
     const separators = picked.filter((item) => 'type' in item && /^sep:[a-zA-Z]+$/.test(item.id))
     expect(separators[0]?.id).toBe('sep:terminal')

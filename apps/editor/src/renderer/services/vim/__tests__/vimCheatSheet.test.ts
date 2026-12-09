@@ -97,4 +97,21 @@ describe('buildVimCheatSheetItems', () => {
     expect((items[0] as { label: string }).label).toBe('Empty Editor Area (current)')
     expect(vimSurfaceLabel('editorArea')).toBe('Empty Editor Area')
   })
+
+  it('offers a section for the workbench fallback', () => {
+    const items = buildVimCheatSheetItems({
+      activeKind: 'fallback',
+      keymaps: new Map([
+        [
+          'fallback' as const,
+          [{ id: 'leader.quickOpen', keys: ['space', 'f'], command: 'workbench.action.quickOpen' }],
+        ],
+      ]),
+      editorHelp: [],
+      resolveTitle: (command) => `T:${command}`,
+    })
+    expect(surfaceSeparators(items)).toEqual(['sep:fallback'])
+    expect((items[0] as { label: string }).label).toBe('Workbench Fallback (current)')
+    expect(vimSurfaceLabel('fallback')).toBe('Workbench Fallback')
+  })
 })

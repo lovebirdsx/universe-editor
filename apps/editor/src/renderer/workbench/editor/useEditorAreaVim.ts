@@ -9,7 +9,11 @@
  *--------------------------------------------------------------------------------------------*/
 
 import type { IEditorGroup } from '@universe-editor/platform'
-import { useVimSurface, type IVimSurfaceActions } from '@universe-editor/workbench-ui'
+import {
+  isInteractiveElement,
+  useVimSurface,
+  type IVimSurfaceActions,
+} from '@universe-editor/workbench-ui'
 
 const NO_ACTIONS: IVimSurfaceActions = {}
 
@@ -29,7 +33,12 @@ export function useEditorAreaVim(options: {
     getSurfaceKey: () => editorAreaSurfaceKey(options.group.id),
     defaultMode: 'normal',
     // The same body hosts the active editor; only an empty group may claim it.
-    enabled: options.group.activeEditor === undefined,
+    // A focused button / link (the Welcome page) owns Space and Enter itself.
+    get enabled() {
+      if (options.group.activeEditor !== undefined) return false
+      const body = options.getBody()
+      return !isInteractiveElement(body?.ownerDocument.activeElement ?? null)
+    },
     actions: NO_ACTIONS,
   })
 }

@@ -155,6 +155,8 @@
 
 **没有打开任何编辑器时**：点击编辑区空白处或欢迎页后，状态栏同样显示 `NORMAL`，leader 序列（如 `Space e` / `Space f` / `Space p`）与 `Ctrl+O` / `Ctrl+I` 历史导航可用；`j` / `k` 等未映射的可打印键会被吞掉并短暂提示 `Unsupported: <键>`（这里没有可导航的列表）。关闭最后一个编辑器时，如果焦点原本在编辑区，焦点会自动落到空白编辑区并保持 Vim 可用；焦点在资源管理器、Quick Input 等其它位置时不会被抢走。
 
+**没有专属界面的区域（图片预览、纯 React 编辑器、侧栏 / 面板空白等）**：开启全局 Vim 后，这些位置由**工作台兜底**接管 leader 序列，`Space e` / `Space f` / `Space p` 等照常可用，状态栏显示 `NORMAL`。兜底只认 leader：局部键位原样生效（图片预览的 `i` / `o` / `r` / `h` / `j` / `k` / `l` / `d` / `u`、数字前缀 `3i`、裸 `1` 切 100% 都不受影响），未映射的键不会提示 `Unsupported`；焦点在按钮、输入框等原生控件上时兜底会让行，Space / Enter 保持原生行为。`vim.surfaces.fallback` 设为 `false` 即关闭。
+
 **常见问题**：
 
 - **按键没反应或在输入框里打不出 Vim 命令**：普通输入框（搜索框、行内输入框等）、Quick Input、模态对话框、HTML 预览（Webview）里 Vim 不介入，这是设计；Chat 输入框是例外，它是内嵌编辑器，按 Vim 工作——起始模式由 `vim.prompt.defaultMode` 决定，默认 `normal`（按 `i` 开始输入），设为 `insert` 则聚焦即可打字。
@@ -162,7 +164,7 @@
 - **`Ctrl+V` 不能粘贴 / `Ctrl+R` 变成重做**：编辑器文本 Normal 下这些 Ctrl 键归 Vim；需要粘贴先 `i` 进入 Insert，或用 `p`。
 - **想在终端里用**：终端默认是 Insert（按键属于 shell），按 `Ctrl+Shift+\` 进入终端 Normal Mode。
 - **中文输入法停在中文**：`vim.autoSwitchInputMethod`（默认开，仅 Windows）会在 Normal 下切英文、Insert 恢复；Normal 持有英文期间若按 `Win+Space` 或单按 `Shift` 切到中文，也会自动拉回英文。只有**当前有焦点**的界面会切；切到别的应用（Alt+Tab）或窗口失焦时会还给你原来的输入法，回来后再切英文；多个分屏同时打开时，后台的编辑器不会抢走当前编辑器的英文。
-- **想临时关掉某一块**：`vim.surfaces.*` 可按界面关闭，例如 `vim.surfaces.editor` 只关编辑器文本（含 Chat 输入框、Output 面板与未打开编辑器时的空白编辑区）。
+- **想临时关掉某一块**：`vim.surfaces.*` 可按界面关闭，例如 `vim.surfaces.editor` 只关编辑器文本（含 Chat 输入框、Output 面板与未打开编辑器时的空白编辑区）；`vim.surfaces.fallback` 关掉工作台兜底（见下方「没有专属界面的区域」）。
 - **想看当前有哪些键**：`Space ?`（键位速查表）或命令「Vim：显示当前键位映射」。
 
 ### 开启与关闭
@@ -175,7 +177,7 @@
 
 任一窗口有 Vim surface 持有焦点时，状态栏显示当前模式文字：`NORMAL` / `INSERT` / `VISUAL` / `V-LINE` / `V-BLOCK`，终端 Normal 显示 `TERMINAL`。Caps Lock 开启且当前不是 Insert 模式时，模式文字旁还会显示 `CAPS`：普通模式命令不受 Caps Lock 影响，要输入大写命令用 `Shift`（例如 CapsLock 下 `Shift+J` 仍是合并行）；Insert 模式仍按系统大小写输入。紧挨着有一个反馈条目：显示已输入但尚未完成的按键（如 `"a2d`、`g`、`3gg`、`<Space>w`），以及按下没有映射的键时短暂出现的 `Unsupported: <键>`。不需要这些可把 `vim.showStatusBar` 设为 `false`。关闭 `vim.enabled` 会立即恢复所有界面的普通键位。
 
-可以按界面单独关闭：`vim.surfaces.lists`（树 / 列表 / Markdown 预览与文档中心）、`vim.surfaces.menus`（菜单）、`vim.surfaces.overlays`（浮层 / 选择器 / 通知中心）、`vim.surfaces.tabs`（编辑器标签栏）、`vim.surfaces.activityBar`（ActivityBar 与视图容器标题）、`vim.surfaces.terminalNormalMode`（终端 Normal Mode）、`vim.surfaces.editor`（编辑器文本、Chat 输入框、Output 面板与空白编辑区）。
+可以按界面单独关闭：`vim.surfaces.lists`（树 / 列表 / Markdown 预览与文档中心）、`vim.surfaces.menus`（菜单）、`vim.surfaces.overlays`（浮层 / 选择器 / 通知中心）、`vim.surfaces.tabs`（编辑器标签栏）、`vim.surfaces.activityBar`（ActivityBar 与视图容器标题）、`vim.surfaces.terminalNormalMode`（终端 Normal Mode）、`vim.surfaces.editor`（编辑器文本、Chat 输入框、Output 面板与空白编辑区）、`vim.surfaces.fallback`（工作台兜底：图片预览等没有专属界面的焦点位置仍可用 leader，局部键位不受影响）。
 
 ### 模式、记忆与透传
 
@@ -506,6 +508,7 @@ Panel / 辅助侧边栏的**标签式**容器标题聚焦时：`h` / `l` 切换�
 | `vim.surfaces.activityBar` | `true` | ActivityBar 与视图容器标题 |
 | `vim.surfaces.terminalNormalMode` | `true` | 终端 Normal Mode |
 | `vim.surfaces.editor` | `true` | 编辑器文本、Chat 输入框、Output 面板与空白编辑区；关闭后编辑器按普通 Monaco 工作，leader 序列也不再生效 |
+| `vim.surfaces.fallback` | `true` | 工作台兜底：没有专属 Vim 界面的焦点位置（图片预览、纯 React 编辑器、侧栏 / 面板空白等）仍可用 leader；只认 leader，局部键位与数字透传，原生控件上让行 |
 | `vim.prompt.defaultMode` | `normal` | 新打开的 Chat 输入框起始模式：`normal`（按 `i` 开始输入）或 `insert`（打开即可打字）；仅在 Vim 启用且 `vim.surfaces.editor` 开启时生效 |
 
 ### 排障：当前键位与分发轨迹

@@ -46,6 +46,20 @@ describe('VimSequenceEngine', () => {
     expect(e.feed('0')).toEqual({ kind: 'none' })
   })
 
+  it('does not claim digits when counts are disabled', () => {
+    const e = new VimSequenceEngine(entries, false)
+    expect(e.feed('3')).toEqual({ kind: 'none' })
+    expect(e.feed('2')).toEqual({ kind: 'none' })
+    expect(e.feed('0')).toEqual({ kind: 'none' })
+    expect(e.isPending).toBe(false)
+  })
+
+  it('still matches multi-token sequences when counts are disabled', () => {
+    const e = new VimSequenceEngine(entries, false)
+    expect(e.feed('g')).toMatchObject({ kind: 'pending', prefix: ['g'] })
+    expect(e.feed('g')).toMatchObject({ kind: 'execute', matches: [entries[1]] })
+  })
+
   it('waits for the second token of gg', () => {
     const e = engine()
     expect(e.feed('g')).toMatchObject({ kind: 'pending', prefix: ['g'] })

@@ -35,6 +35,7 @@ const SURFACE_ORDER: readonly VimSurfaceKind[] = [
   'viewContainerTabs',
   'terminal',
   'reader',
+  'fallback',
 ]
 
 export function vimSurfaceLabel(kind: VimSurfaceKind): string {
@@ -59,6 +60,8 @@ export function vimSurfaceLabel(kind: VimSurfaceKind): string {
       return localize('vim.cheatSheet.surface.terminal', 'Terminal (Normal Mode)')
     case 'reader':
       return localize('vim.cheatSheet.surface.reader', 'Reading Views')
+    case 'fallback':
+      return localize('vim.cheatSheet.surface.fallback', 'Workbench Fallback')
     case 'webview':
       return localize('vim.cheatSheet.surface.webview', 'Webviews')
   }

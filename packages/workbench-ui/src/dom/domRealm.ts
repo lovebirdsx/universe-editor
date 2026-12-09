@@ -37,3 +37,23 @@ export function isEditableElement(value: unknown): boolean {
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true
   return (value as HTMLElement).isContentEditable === true
 }
+
+/** 控件自身或祖先上的可交互标记；它们的 Space/Enter 必须留给原生行为。 */
+const INTERACTIVE_SELECTOR =
+  'button, a[href], summary, input, select, textarea, ' +
+  '[contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"], ' +
+  '[role="button"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], ' +
+  '[role="tab"], [role="checkbox"], [role="radio"], [role="switch"], [role="combobox"], ' +
+  '[role="option"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="searchbox"], ' +
+  '[role="link"], [role="listbox"], [role="tree"], [role="treeitem"], [role="grid"], ' +
+  '[role="row"], [role="gridcell"], [role="columnheader"], [role="rowheader"]'
+
+/**
+ * Whether the element (or an ancestor) is a control that owns Space / Enter.
+ * Deliberately not `[tabindex]`: the image preview root is focusable but is a
+ * content area the fallback surface must still cover.
+ */
+export function isInteractiveElement(value: unknown): boolean {
+  if (!isElementLike(value)) return false
+  return value.closest(INTERACTIVE_SELECTOR) !== null
+}

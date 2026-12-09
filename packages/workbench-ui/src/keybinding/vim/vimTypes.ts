@@ -20,6 +20,12 @@ export type VimSurfaceKind =
   | 'terminal'
   /** Read-only scrollable content (markdown preview): only scroll keys, the rest passes through. */
   | 'reader'
+  /**
+   * Workbench root fallback: focus sits in a region that registers no surface
+   * (image preview, pure React editors, chrome background). Only leader chords
+   * apply and unmapped keys pass through, so the host keeps its own keys.
+   */
+  | 'fallback'
   | 'webview'
 
 /** Every surface kind, for validating user-authored `surfaces` lists. */
@@ -34,6 +40,7 @@ export const VIM_SURFACE_KINDS: readonly VimSurfaceKind[] = [
   'viewContainerTabs',
   'terminal',
   'reader',
+  'fallback',
   'webview',
 ]
 
@@ -187,6 +194,12 @@ export interface IVimSurfaceRegistration {
   readonly enabled?: boolean | undefined
   readonly defaultMode: VimSurfaceMode
   readonly actions: IVimSurfaceActions
+  /**
+   * Whether bare digits start a count on this surface (default true). Hosts that
+   * own count-style keys themselves (the image preview's `3i` zoom) opt out so
+   * the digit reaches their local handler.
+   */
+  readonly allowCounts?: boolean | undefined
   /**
    * Keys only this surface understands (a settings list's `/`, a graph's
    * search). Merged after the kind-wide table and tried first; `surfaces` is

@@ -107,6 +107,19 @@ describe('EditorGroupView empty area vim surface', () => {
     expect(getActiveVimSurface(document)?.surface.kind).not.toBe('editorArea')
   })
 
+  it('yields Space and Enter to a focused control in the empty area', () => {
+    const svc = new EditorGroupsService()
+    const view = renderGroup(svc.activeGroup, svc)
+    const body = view.getByTestId('editor-group-body')
+    const button = document.createElement('button')
+    body.appendChild(button)
+    button.focus()
+
+    expect(getActiveVimSurface(document)).toBeUndefined()
+
+    button.remove()
+  })
+
   it('moves focus to the blank body when the last editor closes', () => {
     const svc = new EditorGroupsService()
     const input = new FakeEditor('a')

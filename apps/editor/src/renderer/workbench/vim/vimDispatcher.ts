@@ -9,7 +9,9 @@
  *  Order matters and mirrors the plan:
  *    defaultPrevented / IME / chord → pass
  *    vim.enabled off / webview / dialog / quick input → pass
- *    resolve surface (menu > overlay > list/reader > terminal > editor > chrome)
+ *    resolve surface (menu > overlay > list/reader > terminal > editor > chrome >
+ *    empty editor area > workbench fallback; the fallback reports itself
+ *    inactive while focus is in a webview or on a native control)
  *    surface switched off in settings → pass
  *    insert → only Esc / Ctrl+[; terminal insert → pass
  *    user binding (weight ≥ User, not reserved) → yield
@@ -60,6 +62,8 @@ import {
 /** Pause after a prefix before the which-key overlay opens. */
 export const WHICH_KEY_DELAY_MS = 300
 
+// The workbench fallback (`fallback`) deliberately stays out: its unmapped keys
+// must reach the host's own handler (the image preview's local zoom keys).
 const PRINTABLE_SWALLOW_KINDS: ReadonlySet<VimSurfaceKind> = new Set([
   'list',
   'menu',

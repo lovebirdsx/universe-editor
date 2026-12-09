@@ -28,6 +28,9 @@ const KIND_PRIORITY: Record<VimSurfaceKind, number> = {
   // The empty editor group body is a fallback: any real surface inside or
   // around it must win, so it sits below every interactive kind.
   editorArea: 2,
+  // The workbench root fallback sits below every real surface (and below the
+  // empty editor group): it only lends leader chords to regions nobody claims.
+  fallback: 1,
   activityBar: 3,
   viewContainerTabs: 3,
   // The dispatcher rejects webview focus before surface arbitration; the kind
@@ -129,7 +132,7 @@ function addSurface(doc: Document, read: () => IVimSurfaceRegistration): { dispo
       return read().enabled
     },
     read,
-    engine: new VimSequenceEngine(),
+    engine: new VimSequenceEngine(undefined, registration.allowCounts !== false),
     keymapMemo: undefined,
   })
   notify(state)

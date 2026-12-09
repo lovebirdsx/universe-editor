@@ -198,6 +198,7 @@ export const VIM_SERVICE_CONFIG_KEYS = [
   'vim.surfaces.activityBar',
   'vim.surfaces.terminalNormalMode',
   'vim.surfaces.editor',
+  'vim.surfaces.fallback',
 ] as const
 
 type SurfaceToggleName =
@@ -208,6 +209,7 @@ type SurfaceToggleName =
   | 'activityBar'
   | 'terminalNormalMode'
   | 'editor'
+  | 'fallback'
 
 const SURFACE_TOGGLE_NAMES: readonly SurfaceToggleName[] = [
   'lists',
@@ -217,6 +219,7 @@ const SURFACE_TOGGLE_NAMES: readonly SurfaceToggleName[] = [
   'activityBar',
   'terminalNormalMode',
   'editor',
+  'fallback',
 ]
 
 /** Which `vim.surfaces.*` switch governs each surface kind. */
@@ -232,6 +235,9 @@ const TOGGLE_BY_KIND: Readonly<Record<VimSurfaceKind, SurfaceToggleName | undefi
   editor: 'editor',
   // The empty editor area is part of the editor surface as far as settings go.
   editorArea: 'editor',
+  // The workbench fallback lends leader chords to regions with no surface of
+  // their own; it has its own switch so it stays on even when editor Vim is off.
+  fallback: 'fallback',
   // The dispatcher stays out of webviews; the kind exists only to mark the DOM.
   webview: undefined,
 }
@@ -330,6 +336,7 @@ export class VimModeService extends Disposable implements IVimModeService {
     activityBar: true,
     terminalNormalMode: true,
     editor: true,
+    fallback: true,
   }
 
   private _whichKey: IVimWhichKeyState | undefined
