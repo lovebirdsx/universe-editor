@@ -80,6 +80,7 @@ import {
   findRowElement,
   getOwnerResizeObserver,
   isContextMenuKey,
+  isHTMLElementLike,
   isKeyboardContextMenu,
   isKeyupContextMenuSupplement,
   requestOwnerFrame,
@@ -1387,7 +1388,7 @@ function ChatScroll({
       x: e.clientX,
       y: e.clientY,
       hasSelection,
-      targetElement: e.target instanceof HTMLElement ? e.target : null,
+      targetElement: isHTMLElementLike(e.target) ? e.target : null,
       key: key ?? null,
       keyboard: isKeyboardContextMenu(e),
     })
