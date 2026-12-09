@@ -139,3 +139,13 @@ RecoveryBar 只渲染当前 state，倒计时定时器 fire 完就没人再推�
 **待核实（未取证）**：claude 的订阅上限（5 小时 / 每周额度）如果也是以 `errorKind: 'rate_limit'` 上报，那撞硬上限的用户会从「10 秒后放弃」变成「安静等 5 分钟」。CLI 自己的文案通常带重置时间（「resets at …」），届时可考虑按文案把这类判成 `quota`；但结构化 kind 优先级高于文本，真要做得先在 `classifyClaudeKind` 里开口子。目前只在 claude CLI 实际输出里确认过 `rate_limit` 用于瞬时限流。
 
 **调参入口**：`acpSessionRecovery.ts` 的 `BACKOFF_MS.rate_limit` / `RATE_LIMIT_MAX_ATTEMPTS` 与 `BACKOFF_MS.upstream_policy` / `UPSTREAM_POLICY_MAX_ATTEMPTS`。刻意不做成设置项：`AcpSession` 没有 `IConfigurationService`，且一个能设成 30 分钟的旋钮会把「看起来卡住」变成用户自己造成的；将来若要加，可经 `AcpSessionService` 把值快照进 `IAcpSessionInitState`。
+
+## 切换供应商不打断运行中会话：认证 env 按会话快照
+
+**现象**：认证面板切换供应商后，正在跑的 Claude 会话立刻报 `API Error: Connection dropped (ECONNRESET)`。
+
+**根因链**：切换 = `applyAuthentication` 把 `ANTHROPIC_API_KEY` / `ANTHROPIC_AUTH_TOKEN` / `ANTHROPIC_BASE_URL` 原子写进共享 `~/.claude/settings.json`；活着的 CLI watch 到 `settings.env` 变化，执行 `applyConfigEnvironmentVariables()`——其中**无条件**清代理缓存并重建全局 undici dispatcher（`configureGlobalAgents`），在途 socket 被销毁即 ECONNRESET。
+
+**修法**：各握手路径（new / load / resume / fork）把当时盘上三键快照进 `_meta.claudeCode.options.settings.env`（SDK `Options.settings` = flag 设置层，优先级高于用户 settings.json 的 env），CLI 视角里 env 恒定，写盘不再触发重建。快照存 `AcpSessionService._authEnvBySession`（新会话按本地 id、重开会话按 durable id——二者都等于该会话的 `AcpSession.id`）：重连 / 空闲唤醒 / 空会话重建 / fork 后的 load 复用它；**真关闭**（`closeSession`）与丢弃行时删除，重开与新建读新值。重连期间 `_heldPinKeys` 冻结相关键，握手失败不丢凭据；上一轮读到的旧 pin 仍留着供冷重开（宁旧勿新：新凭据可能让在途请求 401）。`_planPolicyBySession` 同款生命周期，另用 `_planPinsDelivered` 区分「fork 播种」与「本地读」，避免回读覆盖。
+
+**边界**：只在有凭据（`API_KEY` 或 `AUTH_TOKEN` 非空）时钉；三键全空钉空串会让 CLI 直接报 `Authentication required`（实测），所以订阅态不钉——从订阅切到网关时仍在跑的旧会话不保证不断（已知局限）。读盘失败 fail-open（warn + 不钉）。快照让 token 经 ACP wire 进入子进程配置，`redactForTrace` 对 `ANTHROPIC_API_KEY` / `ANTHROPIC_AUTH_TOKEN` / `apiKey` / `authToken` 打 `<redacted>`（`ANTHROPIC_BASE_URL` 保留）。费用归属仍按盘上现值反查，切换后到会话重建前可能偏差（未修）。

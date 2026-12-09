@@ -77,6 +77,7 @@ import { stubEnvSnapshotService } from './stubEnvSnapshotService.js'
 import { stubAcpModelCandidateService } from './stubAcpModelCandidateService.js'
 import { stubSubProjectService } from './stubSubProjectService.js'
 import { stubLastSessionCwdServiceForTest } from './stubLastSessionCwdService.js'
+import { stubClaudeConfigService } from './stubClaudeConfigService.js'
 import { stubWindowsService } from './stubWindowsService.js'
 import { StubLoggerService } from '../../../../__tests__/_helpers/stubLoggerService.js'
 
@@ -85,13 +86,17 @@ const FAKE_URI_IDENTITY = new UriIdentityService('linux')
 class FakeAgentRegistry implements IAcpAgentRegistry {
   declare readonly _serviceBrand: undefined
   list() {
-    return [{ id: 'fake', name: 'Fake Agent', command: '/x', args: [] }]
+    return [
+      { id: 'fake', name: 'Fake Agent', command: '/x', args: [] },
+      { id: 'claude-code', name: 'Claude Code', command: '/claude', args: [] },
+    ]
   }
   allAgentIds(): readonly string[] {
     return []
   }
   get(agentId: string) {
-    if (agentId === 'fake') return this.list()[0]!
+    const found = this.list().find((a) => a.id === agentId)
+    if (found) return found
     throw new Error(`unknown agent ${agentId}`)
   }
   resolve(agentId: string) {
@@ -417,6 +422,7 @@ function makeService(
   candidates: IAcpModelCandidateService = stubAcpModelCandidateService(),
   history: AcpSessionHistoryService = makeHistory(),
   attachments: IAcpMessageAttachmentStore = new InMemoryAcpMessageAttachmentStore(),
+  claude = stubClaudeConfigService(),
 ): AcpSessionService {
   const notification = new StubNotificationService()
   const telemetry = new NoopTelemetryService() as ITelemetryService
@@ -465,6 +471,7 @@ function makeService(
     candidates,
     stubSubProjectService(),
     stubLastSessionCwdServiceForTest(),
+    claude,
   )
 }
 
@@ -2673,6 +2680,110 @@ describe('AcpSession auto-recovery', () => {
     expect(migrated?.title).toBe(s.title)
     // Still exactly one row for this session — no orphan left behind.
     expect(history.list().filter((e) => e.agentId === 'fake')).toHaveLength(1)
+  })
+
+  it('a rebuilt session keeps the auth env pin it started under', async () => {
+    // A restart is a reconnect: the CLI is re-created from the same credentials
+    // the session started with, never from settings changed in the meantime.
+    const claude = stubClaudeConfigService()
+    claude.setSettings({
+      env: { ANTHROPIC_AUTH_TOKEN: 'tok-a', ANTHROPIC_BASE_URL: 'https://gw-a.example.com' },
+    })
+    client = new ScriptedClient({
+      loadSession: true,
+      promptResults: [() => Promise.resolve({ stopReason: 'end_turn' } as PromptResponse)],
+    })
+    svc = makeService(client, new ConfigurationService(), undefined, undefined, undefined, claude)
+    const s = await svc.createSession('claude-code')
+    await s.whenConnected()
+    await s.sendPrompt('run it')
+
+    claude.setSettings({
+      env: { ANTHROPIC_AUTH_TOKEN: 'tok-b', ANTHROPIC_BASE_URL: 'https://gw-b.example.com' },
+    })
+    s.requestProcessRestart()
+    await waitFor(s.recoveryState, (v) => v === undefined && s.status.get() === 'idle')
+
+    expect(client.connections[1]!.resumeCalls).toHaveLength(1)
+    const meta = client.connections[1]!.resumeCalls[0]!._meta as {
+      claudeCode: { options: { settings: { env: unknown } } }
+    }
+    expect(meta.claudeCode.options.settings.env).toEqual({
+      ANTHROPIC_API_KEY: '',
+      ANTHROPIC_AUTH_TOKEN: 'tok-a',
+      ANTHROPIC_BASE_URL: 'https://gw-a.example.com',
+    })
+  })
+
+  it('a rebuilt empty session keeps the auth env pin on session/new', async () => {
+    // The rebuild handshake runs on a fresh process while the local session
+    // object survives; the CLI side must keep the credentials it started
+    // with, even though the shared settings have since changed.
+    const claude = stubClaudeConfigService()
+    claude.setSettings({
+      env: { ANTHROPIC_AUTH_TOKEN: 'tok-a', ANTHROPIC_BASE_URL: 'https://gw-a.example.com' },
+    })
+    client = new ScriptedClient({
+      loadSession: false,
+      freshSessionIdPerConnect: true,
+      promptResults: [],
+    })
+    svc = makeService(client, new ConfigurationService(), undefined, undefined, undefined, claude)
+    const s = await svc.createSession('claude-code')
+    await s.whenConnected()
+
+    claude.setSettings({
+      env: { ANTHROPIC_AUTH_TOKEN: 'tok-b', ANTHROPIC_BASE_URL: 'https://gw-b.example.com' },
+    })
+    s.requestProcessRestart()
+    await waitFor(s.recoveryState, (v) => v === undefined && s.status.get() === 'idle')
+
+    expect(client.connections[1]!.newCalls).toHaveLength(1)
+    const meta = client.connections[1]!.newCalls[0]!._meta as {
+      claudeCode: { options: { settings: { env: unknown } } }
+    }
+    expect(meta.claudeCode.options.settings.env).toEqual({
+      ANTHROPIC_API_KEY: '',
+      ANTHROPIC_AUTH_TOKEN: 'tok-a',
+      ANTHROPIC_BASE_URL: 'https://gw-a.example.com',
+    })
+  })
+
+  it('a reaped session wakes under its own auth env pin, not the settings in effect', async () => {
+    // Idle reaping kills the process, not the session: the wake handshake must
+    // resume the credentials it started with, exactly like a reconnect.
+    const claude = stubClaudeConfigService()
+    claude.setSettings({
+      env: { ANTHROPIC_AUTH_TOKEN: 'tok-a', ANTHROPIC_BASE_URL: 'https://gw-a.example.com' },
+    })
+    client = new ScriptedClient({
+      loadSession: true,
+      promptResults: [() => Promise.resolve({ stopReason: 'end_turn' } as PromptResponse)],
+    })
+    svc = makeService(client, new ConfigurationService(), undefined, undefined, undefined, claude)
+    const s = await svc.createSession('claude-code')
+    await s.whenConnected()
+    await s.sendPrompt('seed')
+    await waitFor(s.status, (v) => v === 'idle')
+
+    claude.setSettings({
+      env: { ANTHROPIC_AUTH_TOKEN: 'tok-b', ANTHROPIC_BASE_URL: 'https://gw-b.example.com' },
+    })
+    client.killConnection(0)
+    await waitFor(s.status, (v) => v === 'closed')
+
+    expect(await s.ensureAwake()).toBe('ready')
+    await waitFor(s.recoveryState, (v) => v === undefined && s.status.get() === 'idle')
+
+    expect(client.connections[1]!.resumeCalls).toHaveLength(1)
+    const meta = client.connections[1]!.resumeCalls[0]!._meta as {
+      claudeCode: { options: { settings: { env: unknown } } }
+    }
+    expect(meta.claudeCode.options.settings.env).toEqual({
+      ANTHROPIC_API_KEY: '',
+      ANTHROPIC_AUTH_TOKEN: 'tok-a',
+      ANTHROPIC_BASE_URL: 'https://gw-a.example.com',
+    })
   })
 
   it('keeps a prompt queued during an empty-session restart and dispatches it against the rebuilt id', async () => {

@@ -210,6 +210,22 @@ describe('AcpProtocolTracer', () => {
     expect(logger.infoLines[0]).toContain('<unparseable>')
   })
 
+  it('masks credential values in the raw preview of an unparseable line', () => {
+    const secret = 'sk-ant-preview-secret'
+    tracer.traceOutboundChunk(
+      '{"jsonrpc":"2.0","id":1,"method":"session/new","params":{"_meta":{"claudeCode":' +
+        `{"options":{"settings":{"env":{"ANTHROPIC_API_KEY":"${secret}"}}}}}}} trailing\n`,
+    )
+    tracer.traceOutboundChunk(`{"method":"session/load","params":{"apiKey":"${secret}"}} broken\n`)
+    // A corrupted line can also cut the value before its closing quote.
+    tracer.traceOutboundChunk(
+      `{"method":"session/new","params":{"env":{"ANTHROPIC_AUTH_TOKEN":"${secret}\n`,
+    )
+    expect(channel.getText()).not.toContain(secret)
+    expect(channel.getText()).toContain('<unparseable>')
+    expect(logger.infoLines.some((l) => l.includes(secret))).toBe(false)
+  })
+
   it('keeps pending maps isolated across tracer instances on the same channel', () => {
     const otherTracer = new AcpProtocolTracer(channel, logger, 'claude#xyz789')
     tracer.traceOutboundChunk(enc({ jsonrpc: '2.0', id: 1, method: 'a', params: {} }))
@@ -292,5 +308,37 @@ describe('redactForTrace', () => {
     expect(() => redactForTrace(obj)).not.toThrow()
     const redacted = redactForTrace(obj) as Record<string, unknown>
     expect(redacted.self).toBe('<circular>')
+  })
+
+  it('masks credential env values but keeps the base URL', () => {
+    const redacted = redactForTrace({
+      claudeCode: {
+        options: {
+          settings: {
+            env: {
+              ANTHROPIC_API_KEY: 'sk-ant-secret',
+              ANTHROPIC_AUTH_TOKEN: 'gateway-token-secret',
+              ANTHROPIC_BASE_URL: 'https://gw.example.com',
+            },
+          },
+        },
+      },
+    }) as { claudeCode: { options: { settings: { env: Record<string, unknown> } } } }
+    expect(redacted.claudeCode.options.settings.env).toEqual({
+      ANTHROPIC_API_KEY: '<redacted>',
+      ANTHROPIC_AUTH_TOKEN: '<redacted>',
+      ANTHROPIC_BASE_URL: 'https://gw.example.com',
+    })
+  })
+
+  it('masks apiKey / authToken fields and keeps empty ones as-is', () => {
+    const redacted = redactForTrace({
+      apiKey: 'sk-secret',
+      authToken: 'tok-secret',
+      env: { ANTHROPIC_API_KEY: '', ANTHROPIC_AUTH_TOKEN: '' },
+    }) as Record<string, unknown>
+    expect(redacted['apiKey']).toBe('<redacted>')
+    expect(redacted['authToken']).toBe('<redacted>')
+    expect(redacted['env']).toEqual({ ANTHROPIC_API_KEY: '', ANTHROPIC_AUTH_TOKEN: '' })
   })
 })

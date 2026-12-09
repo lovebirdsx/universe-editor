@@ -93,7 +93,14 @@ import { AcpSessionService } from '../acpSessionService.js'
 // AcpSessionRestoreCoordinator owns either, and wiring it from a contribution
 // over `sessions` would fork the per-session wiring path that auth-guidance,
 // recovery, config-options-cache and MCP drift all share on the facade.
-const MAX_INJECTED = 25
+// +1 IClaudeConfigService (per-session auth env pin): the three credential keys
+// a Claude session starts under land in `_meta.claudeCode.options.settings.env`
+// so a provider switch cannot reset the session's live CLI. The values are
+// literal settings.json contents — `resolveActiveAuth` only names the
+// credential, it cannot return it — and the snapshot is per-session state
+// owned by the same four handshake paths that already carry the plan-policy
+// pin, so no existing collaborator can hold it.
+const MAX_INJECTED = 26
 
 describe('AcpSessionService dependency budget', () => {
   it('does not exceed the injected-dependency ceiling', () => {

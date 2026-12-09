@@ -57,6 +57,7 @@ import {
   type NewSessionResponse,
   type PromptRequest,
   type PromptResponse,
+  RequestError,
   type RequestPermissionRequest,
   type RequestPermissionResponse,
   type ResumeSessionRequest,
@@ -110,6 +111,7 @@ import { stubAcpModelCandidateService } from './stubAcpModelCandidateService.js'
 import { stubAcpCodexAutoReviewGuard } from './stubAcpCodexAutoReviewGuard.js'
 import { stubSubProjectService } from './stubSubProjectService.js'
 import { stubLastSessionCwdServiceForTest } from './stubLastSessionCwdService.js'
+import { stubClaudeConfigService, type StubClaudeConfigService } from './stubClaudeConfigService.js'
 import type { IAcpModelCandidateService } from '../../acpModelCandidateService.js'
 import { stubWindowsService } from './stubWindowsService.js'
 import type { IEnvironmentSnapshotService } from '../../../../../shared/ipc/environmentSnapshotService.js'
@@ -285,6 +287,13 @@ interface StubAgentOptions {
   loadSession?: boolean
   /** When true, loadSession() never resolves — used to inject updates mid-replay. */
   loadSessionHangs?: boolean
+  /**
+   * Number of leading loadSession() calls that reject (a failing resume attempt).
+   * Counted across every connection's agent, because a retry lands on a fresh
+   * Connection (and therefore a fresh StubAgent) while still being the "same"
+   * user-visible retry.
+   */
+  loadSessionFailures?: number
   /** configOptions the agent returns from newSession (and loadSession). */
   newSessionConfigOptions?: readonly SessionConfigOption[]
   /**
@@ -351,6 +360,8 @@ class StubAgent implements Agent {
   constructor(
     private readonly _agentSessionId: string,
     private readonly _opts: StubAgentOptions = {},
+    /** Shared across the client's connections — see `loadSessionFailures`. */
+    private readonly _loadFailureBudget?: { remaining: number },
   ) {}
 
   initialize(params: InitializeRequest): Promise<InitializeResponse> {
@@ -433,6 +444,10 @@ class StubAgent implements Agent {
   loadSession(params: LoadSessionRequest): Promise<LoadSessionResponse> {
     this.loadSessionCalls.push(params)
     if (this._opts.loadSessionHangs) return new Promise<never>(() => {})
+    if (this._loadFailureBudget !== undefined && this._loadFailureBudget.remaining > 0) {
+      this._loadFailureBudget.remaining--
+      return Promise.reject(new RequestError(-32603, 'load RPC exploded', {}))
+    }
     const response = {
       ...(this._opts.loadSessionConfigOptions !== undefined
         ? { configOptions: this._opts.loadSessionConfigOptions }
@@ -511,6 +526,7 @@ class FakeAcpClientService implements IAcpClientService {
   readonly connected: ConnectedSession[] = []
   private _agentSeq = 0
   private _sink: IAcpClientNotificationSink | undefined
+  private _loadFailureBudget: { remaining: number } | undefined
 
   constructor(private readonly _opts: FakeAcpClientOptions = {}) {}
 
@@ -529,7 +545,10 @@ class FakeAcpClientService implements IAcpClientService {
     if (!sink) throw new Error('FakeAcpClientService.connect: sink not installed')
     const agentSessionId = `agent-${++this._agentSeq}`
     const pair = createInMemoryAcpPair()
-    const agent = new StubAgent(agentSessionId, this._opts.stubOptions ?? {})
+    const budget = (this._loadFailureBudget ??= {
+      remaining: this._opts.stubOptions?.loadSessionFailures ?? 0,
+    })
+    const agent = new StubAgent(agentSessionId, this._opts.stubOptions ?? {}, budget)
     const agentConn = new AgentSideConnection(() => agent, pair.agentStream)
     agent.connection = agentConn
     const clientImpl: Client = {
@@ -630,6 +649,7 @@ describe('AcpSessionService', () => {
       stubAcpModelCandidateService(),
       stubSubProjectService(),
       stubLastSessionCwdServiceForTest(),
+      stubClaudeConfigService(),
     )
   })
 
@@ -703,6 +723,7 @@ describe('AcpSessionService', () => {
       stubAcpModelCandidateService(),
       stubSubProjectService(),
       lastSessionCwd,
+      stubClaudeConfigService(),
     )
 
     // Explicit scope pick → remembered.
@@ -753,6 +774,7 @@ describe('AcpSessionService', () => {
       stubAcpModelCandidateService(),
       stubSubProjectService(),
       lastSessionCwd,
+      stubClaudeConfigService(),
     )
 
     const session = await folderSvc.createSession()
@@ -798,6 +820,7 @@ describe('AcpSessionService', () => {
       stubAcpModelCandidateService(),
       stubSubProjectService(),
       lastSessionCwd,
+      stubClaudeConfigService(),
     )
 
     const session = await folderSvc.createSession()
@@ -880,6 +903,7 @@ describe('AcpSessionService', () => {
       stubAcpModelCandidateService(),
       stubSubProjectService(),
       stubLastSessionCwdServiceForTest(),
+      stubClaudeConfigService(),
     )
     const s = await slowSvc.createSession()
     await s.whenConnected()
@@ -1015,6 +1039,7 @@ describe('AcpSessionService', () => {
       stubAcpModelCandidateService(),
       stubSubProjectService(),
       stubLastSessionCwdServiceForTest(),
+      stubClaudeConfigService(),
     )
     const s = await svc.createSession()
     await s.whenConnected()
@@ -1307,6 +1332,7 @@ describe('AcpSessionService', () => {
       stubAcpModelCandidateService(),
       stubSubProjectService(),
       stubLastSessionCwdServiceForTest(),
+      stubClaudeConfigService(),
     )
     const s = await svc.createSession()
     await s.whenConnected()
@@ -1375,6 +1401,7 @@ describe('AcpSessionService', () => {
       stubAcpModelCandidateService(),
       stubSubProjectService(),
       stubLastSessionCwdServiceForTest(),
+      stubClaudeConfigService(),
     )
     const s = await svc.createSession()
     await s.whenConnected()
@@ -1435,6 +1462,7 @@ describe('AcpSessionService', () => {
       stubAcpModelCandidateService(),
       stubSubProjectService(),
       stubLastSessionCwdServiceForTest(),
+      stubClaudeConfigService(),
     )
     const s = await svc.createSession()
     await s.whenConnected()
@@ -1511,6 +1539,7 @@ describe('AcpSessionService', () => {
       stubAcpModelCandidateService(),
       stubSubProjectService(),
       stubLastSessionCwdServiceForTest(),
+      stubClaudeConfigService(),
     )
     const s = await svc.createSession()
     await s.whenConnected()
@@ -1760,6 +1789,7 @@ describe('AcpSessionService', () => {
         stubAcpModelCandidateService(),
         stubSubProjectService(),
         stubLastSessionCwdServiceForTest(),
+        stubClaudeConfigService(),
       )
     }
 
@@ -2480,6 +2510,7 @@ describe('AcpSessionService — rewind / fork', () => {
       overrides.candidates ?? stubAcpModelCandidateService(),
       stubSubProjectService(),
       stubLastSessionCwdServiceForTest(),
+      stubClaudeConfigService(),
     )
     return { svc, history, config, notification, agentDefaults }
   }
@@ -4387,6 +4418,7 @@ describe('AcpSessionService — startup timeout', () => {
       stubAcpModelCandidateService(),
       stubSubProjectService(),
       stubLastSessionCwdServiceForTest(),
+      stubClaudeConfigService(),
     )
     // createSession returns synchronously now; the handshake fails in the
     // background after the startup timeout fires, sealing the session via
@@ -4445,6 +4477,7 @@ describe('AcpSessionService — startup timeout', () => {
       stubAcpModelCandidateService(),
       stubSubProjectService(),
       stubLastSessionCwdServiceForTest(),
+      stubClaudeConfigService(),
     )
     const s = await svc.createSession()
     // Submit a prompt while still connecting — it is buffered by the connection
@@ -4528,6 +4561,7 @@ describe('AcpSessionService — mcpServers capability gating', () => {
       stubAcpModelCandidateService(),
       stubSubProjectService(),
       stubLastSessionCwdServiceForTest(),
+      stubClaudeConfigService(),
     )
   }
 
@@ -5325,6 +5359,7 @@ describe('AcpSessionService — agent MCP config isolation', () => {
       stubAcpModelCandidateService(),
       stubSubProjectService(),
       stubLastSessionCwdServiceForTest(),
+      stubClaudeConfigService(),
     )
   }
 
@@ -5520,6 +5555,7 @@ describe('AcpSessionService — session MCP selection', () => {
       stubAcpModelCandidateService(),
       stubSubProjectService(),
       stubLastSessionCwdServiceForTest(),
+      stubClaudeConfigService(),
     )
     return { svc, history, agentDefaults, enablement }
   }
@@ -6064,6 +6100,7 @@ describe('AcpSessionService — AI session title push-back', () => {
       stubAcpModelCandidateService(),
       stubSubProjectService(),
       stubLastSessionCwdServiceForTest(),
+      stubClaudeConfigService(),
     )
     return { svc, history }
   }
@@ -6563,6 +6600,7 @@ describe('AcpSessionService — first-prompt-derived title protection', () => {
       stubAcpModelCandidateService(),
       stubSubProjectService(),
       stubLastSessionCwdServiceForTest(),
+      stubClaudeConfigService(),
     )
     return { svc, history }
   }
@@ -6779,6 +6817,7 @@ describe('AcpSessionService — first prompt history mirror', () => {
       stubAcpModelCandidateService(),
       stubSubProjectService(),
       stubLastSessionCwdServiceForTest(),
+      stubClaudeConfigService(),
     )
     return { svc, history }
   }
@@ -6904,6 +6943,7 @@ describe('AcpSessionService — configOptions history snapshot', () => {
       stubAcpModelCandidateService(),
       stubSubProjectService(),
       stubLastSessionCwdServiceForTest(),
+      stubClaudeConfigService(),
     )
     return { svc, history }
   }
@@ -6971,6 +7011,7 @@ describe('AcpSessionService — stall watchdog', () => {
       stubAcpModelCandidateService(),
       stubSubProjectService(),
       stubLastSessionCwdServiceForTest(),
+      stubClaudeConfigService(),
     )
   }
 
@@ -7455,6 +7496,7 @@ describe('AcpSessionService — idle process reaper', () => {
       stubAcpModelCandidateService(),
       stubSubProjectService(),
       stubLastSessionCwdServiceForTest(),
+      stubClaudeConfigService(),
     )
   }
 
@@ -7710,6 +7752,7 @@ describe('AcpSessionService builtin agent skills injection', () => {
       stubAcpModelCandidateService(),
       stubSubProjectService(),
       stubLastSessionCwdServiceForTest(),
+      stubClaudeConfigService(),
     )
   }
 
@@ -7814,6 +7857,7 @@ describe('AcpSessionService extra model candidates injection', () => {
       candidates,
       stubSubProjectService(),
       stubLastSessionCwdServiceForTest(),
+      stubClaudeConfigService(),
     )
   }
 
@@ -8220,6 +8264,7 @@ describe('AcpSessionService — orphan tool-call sweep', () => {
       stubAcpModelCandidateService(),
       stubSubProjectService(),
       stubLastSessionCwdServiceForTest(),
+      stubClaudeConfigService(),
     )
   }
 
@@ -8821,6 +8866,8 @@ describe('Claude plan permission policy (agentSettings.claude.planPermissionPoli
     readonly permission: StubPermissionHandler
     readonly config: ConfigurationService
     readonly history: AcpSessionHistoryService
+    /** 内存版 `~/.claude/settings.json`，用来驱动认证三键的切换。 */
+    readonly claude: StubClaudeConfigService
     /** 再建一个同服务、同模式的会话（用于快照 / 多次握手断言）。 */
     connect(agentId?: string): Promise<IAcpSession>
   }
@@ -8848,6 +8895,7 @@ describe('Claude plan permission policy (agentSettings.claude.planPermissionPoli
     const telemetry = options.telemetry ?? new NoopTelemetryService()
     const history = makeHistory()
     const agentDefaults = makeAgentDefaults()
+    const claude = stubClaudeConfigService()
     const svc = new AcpSessionService(
       client,
       new FakeAgentRegistry(),
@@ -8881,6 +8929,7 @@ describe('Claude plan permission policy (agentSettings.claude.planPermissionPoli
       stubAcpModelCandidateService(),
       stubSubProjectService(),
       stubLastSessionCwdServiceForTest(),
+      claude,
     )
     services.push(svc)
     const agentId = options.agentId ?? 'claude-code'
@@ -8889,7 +8938,7 @@ describe('Claude plan permission policy (agentSettings.claude.planPermissionPoli
       await session.whenConnected()
       return session
     }
-    const harness: Harness = { svc, client, permission, config, history, connect }
+    const harness: Harness = { svc, client, permission, config, history, claude, connect }
     options.setup?.(harness)
     return harness
   }
@@ -8957,6 +9006,17 @@ describe('Claude plan permission policy (agentSettings.claude.planPermissionPoli
       .flatMap((c) => c.agent.loadSessionCalls)
       .find((c) => c.sessionId === sessionIdOnAgent)
     return classifierFlagOf(call ? [call] : [])
+  }
+
+  /** `_meta.claudeCode.options.settings` of the first handshake request. */
+  function settingsOf(requests: readonly { _meta?: unknown }[]): Record<string, unknown> {
+    const options = claudeCodeMetaOf(requests)['options'] as Record<string, unknown> | undefined
+    return (options?.['settings'] ?? {}) as Record<string, unknown>
+  }
+
+  /** `_meta.claudeCode.options.settings.env` of the first handshake request. */
+  function authEnvOf(requests: readonly { _meta?: unknown }[]): unknown {
+    return settingsOf(requests)['env']
   }
 
   const setPolicy = (config: ConfigurationService, value: string): void => {
@@ -9426,6 +9486,220 @@ describe('Claude plan permission policy (agentSettings.claude.planPermissionPoli
       })
     })
   })
+
+  describe('认证 env 快照：切换供应商不影响已建会话', () => {
+    const SETTINGS_A = {
+      env: {
+        ANTHROPIC_AUTH_TOKEN: 'tok-a',
+        ANTHROPIC_BASE_URL: 'https://gw-a.example.com',
+      },
+    }
+    const SETTINGS_B = {
+      env: {
+        ANTHROPIC_AUTH_TOKEN: 'tok-b',
+        ANTHROPIC_BASE_URL: 'https://gw-b.example.com',
+      },
+    }
+    /** 快照三键恒存在：盘上没有的键写成空串，切换时不会「漏」进新值。 */
+    const SNAPSHOT_A = {
+      ANTHROPIC_API_KEY: '',
+      ANTHROPIC_AUTH_TOKEN: 'tok-a',
+      ANTHROPIC_BASE_URL: 'https://gw-a.example.com',
+    }
+    const SNAPSHOT_B = {
+      ANTHROPIC_API_KEY: '',
+      ANTHROPIC_AUTH_TOKEN: 'tok-b',
+      ANTHROPIC_BASE_URL: 'https://gw-b.example.com',
+    }
+    /** 订阅态：有 OAuth 登录、没有网关凭据。 */
+    const SETTINGS_SUBSCRIPTION = {}
+    /** 订阅 → 网关：切空前没有可钉的值，运行中的会话只能沿用共享设置的裸 env。 */
+    const SETTINGS_UNPINNED_A = {
+      env: {
+        ANTHROPIC_API_KEY: '',
+        ANTHROPIC_AUTH_TOKEN: '',
+        ANTHROPIC_BASE_URL: '',
+      },
+    }
+
+    it('session/new 钉住盘上认证三键，与分类器开关共存', async () => {
+      const h = await makeHarness({ setup: (x) => x.claude.setSettings(SETTINGS_A) })
+      await h.connect()
+
+      expect(settingsOf(h.client.connected[0]!.agent.newSessionCalls)).toEqual({
+        useAutoModeDuringPlan: false,
+        env: SNAPSHOT_A,
+      })
+    })
+
+    it('切换供应商后已建会话不重连，新建会话用新值', async () => {
+      const h = await makeHarness({ setup: (x) => x.claude.setSettings(SETTINGS_A) })
+      const first = await h.connect()
+      const connectionsBefore = h.client.connected.length
+
+      await h.claude.patch({ env: SETTINGS_B.env })
+      await new Promise((r) => setTimeout(r, 20))
+
+      expect(h.client.connected).toHaveLength(connectionsBefore)
+      expect(first.status.get()).not.toBe('closed')
+      expect(h.client.connected[0]!.agent.newSessionCalls).toHaveLength(1)
+      expect(h.client.connected[0]!.agent.resumeSessionCalls).toHaveLength(0)
+
+      await h.connect()
+      expect(authEnvOf(h.client.connected[1]!.agent.newSessionCalls)).toEqual(SNAPSHOT_B)
+    })
+
+    it('订阅态（盘上无凭据）不写 env 键', async () => {
+      const h = await makeHarness()
+      await h.connect()
+
+      expect(settingsOf(h.client.connected[0]!.agent.newSessionCalls)).toEqual({
+        useAutoModeDuringPlan: false,
+      })
+    })
+
+    it('读设置失败 fail-open：握手照常完成，只是不钉 env', async () => {
+      const h = await makeHarness({
+        setup: (x) => {
+          x.claude.setSettings(SETTINGS_A)
+          x.claude.failReads = true
+        },
+      })
+      await h.connect()
+
+      expect(settingsOf(h.client.connected[0]!.agent.newSessionCalls)).toEqual({
+        useAutoModeDuringPlan: false,
+      })
+    })
+
+    it('网关 → 订阅：会话继续钉住旧网关，空 provider 不会把 env 清空而触发 CLI 热重载', async () => {
+      const h = await makeHarness({ setup: (x) => x.claude.setSettings(SETTINGS_A) })
+      await h.connect()
+
+      await h.claude.patch({
+        env: {
+          ANTHROPIC_API_KEY: null,
+          ANTHROPIC_AUTH_TOKEN: null,
+          ANTHROPIC_BASE_URL: null,
+        },
+      })
+      await new Promise((r) => setTimeout(r, 20))
+
+      // The live CLI keeps the explicit env it was handed, so its watcher sees
+      // no change to react to. This is the case a bare-env pin could not cover.
+      expect(h.client.connected[0]!.agent.newSessionCalls).toHaveLength(1)
+      expect(h.client.connected[0]!.agent.resumeSessionCalls).toHaveLength(0)
+
+      await h.connect()
+      // A subscription session pins nothing, so a new one also carries no env.
+      expect(authEnvOf(h.client.connected[1]!.agent.newSessionCalls)).toBeUndefined()
+    })
+
+    it('订阅 → 网关：没有可钉的值，已建会话不被本客户端重建（重连发什么不在本层保证）', async () => {
+      const h = await makeHarness({ setup: (x) => x.claude.setSettings(SETTINGS_SUBSCRIPTION) })
+      const session = await h.connect()
+
+      await h.claude.patch({ env: SETTINGS_B.env })
+      await new Promise((r) => setTimeout(r, 20))
+
+      // Locally nothing changes; whether the CLI survives the switch depends on
+      // its own config layer, which had nothing to pin. Documented limitation.
+      expect(h.client.connected).toHaveLength(1)
+      expect(h.client.connected[0]!.agent.newSessionCalls).toHaveLength(1)
+      expect(authEnvOf(h.client.connected[0]!.agent.newSessionCalls)).toBeUndefined()
+      expect(session.status.get()).not.toBe('closed')
+    })
+
+    it('显式空 env（订阅态写盘形态）不产生 pin，重启重连读切换后的值', async () => {
+      // Every auth key blank is "no credential": nothing is pinned, so unlike
+      // the gateway → subscription case the restart below has nothing to keep.
+      const h = await makeHarness({
+        stubOptions: { loadSession: true },
+        setup: (x) => x.claude.setSettings(SETTINGS_UNPINNED_A),
+      })
+      const session = await h.connect()
+      await session.sendPrompt('first turn')
+      // Blanks are "no credential": no env on the wire.
+      expect(authEnvOf(h.client.connected[0]!.agent.newSessionCalls)).toBeUndefined()
+
+      h.claude.setSettings(SETTINGS_B)
+      session.requestProcessRestart()
+      await vi.waitFor(() => {
+        expect(h.client.connected[1]?.agent.resumeSessionCalls.length).toBe(1)
+      })
+      // Nothing was pinned, so the reconnect reads whatever is in effect then.
+      expect(authEnvOf(h.client.connected[1]!.agent.resumeSessionCalls)).toEqual(SNAPSHOT_B)
+    })
+
+    it('重连（进程重启）沿用同一快照，改盘后仍是旧值', async () => {
+      const h = await makeHarness({
+        stubOptions: { loadSession: true },
+        setup: (x) => x.claude.setSettings(SETTINGS_A),
+      })
+      const session = await h.connect()
+      await session.sendPrompt('first turn')
+
+      h.claude.setSettings(SETTINGS_B)
+      session.requestProcessRestart()
+
+      await vi.waitFor(() => {
+        expect(h.client.connected[1]?.agent.resumeSessionCalls.length).toBe(1)
+      })
+      expect(authEnvOf(h.client.connected[1]!.agent.resumeSessionCalls)).toEqual(SNAPSHOT_A)
+    })
+
+    it('用户关闭后重开读新值（快照随关闭丢弃）', async () => {
+      const h = await makeHarness({
+        stubOptions: { loadSession: true },
+        setup: (x) => x.claude.setSettings(SETTINGS_A),
+      })
+      const session = await h.connect()
+      await session.sendPrompt('first turn')
+      const durableId = session.sessionIdOnAgent.get()!
+
+      await h.svc.closeSession(session.id)
+      h.claude.setSettings(SETTINGS_B)
+      await h.svc.resumeSession(durableId)
+
+      const loadConn = h.client.connected.find((c) => c.agent.loadSessionCalls.length > 0)!
+      expect(authEnvOf(loadConn.agent.loadSessionCalls)).toEqual(SNAPSHOT_B)
+    })
+
+    it('resume 失败丢弃快照：重试读取当时的设置', async () => {
+      const h = await makeHarness({
+        stubOptions: { loadSession: true, loadSessionFailures: 1 },
+        setup: (x) => x.claude.setSettings(SETTINGS_A),
+      })
+      const session = await h.connect()
+      await session.sendPrompt('first turn')
+      const durableId = session.sessionIdOnAgent.get()!
+      await h.svc.closeSession(session.id)
+
+      // Not a "discard the row" failure: the row is kept and the user retries,
+      // which must run on whatever the settings say at retry time. The failed
+      // attempt's pin is dropped so it cannot leak into the retry.
+      await expect(h.svc.resumeSession(durableId)).rejects.toThrow('load RPC exploded')
+
+      h.claude.setSettings(SETTINGS_B)
+      await h.svc.resumeSession(durableId)
+
+      const loads = h.client.connected.flatMap((c) => c.agent.loadSessionCalls)
+      expect(loads).toHaveLength(2)
+      expect(authEnvOf([loads[0]!])).toEqual(SNAPSHOT_A)
+      expect(authEnvOf([loads[1]!])).toEqual(SNAPSHOT_B)
+    })
+
+    it('非 Claude 会话不写认证 env，只保留 init 消息过滤', async () => {
+      const h = await makeHarness({
+        agentId: 'codex',
+        setup: (x) => x.claude.setSettings(SETTINGS_A),
+      })
+      await h.connect()
+
+      const meta = claudeCodeMetaOf(h.client.connected[0]!.agent.newSessionCalls)
+      expect(meta).toEqual({ emitRawSDKMessages: [{ type: 'system', subtype: 'init' }] })
+    })
+  })
 })
 
 describe('AcpSessionService — automated session permissions', () => {
@@ -9518,6 +9792,7 @@ describe('AcpSessionService — automated session permissions', () => {
       stubAcpModelCandidateService(),
       stubSubProjectService(),
       stubLastSessionCwdServiceForTest(),
+      stubClaudeConfigService(),
     )
     services.push(svc)
     return { svc, client, permission, config }

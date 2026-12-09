@@ -21,7 +21,11 @@ import type {
   CodexAuthStatus,
   CodexSettings,
 } from '@universe-editor/node-services'
-import { resolveClaudeActiveAuth, resolveCodexActiveAuth } from '../agentActiveAuth.js'
+import {
+  resolveClaudeActiveAuth,
+  resolveCodexActiveAuth,
+  snapshotClaudeAuthEnv,
+} from '../agentActiveAuth.js'
 import { deriveClaudeAuth, deriveCodexGateway, findProviderById } from '../providerDerivation.js'
 
 const API_KEY = 'ANTHROPIC_API_KEY'
@@ -129,6 +133,51 @@ describe('resolveClaudeActiveAuth', () => {
       expect(resolved.kind, id).toBe('provider')
       // gw-a's twin shares its credential, so first-match is the guarantee here.
       expect(resolved.providerId, id).toBe(id)
+    }
+  })
+})
+
+describe('snapshotClaudeAuthEnv', () => {
+  it('pins the three keys verbatim, absent ones as empty strings', () => {
+    expect(
+      snapshotClaudeAuthEnv({
+        env: { [AUTH_TOKEN]: 'tok-a', [BASE_URL]: 'https://gw.example.com' },
+      }),
+    ).toEqual({
+      ANTHROPIC_API_KEY: '',
+      ANTHROPIC_AUTH_TOKEN: 'tok-a',
+      ANTHROPIC_BASE_URL: 'https://gw.example.com',
+    })
+  })
+
+  it('returns undefined when no credential is configured (blank counts as absent)', () => {
+    expect(snapshotClaudeAuthEnv({})).toBeUndefined()
+    expect(snapshotClaudeAuthEnv({ env: {} })).toBeUndefined()
+    expect(snapshotClaudeAuthEnv({ env: { [API_KEY]: '  ', [AUTH_TOKEN]: '' } })).toBeUndefined()
+  })
+
+  it('keeps a blank api key explicit so it is still pinned as absent', () => {
+    // A token present but the key blank: the pin must carry the blank explicitly,
+    // otherwise a key added to settings.json later would leak into the session.
+    expect(snapshotClaudeAuthEnv({ env: { [AUTH_TOKEN]: 'tok', [API_KEY]: '' } })).toEqual({
+      ANTHROPIC_API_KEY: '',
+      ANTHROPIC_AUTH_TOKEN: 'tok',
+      ANTHROPIC_BASE_URL: '',
+    })
+  })
+
+  it('agrees with resolveClaudeActiveAuth on whether a credential exists', () => {
+    const cases: ClaudeSettings[] = [
+      {},
+      { env: { [API_KEY]: '' } },
+      { env: { [BASE_URL]: 'https://gw.example.com' } },
+      { env: { [API_KEY]: 'sk-1' } },
+      { env: { [AUTH_TOKEN]: 'tok', [BASE_URL]: 'https://gw.example.com' } },
+    ]
+    for (const settings of cases) {
+      const hasCredential = snapshotClaudeAuthEnv(settings) !== undefined
+      const resolved = resolveClaudeActiveAuth(settings, LOGGED_OUT, [])
+      expect(resolved.kind === 'none', JSON.stringify(settings)).toBe(!hasCredential)
     }
   })
 })

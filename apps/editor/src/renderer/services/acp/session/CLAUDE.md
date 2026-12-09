@@ -108,7 +108,7 @@
 - **rewind/fork**：[cases-rewind-fork.md](cases-rewind-fork.md)——SDK 无回退落盘 API、消息锚点、claude/codex 双实现。
 - **恢复/回放**：[cases-session-replay.md](cases-session-replay.md)——compact 边界、并行 tool_result 掉链、codex thought 分隔符、`[1m]` resumeModel、transcriptPath。
 - **会话 diff**：[cases-session-diff.md](cases-session-diff.md)——pinned baseline、fs-watch 兜底、视图同步。
-- **断连/回收/唤醒/cancel/空会话重建**：[cases-session-recovery.md](cases-session-recovery.md)——空闲回收、唤醒两档、isDormant 三符号、挂起卡衔接、cancel 三连。
+- **断连/回收/唤醒/cancel/空会话重建/切凭据**：[cases-session-recovery.md](cases-session-recovery.md)——回收/唤醒两档、isDormant 三态、挂起卡衔接、cancel 三连。
 - **标题/timeline UI/计时**：[cases-session-ui.md](cases-session-ui.md)。
 - **输入框上下文**：[cases-prompt-input.md](cases-prompt-input.md)。
 - **内存预算**：[cases-memory-budget.md](cases-memory-budget.md)——度量/释放红线、children 修剪。

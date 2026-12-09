@@ -83,6 +83,7 @@ import { stubEnvSnapshotService } from './stubEnvSnapshotService.js'
 import { stubAcpModelCandidateService } from './stubAcpModelCandidateService.js'
 import { stubSubProjectService } from './stubSubProjectService.js'
 import { stubLastSessionCwdServiceForTest } from './stubLastSessionCwdService.js'
+import { stubClaudeConfigService } from './stubClaudeConfigService.js'
 import { stubWindowsService } from './stubWindowsService.js'
 import { StubLoggerService } from '../../../../__tests__/_helpers/stubLoggerService.js'
 
@@ -498,6 +499,7 @@ function buildService(
     stubAcpModelCandidateService(),
     stubSubProjectService(),
     stubLastSessionCwdServiceForTest(),
+    stubClaudeConfigService(),
   )
   return { svc, client, history, agentDefaults, configOptionsCache }
 }

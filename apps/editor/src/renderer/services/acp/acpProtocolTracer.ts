@@ -122,9 +122,10 @@ export class AcpProtocolTracer {
     try {
       msg = JSON.parse(line) as JsonRpcMessage
     } catch {
-      this._channel.appendLine(`${head} <unparseable> ${line.slice(0, 200)}`)
+      const preview = printablePrefix(line)
+      this._channel.appendLine(`${head} <unparseable> ${preview}`)
       this._channel.appendLine('')
-      this._logger.info(`${logPrefix} <unparseable> ${line.slice(0, 200)}`)
+      this._logger.info(`${logPrefix} <unparseable> ${preview}`)
       return
     }
 
@@ -179,8 +180,9 @@ export class AcpProtocolTracer {
         )
       }
     } else {
-      this._channel.appendLine(`${head} <malformed> ${line.slice(0, 200)}`)
-      this._logger.info(`${logPrefix} <malformed> ${line.slice(0, 200)}`)
+      const preview = printablePrefix(line)
+      this._channel.appendLine(`${head} <malformed> ${preview}`)
+      this._logger.info(`${logPrefix} <malformed> ${preview}`)
     }
     this._channel.appendLine('')
   }
@@ -237,11 +239,32 @@ function compactJson(v: unknown): string {
 const MAX_TRACE_STRING = 2048
 
 /**
- * Replaces base64 image/audio payloads and any oversized string with a compact
- * placeholder before serialization. Resuming a session replays every stored
- * image as a full-base64 chunk; serializing those verbatim (pretty + compact)
- * into an unbounded Output channel froze the main thread. Trace-only — the real
- * protocol data is untouched.
+ * The head of a line that failed to parse. The raw prefix can still contain a
+ * credential value (a truncated `session/new` carries the auth env before the
+ * 200-byte cut), so any secret-looking `"KEY": "value"` pair is masked first.
+ */
+function printablePrefix(line: string): string {
+  const masked = line.replace(
+    /("(?:ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN|apiKey|authToken)"\s*:\s*")[^"]*("|$)/g,
+    '$1$2',
+  )
+  return masked.slice(0, 200)
+}
+
+/**
+ * Credential fields that must never reach the trace channel. The auth env rides
+ * on every Claude handshake now (see `_meta.claudeCode.options.settings.env`), so
+ * masking at serialization is the one place that covers new/load/resume/fork
+ * alike. Empty values stay as-is — an empty pin is "no credential", not a secret.
+ */
+const SECRET_KEYS = new Set(['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'apiKey', 'authToken'])
+
+/**
+ * Replaces base64 image/audio payloads, credential values and any oversized
+ * string with a compact placeholder before serialization. Resuming a session
+ * replays every stored image as a full-base64 chunk; serializing those verbatim
+ * (pretty + compact) into an unbounded Output channel froze the main thread.
+ * Trace-only — the real protocol data is untouched.
  */
 export function redactForTrace(v: unknown, seen = new WeakSet<object>()): unknown {
   if (typeof v === 'string') {
@@ -260,6 +283,8 @@ export function redactForTrace(v: unknown, seen = new WeakSet<object>()): unknow
     const value = src[key]
     if (isMedia && key === 'data' && typeof value === 'string') {
       out[key] = `<base64 ${value.length} chars>`
+    } else if (SECRET_KEYS.has(key) && typeof value === 'string' && value !== '') {
+      out[key] = '<redacted>'
     } else {
       out[key] = redactForTrace(value, seen)
     }

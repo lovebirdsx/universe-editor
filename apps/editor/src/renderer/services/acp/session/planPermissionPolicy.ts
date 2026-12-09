@@ -11,6 +11,7 @@
 
 import { ConfigurationTarget, type IConfigurationService } from '@universe-editor/platform'
 import type { RequestPermissionRequest } from '@agentclientprotocol/sdk'
+import type { ClaudeAuthEnvSnapshot } from '../../../../shared/ai/agentActiveAuth.js'
 
 /** The built-in Claude agent this policy is scoped to. Codex and third parties are untouched. */
 export const CLAUDE_AGENT_ID = 'claude-code'
@@ -62,16 +63,32 @@ export function readPlanPermissionPolicy(config: IConfigurationService): PlanPer
 
 /**
  * The `_meta.claudeCode.options` slice that pins the native Plan Auto classifier
- * for a Claude session.
+ * and the session's auth env for a Claude session.
  *
  * `auto` turns the CLI's own classifier on; the other two modes pass an explicit
  * `false`, which disables it even when the user's own settings.json enables it
  * (the `settings` option is the CLI's flag-settings tier, above user/project/
  * local files — managed/organization policy still outranks it and is not
  * bypassed).
+ *
+ * `policy` may be absent (a session outside plan mode pins only `authEnv`).
+ *
+ * `authEnv` pins the three credential keys this session started under. A live
+ * CLI applies a changed `settings.json` env by rebuilding its global HTTP
+ * dispatcher, which kills in-flight requests (ECONNRESET); the flag tier keeps
+ * its view of the env identical, so switching providers only affects sessions
+ * created (or reopened) afterwards.
  */
-export function claudePlanAutoModeOptions(policy: PlanPermissionPolicy): Record<string, unknown> {
-  return { settings: { useAutoModeDuringPlan: policy === 'auto' } }
+export function claudePlanAutoModeOptions(
+  policy: PlanPermissionPolicy | undefined,
+  authEnv?: ClaudeAuthEnvSnapshot,
+): Record<string, unknown> {
+  return {
+    settings: {
+      ...(policy !== undefined ? { useAutoModeDuringPlan: policy === 'auto' } : {}),
+      ...(authEnv !== undefined ? { env: authEnv } : {}),
+    },
+  }
 }
 
 /**

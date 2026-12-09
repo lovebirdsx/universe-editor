@@ -78,6 +78,38 @@ export function resolveClaudeActiveAuth(
 }
 
 /**
+ * The three auth keys of one settings snapshot, all present (absent reads as
+ * `''`) so pinning them also pins the *absence* of a key a later switch adds.
+ */
+export interface ClaudeAuthEnvSnapshot {
+  readonly ANTHROPIC_API_KEY: string
+  readonly ANTHROPIC_AUTH_TOKEN: string
+  readonly ANTHROPIC_BASE_URL: string
+}
+
+/**
+ * Snapshot the credential keys a Claude session is starting under, for
+ * `_meta.claudeCode.options.settings.env` (the CLI's flag-settings tier, above
+ * the shared `settings.json` the authentication panel rewrites).
+ *
+ * Undefined when no credential is configured (blank counts as absent, same as
+ * {@link resolveClaudeActiveAuth}): passing an all-empty env makes the CLI
+ * treat the session as unauthenticated (`Authentication required`), and with no
+ * credential to leak there is nothing to pin. Values are kept verbatim.
+ */
+export function snapshotClaudeAuthEnv(settings: ClaudeSettings): ClaudeAuthEnvSnapshot | undefined {
+  const env = settings.env ?? {}
+  const apiKey = env[API_KEY] ?? ''
+  const authToken = env[AUTH_TOKEN] ?? ''
+  if (nonEmpty(apiKey) === undefined && nonEmpty(authToken) === undefined) return undefined
+  return {
+    ANTHROPIC_API_KEY: apiKey,
+    ANTHROPIC_AUTH_TOKEN: authToken,
+    ANTHROPIC_BASE_URL: env[BASE_URL] ?? '',
+  }
+}
+
+/**
  * Codex's live credential. `model_provider` pointing at any custom provider block
  * means that block's gateway credential is in effect; the built-in `openai`
  * provider (named explicitly or left empty) falls through to auth.json, where a

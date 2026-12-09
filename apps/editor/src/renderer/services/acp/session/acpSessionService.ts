@@ -152,6 +152,11 @@ import {
   type PlanPermissionPolicy,
 } from './planPermissionPolicy.js'
 import {
+  snapshotClaudeAuthEnv,
+  type ClaudeAuthEnvSnapshot,
+} from '../../../../shared/ai/agentActiveAuth.js'
+import { IClaudeConfigService } from '../../../../shared/ipc/claudeConfigService.js'
+import {
   ACP_ACTIVE_SESSION_STORAGE_KEY,
   AcpSessionRestoreCoordinator,
 } from './acpSessionRestoreCoordinator.js'
@@ -554,16 +559,20 @@ const EMIT_INIT_SDK_MESSAGE_META = {
 /**
  * The `_meta.claudeCode` block for a handshake: the init-message filter above,
  * plus — for a Claude session — this session's plan-permission policy pin
- * (`_meta.claudeCode.options.settings.useAutoModeDuringPlan`). Non-Claude agents
- * never get the pin, so their sessions are untouched by the Claude setting.
+ * (`_meta.claudeCode.options.settings.useAutoModeDuringPlan`) and its auth env
+ * pin (`...settings.env`). Non-Claude agents never get either, so their sessions
+ * are untouched by the Claude settings.
  */
 function claudeCodeMeta(
   planPolicy: PlanPermissionPolicy | undefined,
+  authEnv: ClaudeAuthEnvSnapshot | undefined,
   extra?: Record<string, unknown>,
 ): Record<string, unknown> {
   return {
     ...EMIT_INIT_SDK_MESSAGE_META.claudeCode,
-    ...(planPolicy !== undefined ? { options: claudePlanAutoModeOptions(planPolicy) } : {}),
+    ...(planPolicy !== undefined || authEnv !== undefined
+      ? { options: claudePlanAutoModeOptions(planPolicy, authEnv) }
+      : {}),
     ...extra,
   }
 }
@@ -590,6 +599,7 @@ function buildResumeMeta(
   entry: AcpSessionHistoryEntry | undefined,
   candidates: readonly AcpModelCandidate[],
   planPolicy: PlanPermissionPolicy | undefined,
+  authEnv: ClaudeAuthEnvSnapshot | undefined,
   systemPromptAppend: string | undefined,
   declaredWindows: Readonly<Record<string, number>> | undefined,
 ): Record<string, unknown> {
@@ -599,7 +609,11 @@ function buildResumeMeta(
   const extraModelEffort = buildExtraModelEffortMeta(candidates)
   return {
     ...systemPromptMeta(systemPromptAppend),
-    claudeCode: claudeCodeMeta(planPolicy, resumeModel !== undefined ? { resumeModel } : undefined),
+    claudeCode: claudeCodeMeta(
+      planPolicy,
+      authEnv,
+      resumeModel !== undefined ? { resumeModel } : undefined,
+    ),
     // Every load/resume rebuilds the fork's model picker from scratch, so the
     // extra candidates must ride along or gateway models vanish from the
     // dropdown (and set_config_option rejects values outside its options).
@@ -625,6 +639,7 @@ function buildNewSessionMeta(
   candidates: readonly AcpModelCandidate[],
   pick: string | undefined,
   planPolicy: PlanPermissionPolicy | undefined,
+  authEnv: ClaudeAuthEnvSnapshot | undefined,
   systemPromptAppend: string | undefined,
   declaredWindows: Readonly<Record<string, number>> | undefined,
 ): Record<string, unknown> {
@@ -633,7 +648,7 @@ function buildNewSessionMeta(
   const extraModelEffort = buildExtraModelEffortMeta(candidates)
   return {
     ...systemPromptMeta(systemPromptAppend),
-    claudeCode: claudeCodeMeta(planPolicy),
+    claudeCode: claudeCodeMeta(planPolicy, authEnv),
     ...(extraModels.length > 0 ? { [ACP_META_KEYS.extraModels]: extraModels } : {}),
     ...(contextWindow !== undefined ? { [ACP_META_KEYS.modelContextWindow]: contextWindow } : {}),
     ...(extraModelEffort.length > 0 ? { [ACP_META_KEYS.extraModelEffort]: extraModelEffort } : {}),
@@ -653,6 +668,7 @@ function buildNewSessionMeta(
 function buildForkMeta(
   candidates: readonly AcpModelCandidate[],
   planPolicy: PlanPermissionPolicy | undefined,
+  authEnv: ClaudeAuthEnvSnapshot | undefined,
   model: string | undefined,
   declaredWindows: Readonly<Record<string, number>> | undefined,
 ): Record<string, unknown> {
@@ -660,8 +676,8 @@ function buildForkMeta(
   const contextWindow = contextWindowFor(candidates, model, declaredWindows)
   const extraModelEffort = buildExtraModelEffortMeta(candidates)
   return {
-    ...(planPolicy !== undefined
-      ? { claudeCode: { options: claudePlanAutoModeOptions(planPolicy) } }
+    ...(planPolicy !== undefined || authEnv !== undefined
+      ? { claudeCode: { options: claudePlanAutoModeOptions(planPolicy, authEnv) } }
       : {}),
     ...(extraModels.length > 0 ? { [ACP_META_KEYS.extraModels]: extraModels } : {}),
     ...(contextWindow !== undefined ? { [ACP_META_KEYS.modelContextWindow]: contextWindow } : {}),
@@ -773,6 +789,31 @@ export class AcpSessionService
    */
   private readonly _planPolicyBySession = new Map<string, PlanPermissionPolicy>()
 
+  /**
+   * Plan pins already written onto a live agent session. From then on a missing
+   * pin means "drop it", not "read the setting again" — a fork's seed must
+   * never be replaced by whatever the personal setting says later.
+   */
+  private readonly _planPinsDelivered = new Set<string>()
+
+  /** Pin keys a running reconnect is relying on (see `_holdPinsThroughReconnect`). */
+  private readonly _heldPinKeys = new Set<string>()
+
+  /**
+   * The auth env (`ANTHROPIC_API_KEY` / `ANTHROPIC_AUTH_TOKEN` /
+   * `ANTHROPIC_BASE_URL`) each Claude session handshook under, keyed like
+   * {@link _planPolicyBySession}. A live CLI rebuilds its HTTP dispatcher when
+   * the shared `settings.json` env changes — killing in-flight requests — so the
+   * session's view is pinned to the flag-settings tier instead. Switching
+   * providers only affects sessions built (or reopened) afterwards; a true
+   * close, a failed handshake and a workspace swap drop the snapshot.
+   *
+   * It holds a live credential, so it is reclaimed as soon as its session is
+   * gone for good — a true close or a discarded row — and not while a reconnect
+   * is still holding it.
+   */
+  private readonly _authEnvBySession = new Map<string, ClaudeAuthEnvSnapshot>()
+
   /** Session ids (agent-issued) with an MCP reload currently in flight. */
   private readonly _mcpReloadingSessions = new Set<string>()
 
@@ -855,6 +896,7 @@ export class AcpSessionService
     private readonly _modelCandidates: IAcpModelCandidateService,
     @ISubProjectService private readonly _subProjectService: ISubProjectService,
     @IAcpLastSessionCwdService private readonly _lastSessionCwd: IAcpLastSessionCwdService,
+    @IClaudeConfigService private readonly _claudeConfig: IClaudeConfigService,
   ) {
     super()
     this._logger = loggerService.createLogger({ id: 'acpSession', name: 'ACP Session' })
@@ -1025,6 +1067,10 @@ export class AcpSessionService
     this._suspendActivePersist = true
     const oldSessions = this._sessionStore.clear()
     this._resumingBySessionId.clear()
+    // Resumed sessions are keyed by their durable id, so a leftover snapshot
+    // would be picked up by the same id after switching back — pinning a
+    // credential the user has since replaced.
+    this._authEnvBySession.clear()
     for (const session of oldSessions) {
       void session.close().catch((err) => {
         this._logger.warn(`close on workspace swap failed: ${(err as Error).message}`)
@@ -1335,6 +1381,9 @@ export class AcpSessionService
       // Snapshot the plan-permission policy at the handshake: the value is
       // pinned onto the agent session here, so this is what both sides run.
       const planPolicy = this._handshakePlanPolicy(session.id, resolvedAgentId)
+      // Same for the auth env: pinning it keeps a later provider switch from
+      // resetting this session's live CLI (see _authEnvBySession).
+      const authEnv = await this._handshakeAuthEnv(session.id, resolvedAgentId, authority)
       const newParams: NewSessionRequest = {
         cwd: cwd ?? '',
         mcpServers: kept,
@@ -1343,6 +1392,7 @@ export class AcpSessionService
           extraModels,
           pick,
           planPolicy,
+          authEnv,
           session.systemPromptAppend,
           declaredWindows,
         ),
@@ -1769,16 +1819,31 @@ export class AcpSessionService
         candidates: extraModels,
         declaredWindows,
       } = await this._extraModelsFor(entry.agentId, effectiveAuthority)
-      // A fork seeded its own policy under this durable id before resuming, so
-      // the load below re-uses it and the fork's first plan-mode request is
-      // judged by the same setting the fork was created under.
+      // Resumed sessions are keyed by their durable id (id === sessionIdOnAgent),
+      // so that is where a fork seeded its policy: the load below re-uses it and
+      // the fork's first plan-mode request is judged by the same setting the
+      // fork was created under.
       const planPolicy = this._handshakePlanPolicy(entry.sessionIdOnAgent, entry.agentId)
+      // A session reopened after a true close has no snapshot: it picks up the
+      // current credentials, exactly like a new session.
+      const authEnv = await this._handshakeAuthEnv(
+        entry.sessionIdOnAgent,
+        entry.agentId,
+        effectiveAuthority,
+      )
       const loadParams: LoadSessionRequest = {
         sessionId: entry.sessionIdOnAgent,
         cwd: cwd ?? '',
         mcpServers: kept,
         ...(await this._builtinAgentDirs(effectiveAuthority)),
-        _meta: buildResumeMeta(entry, extraModels, planPolicy, systemPromptAppend, declaredWindows),
+        _meta: buildResumeMeta(
+          entry,
+          extraModels,
+          planPolicy,
+          authEnv,
+          systemPromptAppend,
+          declaredWindows,
+        ),
       }
       // Replays take turns across sessions (see _replayQueue). The slot wraps
       // only the session/load RPC — the spawn/initialize handshake above and
@@ -1829,6 +1894,9 @@ export class AcpSessionService
       } else {
         conn.dispose()
       }
+      // Nothing is registered yet, so both the seed and the snapshot await'ed
+      // above belong to this failed attempt only.
+      this._discardHandshakePins(entry.sessionIdOnAgent)
       // `return` (the helper is `never`): with a `finally` present TS no longer
       // infers the catch block as terminating on its own.
       return this._onResumeFailure(entry, err, readOnly)
@@ -1886,7 +1954,23 @@ export class AcpSessionService
     event: AcpConnectionLostEvent,
   ): Promise<void> {
     if (this._reconnectingSessions.has(session.id)) return
+    return this._reconnectSessionHeld(session, event)
+  }
+
+  /**
+   * Runs the recovery loop with this session's pins held for its whole duration:
+   * a failed handshake inside the loop must not release a credential the next
+   * attempt (and a cold reopen of a row that outlives the budget) still runs on.
+   * The pins read for the handshake are covered by the same hold, whichever id
+   * they were keyed to.
+   */
+  private async _reconnectSessionHeld(
+    session: AcpSession,
+    event: AcpConnectionLostEvent,
+  ): Promise<void> {
     this._reconnectingSessions.add(session.id)
+    const durable = session.sessionIdOnAgent.get()
+    this._holdPinKeys(session, durable)
     try {
       // Mutable across retries: an empty-session rebuild (see `rebuild` below)
       // moves the session onto a NEW durable id, and a retry after that point
@@ -1974,6 +2058,10 @@ export class AcpSessionService
             // setting may have changed, but this session's CLI side is
             // re-created from the same value it started with.
             const planPolicy = this._handshakePlanPolicy(session.id, session.agentId)
+            // The connection is being re-created while the session stays alive:
+            // keep the credentials it started under, never whatever the shared
+            // settings say now.
+            const authEnv = await this._handshakeAuthEnv(session.id, session.agentId, authority)
             let rebuiltSessionId: string | undefined
             // The SDK types these as `T | null` (absent bag), so keep the null
             // and gate on `!= null` at the applyInitState call below.
@@ -1989,6 +2077,7 @@ export class AcpSessionService
                     extraModels,
                     pick,
                     planPolicy,
+                    authEnv,
                     session.systemPromptAppend,
                     declaredWindows,
                   ),
@@ -2010,6 +2099,7 @@ export class AcpSessionService
                     entry,
                     extraModels,
                     planPolicy,
+                    authEnv,
                     session.systemPromptAppend,
                     declaredWindows,
                   ),
@@ -2314,6 +2404,7 @@ export class AcpSessionService
       this._logger.info(`read-only resume failed for ${entry.id}: ${msg}`)
     } else if (isTranscriptlessEmptyRow(entry) || isSessionNotFoundError(err)) {
       this._logger.info(`discarding empty session that failed to resume: ${entry.id}`)
+      this._discardHandshakePins(entry.sessionIdOnAgent)
       this._history.remove(entry.id)
       this._sessionFactory.messageAttachments.removeSession(entry.id)
     } else {
@@ -2339,12 +2430,60 @@ export class AcpSessionService
     await session.close()
     this._sessionStore.remove(localId)
     this._mcpSelectionAtAttach.delete(localId)
-    this._planPolicyBySession.delete(localId)
+    this._forgetSessionPins(session)
     AcpChatViewStateCache.clear(localId)
     AcpPromptDraftCache.clear(localId)
     AcpElicitationDraftCache.clearSession(localId)
     this._telemetry.publicLog('acp.session_closed', { sessionId: localId })
     this._onDidCloseSession.fire(localId)
+  }
+
+  /**
+   * Drop the pins of a row whose session is gone (a failed resume of an empty or
+   * deleted session), so a later reopen starts from the current settings.
+   *
+   * Both pins are treated the same way: neither is ever poisoned by a failed
+   * attempt (the plan is a setting value, the auth env is read once under a
+   * hold), so they are kept for the retry and for a cold reopen — only a true
+   * close, an idle-reaped session without a transcript, or a dropped row frees
+   * them. A key a reconnect is currently holding is left alone too.
+   */
+  /**
+   * Session ids agreeing with `session`, both local and durable. Captured at the
+   * moment the session goes away, because `session.id` can be rekeyed to the
+   * durable id while the agent has not rekeyed the history row yet.
+   */
+  private _pinKeysOf(session: AcpSession): string[] {
+    const durable = session.sessionIdOnAgent.get()
+    return durable === undefined || durable === session.id ? [session.id] : [session.id, durable]
+  }
+
+  /** Freeze every key a session's pins can be found under while recovery runs. */
+  private _holdPinKeys(session: AcpSession, durable: string | undefined): void {
+    for (const key of this._pinKeysOf(session)) this._heldPinKeys.add(key)
+    if (durable !== undefined) this._heldPinKeys.add(durable)
+  }
+
+  /**
+   * Permanently drop the pins of a session that is going away, freeing any hold
+   * first. Never touches a key another session still owns (e.g. a durable id two
+   * rows briefly share during a rebuild rekey) — that session must keep its own
+   * credential.
+   */
+  private _forgetSessionPins(session: AcpSession): void {
+    for (const key of this._pinKeysOf(session)) {
+      this._heldPinKeys.delete(key)
+      if (this._findSession(key) !== session) continue
+      this._planPolicyBySession.delete(key)
+      this._authEnvBySession.delete(key)
+    }
+  }
+
+  private _discardHandshakePins(sessionId: string): void {
+    if (this._heldPinKeys.has(sessionId)) return
+    this._planPolicyBySession.delete(sessionId)
+    this._planPinsDelivered.delete(sessionId)
+    this._authEnvBySession.delete(sessionId)
   }
 
   getById(sessionId: string): IAcpSession | undefined {
@@ -2638,7 +2777,14 @@ export class AcpSessionService
       // running — then seed it under the fork's durable id: the session/load the
       // caller runs next reuses the seed, so the fork request and the resumed
       // session cannot disagree.
-      const planPolicy = this._forkPlanPolicy(sourceAgentSessionId, entry.agentId)
+      const planPolicy = this._forkPlanPolicy(this._livePinKey(sourceAgentSessionId), entry.agentId)
+      // A fork is a NEW session: it starts on the credentials now in effect,
+      // never the source's own snapshot. The pin is keyed to the forked id
+      // only (below), so the session/load that follows reuses it while the
+      // source's id keeps whatever it had.
+      const authEnv = isClaudeAgent(entry.agentId)
+        ? await this._readAuthEnv(effectiveAuthority)
+        : undefined
       const forkModels = await this._extraModelsFor(entry.agentId, effectiveAuthority)
       const result = await withTimeout(
         conn.conn.unstable_forkSession({
@@ -2654,6 +2800,7 @@ export class AcpSessionService
             ...buildForkMeta(
               forkModels.candidates,
               planPolicy,
+              authEnv,
               modelOverride ?? entry.configOptions?.['model'],
               forkModels.declaredWindows,
             ),
@@ -2669,6 +2816,11 @@ export class AcpSessionService
       )
       if (planPolicy !== undefined) {
         this._planPolicyBySession.set(result.sessionId, planPolicy)
+        // The fork handshake carried it; the load below only reuses it.
+        this._planPinsDelivered.add(result.sessionId)
+      }
+      if (authEnv !== undefined) {
+        this._authEnvBySession.set(result.sessionId, authEnv)
       }
       return result.sessionId
     } finally {
@@ -3206,9 +3358,21 @@ export class AcpSessionService
     if (automation !== undefined) return automation.planPolicy
     const existing = this._planPolicyBySession.get(sessionId)
     if (existing !== undefined) return existing
+    // A delivered pin that is now missing was dropped on purpose (the seed was
+    // all the session needed); re-reading would silently replace it.
+    if (this._planPinsDelivered.has(sessionId)) return readPlanPermissionPolicy(this._config)
     const policy = readPlanPermissionPolicy(this._config)
     this._planPolicyBySession.set(sessionId, policy)
     return policy
+  }
+
+  /**
+   * A live source's pin without seeding anything: the fork's own id gets the
+   * policy, so a fresh read here would only leak an entry keyed to the source.
+   */
+  private _sourcePlanPolicy(sessionId: string): PlanPermissionPolicy | undefined {
+    if (this._planPinsDelivered.has(sessionId)) return this._planPolicyBySession.get(sessionId)
+    return this._planPolicy(sessionId)
   }
 
   /** {@link _planPolicy} for a session about to handshake; non-Claude agents get no pin. */
@@ -3216,7 +3380,10 @@ export class AcpSessionService
     sessionId: string,
     agentId: string,
   ): PlanPermissionPolicy | undefined {
-    return isClaudeAgent(agentId) ? this._planPolicy(sessionId) : undefined
+    if (!isClaudeAgent(agentId)) return undefined
+    const policy = this._planPolicy(sessionId)
+    this._planPinsDelivered.add(sessionId)
+    return policy
   }
 
   /**
@@ -3233,7 +3400,57 @@ export class AcpSessionService
     if (!isClaudeAgent(agentId)) return undefined
     const source = this._findSession(sourceAgentSessionId)
     if (source?.automationProfile !== undefined) return readPlanPermissionPolicy(this._config)
-    return source ? this._planPolicy(source.id) : readPlanPermissionPolicy(this._config)
+    const sourcePolicy = source === undefined ? undefined : this._sourcePlanPolicy(source.id)
+    return sourcePolicy ?? readPlanPermissionPolicy(this._config)
+  }
+
+  /**
+   * Whether the row a handshake pin is keyed to is still a live session. A pin
+   * left behind by an early failure or a connect-then-close would otherwise
+   * keep a credential (and its plan policy) around for a row the user reaped.
+   * Matches both ids: a rebuilt session takes its durable id as its local id.
+   */
+  private _hasLiveSession(sessionId: string): boolean {
+    return this._findSession(sessionId) !== undefined
+  }
+
+  /**
+   * {@link _authEnvBySession} for a session about to handshake: its own snapshot
+   * when it has one (reconnect / rebuild / post-fork load), otherwise a fresh
+   * read of the shared settings, which is then pinned. Non-Claude agents get no
+   * pin; a failed read fails open (no pin at all) rather than blocking the
+   * handshake.
+   */
+  private async _handshakeAuthEnv(
+    sessionId: string,
+    agentId: string,
+    authority: string | undefined,
+  ): Promise<ClaudeAuthEnvSnapshot | undefined> {
+    if (!isClaudeAgent(agentId)) return undefined
+    if (!this._hasLiveSession(sessionId) && !this._heldPinKeys.has(sessionId)) {
+      this._authEnvBySession.delete(sessionId)
+    }
+    const existing = this._authEnvBySession.get(sessionId)
+    if (existing !== undefined) return existing
+    const snapshot = await this._readAuthEnv(authority)
+    if (snapshot !== undefined) this._authEnvBySession.set(sessionId, snapshot)
+    return snapshot
+  }
+
+  /** The pin key of a live session id: its local id, else the id itself. */
+  private _livePinKey(agentSessionId: string): string {
+    return this._findSession(agentSessionId)?.id ?? agentSessionId
+  }
+
+  private async _readAuthEnv(
+    authority: string | undefined,
+  ): Promise<ClaudeAuthEnvSnapshot | undefined> {
+    try {
+      return snapshotClaudeAuthEnv(await this._claudeConfig.read(authority))
+    } catch (err) {
+      this._logger.warn(`claude auth env snapshot read failed: ${formatAcpErrorMessage(err)}`)
+      return undefined
+    }
   }
 
   private _optionSummary(params: RequestPermissionRequest): string {
