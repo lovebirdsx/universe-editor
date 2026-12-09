@@ -3,12 +3,9 @@
  * Perforce is the depot revision you last synced (`#have`), whose content lives
  * on the server — fetched with `p4 print -q <file>#have`.
  *
- * Every baseline read is a server round-trip (unlike git's local HEAD blob), so
- * results are cached through the shared {@link P4Cache}'s immutable `print`
- * namespace, keyed on the resolved `depotFile#rev`. A new sync changes the have
- * revision, so the key changes and the old content is never mis-served; the
- * content itself is immutable, so it can even persist across sessions.
+ * 文本基线按不可变的 depotFile#rev 单独缓存，避免普通 print 缓存绕过读取预算。
  */
+import { MAX_REVIEW_CONTENT_BYTES } from '@universe-editor/extensions-common'
 import {
   INTERACTIVE_CONTENT_EXEC,
   INTERACTIVE_EXEC,
@@ -26,6 +23,19 @@ import { norm } from './pathUtil.js'
  *  (those always begin with '{'). */
 const NOT_CONTROLLED = ''
 
+// 单文件 fstat 对未入库路径也可能退出 1；只接受明确的未匹配诊断，不吞权限或连接错误。
+function isMissingDepotFile(
+  result: P4ExecResult,
+  records: readonly Record<string, unknown>[],
+): boolean {
+  if (result.timedOut) return false
+  const isNoMatch = (message: unknown) =>
+    typeof message === 'string' && /^.+ - no such file\(s\)\.?$/i.test(message.trim())
+  if (result.stderr.trim() && !isNoMatch(result.stderr)) return false
+  if (records.length > 0) return records.every((record) => isNoMatch(record['data']))
+  return !result.stdout.trim() && isNoMatch(result.stderr)
+}
+
 /** Whether an fstat reported a usable have revision. `'none'` is a real value p4
  *  reports for an open-for-add file (PROBE-FINDINGS §3) and is truthy, so a bare
  *  falsy check would build the spec `depotFile#none` and print would fail — the
@@ -40,6 +50,8 @@ function hasHaveRev(info: FstatInfo): boolean {
 export interface HaveContentResult {
   readonly content?: string
   readonly error?: P4ExecResult
+  /** 基线超限不代表没有 have 版本，不能把文件误标为新增。 */
+  readonly tooLarge?: true
   readonly timings: {
     readonly fstatMs: number
     readonly printMs: number
@@ -47,6 +59,10 @@ export interface HaveContentResult {
     readonly printCached: boolean
   }
 }
+
+// 文本统一带前缀，空字符串就能单独缓存「超限」而不会和真正的空文件冲突。
+const BASELINE_TEXT_PREFIX = ':'
+const OVERSIZED_BASELINE = ''
 
 export class BaselineProvider {
   constructor(
@@ -82,7 +98,10 @@ export class BaselineProvider {
       norm(localPath),
       async () => {
         const res = await this._p4.execRecords(['fstat', localPath], exec ?? INTERACTIVE_EXEC)
-        if (res.result.exitCode !== 0) return { error: res.result }
+        if (res.result.exitCode !== 0) {
+          if (isMissingDepotFile(res.result, res.records)) return { value: NOT_CONTROLLED }
+          return { error: res.result }
+        }
         const info = parseFstat(res.records)[0]
         return { value: info ? JSON.stringify(info) : NOT_CONTROLLED }
       },
@@ -95,9 +114,8 @@ export class BaselineProvider {
   /**
    * Content of `localPath` at its have revision, or undefined when the file has
    * no have revision (e.g. an open-for-add file that isn't in the depot yet).
-   * Kept silent on failure so the dirty-diff gutter (which re-reads on every tab
-   * switch) never toasts — callers that need the failure use
-   * {@link getHaveContentResult}.
+   * Also undefined when the baseline is unavailable (read failed / oversized) —
+   * callers that must tell those apart use {@link getHaveContentResult}.
    */
   async getHaveContent(localPath: string): Promise<string | undefined> {
     return (await this.getHaveContentResult(localPath)).content
@@ -105,9 +123,11 @@ export class BaselineProvider {
 
   /**
    * {@link getHaveContent} with failure + timings surfaced. An `error` means the
-   * fstat or print genuinely failed (timeout, connection, permission); no `error`
-   * and no `content` means the file simply has no have revision (open-for-add /
-   * not under depot control), which is a normal fallback, not a fault.
+   * fstat or print genuinely failed (timeout, connection, permission);
+   * `tooLarge` means the revision exceeds {@link MAX_REVIEW_CONTENT_BYTES} and
+   * was aborted mid-stream; no `error` / `tooLarge` / `content` means the file
+   * simply has no have revision (open-for-add / not under depot control), which
+   * is a normal fallback, not a fault.
    */
   async getHaveContentResult(localPath: string): Promise<HaveContentResult> {
     const fstatStart = Date.now()
@@ -123,20 +143,27 @@ export class BaselineProvider {
     // when the fetch runs.
     let printCached = true
     const printStart = Date.now()
-    const { value: content, error: printError } = await this._cache.wrapWithError(
-      P4CacheNs.print,
-      spec,
+    const { value, error: printError } = await this._cache.wrapWithError<P4ExecResult>(
+      P4CacheNs.baselineContent,
+      `${MAX_REVIEW_CONTENT_BYTES}:${spec}`,
       async () => {
         printCached = false
-        const print = await this._p4.exec(['print', '-q', spec], INTERACTIVE_CONTENT_EXEC)
-        if (print.exitCode !== 0) return { error: print }
-        return { value: print.stdout }
+        const print = await this._p4.execBinary(['print', '-q', spec], {
+          ...INTERACTIVE_CONTENT_EXEC,
+          maxOutputBytes: MAX_REVIEW_CONTENT_BYTES,
+        })
+        if (print.truncated) return { value: OVERSIZED_BASELINE }
+        if (print.exitCode !== 0) {
+          return { error: { stdout: '', stderr: print.stderr, exitCode: print.exitCode } }
+        }
+        return { value: BASELINE_TEXT_PREFIX + print.stdout.toString('utf8') }
       },
     )
-    const printMs = Date.now() - printStart
-    if (content !== undefined) return { content, timings: { fstatMs, printMs, printCached } }
-    if (printError) return { error: printError, timings: { fstatMs, printMs, printCached } }
-    return { timings: { fstatMs, printMs, printCached } }
+    const timings = { fstatMs, printMs: Date.now() - printStart, printCached }
+    if (value === OVERSIZED_BASELINE) return { tooLarge: true, timings }
+    if (value !== undefined) return { content: value.slice(BASELINE_TEXT_PREFIX.length), timings }
+    if (printError !== undefined) return { error: printError, timings }
+    return { timings }
   }
 
   /**

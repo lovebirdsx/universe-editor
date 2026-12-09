@@ -80,6 +80,7 @@ export class SessionWatchedChangesContribution
   /** comparison-key → pending change, accumulated until the flush timer fires. */
   private readonly _pending = new Map<string, PendingChange>()
   private _flushTimer: ReturnType<typeof setTimeout> | undefined
+  private _flushInFlight: Promise<void> = Promise.resolve()
   private _droppedSinceFlush = 0
   /** App-owned roots whose file events are never session edits. */
   private _appOwnedRoots: readonly URI[] = []
@@ -118,6 +119,7 @@ export class SessionWatchedChangesContribution
 
   override dispose(): void {
     if (this._flushTimer !== undefined) clearTimeout(this._flushTimer)
+    this._pending.clear()
     super.dispose()
   }
 
@@ -170,8 +172,13 @@ export class SessionWatchedChangesContribution
     }
     if (this._pending.size > 0 && this._flushTimer === undefined) {
       this._flushTimer = setTimeout(() => {
-        this._flushTimer = undefined
-        void this._flush()
+        // 宽限期届满后仍保留调度标记，直到上一批结束；后续事件只合并进同一个待处理集合。
+        this._flushInFlight = this._flushInFlight
+          .then(() => {
+            this._flushTimer = undefined
+            if (!this._store.isDisposed) return this._flush()
+          })
+          .catch((err: unknown) => this._logger.warn('watched-change batch failed', err))
       }, this.flushDelayMs)
     }
   }
@@ -187,6 +194,7 @@ export class SessionWatchedChangesContribution
     }
     const ignored = await this._ignoredPaths(entries.map(([, entry]) => entry.uri.fsPath))
     for (const [, entry] of entries) {
+      if (this._store.isDisposed) return
       if (ignored.has(entry.uri.fsPath)) continue
       try {
         await this._processEntry(entry)
@@ -274,7 +282,9 @@ export class SessionWatchedChangesContribution
     // tracker reads tracked files whole, and a 16MB binary crossing that path
     // once took a renderer down. Answered first, so a binary costs a 512-byte
     // head read and nothing more — in particular no baseline lookup.
+    if (this._store.isDisposed) return
     const binary = await probeIsBinary(this._files, entry.uri)
+    if (this._store.isDisposed) return
     if (binary === true) {
       this._logger.debug(`dropping binary watched change ${entry.uri.fsPath}`)
       for (const sid of entry.sessionIds) {
@@ -306,6 +316,7 @@ export class SessionWatchedChangesContribution
       if (!baselineFetched) {
         baselineFetched = true
         baselineOpts = await this._gitBaseline(entry.uri.fsPath)
+        if (this._store.isDisposed) return
       }
       this._logger.debug(
         `recording watched change ${entry.uri.fsPath} for session ${sid} (baseline: ${
@@ -341,7 +352,7 @@ export class SessionWatchedChangesContribution
         dirtyDiffCommandId(providerId, 'getHeadContent'),
         fsPath,
       )
-      // undefined = command not registered (extension still activating).
+      // 命令尚未注册或基线不可用（例如 Perforce 版本过大），都不能按新增处理。
       if (head === undefined) return undefined
       return { baseline: head }
     } catch {

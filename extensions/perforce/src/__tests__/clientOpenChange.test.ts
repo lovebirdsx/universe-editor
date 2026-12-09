@@ -8,6 +8,7 @@
  * to `_workbench.openFile`. All reads go through the gate's reserved interactive
  * slot + a tight 30s timeout (pinned separately at the p4Service level).
  */
+import { MAX_REVIEW_CONTENT_BYTES } from '@universe-editor/extensions-common'
 import { EventEmitter } from 'node:events'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { clientSpecReply, isClientSpecProbe } from './discoveryProbe.js'
@@ -112,6 +113,20 @@ function defaultHandler(argv: string[]): { stdout: string; exit?: number } {
     return { stdout: `${JSON.stringify({ depotFile: DEPOT, clientFile: LOCAL, haveRev: '3' })}\n` }
   }
   if (cmd === 'print') return { stdout: 'depot content' }
+  return { stdout: '' }
+}
+
+/** A have revision over the raw-byte cap: `execBinary` aborts it mid-stream. */
+const HUGE_PRINT = 'x'.repeat(MAX_REVIEW_CONTENT_BYTES + 1)
+
+function oversizedHandler(argv: string[]): { stdout: string; exit?: number } {
+  const cmd = subcommand(argv)
+  if (isClientSpecProbe(argv)) return { stdout: DISCOVERY_SPEC }
+  if (cmd === 'info') return defaultHandler(argv)
+  if (cmd === 'fstat') {
+    return { stdout: `${JSON.stringify({ depotFile: DEPOT, clientFile: LOCAL, haveRev: '3' })}\n` }
+  }
+  if (cmd === 'print') return { stdout: HUGE_PRINT }
   return { stdout: '' }
 }
 
@@ -228,5 +243,50 @@ describe('PerforceClient.openChange', () => {
       baseline: 'depot content',
       current: 'local content',
     })
+  })
+})
+
+describe('PerforceClient oversized text baseline', () => {
+  it('openChange 超限时明确提示，且不打开 diff、也不回退成普通文件', async () => {
+    const client = await makeClient(oversizedHandler)
+
+    await client.openChange(LOCAL)
+
+    // 超限是「无法比较」，不是「没有 have 版本」——绝不能静默打开纯文件
+    // 冒充正常，也不能回退到无界的同源读取。
+    expect(mocks.showMessage).toHaveBeenCalledWith(
+      'warning',
+      expect.stringContaining('too large'),
+      [],
+    )
+    expect(mocks.executeCommand).not.toHaveBeenCalledWith('_workbench.openDiff', expect.anything())
+    expect(mocks.executeCommand).not.toHaveBeenCalledWith('_workbench.openFile', expect.anything())
+  })
+
+  it('getChangeContent 基线超限时返回 too-large 而不是空文本', async () => {
+    mocks.readFile.mockResolvedValue(Buffer.from('local content'))
+    const client = await makeClient(oversizedHandler)
+
+    await expect(
+      client.getChangeContent({ groupId: 'default', resourceUri: LOCAL }),
+    ).resolves.toEqual({ kind: 'too-large' })
+  })
+
+  it('getHeadContent 超限时返回 undefined（基线不可用），不是 null（新建文件）', async () => {
+    const client = await makeClient(oversizedHandler)
+
+    await expect(client.getHeadContent(LOCAL)).resolves.toBeUndefined()
+  })
+
+  it('getHeadContent 无 have 版本时返回 null（真正的「没有基线」）', async () => {
+    const client = await makeClient((argv) => {
+      const cmd = subcommand(argv)
+      if (isClientSpecProbe(argv)) return { stdout: DISCOVERY_SPEC }
+      if (cmd === 'info') return defaultHandler(argv)
+      if (cmd === 'fstat') return { stdout: `${JSON.stringify({ depotFile: DEPOT })}\n` }
+      return { stdout: '' }
+    })
+
+    await expect(client.getHeadContent(LOCAL)).resolves.toBeNull()
   })
 })

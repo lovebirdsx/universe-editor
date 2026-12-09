@@ -20,6 +20,7 @@
 
 import { platform } from 'node:process'
 import { existsSync, watch as fsWatch } from 'node:fs'
+import { access } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import type { FSWatcher } from 'node:fs'
 import {
@@ -58,6 +59,10 @@ const DEBOUNCE_MS = 50
 // the settled target reaches native.
 const RESUBSCRIBE_QUIET_MS = 500
 const RESUBSCRIBE_MAX_WAIT_MS = 2000
+
+// fs.watch 不区分创建和删除；慢盘上的 rename 风暴不能阻塞主线程或耗尽探测队列。
+const RENAME_PROBE_CONCURRENCY = 8
+const MAX_PENDING_RENAME_PROBES = 1024
 
 // Fallback ignore globs, used only when watch() is called without explicit
 // excludes (the renderer normally seeds `files.watcherExclude` from the start).
@@ -126,6 +131,17 @@ interface WatchPlan {
    * than from `recursive`, which would make those interests permanent.
    */
   readonly scopes: readonly string[]
+}
+
+/** 一条待分类的 rename；`owner` 是发出事件的 watcher，关闭后其请求作废。 */
+interface RenameRequest {
+  readonly owner: FSWatcher
+  readonly absPath: string
+}
+
+/** 在途探测的可变状态：`request` 为 null 表示已取消，等原 worker 醒来释放。 */
+interface RenameProbeState {
+  request: RenameRequest | null
 }
 
 /**
@@ -258,6 +274,13 @@ export class FileWatcherMainService implements IFileWatcherService, IDisposable 
   private _currentIgnore: string[] = []
   private _pending = new Map<string, FileChangeType>()
   private _remotePending = new Map<string, { resource: URI; type: FileChangeType }>()
+  // rename 的异步存在性分类：按路径合并到有界队列，由固定数量的 worker 消费。
+  // 请求以 FSWatcher 为所有者；watcher 关闭/替换后迟到事件直接丢弃。
+  private readonly _renameQueue = new Map<string, RenameRequest>()
+  private readonly _renameActive = new Map<string, RenameProbeState>()
+  private readonly _liveWatchers = new WeakSet<FSWatcher>()
+  private _renameWorkers = 0
+  private _renameRescanPending = false
   private _flushTimer: NodeJS.Timeout | null = null
   // Coalesced re-subscribe waiting out its quiet window. Waiters resolve when
   // the coalesced _subscribe lands, or when cancelled (teardown / superseded by
@@ -699,6 +722,7 @@ export class FileWatcherMainService implements IFileWatcherService, IDisposable 
         } catch {
           // ignore
         }
+        this._releaseWatcher(w)
         this._extraFolderWatchers.delete(dir)
         this._logger.info(`unwatch extra folder ${dir}`)
       }
@@ -724,18 +748,17 @@ export class FileWatcherMainService implements IFileWatcherService, IDisposable 
     try {
       const w = fsWatch(dir, { recursive: true, persistent: false }, (event, filename) => {
         if (!filename) return
-        const absPath = join(dir, filename)
-        // 'rename' fires for both creation and removal — disambiguate by
-        // whether the path exists now.
-        if (event === 'change') this._enqueue(absPath, 'modified')
-        else this._enqueue(absPath, existsSync(absPath) ? 'added' : 'deleted')
+        this._onWatchEvent(join(dir, filename), event, w)
       })
+      this._liveWatchers.add(w)
       w.on('error', (err) => {
+        if (this._extraFolderWatchers.get(dir) !== w) return
         this._logger.warn(
           `extra folder watcher error ${dir}`,
           err instanceof Error ? err.message : String(err),
         )
-        if (this._extraFolderWatchers.get(dir) === w) this._extraFolderWatchers.delete(dir)
+        this._extraFolderWatchers.delete(dir)
+        this._releaseWatcher(w)
         this._watchExtraFolderPlaceholder(dir)
       })
       this._extraFolderWatchers.set(dir, w)
@@ -979,10 +1002,9 @@ export class FileWatcherMainService implements IFileWatcherService, IDisposable 
     try {
       const w = fsWatch(plan.root, { recursive: false, persistent: false }, (event, filename) => {
         if (!filename) return
-        const absPath = join(plan.root, filename)
-        if (event === 'change') this._enqueue(absPath, 'modified')
-        else this._enqueue(absPath, existsSync(absPath) ? 'added' : 'deleted')
+        this._onWatchEvent(join(plan.root, filename), event, w)
       })
+      this._liveWatchers.add(w)
       w.on('error', (err) => {
         this._logger.warn(
           `root files watcher error ${plan.root}`,
@@ -1006,6 +1028,7 @@ export class FileWatcherMainService implements IFileWatcherService, IDisposable 
     this._rootFilesWatcher = null
     this._rootFilesWatchedPath = null
     if (!w) return
+    this._releaseWatcher(w)
     try {
       w.close()
     } catch {
@@ -1277,14 +1300,118 @@ export class FileWatcherMainService implements IFileWatcherService, IDisposable 
       } catch {
         // ignore
       }
+      this._releaseWatcher(w)
     }
     this._extraFolderWatchers.clear()
   }
 
-  private _enqueue(absPath: string, type: FileChangeType): void {
+  /** 一个 fs.watch 事件。change 语义明确，同步入队；rename 交给异步分类。 */
+  private _onWatchEvent(absPath: string, event: 'change' | 'rename', watcher: FSWatcher): void {
+    // watcher 关闭/替换后可能还有迟到回调，直接丢弃。
+    if (!this._liveWatchers.has(watcher)) return
+    if (event === 'change') {
+      this._enqueue(absPath, 'modified')
+      return
+    }
+    this._scheduleRenameClassification(absPath, watcher)
+  }
+
+  private _scheduleRenameClassification(absPath: string, owner: FSWatcher): void {
+    const key = this._pathKey(absPath)
+    const request: RenameRequest = { owner, absPath }
+    // 同一路径只保留最新请求；探测和报事件使用原始路径，不使用折叠后的比较键。
+    const active = this._renameActive.get(key)
+    if (active) {
+      active.request = request
+      return
+    }
+    if (this._renameQueue.size >= MAX_PENDING_RENAME_PROBES && !this._renameQueue.has(key)) {
+      // 不无界积压，也不静默丢事件：排空后统一重扫一次。
+      if (!this._renameRescanPending) {
+        this._renameRescanPending = true
+        this._logger.warn(`rename 探测积压超过 ${MAX_PENDING_RENAME_PROBES}，排空后重扫`)
+      }
+      return
+    }
+    this._renameQueue.set(key, request)
+    this._startRenameWorkers()
+  }
+
+  private _startRenameWorkers(): void {
+    while (this._renameWorkers < RENAME_PROBE_CONCURRENCY && this._renameQueue.size > 0) {
+      this._renameWorkers++
+      void this._runRenameWorker()
+    }
+  }
+
+  private async _runRenameWorker(): Promise<void> {
+    try {
+      while (this._renameQueue.size > 0) {
+        const [key, initial] = this._renameQueue.entries().next().value!
+        this._renameQueue.delete(key)
+        const state: RenameProbeState = { request: initial }
+        this._renameActive.set(key, state)
+        try {
+          while (state.request !== null) {
+            const request = state.request
+            const exists = await this._probeExists(request.absPath)
+            if (state.request !== request) continue
+            this._enqueue(request.absPath, exists ? 'added' : 'deleted', key)
+            break
+          }
+        } finally {
+          // 取消时保留在途占位；只有当前 worker 负责移除它。
+          this._renameActive.delete(key)
+        }
+      }
+    } finally {
+      this._renameWorkers--
+      if (this._renameQueue.size > 0) this._startRenameWorkers()
+      else this._flushRenameRescan()
+    }
+  }
+
+  /** 释放 watcher：迟到事件被丢弃，其待分类请求一并作废。 */
+  private _releaseWatcher(watcher: FSWatcher): void {
+    this._liveWatchers.delete(watcher)
+    for (const [path, request] of this._renameQueue) {
+      if (request.owner === watcher) this._renameQueue.delete(path)
+    }
+    for (const [, state] of this._renameActive) {
+      if (state.request?.owner === watcher) state.request = null
+    }
+    this._flushRenameRescan()
+  }
+
+  /** 积压排空后才发重扫，确保覆盖溢出期间的所有丢弃。 */
+  private _flushRenameRescan(): void {
+    if (!this._renameRescanPending) return
+    if (this._renameQueue.size > 0 || this._renameActive.size > 0) return
+    this._renameRescanPending = false
+    this._onDidRestart.fire()
+  }
+
+  private async _probeExists(fsPath: string): Promise<boolean> {
+    try {
+      await access(fsPath)
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  private _enqueue(absPath: string, type: FileChangeType, probeKey?: string): void {
+    // 普通 Parcel 事件不必逐条计算比较键，除非真有 rename 与它竞争。
+    if (this._renameActive.size || this._renameQueue.size) {
+      const key = probeKey ?? this._pathKey(absPath)
+      const active = this._renameActive.get(key)
+      if (active) active.request = null
+      this._renameQueue.delete(key)
+    }
     // Latest event wins for a resource within a single debounce batch.
     this._pending.set(absPath, type)
     this._armFlush()
+    this._flushRenameRescan()
   }
 
   private _enqueueRemote(resource: URI, type: FileChangeType): void {

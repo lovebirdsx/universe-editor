@@ -12,7 +12,7 @@
 
 ## fs-watch 兜底链路（`SessionWatchedChangesContribution`）
 
-存在理由：**agent 经 Bash 等工具的改动不上报**（不走 Edit/Write 的结构化 diff 通道），只有 watcher 看得见。链路（`SessionWatchedChangesContribution.ts`，AfterRestore 注册）：监听文件 watcher → 在**事件时刻**捕获当时的 running 会话（不做延迟归属判断）→ 1500ms grace（agent 自身上报先落地则本次只刷新、不重复记录）→ 批量 `git.checkIgnore` 过滤 gitignore（`git check-ignore --stdin -z`；**exit 1 = 无忽略，不是错误**；git 扩展未激活或命令失败则降级为不过滤）→ stat 确认（`deleted` 常是 atomic rewrite 的中间态；目录跳过）→ `executeCommand(dirtyDiffCommandId(providerId, 'getHeadContent'), fsPath)` 取 git HEAD baseline（`undefined` = 命令未注册 → degraded；`null` = 无 HEAD → created）→ `recordWatched`。
+存在理由：**agent 经 Bash 等工具的改动不上报**（不走 Edit/Write 的结构化 diff 通道），只有 watcher 看得见。链路（`SessionWatchedChangesContribution.ts`，AfterRestore 注册）：监听文件 watcher → 在**事件时刻**捕获当时的 running 会话（不做延迟归属判断）→ 1500ms grace（agent 自身上报先落地则本次只刷新、不重复记录）→ 批量 `git.checkIgnore` 过滤 gitignore（`git check-ignore --stdin -z`；**exit 1 = 无忽略，不是错误**；git 扩展未激活或命令失败则降级为不过滤）→ stat 确认（`deleted` 常是 atomic rewrite 的中间态；目录跳过）→ `executeCommand(dirtyDiffCommandId(providerId, 'getHeadContent'), fsPath)` 取 SCM 基线（`undefined` = 命令未注册或基线不可用，例如 Perforce have 版本超过 2 MiB → degraded；`null` = 没有版本 → created）→ `recordWatched`。宽限期和上一批处理都结束后才取走下一批；慢 SCM 查询期间只保留一个最多 50 条路径的待处理集合，不按定时器节拍堆积并发批次。
 
 ## watched 过滤 = 应用自有目录黑名单，不是工作区白名单
 

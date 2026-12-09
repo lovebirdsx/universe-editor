@@ -5,6 +5,7 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  DeferredPromise,
   Emitter,
   URI,
   observableValue,
@@ -357,6 +358,60 @@ describe('SessionWatchedChangesContribution', () => {
     await flush()
     expect(tracker.watched).toHaveLength(1)
     contrib.dispose()
+  })
+
+  it('基线读取阻塞时只保留下一批 50 条路径，不随宽限窗口增加并发', async () => {
+    vi.useFakeTimers()
+    const first = new DeferredPromise<string>()
+    const commands = makeCommands('baseline')
+    vi.mocked(commands.executeCommand).mockImplementation(async (id, path) => {
+      if (id.endsWith('.checkIgnore')) return []
+      return path === FOO.fsPath ? first.p : 'baseline'
+    })
+    const { contrib, emitter, tracker } = await make({ commands })
+    try {
+      contrib.flushDelayMs = 10
+      emitter.fire([{ type: 'modified', resource: FOO }])
+      await vi.advanceTimersByTimeAsync(10)
+      expect(commands.executeCommand).toHaveBeenCalledWith('git.getHeadContent', FOO.fsPath)
+      const paths = Array.from({ length: 90 }, (_, i) => URI.file(`/ws/generated-${i}.ts`))
+      for (let i = 0; i < paths.length; i += 30) {
+        emitter.fire(paths.slice(i, i + 30).map((resource) => ({ type: 'added', resource })))
+        await vi.advanceTimersByTimeAsync(10)
+      }
+      expect(commands.executeCommand).toHaveBeenCalledTimes(2)
+      first.complete('original')
+      await vi.runAllTimersAsync()
+      expect(tracker.watched.map(({ path }) => path)).toEqual([
+        FOO.fsPath,
+        ...paths.slice(0, 50).map((uri) => uri.fsPath),
+      ])
+    } finally {
+      contrib.dispose()
+      vi.useRealTimers()
+    }
+  })
+
+  it('dispose 后迟到的基线不再写入 tracker', async () => {
+    vi.useFakeTimers()
+    const first = new DeferredPromise<string>()
+    const commands = makeCommands('baseline')
+    vi.mocked(commands.executeCommand).mockImplementation(async (id) =>
+      id.endsWith('.checkIgnore') ? [] : first.p,
+    )
+    const { contrib, emitter, tracker } = await make({ commands })
+    try {
+      emitter.fire([{ type: 'modified', resource: FOO }])
+      await vi.advanceTimersByTimeAsync(0)
+      expect(commands.executeCommand).toHaveBeenCalledWith('git.getHeadContent', FOO.fsPath)
+      contrib.dispose()
+      first.complete('original')
+      await vi.runAllTimersAsync()
+      expect(tracker.watched).toEqual([])
+    } finally {
+      contrib.dispose()
+      vi.useRealTimers()
+    }
   })
 
   it('drops gitignored paths without recording them', async () => {

@@ -674,6 +674,9 @@ const EXTERNAL_CHANGE_BUDGET_WINDOW_MS = 10_000
 /** 连续事件流的累计路径预算，静默后恢复；超限只失效 checkpoint，不重扫工作区。 */
 const MAX_EXTERNAL_NARROW_PATHS = 2000
 
+/** 评审/基线内容上限的 MiB 值，仅用于用户提示文案。 */
+const MAX_REVIEW_CONTENT_MIB = MAX_REVIEW_CONTENT_BYTES / (1024 * 1024)
+
 /**
  * How long a plugin-initiated disk mutation suppresses the external-change
  * watcher. A mutation (`edit` / `revert` / `reconcile` / `sync` / `resolve`)
@@ -9292,6 +9295,17 @@ export class PerforceClient {
       }
       const started = Date.now()
       const baseline = await this._baseline.getHaveContentResult(localPath)
+      if (baseline.tooLarge) {
+        await window.showWarningMessage(
+          localize(
+            'perforce.openChange.tooLarge',
+            'The Perforce have revision is too large for a text diff (limit {0} MiB).',
+            { 0: MAX_REVIEW_CONTENT_MIB },
+          ),
+        )
+        this._log?.(`[perforce] openChange baseline too large after ${Date.now() - started}ms`)
+        return
+      }
       if (baseline.error) {
         await notifyP4Failure(
           localize('perforce.command.openChange.title', 'Open Changes'),
@@ -9400,13 +9414,19 @@ export class PerforceClient {
   }
 
   /**
-   * The have-revision content of `localPath` for the dirty-diff gutter baseline,
-   * or null when the file has no have revision (open-for-add / outside the depot).
-   * Contributed to the host as `perforce.getHeadContent`.
+   * The have-revision content of `localPath` for the dirty-diff gutter baseline.
+   * `null` = no have revision (open-for-add / outside the depot); `undefined` =
+   * the baseline is unavailable (read failed, or the revision exceeds
+   * {@link MAX_REVIEW_CONTENT_BYTES}). The two must stay distinct: the session
+   * diff reads `null` as "the file is new" (whole file added), so an oversized
+   * read must never collapse into it. Contributed to the host as
+   * `perforce.getHeadContent`.
    */
-  async getHeadContent(localPath: string): Promise<string | null> {
-    const content = await this._baseline.getHaveContent(localPath)
-    return content ?? null
+  async getHeadContent(localPath: string): Promise<string | null | undefined> {
+    const result = await this._baseline.getHaveContentResult(localPath)
+    if (result.content !== undefined) return result.content
+    if (result.error !== undefined || result.tooLarge) return undefined
+    return null
   }
 
   /**
@@ -9447,6 +9467,9 @@ export class PerforceClient {
     const baseline = (async (): Promise<ChangeSideContent> => {
       if (isNew) return { kind: 'missing' }
       const base = await this._baseline.getHaveContentResult(req.resourceUri)
+      // 超限有独立的 kind：不能退化成空文本（会被当成整文件新增），也不能回退
+      // 到无界的同源读取。
+      if (base.tooLarge) return { kind: 'too-large' }
       if (base.error) return { kind: 'unavailable', reason: p4ErrorText(base.error) }
       if (base.content === undefined) return { kind: 'missing' }
       return classifyChangeText(base.content)

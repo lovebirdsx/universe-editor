@@ -330,6 +330,8 @@ export const P4CacheNs = {
   describe: 'describe',
   /** `print -q <depot>#<rev>` — immutable revision content. */
   print: 'print',
+  /** 限长的 have 基线与普通 print 隔离，历史大值与其他读取的在途请求不能绕过上限。 */
+  baselineContent: 'baselineContent',
   /** `where <depotFiles>` — client-view mapping (stable while the view is). */
   where: 'where',
   /** Resolved depot→local paths for one *submitted* change's files, keyed by
@@ -388,6 +390,7 @@ export type P4CacheNamespace = (typeof P4CacheNs)[keyof typeof P4CacheNs]
 export function registerP4CacheNamespaces(cache: P4Cache, workspaceTtlMs: number): void {
   cache.register(P4CacheNs.describe, { kind: 'immutable' })
   cache.register(P4CacheNs.print, { kind: 'immutable' })
+  cache.register(P4CacheNs.baselineContent, { kind: 'immutable' })
   cache.register(P4CacheNs.changeDetailPaths, { kind: 'immutable', persist: false })
   cache.register(P4CacheNs.where, { kind: 'ttl', ttlMs: Math.max(workspaceTtlMs, 30_000) })
   cache.register(P4CacheNs.opened, { kind: 'ttl', ttlMs: workspaceTtlMs })

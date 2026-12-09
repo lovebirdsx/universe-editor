@@ -102,6 +102,14 @@ renderer 未捕获异常 / 服务埋点                main 进程异常
 - **读侧回放（上一会话现场）**：`readExitScene(logsRoot, previousSessionId)` 只读 `processMetrics.log` **尾部 512KB**，0 样本时回退 `rotated/` 最新分片并标 `source`；**字节窗口与行数上限（4000 行）任一触发都置 `truncated`**——行上限静默丢头会让一个 9GB 的 renderer 整条消失、`scene` 维度回落成 `calm`，两种截断都必须可见（行尾加 `(tail only)`）。解析**独立于写侧**：阈值从警告行里自描述的 `renderer working set above 2048MB` / `above 2048MB: <name>#<pid>` 读出来，写侧改了阈值读侧自动跟随。**合并键 = (pid, 化身)**：`window (window-4)#29676=2747MB/0%` 提供 pid→窗口归属，与 `pid=29676 type=Tab mem=…` 合成同一条目，于是能直接报出「renderer pid 29676 (window-4) 峰值 2747MB、末次采样 687MB、50 个采样压在 12:02:42→12:10:48」；同一 pid 换了窗口号即判为 pid 被回收、另起条目，否则会把关掉那个窗口的峰值与超线区间算到新窗口头上。末次采样与 sentinel 心跳的 Δ 把死亡时刻从 60s 心跳粒度收紧到采样粒度（实测那次是 `+1s`；采样早于心跳时写「Nmin before the last heartbeat」而不是印一个负号）。时间戳解析顺序 ISO → `HH:mm:ss.SSS` → `HH:mm:ss`（`logging.timestampFormat` 可改），用会话目录名补日期并解跨午夜；全失败则时间字段留空、**内存事实照出**并在行尾自曝原因。spawn 的子进程不在 `app.getAppMetrics()` 里、只有进程树有，这一非对称正是「托管进程」与 Electron 自己的 GPU/utility 的分界。进程名只保留两种安全形状——角色名原样（`window (window-4)` / `tsserver`），其余压成可执行文件名（`cmd.exe /d /s /c …` → `cmd.exe`）——因为进程树对未登记的 child 写的是**完整命令行**，那些命令行带 `--mcp-config '{"env":{"API_KEY":…}}'`；连可执行名都提不出来（首 token 就是 `--api-key=…`）时宁可不命名。回归测试断言 `JSON.stringify(scene)` 不含凭据，并覆盖五种命令行形状。
 - **renderer 堆水位**：见 [memory-pressure.md](memory-pressure.md)。**按需受控堆快照**（用户显式开启一次、`webContents.takeHeapSnapshot` 采 baseline + 增长两份）同见该文；它只写 `<userData>/diagnostics/heap-snapshots/`，诊断包只附清单。
 
+### Windows 窗口仍卡住时：先留主进程线程栈，再结束任务
+
+`Application Hang`（事件 1002）和 `AppHangB1` 能确认进程没有响应，但不能指出阻塞的函数。正常的 renderer 堆水位、较早的扩展宿主重启，或不属于这次故障的旧 `.dmp`，都不能代替挂起时的线程栈。
+
+1. 保持卡住的窗口不动。在**本次会话**的 `processMetrics.log` 找 `type=Browser` 对应的 `pid=`（也可在 `main.log` 看 `exit watchdog started ... target=<主进程 PID>`）。不要使用重启后 `processes.txt` 里新分配的 PID。
+2. 打开 Windows 任务管理器 → **详细信息**，按 PID 找到该进程，右键 **创建内存转储文件**。记下当时的本地时间和任务管理器给出的文件位置；等写完再结束任务或重启。转储只保存在本机，不要放进自动打包的 `Crashes/` 目录。
+3. 本地用 WinDbg 打开 `.dmp`，从 `!analyze -hang` 和 `~* k` 查看主线程在等什么。转储可能含源码、会话内容和凭据；优先分享脱敏后的调用栈，不要把原始转储上传到公开工单。
+
 ## 「报告问题」链路
 
 命令 `workbench.action.openIssueReporter`（**帮助: 报告问题…**，VSCode 同名 ID 对齐）。上报目标是**可插拔 provider 架构**（platform 出契约 + Registry，main 出实现，renderer 走 `IIssueReporterService` 门面，对标 AI provider 三层）：

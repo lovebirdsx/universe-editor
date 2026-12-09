@@ -17,6 +17,7 @@
 - [`--parallel` 下 stdout 突发输出 → 状态栏数字冻结数分钟](#--parallel-下-stdout-成突发输出--状态栏数字冻结数分钟真机实测)
 - [unresolved 信号只认 `fstat -Ru`](#unresolved-信号只认-fstat--ruopened-从不报真机实测)
 - [巨量 stdout 会撑爆 V8 字符串上限 → 宿主崩溃](#巨量-stdout-会撑爆-v8-字符串上限--扩展宿主崩溃踩过)
+- [自动文本基线必须从生产端按原始字节硬限流](#-自动文本基线必须从生产端按原始字节硬限流dirty-diff-的-getheadcontent--openchange--审阅基线)
 - [p4 子进程永不退出 → 宿主无限挂起](#p4-子进程永不退出--宿主无限挂起44-分钟闩锁卡死)
 - [中文/非 ASCII 路径 argv 乱码；超长 argv ENAMETOOLONG](#中文非-ascii-路径经-argv-传给-p4-会乱码超长-argv-会-enametoolong已修复-x-argfile)
 - [宿主侧内建 `.p4ignore` 读取与 `p4 ignores -i` 的语义差异](#-宿主侧内建-p4ignore-读取与-p4-ignores--i-的语义差异)
@@ -183,6 +184,14 @@ P4D 2024.2 实测（PROBE-FINDINGS §11.5）：`p4 opened` 通篇没有 `unresol
 - **红线**：`_spawn` 的 `close`/`data` 回调是**异步**的，里面任何 throw 都无处可接 → **必须 resolve 成失败结果，绝不让异常逃逸**。加任何新的流式/缓冲逻辑（大输出命令）都守住这条：p4 命令失败是一等公民（非零退出本就不 reject），宿主崩溃不是。
 - **δ get 同款（踩过）**：δ 每个文件一条 JSON 记录（约 380B），旧实现把记录全囤进 `result.records` 并按累计字节封顶，约 70 万文件的 get 被 256MB 上限中途 SIGTERM。现 get 以 `retainFileRecords: false` 跑：file 记录只流过 `onRecord`，由 `P4deltaSyncTally` 边收边记（计数不封顶、行列表封顶 `P4DELTA_SYNC_ROW_CAP`，超出走漂移复核），上限只计留下来的非 file 记录。
 - **诊断法**：崩溃看 `<userData>/logs/<session>/extensionHost.log`（dev = `AppData/Roaming/Universe Editor - Dev/logs`），`uncaughtException` 堆栈直指 `extension.js` 行；`Buffer.toString` + `Cannot create a string longer than` 就是这个坑。测试见 `p4Service.test.ts`（`vi.mock('node:child_process')` 注入假子进程，`exec` 经并发门须 `await flush()` 再 emit）。
+
+## ⚠️ 自动文本基线必须从生产端按原始字节硬限流（dirty-diff 的 getHeadContent / openChange / 审阅基线）
+
+**现场信号**：`perforce.getHeadContent` 两次产生约 244 和 189 MiB 的回复，被 128 MiB 的 IPC 帧上限拒绝。同一会话另有扩展宿主因 64 MiB 半帧超限而重启；没有线程栈，不能据此推断最终的主进程挂起或 renderer OOM。
+
+`getHaveContentResult` 用 `execBinary` 的 `maxOutputBytes` 在 `p4 print` 收取原始字节时封顶，而不是在转字符串、送 RPC 后才过滤。`getHeadContent` 的 `null` 表示无 have 版本（新增），`undefined` 表示基线不可用（失败或过大）。单文件 `fstat` 的 `no such file(s).` 即使退出码为 1 也属于前者；不能将权限或连接错误按新增处理。显式打开文本对比时超限提示，审阅侧返回 `too-large`；表格的字节读取走独立路径。
+
+用 `baselineContent` 命名空间隔开普通 `print` 的旧缓存与在途请求。以**版本和字节上限**为键复用小基线或超限标记；否则在自动刷新或手动打开对比时会反复拉取同一大版本。瞬时 p4 错误不缓存。回归见 `baselineProvider.test.ts`、`clientOpenChange.test.ts`。
 
 ## ⚠️ p4 子进程永不退出 → 宿主无限挂起（44 分钟闩锁卡死）
 

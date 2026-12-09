@@ -3436,11 +3436,13 @@ export async function activate(context: ExtensionContext): Promise<void> {
     }),
 
     // Dirty-diff baseline: the file's have-revision content (host addresses this
-    // as `<providerId>.getHeadContent`). Returns null when there's no baseline.
+    // as `<providerId>.getHeadContent`). `null` = no have revision; `undefined` =
+    // the baseline is unavailable (read failed / oversized). 不能用 `?? null`：
+    // 那会把「不可用」折成「新建文件」，让会话把整个文件显示成新增。
     commands.registerCommand('perforce.getHeadContent', async (...args: unknown[]) => {
       const path = typeof args[0] === 'string' ? args[0] : undefined
-      if (!path) return null
-      return (await mgr.resolveClient({ resourceUri: path })?.getHeadContent(path)) ?? null
+      if (!path) return undefined
+      return mgr.resolveClient({ resourceUri: path })?.getHeadContent(path)
     }),
 
     commands.registerCommand('perforce.getChangeContent', async (...args: unknown[]) => {

@@ -41,6 +41,7 @@ const ZH_CN: Readonly<Record<string, string>> = {
   'perforce.command.submit.title': '提交',
   'perforce.command.revertUnchanged.title': '还原未改动的文件',
   'perforce.command.openChange.title': '打开更改',
+  'perforce.openChange.tooLarge': '此文件的 Perforce have 版本超过 {0} MiB，无法打开文本差异。',
   'perforce.command.openMergeEditor.title': '在合并编辑器中解决',
   // login prompt
   'perforce.login.prompt': 'Perforce 密码 / ticket',
