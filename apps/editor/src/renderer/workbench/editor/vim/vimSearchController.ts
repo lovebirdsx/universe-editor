@@ -744,20 +744,12 @@ export function createVimSearchController(
     const model = editor.getModel()
     if (model === null) return
     const from = primaryPosition()
-    const line = model.getLineContent(from.line)
-
-    let start = from.column - 1
-    if (!isVimKeywordChar(line[start])) {
-      while (start < line.length && !isVimKeywordChar(line[start])) start++
-      if (start >= line.length) return
-    }
-    let end = start
-    while (end < line.length && isVimKeywordChar(line[end])) end++
-    const word = line.slice(start, end)
-    if (word.length === 0) return
+    const word = findVimWordAtCursor(model, from)
+    if (word === null) return
+    const { start, end } = word
 
     searchCaseOverride = null
-    const pattern = resolveCurrentSearch(word)
+    const pattern = resolveCurrentSearch(word.word)
     setLastVimSearch({
       text: pattern.text,
       direction,

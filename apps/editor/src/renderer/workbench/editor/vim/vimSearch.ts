@@ -212,8 +212,9 @@ export interface VimWordAtCursor {
 }
 
 /**
- * `*` / `#` and the flash word jump both use this: walk forward to the next
- * keyword character, then take the whole keyword run.
+ * `*` / `#` and the flash word jump both use this: the keyword run containing
+ * the cursor (Vim's `<cword>`), or the next run when the cursor sits between
+ * words.
  */
 export function findVimWordAtCursor(
   source: VimSearchSource,
@@ -221,7 +222,9 @@ export function findVimWordAtCursor(
 ): VimWordAtCursor | null {
   const line = source.getLineContent(from.line)
   let start = Math.max(0, from.column - 1)
-  if (!isVimKeywordChar(line[start])) {
+  if (isVimKeywordChar(line[start])) {
+    while (start > 0 && isVimKeywordChar(line[start - 1])) start--
+  } else {
     while (start < line.length && !isVimKeywordChar(line[start])) start++
   }
   if (start >= line.length) return null

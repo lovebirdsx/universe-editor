@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import {
   findAllVimMatches,
   findVimMatch,
+  findVimWordAtCursor,
   getLastVimSearch,
   resetVimSearchForTests,
   resolveVimSearchPattern,
@@ -312,6 +313,29 @@ describe('case-insensitive matching', () => {
       column: 1,
       wrapped: true,
     })
+  })
+})
+
+describe('findVimWordAtCursor', () => {
+  const line = ['declare const __APP_VERSION__: string']
+  const wholeWord = { word: '__APP_VERSION__', start: 14, end: 29 }
+
+  it('takes the whole keyword run when the cursor is inside it', () => {
+    expect(findVimWordAtCursor(source(line), at(1, 15))).toEqual(wholeWord)
+    expect(findVimWordAtCursor(source(line), at(1, 20))).toEqual(wholeWord)
+    expect(findVimWordAtCursor(source(line), at(1, 29))).toEqual(wholeWord)
+  })
+
+  it('walks forward when the cursor is not on a keyword character', () => {
+    expect(findVimWordAtCursor(source(['foo bar']), at(1, 4))).toEqual({
+      word: 'bar',
+      start: 4,
+      end: 7,
+    })
+  })
+
+  it('returns null when no keyword character follows the cursor', () => {
+    expect(findVimWordAtCursor(source(['foo   ']), at(1, 5))).toBeNull()
   })
 })
 

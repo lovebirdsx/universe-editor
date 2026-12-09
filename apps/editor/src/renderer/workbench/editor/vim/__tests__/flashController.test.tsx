@@ -155,7 +155,7 @@ describe('flash in the Vim controller', () => {
       ],
       { controller: flashOptions() },
     )
-    fake.setCursor(3, 15)
+    fake.setCursor(3, 21)
 
     // A single other match is not worth labels: flash steps aside and `#` jumps there.
     keys('#')

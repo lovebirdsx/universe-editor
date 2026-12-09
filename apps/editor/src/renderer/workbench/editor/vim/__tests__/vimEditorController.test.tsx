@@ -1590,6 +1590,18 @@ describe('createVimEditorController', () => {
     controller.dispose()
   })
 
+  it('searches the whole word when the cursor is inside it', () => {
+    const { fake, controller } = createNormalHarness([
+      'declare const __APP_VERSION__: string',
+      '',
+      'return __APP_VERSION__',
+    ])
+    fake.editor.setPosition({ lineNumber: 1, column: 21 }, 'vim')
+    controller.handleKeyDown(key('#'))
+    expect(fake.selection()).toMatchObject({ startLineNumber: 3, startColumn: 8 })
+    controller.dispose()
+  })
+
   it('keeps / searches literal inside words', async () => {
     const { fake, controller } = createNormalHarness(['x fooBar'])
     const input = await openSearchBox(fake, controller, '/')
