@@ -1306,6 +1306,12 @@ export class AcpSession extends Disposable implements IAcpSession {
     automationProfile: AcpAutomationProfile | undefined = undefined,
     /** Static text appended to the agent's preset system prompt (claude fork). */
     readonly systemPromptAppend: string | undefined = undefined,
+    /**
+     * Called only when the user explicitly switches the display mode. Not
+     * invoked for the create/resume seed (which writes `collapseMode` directly),
+     * so remembering the choice never mistakes a restored session for a pick.
+     */
+    private readonly _onCollapseModeChanged?: (mode: CollapseMode) => void,
   ) {
     super()
     this.automationProfile = automationProfile
@@ -2135,6 +2141,7 @@ export class AcpSession extends Disposable implements IAcpSession {
   setCollapseMode(mode: CollapseMode): void {
     if (this.collapseMode.get() === mode) return
     this.collapseMode.set(mode, undefined)
+    this._onCollapseModeChanged?.(mode)
   }
 
   cycleCollapseMode(): void {

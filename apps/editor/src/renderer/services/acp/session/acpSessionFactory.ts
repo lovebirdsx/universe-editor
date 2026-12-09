@@ -69,6 +69,13 @@ export interface IAcpSessionCreateOptions {
   readonly automationProfile?: AcpAutomationProfile
   /** Static text appended to the agent's preset system prompt (claude fork). */
   readonly systemPromptAppend?: string
+  /**
+   * Fired only when the user explicitly switches the timeline display mode —
+   * not when a create/resume seed sets the initial value. The service uses it
+   * to remember the choice as the agent's per-session default when
+   * `acp.rememberCollapseMode` is on.
+   */
+  readonly onCollapseModeChanged?: (mode: CollapseMode) => void
 }
 
 export interface IAcpSessionFactory {
@@ -152,6 +159,7 @@ export class AcpSessionFactory implements IAcpSessionFactory {
       opts.internalWritable ?? false,
       opts.automationProfile,
       opts.systemPromptAppend,
+      opts.onCollapseModeChanged,
     )
   }
 }

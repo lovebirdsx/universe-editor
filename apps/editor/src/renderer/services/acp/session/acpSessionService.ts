@@ -1101,6 +1101,12 @@ export class AcpSessionService
         ? { automationProfile: options.automationProfile }
         : {}),
       ...(systemPromptAppend !== undefined ? { systemPromptAppend } : {}),
+      ...(internal
+        ? {}
+        : {
+            onCollapseModeChanged: (mode: CollapseMode) =>
+              this._persistCollapseMode(resolvedAgentId, mode),
+          }),
     })
     this._register(session)
     this._wireAuthGuidance(session)
@@ -1684,6 +1690,12 @@ export class AcpSessionService
           ? { automationProfile: createRestoredAutomationProfile(entry.automation) }
           : {}),
         ...(systemPromptAppend !== undefined ? { systemPromptAppend } : {}),
+        ...(internal
+          ? {}
+          : {
+              onCollapseModeChanged: (mode: CollapseMode) =>
+                this._persistCollapseMode(entry.agentId, mode),
+            }),
       })
       session.attachConnection(conn, entry.sessionIdOnAgent)
       this._register(session)
@@ -2716,6 +2728,23 @@ export class AcpSessionService
         if (bag.length === 0) return
         this._configOptionsCache.set(session.agentId, bag)
       }),
+    )
+  }
+
+  /**
+   * Remember the user's timeline display mode as the agent's default for future
+   * sessions, but only while the `acp.rememberCollapseMode` toggle is on. Called
+   * from `setCollapseMode` alone, so create/resume seeds (which set the initial
+   * value directly) never write back here.
+   */
+  private _persistCollapseMode(agentId: string, mode: CollapseMode): void {
+    if (this._config.get<boolean>('acp.rememberCollapseMode') !== true) return
+    const current = this._config.get<Record<string, string>>('acp.defaultCollapseModes') ?? {}
+    if (current[agentId] === mode) return
+    this._config.update(
+      'acp.defaultCollapseModes',
+      { ...current, [agentId]: mode },
+      ConfigurationTarget.User,
     )
   }
 

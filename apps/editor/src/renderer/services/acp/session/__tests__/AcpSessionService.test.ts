@@ -3168,6 +3168,80 @@ describe('AcpSessionService — rewind / fork', () => {
     }
   })
 
+  it('remembers the picked display mode when acp.rememberCollapseMode is on', async () => {
+    const client = new FakeAcpClientService()
+    const { svc, config } = makeServiceWithHistory(client, new StubSessionChangeTracker())
+    try {
+      await config.update('acp.rememberCollapseMode', true)
+      const s = await svc.createSession('claude-code')
+      await s.whenConnected()
+
+      s.setCollapseMode('expanded')
+
+      expect(config.get<Record<string, string>>('acp.defaultCollapseModes')?.['claude-code']).toBe(
+        'expanded',
+      )
+    } finally {
+      svc.dispose()
+    }
+  })
+
+  it('leaves acp.defaultCollapseModes untouched when acp.rememberCollapseMode is off', async () => {
+    const client = new FakeAcpClientService()
+    const { svc, config } = makeServiceWithHistory(client, new StubSessionChangeTracker())
+    try {
+      const s = await svc.createSession('claude-code')
+      await s.whenConnected()
+
+      s.setCollapseMode('expanded')
+
+      // The configuration registry's shipped default is not loaded in unit
+      // tests, so "no write" means the key never gains a writable-layer value.
+      expect(config.get('acp.defaultCollapseModes')).toBeUndefined()
+    } finally {
+      svc.dispose()
+    }
+  })
+
+  it('a new session inherits the remembered display mode', async () => {
+    const client = new FakeAcpClientService()
+    const { svc, config } = makeServiceWithHistory(client, new StubSessionChangeTracker())
+    try {
+      await config.update('acp.rememberCollapseMode', true)
+      const first = await svc.createSession('claude-code')
+      await first.whenConnected()
+      first.setCollapseMode('collapsed')
+
+      const second = await svc.createSession('claude-code')
+      await second.whenConnected()
+
+      expect(second.collapseMode.get()).toBe('collapsed')
+    } finally {
+      svc.dispose()
+    }
+  })
+
+  it('resumeSession never writes the restored display mode back to acp.defaultCollapseModes', async () => {
+    const client = new FakeAcpClientService({ stubOptions: { loadSession: true } })
+    const { svc, history, config } = makeServiceWithHistory(client, new StubSessionChangeTracker())
+    try {
+      await config.update('acp.rememberCollapseMode', true)
+      history.add({
+        agentId: 'claude-code',
+        sessionIdOnAgent: 'agent-resume-mode',
+        title: 'restored',
+        collapseMode: 'expanded',
+      })
+
+      const s = await svc.resumeSession('agent-resume-mode')
+
+      expect(s.collapseMode.get()).toBe('expanded')
+      expect(config.get('acp.defaultCollapseModes')).toBeUndefined()
+    } finally {
+      svc.dispose()
+    }
+  })
+
   it('forkSession defaults to onlyMessage when the source row records no display mode', async () => {
     const client = new FakeAcpClientService({
       stubOptions: { forkCapable: true, loadSession: true, forkedSessionId: 'agent-fork-legacy' },
