@@ -230,12 +230,13 @@ test.describe('image editor zoom/pan', () => {
 
     // With global Vim on, the preview still owns its local keys: no active Vim
     // surface, so the dispatcher yields and no "Unsupported" feedback appears.
+    // Re-activating the tab restored the saved y=-40, so j/k pan from there.
     await setVimEnabled(page, true)
     await page.locator(ROOT).click({ position: { x: 10, y: 10 } })
     await page.keyboard.press('j')
-    expect((await readTransform(page)).y).toBeCloseTo(-40, 0)
+    expect((await readTransform(page)).y).toBeCloseTo(-80, 0)
     expect(await feedbackText(page)).toBeUndefined()
     await page.keyboard.press('k')
-    expect((await readTransform(page)).y).toBeCloseTo(0, 0)
+    expect((await readTransform(page)).y).toBeCloseTo(-40, 0)
   })
 })

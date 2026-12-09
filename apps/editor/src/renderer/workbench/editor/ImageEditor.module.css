@@ -76,7 +76,7 @@
 }
 
 .imageEditorMessagePath {
-  font-family: var(--vscode-editor-font-family, monospace);
+  font-family: var(--font-mono, monospace);
   font-size: 12px;
   opacity: 0.65;
   word-break: break-all;
@@ -86,7 +86,7 @@
 .imageEditorMessageAction {
   margin-top: 4px;
   padding: 3px 12px;
-  border: 1px solid var(--vscode-button-border, transparent);
+  border: 1px solid var(--vscode-button-background, #0e639c);
   border-radius: 3px;
   background: var(--vscode-button-background, #0e639c);
   color: var(--vscode-button-foreground, #ffffff);
