@@ -4476,6 +4476,10 @@ export const ZH_CN_MESSAGES: MessageMap = {
 
   // --- Image editor ---
   'image.load.failed': '无法显示此图片。',
+  'image.load.invalidHint': '该文件不是有效的图片（例如 SVG 含有未定义的实体或格式错误的标签）。',
+  'image.load.missing': '无法打开此图片。',
+  'image.load.missingHint': '文件可能已被移动、重命名或删除。',
+  'image.load.openAsText': '以文本方式打开',
   'image.status.dimensions': '图片尺寸',
   'image.status.fit': '适应窗口',
   'image.status.size': '文件大小',

@@ -23,6 +23,7 @@ import {
 } from 'react'
 import {
   IEditorGroupsService,
+  IEditorResolverService,
   IFileService,
   IStatusBarService,
   StatusBarAlignment,
@@ -74,6 +75,7 @@ export function ImageEditor({ input }: { input: IEditorInput }) {
   const fileService = useService(IFileService)
   const statusBarService = useService(IStatusBarService)
   const groupsService = useService(IEditorGroupsService)
+  const editorResolverService = useService(IEditorResolverService)
   const group = useContext(EditorGroupContext)
 
   const rootRef = useRef<HTMLDivElement | null>(null)
@@ -90,6 +92,11 @@ export function ImageEditor({ input }: { input: IEditorInput }) {
   // `ue-file:` request on the first frame and log net::ERR_FILE_NOT_FOUND.
   const [available, setAvailable] = useState<boolean | null>(null)
   const [error, setError] = useState(false)
+  // Distinguishes a missing/unreadable file (stat failed) from a decode failure
+  // (the file exists but is not a valid image, e.g. an SVG with an undefined XML
+  // entity). Both show the failure UI, but only the former can claim the file is
+  // gone — and the latter is the far more common cause of "cannot display".
+  const [statFailed, setStatFailed] = useState(false)
 
   const activeGroup = groupsService.activeGroup
   const isActive = activeGroup === group && activeGroup.activeEditor === imageInput
@@ -149,6 +156,7 @@ export function ImageEditor({ input }: { input: IEditorInput }) {
     setNatural(null)
     setByteSize(null)
     setError(false)
+    setStatFailed(false)
     let cancelled = false
     void fileService
       .stat(resource)
@@ -160,6 +168,7 @@ export function ImageEditor({ input }: { input: IEditorInput }) {
       .catch(() => {
         if (cancelled) return
         setAvailable(false)
+        setStatFailed(true)
         setError(true)
       })
     return () => {
@@ -178,6 +187,17 @@ export function ImageEditor({ input }: { input: IEditorInput }) {
     setNatural({ width: img.naturalWidth, height: img.naturalHeight })
     setError(false)
   }, [])
+
+  // Decode failures are opaque to `<img>` (an undefined XML entity, truncated
+  // bytes, an unsupported format all surface as the same `error` event). Give
+  // the user an escape hatch to inspect the raw file instead of a dead end.
+  const openAsText = useCallback((): void => {
+    if (!group) return
+    group.openEditor(editorResolverService.createEditorInput(resource, 'file'), {
+      activate: true,
+      pinned: true,
+    })
+  }, [editorResolverService, group, resource])
 
   // Status-bar entries — only while this editor is the active one. Values are
   // updated in place so panning/zooming does not churn the status bar.
@@ -300,8 +320,36 @@ export function ImageEditor({ input }: { input: IEditorInput }) {
     >
       <div ref={viewportRef} className={styles['imageViewport']} data-testid="image-viewport">
         {error ? (
-          <div className={styles['imageEditorMessage']}>
-            {localize('image.load.failed', 'Cannot display this image.')}
+          <div className={styles['imageEditorMessage']} data-testid="image-error">
+            <div className={styles['imageEditorMessageTitle']}>
+              {statFailed
+                ? localize('image.load.missing', 'Cannot open this image.')
+                : localize('image.load.failed', 'Cannot display this image.')}
+            </div>
+            <div className={styles['imageEditorMessageHint']}>
+              {statFailed
+                ? localize(
+                    'image.load.missingHint',
+                    'The file may have been moved, renamed or deleted.',
+                  )
+                : localize(
+                    'image.load.invalidHint',
+                    'The file is not a valid image (for example an SVG with a malformed entity or tag).',
+                  )}
+            </div>
+            <div className={styles['imageEditorMessagePath']} title={resource.toString()}>
+              {resource.fsPath || resource.toString()}
+            </div>
+            {group ? (
+              <button
+                type="button"
+                className={styles['imageEditorMessageAction']}
+                data-testid="image-open-as-text"
+                onClick={openAsText}
+              >
+                {localize('image.load.openAsText', 'Open as Text')}
+              </button>
+            ) : null}
           </div>
         ) : available === true ? (
           <img

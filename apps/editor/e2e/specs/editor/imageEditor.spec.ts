@@ -108,7 +108,8 @@ test.describe('@p1 image editor', () => {
     await expect
       .poll(() => page.evaluate(() => window.__E2E__!.getActiveEditorTypeId()), { timeout: 5000 })
       .toBe('image')
-    await expect(page.getByText('Cannot display this image.')).toBeVisible()
+    await expect(page.getByText('Cannot open this image.')).toBeVisible()
+    await expect(page.getByTestId('image-open-as-text')).toBeVisible()
     // stat 失败后不渲染 <img>，因此不会发出 ue-file 请求。
     await expect(page.locator('[data-testid="image-editor"] img')).toHaveCount(0)
 

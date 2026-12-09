@@ -12,11 +12,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import {
   IEditorGroupsService,
+  IEditorResolverService,
   IFileService,
   IStatusBarService,
   InstantiationService,
   ServiceCollection,
   URI,
+  type EditorInput,
   type IEditorGroup,
   type IFileStat,
 } from '@universe-editor/platform'
@@ -68,30 +70,38 @@ function makeInput(name: string): ImageEditorInput {
   return new ImageEditorInput(URI.file(`X:/workspace/${name}`))
 }
 
-function makeHarness(initial: ImageEditorInput) {
+function makeHarness(initial: ImageEditorInput, statImpl?: (resource: URI) => Promise<IFileStat>) {
   const statusBar = new StatusBarService()
   const stat = vi.fn(
-    async (resource: URI): Promise<IFileStat> => ({
-      resource,
-      isFile: true,
-      isDirectory: false,
-      size: 2048,
-      mtime: 0,
-    }),
+    statImpl ??
+      (async (resource: URI): Promise<IFileStat> => ({
+        resource,
+        isFile: true,
+        isDirectory: false,
+        size: 2048,
+        mtime: 0,
+      })),
   )
   const fileService = { stat } as unknown as IFileService
+  const openEditor = vi.fn()
   const group = {
     id: 1,
     activeEditor: initial,
     activationId: 0,
     lastActivationPreservedFocus: false,
+    openEditor,
   } as unknown as IEditorGroup
   const groupsService = { activeGroup: group } as unknown as IEditorGroupsService
+  const createEditorInput = vi.fn(
+    (_resource: URI) => ({ dispose: () => {} }) as unknown as EditorInput,
+  )
+  const resolverService = { createEditorInput } as unknown as IEditorResolverService
 
   const collection = new ServiceCollection()
   collection.set(IStatusBarService, statusBar)
   collection.set(IFileService, fileService)
   collection.set(IEditorGroupsService, groupsService)
+  collection.set(IEditorResolverService, resolverService)
   const services = new InstantiationService(collection)
 
   const renderTree = (input: ImageEditorInput) => (
@@ -103,7 +113,7 @@ function makeHarness(initial: ImageEditorInput) {
   )
 
   const utils = render(renderTree(initial))
-  return { ...utils, statusBar, stat, group, renderTree }
+  return { ...utils, statusBar, stat, group, openEditor, createEditorInput, renderTree }
 }
 
 /** Inject a viewport size and fire the captured ResizeObserver callback. */
@@ -314,5 +324,35 @@ describe('ImageEditor zoom and pan', () => {
     harness.rerender(harness.renderTree(first))
     await loadImage(100, 100)
     expect(transform()).toEqual(saved)
+  })
+})
+
+describe('ImageEditor failure states', () => {
+  it('reports a missing file separately from a decode failure', async () => {
+    makeHarness(makeInput('gone.png'), async () => {
+      throw new Error('ENOENT')
+    })
+
+    const error = await screen.findByTestId('image-error')
+    expect(error.textContent).toContain('Cannot open this image.')
+    expect(error.textContent).toContain('moved, renamed or deleted')
+    expect(error.textContent).toContain('gone.png')
+    // stat failed, so the <img> was never rendered.
+    expect(screen.queryByTestId('image-content')).toBeNull()
+  })
+
+  it('explains an invalid image and offers to open the raw file as text', async () => {
+    const input = makeInput('broken.svg')
+    const harness = makeHarness(input)
+
+    fireEvent.error(await screen.findByTestId('image-content'))
+
+    const error = await screen.findByTestId('image-error')
+    expect(error.textContent).toContain('Cannot display this image.')
+    expect(error.textContent).toContain('not a valid image')
+
+    fireEvent.click(screen.getByTestId('image-open-as-text'))
+    expect(harness.createEditorInput).toHaveBeenCalledWith(input.resource, 'file')
+    expect(harness.openEditor).toHaveBeenCalledTimes(1)
   })
 })
