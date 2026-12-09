@@ -1,0 +1,53 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Universe Editor Authors. All rights reserved.
+ *
+ *  Viewport-clipped overlay for single-card Vim navigation inside `.chatBody`:
+ *  block cursor, Flash jump labels (reusing `vimFlash.css`) and CSS Custom
+ *  Highlight match painting.
+ *--------------------------------------------------------------------------------------------*/
+
+@import '../../editor/vim/flash/vimFlash.css';
+
+.acp-card-vim-overlay {
+  position: fixed;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: var(--z-view-backdrop);
+}
+
+.acp-card-vim-cursor {
+  position: absolute;
+  box-sizing: border-box;
+  border-radius: 1px;
+  background: var(--vscode-editor-foreground, #cccccc);
+  opacity: 0.42;
+  pointer-events: none;
+}
+
+/* The author display rules above beat the UA `[hidden] { display: none }`;
+   restore it so the shared flash prompt / cursor actually disappear. */
+.acp-card-vim-cursor[hidden],
+.acp-card-vim-overlay .vim-flash-prompt[hidden] {
+  display: none;
+}
+
+.acp-card-vim-cursor-visual {
+  opacity: 0.5;
+  outline: 1px solid var(--vscode-focusBorder, #007fd4);
+}
+
+.acp-card-vim-labels {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.acp-card-vim-overlay .vim-flash-prompt {
+  pointer-events: auto;
+  z-index: 2;
+}
+
+::highlight(acp-card-vim-flash-match) {
+  background-color: var(--vscode-editor-findMatchHighlightBackground, rgb(234 179 8 / 35%));
+}

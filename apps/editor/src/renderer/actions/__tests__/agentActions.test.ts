@@ -2225,6 +2225,7 @@ describe('NewSideTaskAction', () => {
       _serviceBrand: undefined,
       register: () => ({ dispose() {} }),
       lastFocusedWidget: undefined,
+      widgetForSession: () => undefined,
     } as unknown as IAcpChatWidgetService)
     services.set(INotificationService, {
       _serviceBrand: undefined,

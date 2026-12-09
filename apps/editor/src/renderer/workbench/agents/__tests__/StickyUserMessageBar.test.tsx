@@ -123,6 +123,7 @@ function renderWithServices(node: React.ReactNode) {
   } as unknown as IContextKeyService)
   services.set(IAcpChatWidgetService, {
     setHasSelection: () => {},
+    setReadOnly: () => {},
     setForkSupported: () => {},
     setSessionAutomation: () => {},
     setContextTarget: () => {},
@@ -301,6 +302,7 @@ describe('StickyUserMessageBar — context menu fragment targets', () => {
       } as unknown as ICommandService)
       services.set(IAcpChatWidgetService, {
         setHasSelection: () => {},
+        setReadOnly: () => {},
         setForkSupported: () => {},
         setRewindSupported: () => {},
         setSessionAutomation: () => {},
@@ -348,6 +350,7 @@ describe('StickyUserMessageBar — context menu fragment targets', () => {
       } as unknown as ICommandService)
       services.set(IAcpChatWidgetService, {
         setHasSelection: () => {},
+        setReadOnly: () => {},
         setForkSupported: () => {},
         setRewindSupported: () => {},
         setSessionAutomation: () => {},
@@ -386,6 +389,7 @@ describe('StickyUserMessageBar — context menu fragment targets', () => {
       } as unknown as ICommandService)
       services.set(IAcpChatWidgetService, {
         setHasSelection: () => {},
+        setReadOnly: () => {},
         setForkSupported: () => {},
         setRewindSupported: () => {},
         setSessionAutomation: () => {},
@@ -433,6 +437,7 @@ describe('StickyUserMessageBar — context menu fragment targets', () => {
       } as unknown as ICommandService)
       services.set(IAcpChatWidgetService, {
         setHasSelection: () => {},
+        setReadOnly: () => {},
         setForkSupported: () => {},
         setRewindSupported: () => {},
         setSessionAutomation: () => {},

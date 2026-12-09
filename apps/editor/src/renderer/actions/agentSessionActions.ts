@@ -62,7 +62,6 @@ import { AcpPromptReplaceInbox } from '../services/acp/session/acpPromptReplaceI
 import { IAcpMessageAttachmentStore } from '../services/acp/session/acpMessageAttachmentStore.js'
 import { resolveLiveSessionTitle } from '../services/acp/session/acpSessionTitle.js'
 import { ISessionSwitcherService, type SessionSummary } from '../../shared/ipc/sessionSwitcher.js'
-import { currentWorkbenchDocumentOrUndefined } from '../services/windows/workbenchDocuments.js'
 import {
   ISubProjectService,
   type SubProjectScope,
@@ -81,9 +80,12 @@ import {
   ACP_SCOPED_KEY_WEIGHT,
   ACP_SESSION_EDITOR_ACTIVE_WHEN,
   CATEGORY,
+  formatMarkdownBlockquote,
   menuSessionArg,
+  readChatSelectionText,
   resolveNavWidget,
   resolveSessionTargetId,
+  resolveSessionWidget,
   sessionDirectoryName,
 } from './_agentShared.js'
 import {
@@ -1676,10 +1678,9 @@ export class NewSideTaskAction extends Action2 {
     const fromMenu = menuSessionArg(arg) !== undefined
     let quote: { text: string; label: string } | undefined
     if (fromMenu) {
-      // The selection belongs to the window hosting the chat, not the main one.
-      const text = (
-        currentWorkbenchDocumentOrUndefined()?.defaultView?.getSelection()?.toString() ?? ''
-      ).trim()
+      // The selection belongs to the window hosting the chat, not the main one;
+      // Card Vim's snapshot covers the menu-focus case where it was cleared.
+      const text = readChatSelectionText(resolveSessionWidget(accessor, sessionId)).trim()
       if (text.length > 0) {
         let clipped = text
         if (clipped.length > SIDE_TASK_QUOTE_MAX_CHARS) {
@@ -1712,11 +1713,10 @@ export class NewSideTaskAction extends Action2 {
     // blockquote — the user edits and sends manually, mirroring Codex. Without
     // a quote the input stays untouched, so the user starts from a blank slate.
     if (quote !== undefined) {
-      const quoted = quote.text
-        .split('\n')
-        .map((line) => (line.trim().length === 0 ? '>' : `> ${line}`))
-        .join('\n')
-      AcpPromptReplaceInbox.deposit(side.id, { text: `${quoted}\n\n`, contexts: [] })
+      AcpPromptReplaceInbox.deposit(side.id, {
+        text: `${formatMarkdownBlockquote(quote.text)}\n\n`,
+        contexts: [],
+      })
     }
   }
 }

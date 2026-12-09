@@ -43,9 +43,32 @@ export const GIT_GRAPH_SURFACE_KEYMAP: readonly IVimKeymapEntry[] = [
   },
 ]
 
+/** Chat timeline list surface: `s` / `v` / `V` enter single-card Vim mode on the focused card. */
+export const CHAT_CARD_VIM_SURFACE_KEYMAP: readonly IVimKeymapEntry[] = [
+  {
+    id: 'list.chatCardJump',
+    keys: ['s'],
+    command: 'workbench.action.agent.cardVimJump',
+    surfaces: ['list'],
+  },
+  {
+    id: 'list.chatCardVisual',
+    keys: ['v'],
+    command: 'workbench.action.agent.cardVimVisual',
+    surfaces: ['list'],
+  },
+  {
+    id: 'list.chatCardVisualLine',
+    keys: ['V'],
+    command: 'workbench.action.agent.cardVimVisualLine',
+    surfaces: ['list'],
+  },
+]
+
 export const VIM_SURFACE_KEYMAPS: readonly IVimKeymapEntry[] = [
   ...SETTINGS_SURFACE_KEYMAP,
   ...KEYBINDINGS_SURFACE_KEYMAP,
   ...PERFORCE_GRAPH_SURFACE_KEYMAP,
   ...GIT_GRAPH_SURFACE_KEYMAP,
+  ...CHAT_CARD_VIM_SURFACE_KEYMAP,
 ]

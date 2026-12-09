@@ -94,6 +94,8 @@ import { MessageContent } from './MessageContent.js'
 import { AcpErrorRow } from './AcpErrorRow.js'
 import { AcpAutoRetryRow } from './AcpAutoRetryRow.js'
 import { describeAcpChatSlot, focusSurfaceFromEvent, slotKeyFromEvent } from './chatContextSlot.js'
+import { useCardVim } from './cardVim/useCardVim.js'
+import { CHAT_CARD_VIM_SURFACE_KEYMAP } from '../../services/vim/vimSurfaceKeymaps.js'
 import { LinkHintsOverlay } from '../markdown/linkHints/LinkHintsOverlay.js'
 import { useMarkdownLinkHintsHost } from '../markdown/linkHints/useMarkdownLinkHintsHost.js'
 import { PermissionCard } from './PermissionCard.js'
@@ -243,6 +245,13 @@ export interface WidgetHandle {
   closeFind: () => void
   findNext: () => void
   findPrev: () => void
+  /** Enter single-card Vim on the keyboard-focused card (`s` / `v` / `V`). */
+  enterCardVim: (mode: 'jump' | 'visual' | 'visual-line') => boolean
+  /** Leave single-card Vim back to the timeline list surface. */
+  exitCardVim: () => void
+  isCardVimActive: () => boolean
+  /** Active Visual selection text (empty when no card Vim selection). */
+  getCardVimSelectedText: () => string
 }
 
 const noop = (): void => {}
@@ -309,6 +318,10 @@ function createNoopHandle(): WidgetHandle {
     closeFind: noop,
     findNext: noop,
     findPrev: noop,
+    enterCardVim: () => false,
+    exitCardVim: noop,
+    isCardVimActive: () => false,
+    getCardVimSelectedText: () => '',
   }
 }
 
@@ -465,6 +478,10 @@ function ChatSessionBody({
       closeFind: () => handleRef.current.closeFind(),
       findNext: () => handleRef.current.findNext(),
       findPrev: () => handleRef.current.findPrev(),
+      enterCardVim: (mode) => handleRef.current.enterCardVim(mode),
+      exitCardVim: () => handleRef.current.exitCardVim(),
+      isCardVimActive: () => handleRef.current.isCardVimActive(),
+      getCardVimSelectedText: () => handleRef.current.getCardVimSelectedText(),
     }
     widgetRef.current = widget
     const sub = widgetService.register(widget)
@@ -760,74 +777,6 @@ function ChatScroll({
   const linkHintsRef = useRef(linkHints)
   linkHintsRef.current = linkHints
 
-  // Bare Vim keys: the same widget entry points Alt+J/K, Alt+H/L and Alt+A/E
-  // drive, so the two key layers cannot diverge. The prompt input lives outside
-  // this container (and is editable), so it never activates this surface.
-  // Ctrl+J/K/H/L stay global (toggle panel / chord leader / replace / select-line).
-  const vimSurfaceKey = useVimSurfaceKey('list', `chat:${session.id}`)
-  useVimSurfaceKeymap(vimSurfaceKey, CHAT_LINK_HINTS_KEYMAP)
-  useVimSurface({
-    id: vimSurfaceKey,
-    kind: 'list',
-    focus: 'within',
-    getElement: () => containerRef.current,
-    getSurfaceKey: () => vimSurfaceKey,
-    defaultMode: 'normal',
-    // While hints own the keyboard the surface must yield so letters reach the
-    // link-hint document-capture filter (same contract as the reader surface).
-    enabled: !linkHints.active,
-    actions: {
-      move: (direction, count) => {
-        if (direction === 'left') {
-          handleRef.current.moveLevel('out')
-          return
-        }
-        if (direction === 'right') {
-          handleRef.current.moveLevel('in')
-          return
-        }
-        const step = direction === 'down' ? 'next' : 'prev'
-        for (let i = 0; i < Math.max(1, count); i++) handleRef.current.move(step)
-      },
-      first: () => handleRef.current.move('first'),
-      last: () => handleRef.current.move('last'),
-      page: (direction, count) => {
-        const target = direction === 'down' ? 'pageDown' : 'pageUp'
-        for (let i = 0; i < Math.max(1, count); i++) handleRef.current.scrollTimeline(target)
-      },
-      scrollViewport: (direction, count) => {
-        const target = direction === 'down' ? 'down' : 'up'
-        for (let i = 0; i < Math.max(1, count); i++) handleRef.current.scrollTimeline(target)
-      },
-      // Deterministic fold state for z o / z c; Enter / o toggle like Alt+C.
-      expand: () => {
-        const key = handleRef.current.getFocusedKey()
-        if (key !== null) handleRef.current.setSlotCollapsed(new Map([[key, false]]))
-      },
-      collapse: () => {
-        const key = handleRef.current.getFocusedKey()
-        if (key !== null) handleRef.current.setSlotCollapsed(new Map([[key, true]]))
-      },
-      toggle: () => handleRef.current.toggleCollapse(),
-      activate: () => handleRef.current.toggleCollapse(),
-      contextMenu: () => {
-        const container = containerRef.current
-        if (!container) return
-        const key = focusedKeyRef.current
-        const row =
-          key !== null
-            ? (findRowElement(container, 'data-timeline-key', key) ??
-              findRowElement(container, 'data-sticky-key', key))
-            : null
-        dispatchKeyboardContextMenu(row ?? container, row !== null)
-      },
-      copy: () => {
-        const text = handleRef.current.getFocusedText()
-        if (text) void writeClipboardText(text)
-      },
-      showLinkHints: (target) => linkHintsRef.current.show(target),
-    },
-  })
   const saved = AcpChatViewStateCache.load(viewKey)
   const stickRef = useRef(saved?.stuck ?? true)
   // True while we are re-applying a restored scrollTop as content settles, so
@@ -968,6 +917,163 @@ function ChatScroll({
     `${mode}:${displayTimeline.length}:${tailSignature}`,
     onFindVisibleChange,
   )
+
+  // Single-card Vim: the timeline stays a `list` surface, and entering a card
+  // registers an `editor` surface over the same container. The two `enabled`
+  // gates are mutually exclusive, so a keystroke is owned by exactly one.
+  const cardVim = useCardVim({
+    sessionId: session.id,
+    containerRef,
+    linkHintsActive: linkHints.active,
+    findVisible: find.visible,
+    getFocusedKey: () => focusedKeyRef.current,
+    ensureFocusedKey: () => {
+      if (focusedKeyRef.current !== null) return focusedKeyRef.current
+      // No explicit focus yet: land on the newest card the user can see.
+      const rows = containerRef.current?.querySelectorAll<HTMLElement>('[data-timeline-key]')
+      const last = rows?.[rows.length - 1]
+      return last?.getAttribute('data-timeline-key') ?? null
+    },
+    isSlotCollapsed: (key) => handleRef.current.isSlotCollapsed(key),
+    expandSlot: (key) => handleRef.current.setSlotCollapsed(new Map([[key, false]])),
+    onRequestContextMenu: (anchor) => {
+      openChatContextMenu({
+        x: anchor.clientX,
+        y: anchor.clientY,
+        hasSelection: anchor.selectedText.length > 0,
+        targetElement: anchor.targetElement,
+        key: anchor.cardKey,
+        keyboard: true,
+      })
+      return true
+    },
+  })
+
+  // Publish card Vim through the widget handle the same way `getFocusedKey` is
+  // published: assigned during render, so commands mounted before the first
+  // effect still reach a live controller.
+  handleRef.current.enterCardVim = (mode) => cardVim.enterCardVim(mode)
+  handleRef.current.exitCardVim = () => cardVim.exitCardVim()
+  handleRef.current.isCardVimActive = () => cardVim.active
+  handleRef.current.getCardVimSelectedText = () => cardVim.getSelectedText()
+
+  // Shared by the mouse right-click path and card Vim's `m` / ContextMenu key:
+  // open the chat context menu at a client point and push every per-menu context
+  // key the rows gate on.
+  const openChatContextMenu = (options: {
+    x: number
+    y: number
+    hasSelection: boolean
+    targetElement: HTMLElement | null
+    key: string | null
+    keyboard: boolean
+  }): void => {
+    widgetService.setHasSelection(options.hasSelection)
+    // Read-only foreign previews hide the rows that write back to the session
+    // (New Side Task / Quote Selection).
+    widgetService.setReadOnly(readOnly)
+    widgetService.setForkSupported(!readOnly && session.forkSupported.get())
+    widgetService.setRewindSupported(!readOnly && session.rewindSupported.get())
+    widgetService.setSessionAutomation(session.automation !== undefined)
+    const slot =
+      options.key !== null
+        ? describeAcpChatSlot(
+            findByStickyKey(timelineRef.current, options.key),
+            options.key,
+            handleRef.current.isSlotCollapsed(options.key),
+          )
+        : undefined
+    widgetService.setSlotTarget(slot)
+    const target =
+      options.targetElement !== null ? resolveChatContextTarget(options.targetElement) : undefined
+    widgetService.setContextTarget(target?.kind)
+    cardVim.notifyContextMenuOpened()
+    setMenu({
+      x: options.x,
+      y: options.y,
+      args: [
+        {
+          sessionId: session.id,
+          ...(slot !== undefined ? { slotKey: slot.slotKey } : {}),
+          ...(slot?.messageId !== undefined ? { messageId: slot.messageId } : {}),
+          ...(target ? { target } : {}),
+        },
+      ],
+      keyboard: options.keyboard,
+      ...(target !== undefined ? { contextTag: target.kind } : {}),
+    })
+  }
+
+  // Bare Vim keys: the same widget entry points Alt+J/K, Alt+H/L and Alt+A/E
+  // drive, so the two key layers cannot diverge. The prompt input lives outside
+  // this container (and is editable), so it never activates this surface.
+  // Ctrl+J/K/H/L stay global (toggle panel / chord leader / replace / select-line).
+  const vimSurfaceKey = useVimSurfaceKey('list', `chat:${session.id}`)
+  useVimSurfaceKeymap(vimSurfaceKey, [...CHAT_LINK_HINTS_KEYMAP, ...CHAT_CARD_VIM_SURFACE_KEYMAP])
+  useVimSurface({
+    id: vimSurfaceKey,
+    kind: 'list',
+    focus: 'within',
+    getElement: () => containerRef.current,
+    getSurfaceKey: () => vimSurfaceKey,
+    defaultMode: 'normal',
+    // While hints own the keyboard the surface must yield so letters reach the
+    // link-hint document-capture filter (same contract as the reader surface).
+    // Card Vim takes over the same keys once a card is entered.
+    enabled: !linkHints.active && !cardVim.active,
+    actions: {
+      move: (direction, count) => {
+        if (direction === 'left') {
+          handleRef.current.moveLevel('out')
+          return
+        }
+        if (direction === 'right') {
+          handleRef.current.moveLevel('in')
+          return
+        }
+        const step = direction === 'down' ? 'next' : 'prev'
+        for (let i = 0; i < Math.max(1, count); i++) handleRef.current.move(step)
+      },
+      first: () => handleRef.current.move('first'),
+      last: () => handleRef.current.move('last'),
+      page: (direction, count) => {
+        const target = direction === 'down' ? 'pageDown' : 'pageUp'
+        for (let i = 0; i < Math.max(1, count); i++) handleRef.current.scrollTimeline(target)
+      },
+      scrollViewport: (direction, count) => {
+        const target = direction === 'down' ? 'down' : 'up'
+        for (let i = 0; i < Math.max(1, count); i++) handleRef.current.scrollTimeline(target)
+      },
+      // Deterministic fold state for z o / z c; Enter / o toggle like Alt+C.
+      expand: () => {
+        const key = handleRef.current.getFocusedKey()
+        if (key !== null) handleRef.current.setSlotCollapsed(new Map([[key, false]]))
+      },
+      collapse: () => {
+        const key = handleRef.current.getFocusedKey()
+        if (key !== null) handleRef.current.setSlotCollapsed(new Map([[key, true]]))
+      },
+      toggle: () => handleRef.current.toggleCollapse(),
+      activate: () => handleRef.current.toggleCollapse(),
+      contextMenu: () => {
+        const container = containerRef.current
+        if (!container) return
+        const key = focusedKeyRef.current
+        const row =
+          key !== null
+            ? (findRowElement(container, 'data-timeline-key', key) ??
+              findRowElement(container, 'data-sticky-key', key))
+            : null
+        dispatchKeyboardContextMenu(row ?? container, row !== null)
+      },
+      copy: () => {
+        const text = handleRef.current.getFocusedText()
+        if (text) void writeClipboardText(text)
+      },
+      showLinkHints: (target) => linkHintsRef.current.show(target),
+    },
+  })
+
   const contentVolume = useMemo(
     () => estimateTimelineContentVolume(displayTimeline),
     [displayTimeline],
@@ -1241,6 +1347,9 @@ function ChatScroll({
     persist()
     // Let the Outline view retrack the active slot as the viewport moves.
     activeSlotRef.current?.fire()
+    // Card Vim's overlay is viewport-clipped: keep its cursor/labels pinned to
+    // the card content while the timeline scrolls.
+    cardVim.syncViewport()
   }
 
   const handleClick = (e: ReactMouseEvent) => {
@@ -1274,44 +1383,13 @@ function ChatScroll({
     const key = slotKeyFromEvent(e.target)
     if (key) focusSlot(key)
     e.preventDefault()
-    widgetService.setHasSelection(hasSelection)
-    // Gates the "New Side Task" menu item: read-only foreign previews and
-    // agents without fork support must not offer it.
-    widgetService.setForkSupported(!readOnly && session.forkSupported.get())
-    // Same gate, for the user-message "Rewind to Here" item.
-    widgetService.setRewindSupported(!readOnly && session.rewindSupported.get())
-    // Same gate, for the "View Report" menu item.
-    widgetService.setSessionAutomation(session.automation !== undefined)
-    // The card the menu was raised on. Resolved through the same store the
-    // collapse commands write, so the Collapse/Expand labels and the command
-    // itself can never disagree.
-    const slot =
-      key !== undefined
-        ? describeAcpChatSlot(
-            findByStickyKey(timelineRef.current, key),
-            key,
-            handleRef.current.isSlotCollapsed(key),
-          )
-        : undefined
-    widgetService.setSlotTarget(slot)
-    // Resolve the copy-able fragment under the cursor (image / resource link /
-    // selection chip) — flips the acpChatContext* contextKeys and rides along in
-    // the menu args so the copy actions know exactly what to copy.
-    const target = resolveChatContextTarget(e.target as HTMLElement)
-    widgetService.setContextTarget(target?.kind)
-    setMenu({
+    openChatContextMenu({
       x: e.clientX,
       y: e.clientY,
-      args: [
-        {
-          sessionId: session.id,
-          ...(slot !== undefined ? { slotKey: slot.slotKey } : {}),
-          ...(slot?.messageId !== undefined ? { messageId: slot.messageId } : {}),
-          ...(target ? { target } : {}),
-        },
-      ],
+      hasSelection,
+      targetElement: e.target instanceof HTMLElement ? e.target : null,
+      key: key ?? null,
       keyboard: isKeyboardContextMenu(e),
-      ...(target !== undefined ? { contextTag: target.kind } : {}),
     })
   }
 
@@ -2520,6 +2598,12 @@ function ChatScroll({
               widgetService.setSessionAutomation(false)
               widgetService.setContextTarget(undefined)
               widgetService.setSlotTarget(undefined)
+              widgetService.setReadOnly(false)
+              // Card Vim keeps its Visual state across the menu: re-assert the
+              // preserved Range and hand the keyboard back so `y` / `Esc` still
+              // work. A menu action that exited card Vim already made this a
+              // no-op.
+              cardVim.notifyContextMenuClosed(true)
             }}
           />
         )}

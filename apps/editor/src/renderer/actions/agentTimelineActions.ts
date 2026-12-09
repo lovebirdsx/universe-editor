@@ -33,7 +33,6 @@ import { AcpSessionEditorInput } from '../services/acp/session/acpSessionEditorI
 import { readChatContextArg, readContextTarget } from '../services/acp/chatContextTarget.js'
 import { openResourceForRead } from '../services/resourcePreview/openResourcePreview.js'
 import { IWindowFocusService } from '../services/windows/windowFocusService.js'
-import { currentWorkbenchDocumentOrUndefined } from '../services/windows/workbenchDocuments.js'
 import { ensureSideGroup } from '../services/editor/openToSide.js'
 import { isPartFocusedInActiveDocument } from '../services/focus/partFocus.js'
 import { toPngBase64 } from '../services/acp/promptImage.js'
@@ -50,6 +49,7 @@ import {
   ACP_NAV_WHEN,
   ACP_SCOPED_KEY_WEIGHT,
   CATEGORY,
+  readChatSelectionText,
   resolveNavWidget,
   resolveSessionWidget,
 } from './_agentShared.js'
@@ -812,10 +812,11 @@ export class CopySelectedTextAction extends Action2 {
       ],
     })
   }
-  override async run(): Promise<void> {
+  override async run(accessor: ServicesAccessor): Promise<void> {
     // The selection lives in the window hosting the chat, not necessarily the
-    // main one (`window.getSelection()` is realm-global).
-    const text = currentWorkbenchDocumentOrUndefined()?.defaultView?.getSelection()?.toString()
+    // main one (`window.getSelection()` is realm-global). Card Vim's snapshot
+    // covers the menu-focus case where the DOM Selection was cleared.
+    const text = readChatSelectionText(resolveNavWidget(accessor))
     if (text) await writeClipboardText(text)
   }
 }

@@ -284,6 +284,7 @@ function makeInstantiation(
     focusSession: () => false,
     setTurnRunning: () => {},
     setHasSelection: () => {},
+    setReadOnly: () => {},
     setForkSupported: () => {},
     setRewindSupported: () => {},
     setSessionAutomation: () => {},
@@ -756,6 +757,40 @@ describe('ChatBody — Vim list surface', () => {
     act(() => activeSurface().surface.actions.scrollViewport?.('down', 1))
     expect(scroll.scrollTop).toBe(152)
     expect(slotEl(container, 'm:b').className).toContain(focusedClass)
+  })
+
+  it('hands the keyboard to the card surface and back, layer by layer', () => {
+    const { container, widgetRef } = renderChatWithWidget(makeSession('s-vim-card', items))
+    act(() => {
+      fireEvent.click(slotEl(container, 'm:a'))
+    })
+    const widget = widgetRef.current!
+    expect(widget.isCardVimActive()).toBe(false)
+
+    act(() => {
+      expect(widget.enterCardVim('visual')).toBe(true)
+    })
+    expect(widget.isCardVimActive()).toBe(true)
+    // The editor surface outranks the list surface sharing the container.
+    expect(activeSurface().surfaceKey).toBe('editor:chat-card:s-vim-card')
+
+    const press = (key: string): void => {
+      act(() => {
+        activeSurface().surface.actions.handleStroke?.(
+          new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }),
+        )
+      })
+    }
+
+    // First Esc leaves Visual but stays in the card.
+    press('Escape')
+    expect(widget.isCardVimActive()).toBe(true)
+    expect(activeSurface().surfaceKey).toBe('editor:chat-card:s-vim-card')
+
+    // Second Esc exits the card; the timeline list surface takes over again.
+    press('Escape')
+    expect(widget.isCardVimActive()).toBe(false)
+    expect(activeSurface().surfaceKey).toBe('list:chat:s-vim-card')
   })
 
   it('is not active while focus sits outside the timeline', () => {

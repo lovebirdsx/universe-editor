@@ -425,6 +425,10 @@ function makeHandleRef(): { current: WidgetHandle } {
       findNext: () => {},
       findPrev: () => {},
       activateConfigEntry: () => false,
+      enterCardVim: () => false,
+      exitCardVim: () => {},
+      isCardVimActive: () => false,
+      getCardVimSelectedText: () => '',
     },
   }
 }

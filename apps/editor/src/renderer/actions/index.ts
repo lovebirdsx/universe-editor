@@ -469,6 +469,10 @@ import {
   ChatFindNextAction,
   ChatFindPreviousAction,
   ChatFindCloseAction,
+  AgentCardVimJumpAction,
+  AgentCardVimVisualAction,
+  AgentCardVimVisualLineAction,
+  QuoteSelectionToInputAction,
 } from './agentActions.js'
 import { agentContextActions } from './agentContextActions.js'
 import { OpenMcpDebuggerAction } from './mcpDebugActions.js'
@@ -1036,6 +1040,12 @@ registerAction2(ChatFindAction)
 registerAction2(ChatFindNextAction)
 registerAction2(ChatFindPreviousAction)
 registerAction2(ChatFindCloseAction)
+// Single-card Vim — the timeline `list` surface's per-surface keymap routes
+// `s` / `v` / `V` here; Quote Selection to Input is the context-menu tail.
+registerAction2(AgentCardVimJumpAction)
+registerAction2(AgentCardVimVisualAction)
+registerAction2(AgentCardVimVisualLineAction)
+registerAction2(QuoteSelectionToInputAction)
 // Session numbered bookmarks (0-9). The digit keybindings gate on ACP_NAV_WHEN
 // and carry an explicit higher weight, so Ctrl+0..9 only bind while a session
 // editor is focused (global Ctrl+0 = Reset Zoom stays intact elsewhere).

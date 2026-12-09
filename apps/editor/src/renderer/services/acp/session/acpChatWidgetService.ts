@@ -144,6 +144,14 @@ export interface AcpChatWidget {
   findNext(): void
   /** Move to the previous find match. */
   findPrev(): void
+  /** Enter single-card Vim mode (`s` Flash jump / `v` / `V`) on the focused card. */
+  enterCardVim(mode: 'jump' | 'visual' | 'visual-line'): boolean
+  /** Exit single-card Vim mode back to the chat timeline list surface. */
+  exitCardVim(): void
+  /** Whether single-card Vim mode is currently active in this chat widget. */
+  isCardVimActive(): boolean
+  /** Active Visual selection text inside single-card Vim mode (empty when none). */
+  getCardVimSelectedText(): string
 }
 
 export interface IAcpChatWidgetService {
@@ -187,6 +195,8 @@ export interface IAcpChatWidgetService {
   setImageUndoState(widget: AcpChatWidget, state: { canUndo: boolean; canRedo: boolean }): void
   /** Set `acpChatHasSelection` — true when text is selected at context-menu time. */
   setHasSelection(hasSelection: boolean): void
+  /** Set `acpChatReadOnly` — true at context-menu time when the session is read-only. */
+  setReadOnly(readOnly: boolean): void
   /**
    * Set `acpChatForkSupported` — true at context-menu time when the menu's
    * session is writable (not a read-only foreign preview) and its agent
@@ -252,6 +262,7 @@ export class AcpChatWidgetService extends Disposable implements IAcpChatWidgetSe
   private readonly _imageUndoKey: IContextKey<boolean>
   private readonly _imageRedoKey: IContextKey<boolean>
   private readonly _selectionKey: IContextKey<boolean>
+  private readonly _readOnlyKey: IContextKey<boolean>
   private readonly _forkSupportedKey: IContextKey<boolean>
   private readonly _rewindSupportedKey: IContextKey<boolean>
   private readonly _sessionAutomationKey: IContextKey<boolean>
@@ -287,6 +298,7 @@ export class AcpChatWidgetService extends Disposable implements IAcpChatWidgetSe
     this._imageUndoKey = contextKeyService.createKey<boolean>('acpPromptImageUndoAvailable', false)
     this._imageRedoKey = contextKeyService.createKey<boolean>('acpPromptImageRedoAvailable', false)
     this._selectionKey = contextKeyService.createKey<boolean>('acpChatHasSelection', false)
+    this._readOnlyKey = contextKeyService.createKey<boolean>('acpChatReadOnly', false)
     this._forkSupportedKey = contextKeyService.createKey<boolean>('acpChatForkSupported', false)
     this._rewindSupportedKey = contextKeyService.createKey<boolean>('acpChatRewindSupported', false)
     this._sessionAutomationKey = contextKeyService.createKey<boolean>(
@@ -451,6 +463,10 @@ export class AcpChatWidgetService extends Disposable implements IAcpChatWidgetSe
 
   setHasSelection(hasSelection: boolean): void {
     this._selectionKey.set(hasSelection)
+  }
+
+  setReadOnly(readOnly: boolean): void {
+    this._readOnlyKey.set(readOnly)
   }
 
   setForkSupported(forkSupported: boolean): void {

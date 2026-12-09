@@ -18,6 +18,7 @@ import {
 } from '../services/acp/session/acpChatWidgetService.js'
 import type { IAcpSessionService } from '../services/acp/session/acpSessionService.js'
 import { AcpSessionEditorInput } from '../services/acp/session/acpSessionEditorInput.js'
+import { currentWorkbenchDocumentOrUndefined } from '../services/windows/workbenchDocuments.js'
 import { basenameOfPath } from '../workbench/files/resourceInfo.js'
 import { hasTabActionTarget, resolveTargetEditor } from './editorActionHelpers.js'
 
@@ -148,6 +149,30 @@ export function sessionIdFromResource(resource: unknown): string | undefined {
  */
 export function menuSessionArg(arg: { sessionId?: unknown } | undefined): string | undefined {
   return typeof arg?.sessionId === 'string' && arg.sessionId.length > 0 ? arg.sessionId : undefined
+}
+
+/**
+ * Text selected in the window hosting this chat, preferring the card-Vim
+ * snapshot. The snapshot joins logical lines with a single `\n`, while
+ * Chromium's `Selection.toString()` inserts `\n\n` between block elements —
+ * reading the snapshot first keeps quoted paragraphs stable. Opening
+ * `AcpChatContextMenu` moves focus and Chromium may drop the DOM Selection
+ * entirely, so the DOM read is only the fallback for plain (non-Vim) drag
+ * selections.
+ */
+export function readChatSelectionText(widget: AcpChatWidget | undefined): string {
+  const snapshot = widget?.getCardVimSelectedText() ?? ''
+  if (snapshot.trim().length > 0) return snapshot
+  return currentWorkbenchDocumentOrUndefined()?.defaultView?.getSelection()?.toString() ?? ''
+}
+
+/** Every non-blank line prefixed with `>`; blank lines stay a bare `>` so the
+ *  quote renders as one block. */
+export function formatMarkdownBlockquote(text: string): string {
+  return text
+    .split('\n')
+    .map((line) => (line.trim().length === 0 ? '>' : `> ${line}`))
+    .join('\n')
 }
 
 /**

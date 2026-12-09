@@ -38,6 +38,10 @@ export function makeFakeAcpChatWidget(overrides: Partial<AcpChatWidget> = {}): A
     closeFind: vi.fn(),
     findNext: vi.fn(),
     findPrev: vi.fn(),
+    enterCardVim: vi.fn(() => false),
+    exitCardVim: vi.fn(),
+    isCardVimActive: vi.fn(() => false),
+    getCardVimSelectedText: vi.fn(() => ''),
     ...overrides,
   }
 }

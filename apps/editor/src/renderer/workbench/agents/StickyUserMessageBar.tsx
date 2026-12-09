@@ -132,6 +132,9 @@ export function StickyUserMessageBar({
       handleRef?.current.focusTimeline()
     }
     widgetService.setHasSelection(hasSelection)
+    // Gates "Quote Selection to Input": a read-only foreign preview has no
+    // writable prompt to quote into.
+    widgetService.setReadOnly(session.readOnly)
     // Mirrors ChatBody's context menu: gates "New Side Task".
     widgetService.setForkSupported(!session.readOnly && session.forkSupported.get())
     widgetService.setRewindSupported(!session.readOnly && session.rewindSupported.get())
@@ -218,6 +221,7 @@ export function StickyUserMessageBar({
           onClose={() => {
             setMenu(null)
             widgetService.setHasSelection(false)
+            widgetService.setReadOnly(false)
             widgetService.setForkSupported(false)
             widgetService.setRewindSupported(false)
             widgetService.setSessionAutomation(false)
