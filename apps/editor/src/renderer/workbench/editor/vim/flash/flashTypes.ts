@@ -61,6 +61,10 @@ export interface FlashCollectOptions {
   readonly maxTargets: number
   readonly labelChars: string
   readonly kind: FlashCollectKind
+  /** A span that must not be collected (the word under the cursor for `*` / `#`). */
+  readonly excludeOrigin?:
+    | { readonly line: number; readonly column: number; readonly length: number }
+    | undefined
 }
 
 export interface FlashConfig {
@@ -89,6 +93,8 @@ export interface FlashSessionSpec {
     readonly caseSensitive: boolean
     readonly wholeWord: boolean
     readonly direction: VimSearchDirection
+    /** `*` / `#`: the word under the cursor, which must not be offered as a label. */
+    readonly exclude?: { readonly line: number; readonly column: number; readonly length: number }
   }
   readonly visual?: boolean
 }

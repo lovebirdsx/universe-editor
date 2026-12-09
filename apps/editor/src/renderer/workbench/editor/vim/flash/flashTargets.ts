@@ -28,7 +28,16 @@ export function collectFlashTargets(options: FlashCollectOptions): FlashTarget[]
     if (model === null) continue
     const ranges = editor.getVisibleRanges()
     for (const segment of visibleSegments(model, ranges)) {
-      collectSegment(segment, editorIndex, model, options.kind, options.origin, spans, seen)
+      collectSegment(
+        segment,
+        editorIndex,
+        model,
+        options.kind,
+        options.origin,
+        spans,
+        seen,
+        options.excludeOrigin,
+      )
     }
   }
   const kept = limitSpans(spans, options.origin, options.maxTargets)
@@ -59,6 +68,7 @@ function collectSegment(
   origin: VimPosition,
   spans: FlashSpan[],
   seen: Set<string>,
+  exclude: FlashCollectOptions['excludeOrigin'],
 ): void {
   const text = model.getLineContent(segment.line)
   const matcher = matcherFor(kind)
@@ -66,7 +76,9 @@ function collectSegment(
   while (hit !== null) {
     const column = hit.index + 1
     if (column >= segment.end) break
-    if (column + hit.length <= segment.end) {
+    const isOriginWord =
+      exclude !== undefined && segment.line === exclude.line && column === exclude.column
+    if (!isOriginWord && column + hit.length <= segment.end) {
       const span = spanFor(kind, editorIndex, segment.line, column, hit.length, text.length, origin)
       if (span !== null) {
         const key = `${span.editorIndex}:${span.line}:${span.column}:${span.length}`

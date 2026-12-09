@@ -62,6 +62,8 @@ export interface VimSearchWordFlash {
   readonly pattern: string
   readonly caseSensitive: boolean
   readonly origin: VimPosition
+  /** The word under the cursor; flash must not label it, since picking it is a no-op. */
+  readonly span: { readonly line: number; readonly column: number; readonly length: number }
 }
 
 export interface VimSearchController extends IDisposable {
@@ -688,7 +690,12 @@ export function createVimSearchController(
     const word = findVimWordAtCursor(model, origin)
     if (word === null) return null
     const pattern = resolveCurrentSearch(word.word)
-    return { pattern: pattern.text, caseSensitive: pattern.caseSensitive, origin }
+    return {
+      pattern: pattern.text,
+      caseSensitive: pattern.caseSensitive,
+      origin,
+      span: { line: origin.line, column: word.start + 1, length: word.word.length },
+    }
   }
 
   function rememberSearch(spec: {

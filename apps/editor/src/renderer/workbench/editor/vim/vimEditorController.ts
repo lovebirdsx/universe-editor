@@ -978,6 +978,7 @@ export function createVimEditorController(
       caseSensitive: word.caseSensitive,
       wholeWord: true,
       direction,
+      exclude: word.span,
     }
     const started = flash.start({
       mode: 'word',

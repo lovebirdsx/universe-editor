@@ -163,6 +163,7 @@ export function createFlashSession(options: FlashSessionOptions): FlashSession {
       crossSplit,
       maxTargets: config.maxTargets,
       labelChars: config.labelChars,
+      excludeOrigin: spec.search?.exclude,
       kind: {
         type: 'search',
         pattern,

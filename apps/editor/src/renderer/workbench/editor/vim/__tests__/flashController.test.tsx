@@ -129,6 +129,40 @@ describe('flash in the Vim controller', () => {
     expect(fake.cursor()).toEqual({ line: 1, column: 9 })
   })
 
+  it('does not label the word under the cursor', () => {
+    const { fake, keys } = createVimHarness(['foo foo foo'], { controller: flashOptions() })
+    keys('*')
+
+    // The origin word is not a target: the first label already lands on the next match.
+    const labels = [
+      ...fake.editor.getContainerDomNode().querySelectorAll<HTMLElement>('.vim-flash-label'),
+    ]
+    expect(labels.map((label) => label.style.left)).toEqual(['32px', '64px'])
+    keys('a')
+    expect(fake.cursor()).toEqual({ line: 1, column: 5 })
+  })
+
+  it('jumps to the only other occurrence of the word under the cursor with #', () => {
+    const { fake, keys } = createVimHarness(
+      [
+        "import { app } from 'electron'",
+        '',
+        'declare const __APP_VERSION__: string',
+        '',
+        'export function getAppVersion(): string {',
+        '  return app.isPackaged ? app.getVersion() : __APP_VERSION__',
+        '}',
+      ],
+      { controller: flashOptions() },
+    )
+    fake.setCursor(3, 15)
+
+    // A single other match is not worth labels: flash steps aside and `#` jumps there.
+    keys('#')
+    expect(fake.cursor()).toEqual({ line: 6, column: 46 })
+    expect(fake.editor.getContainerDomNode().querySelectorAll('.vim-flash-label')).toHaveLength(0)
+  })
+
   it('jumps into another visible split', () => {
     const second = createTextEditor(['foo foo'], document)
     makeVisible(second.editor)
