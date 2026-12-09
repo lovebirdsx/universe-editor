@@ -514,6 +514,8 @@ export interface VimEditor {
   updateOptions?(options: monaco.editor.IEditorOptions): void
   onDidFocusEditorText(listener: () => void): { dispose(): void }
   onDidBlurEditorText(listener: () => void): { dispose(): void }
+  onDidCompositionStart?(listener: () => void): { dispose(): void }
+  onDidCompositionEnd?(listener: () => void): { dispose(): void }
   onDidChangeModel(listener: () => void): { dispose(): void }
   onDidChangeModelContent(listener: () => void): { dispose(): void }
   focus(): void

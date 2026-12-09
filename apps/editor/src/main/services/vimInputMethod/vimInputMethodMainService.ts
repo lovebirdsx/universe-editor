@@ -16,7 +16,7 @@
  *  thrown: Vim mode must keep working when the OS refuses to switch.
  *--------------------------------------------------------------------------------------------*/
 
-import type { ILogger } from '@universe-editor/platform'
+import { Disposable, toDisposable, type IDisposable, type ILogger } from '@universe-editor/platform'
 import type { IVimInputMethodService } from '../../../shared/ipc/vimInputMethodService.js'
 
 const IME_CMODE_NATIVE = 0x0001
@@ -25,7 +25,20 @@ const IME_CMODE_NATIVE = 0x0001
 // foreground window. KLF_ACTIVATE would also flip every other window's IME.
 const KLF_LOAD_ONLY = 0
 const WM_INPUTLANGCHANGEREQUEST = 0x0050
+export const WM_INPUTLANGCHANGE = 0x0051
 const EN_US_KLID = '00000409'
+const HOOK_REASSERT_WINDOW_MS = 500
+const MAX_HOOK_REASSERTS = 3
+
+/** Minimal BrowserWindow surface needed to observe OS input-language switches. */
+export interface InputMethodTrackedWindow {
+  hookWindowMessage?(message: number, callback: (wParam: Buffer, lParam: Buffer) => void): void
+  unhookWindowMessage?(message: number): void
+  isDestroyed?(): boolean
+  isFocused?(): boolean
+  once?(event: 'closed', listener: () => void): unknown
+  removeListener?(event: 'closed', listener: () => void): unknown
+}
 
 export interface Win32Imports {
   GetForegroundWindow(): number
@@ -96,24 +109,73 @@ function loadWin32(logger: ILogger): Promise<Win32Imports | null> {
   return win32Promise
 }
 
-export class VimInputMethodMainService implements IVimInputMethodService {
+export class VimInputMethodMainService implements IVimInputMethodService, IDisposable {
   readonly _serviceBrand: undefined
   private saved: SavedInputMethod | null = null
+  private englishHeld = false
+  private activeHwnd = 0
+  private hookReassertCount = 0
+  private hookReassertWindowStart = 0
+  private disposed = false
+  private readonly trackedWindows = new Set<IDisposable>()
   private readonly loadApi: () => Promise<Win32Imports | null>
+  private readonly now: () => number
 
   constructor(
     private readonly logger: ILogger,
     loadApi?: () => Promise<Win32Imports | null>,
+    now: () => number = Date.now,
   ) {
     this.loadApi = loadApi ?? (() => loadWin32(this.logger))
+    this.now = now
+  }
+
+  /**
+   * Watch a window's `WM_INPUTLANGCHANGE` so OS-level switches (`Win+Space`,
+   * `Alt+Shift`, taskbar indicator) while Vim holds English are pulled back
+   * immediately without overwriting the input method to restore on leave.
+   */
+  trackWindow(win: InputMethodTrackedWindow): IDisposable {
+    if (this.disposed || typeof win.hookWindowMessage !== 'function') {
+      return Disposable.None
+    }
+    let cleanedUp = false
+    const onClosed = (): void => {
+      handle.dispose()
+    }
+    const handle = toDisposable(() => {
+      if (cleanedUp) return
+      cleanedUp = true
+      this.trackedWindows.delete(handle)
+      win.removeListener?.('closed', onClosed)
+      if (win.isDestroyed?.() !== true) {
+        win.unhookWindowMessage?.(WM_INPUTLANGCHANGE)
+      }
+    })
+    win.hookWindowMessage(WM_INPUTLANGCHANGE, () => {
+      void this.onInputLanguageChanged(win)
+    })
+    win.once?.('closed', onClosed)
+    this.trackedWindows.add(handle)
+    return handle
+  }
+
+  dispose(): void {
+    if (this.disposed) return
+    this.disposed = true
+    this.englishHeld = false
+    this.activeHwnd = 0
+    for (const tracked of [...this.trackedWindows]) tracked.dispose()
+    this.trackedWindows.clear()
   }
 
   async switchToEnglish(): Promise<boolean> {
+    if (this.disposed) return false
     const api = await this.loadApi()
-    if (api === null) return false
-    // A saved state only proves we switched once; the user (or another app) may
-    // have flipped back since, so check what is really active before trusting it.
-    if (this.saved !== null) return this.reassertEnglish(api, this.saved)
+    if (api === null || this.disposed) return false
+    // Once English is held (or a previous switch is still waiting to restore),
+    // re-check what is really active without clobbering the state to restore.
+    if (this.englishHeld || this.saved !== null) return this.reassertEnglish(api)
     try {
       const hwnd = api.GetForegroundWindow()
       if (hwnd === 0) return false
@@ -123,12 +185,15 @@ export class VimInputMethodMainService implements IVimInputMethodService {
       const currentHkl = api.GetKeyboardLayout(threadId)
       const englishHkl = api.LoadKeyboardLayoutW(EN_US_KLID, KLF_LOAD_ONLY)
       if (englishHkl !== 0) {
-        if (currentHkl === englishHkl) return true
-        if (api.PostMessageW(hwnd, WM_INPUTLANGCHANGEREQUEST, 0, englishHkl) === 0) {
-          this.logger.warn(`[vim] failed to request input-language change for hwnd ${hwnd}`)
-          return false
+        if (currentHkl !== englishHkl) {
+          if (api.PostMessageW(hwnd, WM_INPUTLANGCHANGEREQUEST, 0, englishHkl) === 0) {
+            this.logger.warn(`[vim] failed to request input-language change for hwnd ${hwnd}`)
+            return false
+          }
+          this.saved = { kind: 'layout', hwnd, hkl: currentHkl }
         }
-        this.saved = { kind: 'layout', hwnd, hkl: currentHkl }
+        this.englishHeld = true
+        this.activeHwnd = hwnd
         return true
       }
 
@@ -140,6 +205,8 @@ export class VimInputMethodMainService implements IVimInputMethodService {
       }
       // Already English: nothing to restore later, but English is active.
       if (outcome === 'changed') this.saved = { kind: 'conversion', hwnd }
+      this.englishHeld = true
+      this.activeHwnd = hwnd
       return true
     } catch (error) {
       this.logger.warn('[vim] failed to switch input method to English', error)
@@ -147,29 +214,94 @@ export class VimInputMethodMainService implements IVimInputMethodService {
     }
   }
 
-  /** English was switched on earlier; make sure it still is, without losing the state to restore. */
-  private reassertEnglish(api: Win32Imports, saved: SavedInputMethod): boolean {
+  /** English was claimed earlier; make sure it still is, without losing the state to restore. */
+  private reassertEnglish(api: Win32Imports): boolean {
     try {
-      if (saved.kind === 'conversion') {
-        return this.setConversionMode(api, saved.hwnd, false) !== 'failed'
+      const hwnd = api.GetForegroundWindow() || this.activeHwnd || this.saved?.hwnd || 0
+      if (hwnd === 0) return false
+      if (this.saved?.kind === 'conversion') {
+        const ok = this.setConversionMode(api, hwnd, false) !== 'failed'
+        if (ok) {
+          this.englishHeld = true
+          this.activeHwnd = hwnd
+        }
+        return ok
       }
-      const threadId = api.GetWindowThreadProcessId(saved.hwnd, [null])
-      if (threadId === 0) return false
       const englishHkl = api.LoadKeyboardLayoutW(EN_US_KLID, KLF_LOAD_ONLY)
-      if (englishHkl === 0) return false
-      if (api.GetKeyboardLayout(threadId) === englishHkl) return true
-      if (api.PostMessageW(saved.hwnd, WM_INPUTLANGCHANGEREQUEST, 0, englishHkl) === 0) {
-        this.logger.warn(`[vim] failed to re-request English for hwnd ${saved.hwnd}`)
-        return false
+      if (englishHkl !== 0) {
+        const threadId = api.GetWindowThreadProcessId(hwnd, [null])
+        if (threadId === 0) return false
+        if (
+          api.GetKeyboardLayout(threadId) !== englishHkl &&
+          api.PostMessageW(hwnd, WM_INPUTLANGCHANGEREQUEST, 0, englishHkl) === 0
+        ) {
+          this.logger.warn(`[vim] failed to re-request English for hwnd ${hwnd}`)
+          return false
+        }
+        this.englishHeld = true
+        this.activeHwnd = hwnd
+        return true
       }
-      return true
+      const ok = this.setConversionMode(api, hwnd, false) !== 'failed'
+      if (ok) {
+        this.englishHeld = true
+        this.activeHwnd = hwnd
+      }
+      return ok
     } catch (error) {
       this.logger.warn('[vim] failed to re-assert English input method', error)
       return false
     }
   }
 
+  private async onInputLanguageChanged(win: InputMethodTrackedWindow): Promise<void> {
+    if (!this.englishHeld || this.disposed) return
+    if (win.isDestroyed?.() === true || win.isFocused?.() === false) return
+    const api = await this.loadApi()
+    if (api === null || !this.englishHeld || this.disposed) return
+    if (win.isDestroyed?.() === true || win.isFocused?.() === false) return
+    try {
+      const hwnd = api.GetForegroundWindow() || this.activeHwnd || this.saved?.hwnd || 0
+      if (hwnd === 0) return
+      const englishHkl = api.LoadKeyboardLayoutW(EN_US_KLID, KLF_LOAD_ONLY)
+      if (englishHkl !== 0 && this.saved?.kind !== 'conversion') {
+        const threadId = api.GetWindowThreadProcessId(hwnd, [null])
+        if (threadId === 0) return
+        if (api.GetKeyboardLayout(threadId) === englishHkl) return
+        if (!this.consumeHookReassertBudget()) return
+        if (api.PostMessageW(hwnd, WM_INPUTLANGCHANGEREQUEST, 0, englishHkl) === 0) {
+          this.logger.warn(`[vim] failed to re-request English on language change for hwnd ${hwnd}`)
+        }
+        return
+      }
+      const outcome = this.setConversionMode(api, hwnd, false, () =>
+        this.consumeHookReassertBudget(),
+      )
+      if (outcome === 'failed') {
+        this.logger.warn('[vim] failed to re-assert English conversion mode on language change')
+      }
+    } catch (error) {
+      this.logger.warn('[vim] failed to handle input-language change', error)
+    }
+  }
+
+  private consumeHookReassertBudget(): boolean {
+    const timestamp = this.now()
+    if (timestamp - this.hookReassertWindowStart > HOOK_REASSERT_WINDOW_MS) {
+      this.hookReassertWindowStart = timestamp
+      this.hookReassertCount = 0
+    }
+    if (this.hookReassertCount >= MAX_HOOK_REASSERTS) {
+      this.logger.warn('[vim] input language kept changing while locked; backing off')
+      return false
+    }
+    this.hookReassertCount++
+    return true
+  }
+
   async restore(): Promise<void> {
+    this.englishHeld = false
+    this.activeHwnd = 0
     const saved = this.saved
     if (saved === null) return
     const api = await this.loadApi()
@@ -197,6 +329,7 @@ export class VimInputMethodMainService implements IVimInputMethodService {
     api: Win32Imports,
     hwnd: number,
     native: boolean,
+    beforeChange?: () => boolean,
   ): 'changed' | 'unchanged' | 'failed' {
     const threadId = api.GetWindowThreadProcessId(hwnd, [null])
     if (threadId === 0) return 'failed'
@@ -212,6 +345,7 @@ export class VimInputMethodMainService implements IVimInputMethodService {
         if (api.ImmGetConversionStatus(himc, conversion, sentence) === 0) return 'failed'
         const currentConversion = conversion[0] ?? 0
         if (((currentConversion & IME_CMODE_NATIVE) !== 0) === native) return 'unchanged'
+        if (beforeChange !== undefined && !beforeChange()) return 'unchanged'
         const nextConversion = native
           ? currentConversion | IME_CMODE_NATIVE
           : currentConversion & ~IME_CMODE_NATIVE

@@ -22,6 +22,7 @@ export type VimInputMethodOwner = object
 
 let inputMethodState: VimInputMethodTarget | null = null
 let englishOwner: VimInputMethodOwner | null = null
+let reassertQueued = false
 let inputMethodChain: Promise<void> = Promise.resolve()
 
 /**
@@ -45,6 +46,46 @@ export function requestInputMethod(
   }
   if (desired === inputMethodState) return
   inputMethodState = desired
+  enqueueSwitch(desired, owner, service)
+}
+
+/**
+ * Re-check that the OS input method is still English while `owner` (or any
+ * current owner when `owner` is `null`) holds it. Used when an in-IME toggle
+ * such as a bare `Shift` tap or a stray Normal-mode `compositionstart` flips
+ * Chinese back on without a surface/mode transition.
+ */
+export function reassertInputMethod(
+  owner: VimInputMethodOwner | null,
+  service: IVimInputMethodService,
+): void {
+  if (inputMethodState !== 'english' || englishOwner === null) return
+  if (owner !== null && englishOwner !== owner) return
+  if (reassertQueued) return
+  reassertQueued = true
+  const holder = englishOwner
+  inputMethodChain = inputMethodChain
+    .then(async () => {
+      reassertQueued = false
+      if (inputMethodState !== 'english') return
+      if (!(await service.switchToEnglish()) && inputMethodState === 'english') {
+        inputMethodState = 'native'
+        if (englishOwner === holder) englishOwner = null
+      }
+    })
+    .catch((error: unknown) => {
+      reassertQueued = false
+      console.debug('[vim] input method re-assert failed; assuming native', error)
+      inputMethodState = 'native'
+      if (englishOwner === holder) englishOwner = null
+    })
+}
+
+function enqueueSwitch(
+  desired: VimInputMethodTarget,
+  owner: VimInputMethodOwner,
+  service: IVimInputMethodService,
+): void {
   inputMethodChain = inputMethodChain
     .then(async () => {
       if (desired === 'native') {
@@ -83,5 +124,6 @@ export function releaseInputMethod(
 export function resetVimInputMethodForTests(): void {
   inputMethodState = null
   englishOwner = null
+  reassertQueued = false
   inputMethodChain = Promise.resolve()
 }

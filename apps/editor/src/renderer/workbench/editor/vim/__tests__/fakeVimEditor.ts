@@ -89,6 +89,8 @@ export function createTextEditor(initial: string[], doc: Document = document, wr
   const wraps = typeof wrapWidth === 'number' && wrapWidth > 0
   const focusListeners: (() => void)[] = []
   const blurListeners: (() => void)[] = []
+  const compositionStartListeners: (() => void)[] = []
+  const compositionEndListeners: (() => void)[] = []
   const modelListeners: (() => void)[] = []
   const contentListeners: (() => void)[] = []
   const decorationCollections: FakeDecorationsCollection[] = []
@@ -443,6 +445,14 @@ export function createTextEditor(initial: string[], doc: Document = document, wr
       blurListeners.push(listener)
       return { dispose: () => undefined }
     },
+    onDidCompositionStart: (listener) => {
+      compositionStartListeners.push(listener)
+      return { dispose: () => undefined }
+    },
+    onDidCompositionEnd: (listener) => {
+      compositionEndListeners.push(listener)
+      return { dispose: () => undefined }
+    },
     onDidChangeModel: (listener) => {
       modelListeners.push(listener)
       return { dispose: () => undefined }
@@ -520,6 +530,12 @@ export function createTextEditor(initial: string[], doc: Document = document, wr
     undoDepth: () => undoStack.length,
     /** Simulate typing in Insert mode at every cursor, bypassing keydown (no auto-indent). */
     typeText: (value: string) => typeAtCursors(value, false),
+    /** Simulate a full IME composition cycle (`compositionstart` -> text commit -> `compositionend`). */
+    compose(value: string) {
+      compositionStartListeners.slice().forEach((listener) => listener())
+      if (value.length > 0 && !readOnly) typeAtCursors(value, false)
+      compositionEndListeners.slice().forEach((listener) => listener())
+    },
     /** Monaco's default action for a key Vim did not consume while in Insert mode. */
     defaultKeyAction(init: KeyboardEventInit) {
       const key = init.key ?? ''

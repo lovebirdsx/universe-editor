@@ -20,9 +20,17 @@
  *  them is focused the coordinator releases, and it re-asserts on focus return.
  *--------------------------------------------------------------------------------------------*/
 
-import { Disposable, type Event, type IConfigurationService } from '@universe-editor/platform'
+import {
+  Disposable,
+  type Event as PlatformEvent,
+  type IConfigurationService,
+} from '@universe-editor/platform'
 import type { IVimInputMethodService } from '../../../shared/ipc/vimInputMethodService.js'
-import { releaseInputMethod, requestInputMethod } from '../editor/vim/vimInputMethod.js'
+import {
+  reassertInputMethod,
+  releaseInputMethod,
+  requestInputMethod,
+} from '../editor/vim/vimInputMethod.js'
 import { VIM_SERVICE_CONFIG_KEYS, type IVimModeService } from '../../services/vim/vimModeService.js'
 import {
   getWorkbenchDocuments,
@@ -35,8 +43,8 @@ type Desired = 'english' | 'native' | 'leave'
 /** The workbench windows whose focus gates the handoff. */
 export interface IVimImeWindowSource {
   getDocuments(): readonly Document[]
-  readonly onDidAddDocument: Event<Document>
-  readonly onDidRemoveDocument: Event<Document>
+  readonly onDidAddDocument: PlatformEvent<Document>
+  readonly onDidRemoveDocument: PlatformEvent<Document>
 }
 
 const workbenchWindows: IVimImeWindowSource = {
@@ -93,8 +101,10 @@ export class VimImeCoordinator extends Disposable {
     if (this._documents.has(doc)) return
     const win = doc.defaultView
     if (win === null) return
+    let bareShiftArmed = false
     const entry = { focused: doc.hasFocus(), dispose: () => {} }
     const onBlur = (): void => {
+      bareShiftArmed = false
       entry.focused = false
       this._sync()
     }
@@ -102,11 +112,30 @@ export class VimImeCoordinator extends Disposable {
       entry.focused = true
       this._sync()
     }
+    // A bare Shift tap toggles Chinese/English inside TSF IMEs without firing
+    // `WM_INPUTLANGCHANGE`. Re-assert English on release when any Normal owner holds it.
+    const onKeyDown = (event: KeyboardEvent): void => {
+      bareShiftArmed =
+        event.key === 'Shift' && !event.ctrlKey && !event.altKey && !event.metaKey && !event.repeat
+    }
+    const onKeyUp = (event: KeyboardEvent): void => {
+      const shouldReassert = bareShiftArmed && event.key === 'Shift'
+      bareShiftArmed = false
+      if (shouldReassert) {
+        queueMicrotask(() => {
+          if (!this._disposed && entry.focused) reassertInputMethod(null, this._inputMethod)
+        })
+      }
+    }
     win.addEventListener('blur', onBlur)
     win.addEventListener('focus', onFocus)
+    win.addEventListener('keydown', onKeyDown, true)
+    win.addEventListener('keyup', onKeyUp, true)
     entry.dispose = () => {
       win.removeEventListener('blur', onBlur)
       win.removeEventListener('focus', onFocus)
+      win.removeEventListener('keydown', onKeyDown, true)
+      win.removeEventListener('keyup', onKeyUp, true)
     }
     this._documents.set(doc, entry)
     this._sync()

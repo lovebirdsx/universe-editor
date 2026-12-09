@@ -26,6 +26,21 @@ function fakeWindow(focused = true) {
       state.focused = true
       target.dispatchEvent(new Event('focus'))
     },
+    keyDown: (key: string, init: Partial<KeyboardEvent> = {}) => {
+      target.dispatchEvent(
+        Object.assign(new Event('keydown'), {
+          key,
+          ctrlKey: false,
+          altKey: false,
+          metaKey: false,
+          repeat: false,
+          ...init,
+        }),
+      )
+    },
+    keyUp: (key: string) => {
+      target.dispatchEvent(Object.assign(new Event('keyup'), { key }))
+    },
   }
 }
 
@@ -376,6 +391,37 @@ describe('VimImeCoordinator', () => {
       h.coordinator.dispose()
       await h.settle()
       expect(h.inputMethod.restore).not.toHaveBeenCalled()
+    })
+
+    it('re-asserts English after a bare Shift tap in Normal mode, ignoring Shift chords and Insert', async () => {
+      const h = harness()
+      h.activate('list')
+      await h.settle()
+      expect(h.inputMethod.switchToEnglish).toHaveBeenCalledTimes(1)
+
+      // Shift+G is a chord, not an IME toggle: no re-assert.
+      h.main.keyDown('Shift')
+      h.main.keyDown('G', { shiftKey: true })
+      h.main.keyUp('G')
+      h.main.keyUp('Shift')
+      await h.settle()
+      expect(h.inputMethod.switchToEnglish).toHaveBeenCalledTimes(1)
+
+      // Bare Shift tap re-asserts English.
+      h.main.keyDown('Shift')
+      h.main.keyUp('Shift')
+      await h.settle()
+      expect(h.inputMethod.switchToEnglish).toHaveBeenCalledTimes(2)
+
+      // Leaving Normal releases ownership; bare Shift in Insert is left alone.
+      h.deactivate()
+      await h.settle()
+      h.main.keyDown('Shift')
+      h.main.keyUp('Shift')
+      await h.settle()
+      expect(h.inputMethod.switchToEnglish).toHaveBeenCalledTimes(2)
+
+      h.coordinator.dispose()
     })
   })
 })

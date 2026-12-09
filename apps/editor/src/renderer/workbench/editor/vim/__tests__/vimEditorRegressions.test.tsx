@@ -684,4 +684,61 @@ describe('gj / gk (display lines)', () => {
     h.keys('dgj.')
     expect(h.fake.lines()).toEqual(['klm'])
   })
+
+  describe('stray Normal/Visual IME composition guard', () => {
+    it('reverts text committed by an IME in Normal mode without losing prior edits and re-asserts English', async () => {
+      const h = createVimHarness(['hello world'])
+      await vi.waitFor(() => expect(h.inputMethod.switchToEnglish).toHaveBeenCalledTimes(1))
+
+      // Make a legitimate edit first so undo history is non-empty.
+      h.type('i! ')
+      h.keys('<Esc>')
+      await vi.waitFor(() => expect(h.inputMethod.switchToEnglish).toHaveBeenCalledTimes(2))
+      expect(h.fake.lines()).toEqual(['! hello world'])
+      const beforeCursor = h.fake.cursor()
+
+      // A stray Chinese composition lands while still in Normal mode.
+      h.fake.compose('你好')
+      expect(h.fake.lines()).toEqual(['! hello world'])
+      expect(h.fake.cursor()).toEqual(beforeCursor)
+      await vi.waitFor(() => expect(h.inputMethod.switchToEnglish).toHaveBeenCalledTimes(3))
+
+      // User's own undo still undoes `! `, not the reverted composition.
+      h.keys('u')
+      expect(h.fake.lines()).toEqual(['hello world'])
+    })
+
+    it('preserves Visual selection across a reverted stray IME composition', async () => {
+      const h = createVimHarness(['abcdef'])
+      h.fake.setCursor(1, 2)
+      h.keys('vll')
+      expect(h.fake.selection()).toEqual({
+        startLineNumber: 1,
+        startColumn: 2,
+        endLineNumber: 1,
+        endColumn: 5,
+      })
+
+      h.fake.compose('中')
+      await Promise.resolve()
+      expect(h.fake.lines()).toEqual(['abcdef'])
+      expect(h.fake.selection()).toEqual({
+        startLineNumber: 1,
+        startColumn: 2,
+        endLineNumber: 1,
+        endColumn: 5,
+      })
+
+      // Visual mode is still alive: `d` deletes the selected `bcd`.
+      h.keys('d')
+      expect(h.fake.lines()).toEqual(['aef'])
+    })
+
+    it('leaves Insert-mode IME composition untouched', () => {
+      const h = createVimHarness(['abc'])
+      h.keys('A')
+      h.fake.compose('中文')
+      expect(h.fake.lines()).toEqual(['abc中文'])
+    })
+  })
 })

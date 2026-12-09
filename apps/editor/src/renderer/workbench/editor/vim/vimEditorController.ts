@@ -42,7 +42,7 @@ import { createVimEdits, visualStartPosition } from './vimEdits.js'
 import { createFlashSession } from './flash/flashSession.js'
 import type { FlashConfig, FlashSessionSpec, FlashTarget } from './flash/flashTypes.js'
 import type { FlashEditorEntry } from './flash/flashHost.js'
-import { releaseInputMethod, requestInputMethod } from './vimInputMethod.js'
+import { reassertInputMethod, releaseInputMethod, requestInputMethod } from './vimInputMethod.js'
 import { consumeEvent, isImeKeyEvent, toVimKeyInput } from './vimKeyUtils.js'
 import {
   buildPrefixTables,
@@ -82,8 +82,10 @@ import { extendVisualByTextObject } from './vimTextObjects.js'
 import {
   INITIAL_VIM_STATE,
   comparePositions,
+  isVisualMode,
   type VimCommand,
   type VimEditor,
+  type VimEditorSelection,
   type VimLastChange,
   type VimMode,
   type MultiCursorKind,
@@ -371,6 +373,11 @@ export function createVimEditorController(
   // Async clipboard paste: a result is applied only if nothing moved on meanwhile.
   let pasteGeneration = 0
   let contentVersion = 0
+  let unwantedComposition: {
+    readonly contentVersion: number
+    readonly visual: VimVisualSelection | null
+    readonly selections: readonly VimEditorSelection[] | null
+  } | null = null
 
   let lastReportedPending = ''
   let cursorStyleApplied: 'block' | 'user' | null = null
@@ -566,6 +573,7 @@ export function createVimEditorController(
   }
 
   function setMode(mode: VimMode): void {
+    if (mode === 'insert') unwantedComposition = null
     if (mode === 'insert' && state.mode !== 'insert') {
       insertRecording = {
         start: getCursor(),
@@ -1530,6 +1538,7 @@ export function createVimEditorController(
     insertRecording = null
     desiredColumn = null
     desiredDisplayOffset = null
+    unwantedComposition = null
     pasteGeneration++
   }
 
@@ -1661,7 +1670,7 @@ export function createVimEditorController(
       // A menu command / external edit changed the buffer under a Visual range;
       // Vim's own Visual actions clear `visual` before editing, so this only
       // catches changes made by someone else. Defer until the edit finished.
-      if (visual !== null) queueMicrotask(dropStaleVisual)
+      if (visual !== null && unwantedComposition === null) queueMicrotask(dropStaleVisual)
     }),
     configService.onDidChangeConfiguration((event) => {
       if (event.affectsConfiguration('vim.useSystemClipboard')) {
@@ -1709,6 +1718,56 @@ export function createVimEditorController(
       search.onConfigChange(event)
     }),
   )
+  if (editor.onDidCompositionStart !== undefined && editor.onDidCompositionEnd !== undefined) {
+    disposables.push(
+      editor.onDidCompositionStart(() => {
+        if (
+          !active() ||
+          !textFocused ||
+          state.mode === 'insert' ||
+          flash.inputFocused() ||
+          search.isInputFocused()
+        ) {
+          unwantedComposition = null
+          return
+        }
+        if (!readOnly()) editor.pushUndoStop()
+        unwantedComposition = {
+          contentVersion,
+          visual:
+            visual === null
+              ? null
+              : {
+                  ...visual,
+                  anchor: { ...visual.anchor },
+                  cursor: { ...visual.cursor },
+                },
+          selections: editor.getSelections()?.map((selection) => ({ ...selection })) ?? null,
+        }
+        if (autoSwitchInputMethod) {
+          reassertInputMethod(imeOwner, inputMethodService)
+        }
+      }),
+      editor.onDidCompositionEnd(() => {
+        const snapshot = unwantedComposition
+        unwantedComposition = null
+        if (snapshot === null || disposed || !active() || state.mode === 'insert') return
+        if (!readOnly() && contentVersion !== snapshot.contentVersion) {
+          editor.pushUndoStop()
+          editor.trigger('vim', 'undo', null)
+        }
+        if (snapshot.visual !== null && isVisualMode(state.mode)) {
+          visual = snapshot.visual
+          renderVisual()
+        } else if (snapshot.selections !== null && snapshot.selections.length > 0) {
+          editor.setSelections([...snapshot.selections], 'vim')
+        }
+        if (autoSwitchInputMethod && textFocused) {
+          reassertInputMethod(imeOwner, inputMethodService)
+        }
+      }),
+    )
+  }
 
   syncContextKeys()
 
@@ -1731,6 +1790,7 @@ export function createVimEditorController(
     dispose: () => {
       if (disposed) return
       disposed = true
+      unwantedComposition = null
       pasteGeneration++
       for (const disposable of disposables) disposable.dispose()
       disposables.length = 0

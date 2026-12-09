@@ -182,6 +182,23 @@ export async function createWindowScopedServices(opts: {
       appServices.remoteConnection,
     ),
   )
+  const vimInputMethod = disposables.add(
+    new VimInputMethodMainService(
+      logService.createLogger({ id: 'vimInputMethod', name: 'VimInputMethod' }),
+    ),
+  )
+  vimInputMethod.trackWindow(win)
+  for (const existing of auxiliaryWindows.getWindows(win.id)) {
+    const child = auxiliaryWindows.getWindowForToken(win.id, existing.token)
+    if (child) vimInputMethod.trackWindow(child)
+  }
+  disposables.add(
+    auxiliaryWindows.onDidCreateWindow((event) => {
+      if (event.parentWindowId !== win.id) return
+      const child = auxiliaryWindows.getWindowForToken(win.id, event.window.token)
+      if (child) vimInputMethod.trackWindow(child)
+    }),
+  )
   const windowServices: WindowScopedServices = {
     host,
     logChannel,
@@ -193,9 +210,7 @@ export async function createWindowScopedServices(opts: {
     terminal,
     fileWatcher,
     auxiliaryWindows: new WindowScopedAuxiliaryWindowsService(auxiliaryWindows, win.id),
-    vimInputMethod: new VimInputMethodMainService(
-      logService.createLogger({ id: 'vimInputMethod', name: 'VimInputMethod' }),
-    ),
+    vimInputMethod,
   }
 
   const windowsService = disposables.add(

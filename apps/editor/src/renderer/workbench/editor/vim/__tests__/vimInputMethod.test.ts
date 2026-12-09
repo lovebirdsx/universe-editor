@@ -4,6 +4,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  reassertInputMethod,
   releaseInputMethod,
   requestInputMethod,
   resetVimInputMethodForTests,
@@ -143,5 +144,47 @@ describe('vimInputMethod', () => {
     requestInputMethod(other, service, 'english')
     await flush()
     expect(service.switchToEnglish).toHaveBeenCalledTimes(2)
+  })
+
+  it('re-asserts English for the current owner and coalesces back-to-back requests', async () => {
+    const service = createService()
+    const owner = {}
+    const stranger = {}
+    requestInputMethod(owner, service, 'english')
+    await flush()
+    expect(service.switchToEnglish).toHaveBeenCalledTimes(1)
+
+    // A background owner cannot trigger a re-assert.
+    reassertInputMethod(stranger, service)
+    await flush()
+    expect(service.switchToEnglish).toHaveBeenCalledTimes(1)
+
+    // Coalesces simultaneous re-assert calls into one IPC trip.
+    reassertInputMethod(owner, service)
+    reassertInputMethod(null, service)
+    await flush()
+    expect(service.switchToEnglish).toHaveBeenCalledTimes(2)
+  })
+
+  it('skips a queued re-assert if the owner already left for native', async () => {
+    const order: string[] = []
+    const service = {
+      _serviceBrand: undefined,
+      switchToEnglish: vi.fn(async () => {
+        order.push('english')
+        return true
+      }),
+      restore: vi.fn(async () => {
+        order.push('native')
+      }),
+    }
+    const owner = {}
+    requestInputMethod(owner, service, 'english')
+    await flush()
+
+    reassertInputMethod(owner, service)
+    requestInputMethod(owner, service, 'native')
+    await flush()
+    expect(order).toEqual(['english', 'native'])
   })
 })

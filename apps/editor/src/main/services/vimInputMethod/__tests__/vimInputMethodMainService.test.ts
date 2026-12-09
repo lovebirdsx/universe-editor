@@ -3,7 +3,51 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { describe, expect, it, vi } from 'vitest'
-import { VimInputMethodMainService, type Win32Imports } from '../vimInputMethodMainService.js'
+import {
+  VimInputMethodMainService,
+  WM_INPUTLANGCHANGE,
+  type InputMethodTrackedWindow,
+  type Win32Imports,
+} from '../vimInputMethodMainService.js'
+
+function createFakeWindow(initialFocused = true) {
+  let focused = initialFocused
+  let destroyed = false
+  const hooks = new Map<number, (wParam: Buffer, lParam: Buffer) => void>()
+  const closedListeners = new Set<() => void>()
+  const win: InputMethodTrackedWindow = {
+    hookWindowMessage: vi.fn((msg, cb) => {
+      hooks.set(msg, cb)
+    }),
+    unhookWindowMessage: vi.fn((msg) => {
+      hooks.delete(msg)
+    }),
+    isDestroyed: () => destroyed,
+    isFocused: () => focused,
+    once: vi.fn((_event, cb) => {
+      closedListeners.add(cb)
+      return win
+    }),
+    removeListener: vi.fn((_event, cb) => {
+      closedListeners.delete(cb)
+      return win
+    }),
+  }
+  return {
+    win,
+    setFocused(next: boolean) {
+      focused = next
+    },
+    emitLanguageChange() {
+      hooks.get(WM_INPUTLANGCHANGE)?.(Buffer.alloc(8), Buffer.alloc(8))
+    },
+    close() {
+      destroyed = true
+      for (const cb of [...closedListeners]) cb()
+    },
+    isHooked: () => hooks.has(WM_INPUTLANGCHANGE),
+  }
+}
 
 const ZH_CN_HKL = 0x08040804
 const EN_US_HKL = 0x04090409
@@ -290,5 +334,210 @@ describe('VimInputMethodMainService', () => {
     await expect(service.switchToEnglish()).resolves.toBe(true)
     await service.restore()
     expect(setStatus).not.toHaveBeenCalled()
+  })
+
+  describe('WM_INPUTLANGCHANGE lock while holding English', () => {
+    const flushAsync = () => new Promise((resolve) => setTimeout(resolve, 0))
+
+    it('pulls a Win+Space switch back to English and preserves the original saved HKL', async () => {
+      let currentLayout = ZH_CN_HKL
+      const posts: number[][] = []
+      const api = createApi({
+        GetKeyboardLayout: () => currentLayout,
+        PostMessageW: (...args: number[]) => {
+          posts.push(args)
+          currentLayout = args[3]!
+          return 1
+        },
+      })
+      const service = new VimInputMethodMainService(createLogger(), async () => api)
+      const tracked = createFakeWindow()
+      const subscription = service.trackWindow(tracked.win)
+
+      await service.switchToEnglish()
+      expect(currentLayout).toBe(EN_US_HKL)
+
+      // User presses Win+Space in Normal mode: OS flips to Chinese and fires WM_INPUTLANGCHANGE.
+      currentLayout = ZH_CN_HKL
+      tracked.emitLanguageChange()
+      await flushAsync()
+      expect(currentLayout).toBe(EN_US_HKL)
+      expect(posts).toEqual([
+        [HWND, 0x0050, 0, EN_US_HKL],
+        [HWND, 0x0050, 0, EN_US_HKL],
+      ])
+
+      // The follow-up WM_INPUTLANGCHANGE from our own pull-back is a no-op.
+      tracked.emitLanguageChange()
+      await flushAsync()
+      expect(posts).toHaveLength(2)
+
+      // Leaving Normal still restores the Chinese layout that was active before Normal.
+      await service.restore()
+      expect(currentLayout).toBe(ZH_CN_HKL)
+
+      subscription.dispose()
+      service.dispose()
+    })
+
+    it('pulls Win+Space back even when English was already active on entry (saved === null)', async () => {
+      let currentLayout = EN_US_HKL
+      const posts: number[][] = []
+      const api = createApi({
+        GetKeyboardLayout: () => currentLayout,
+        PostMessageW: (...args: number[]) => {
+          posts.push(args)
+          currentLayout = args[3]!
+          return 1
+        },
+      })
+      const service = new VimInputMethodMainService(createLogger(), async () => api)
+      const tracked = createFakeWindow()
+      service.trackWindow(tracked.win)
+
+      await expect(service.switchToEnglish()).resolves.toBe(true)
+      expect(posts).toHaveLength(0)
+
+      // User presses Win+Space while Normal holds English.
+      currentLayout = ZH_CN_HKL
+      tracked.emitLanguageChange()
+      await flushAsync()
+      expect(currentLayout).toBe(EN_US_HKL)
+      expect(posts).toEqual([[HWND, 0x0050, 0, EN_US_HKL]])
+
+      // Leaving Normal does not switch to Chinese because the user started in English.
+      await service.restore()
+      expect(posts).toHaveLength(1)
+
+      service.dispose()
+    })
+
+    it('does not interfere with Win+Space after restore() or when the window is unfocused', async () => {
+      let currentLayout = ZH_CN_HKL
+      const posts: number[][] = []
+      const api = createApi({
+        GetKeyboardLayout: () => currentLayout,
+        PostMessageW: (...args: number[]) => {
+          posts.push(args)
+          currentLayout = args[3]!
+          return 1
+        },
+      })
+      const service = new VimInputMethodMainService(createLogger(), async () => api)
+      const tracked = createFakeWindow()
+      service.trackWindow(tracked.win)
+
+      await service.switchToEnglish()
+      tracked.setFocused(false)
+      currentLayout = ZH_CN_HKL
+      tracked.emitLanguageChange()
+      await flushAsync()
+      expect(posts).toHaveLength(1)
+
+      tracked.setFocused(true)
+      await service.restore()
+      expect(posts).toHaveLength(2)
+
+      // Now in Insert mode: Win+Space is honored freely.
+      currentLayout = ZH_CN_HKL
+      tracked.emitLanguageChange()
+      await flushAsync()
+      expect(posts).toHaveLength(2)
+
+      service.dispose()
+    })
+
+    it('pulls conversion mode back on WM_INPUTLANGCHANGE when no en-US layout exists', async () => {
+      let conversion = 0x0001
+      const setStatus = vi.fn((_himc: number, value: number) => {
+        conversion = value
+        return 1
+      })
+      const api = createApi({
+        LoadKeyboardLayoutW: () => 0,
+        ImmGetContext: () => 0x200,
+        ImmGetConversionStatus: (_himc, out) => {
+          out[0] = conversion
+          return 1
+        },
+        ImmSetConversionStatus: setStatus,
+      })
+      const service = new VimInputMethodMainService(createLogger(), async () => api)
+      const tracked = createFakeWindow()
+      service.trackWindow(tracked.win)
+
+      await service.switchToEnglish()
+      expect(conversion).toBe(0)
+
+      conversion = 0x0001
+      tracked.emitLanguageChange()
+      await flushAsync()
+      expect(conversion).toBe(0)
+      expect(setStatus).toHaveBeenCalledTimes(2)
+
+      service.dispose()
+    })
+
+    it('backs off if an external tool keeps fighting the layout in a tight loop', async () => {
+      let now = 1_000
+      const logger = createLogger()
+      const posts: number[][] = []
+      // PostMessageW succeeds, yet the OS layout stubbornly remains Chinese.
+      const api = createApi({
+        GetKeyboardLayout: () => ZH_CN_HKL,
+        PostMessageW: (...args: number[]) => {
+          posts.push(args)
+          return 1
+        },
+      })
+      const service = new VimInputMethodMainService(
+        logger,
+        async () => api,
+        () => now,
+      )
+      const tracked = createFakeWindow()
+      service.trackWindow(tracked.win)
+
+      await service.switchToEnglish()
+      expect(posts).toHaveLength(1)
+
+      for (let i = 0; i < 6; i++) {
+        tracked.emitLanguageChange()
+        await flushAsync()
+      }
+      // 1 initial switch + at most 3 hook pull-backs in the 500ms window.
+      expect(posts).toHaveLength(4)
+      expect((logger as unknown as { warn: ReturnType<typeof vi.fn> }).warn).toHaveBeenCalledWith(
+        expect.stringContaining('backing off'),
+      )
+
+      // Once the cooldown window passes, pull-back works again.
+      now += 600
+      tracked.emitLanguageChange()
+      await flushAsync()
+      expect(posts).toHaveLength(5)
+
+      service.dispose()
+    })
+
+    it('unhooks cleanly on window close or service dispose without double-unhooking', () => {
+      const service = new VimInputMethodMainService(createLogger(), async () => null)
+      const first = createFakeWindow()
+      const second = createFakeWindow()
+      service.trackWindow(first.win)
+      service.trackWindow(second.win)
+
+      expect(first.isHooked()).toBe(true)
+      expect(second.isHooked()).toBe(true)
+
+      // Destroyed window close does not call unhookWindowMessage on a dead native handle.
+      first.close()
+      expect(first.win.unhookWindowMessage).not.toHaveBeenCalled()
+
+      // Live window unhooks on service dispose.
+      service.dispose()
+      expect(second.win.unhookWindowMessage).toHaveBeenCalledTimes(1)
+      expect(second.isHooked()).toBe(false)
+    })
   })
 })
