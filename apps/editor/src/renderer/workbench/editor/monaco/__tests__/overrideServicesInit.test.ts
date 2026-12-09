@@ -179,6 +179,7 @@ describe('MonacoLoader override-services initialization', () => {
     const frame = document.body.appendChild(document.createElement('iframe'))
     const auxiliary = frame.contentWindow!
     const registered = await registerMonacoWindow(auxiliary)
+    const mainInput = document.body.appendChild(document.createElement('input'))
     try {
       // Electron can report hasFocus on both documents after switching windows.
       vi.spyOn(document, 'hasFocus').mockReturnValue(true)
@@ -194,15 +195,30 @@ describe('MonacoLoader override-services initialization', () => {
       const nestedWidget = makeEditor(auxiliary.document, false)
       const text = makeEditor(auxiliary.document, true)
       const editors = vi.spyOn(service, 'listCodeEditors').mockReturnValue([main, widget, text])
-      auxiliary.document.dispatchEvent(new Event('focusin'))
+      const auxInput = auxiliary.document.body.appendChild(
+        auxiliary.document.createElement('input'),
+      )
+      const { getActiveDocument } = await import('monaco-editor/esm/vs/base/browser/dom.js')
+      let documentAtFocus: Document | undefined
+      auxInput.addEventListener('focus', () => {
+        documentAtFocus = getActiveDocument()
+      })
+      mainInput.focus()
+      auxInput.focus()
+      expect(documentAtFocus === auxiliary.document).toBe(true)
       expect(service.getFocusedCodeEditor()).toBe(text)
       editors.mockReturnValue([main, widget, nestedWidget])
       expect(service.getFocusedCodeEditor()).toBe(nestedWidget)
       editors.mockReturnValue([main])
       expect(service.getFocusedCodeEditor()).toBeNull()
-      document.dispatchEvent(new Event('focusin'))
+
+      // 两边都保留 activeElement；再次点击原输入框不会产生 focusin。
+      mainInput.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))
       expect(service.getFocusedCodeEditor()).toBe(main)
+      auxInput.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))
+      expect(service.getFocusedCodeEditor()).toBeNull()
     } finally {
+      mainInput.remove()
       vi.restoreAllMocks()
       registered.dispose()
       frame.remove()

@@ -1,8 +1,8 @@
 diff --git a/esm/vs/base/browser/dom.js b/esm/vs/base/browser/dom.js
-index 8cee36eff190659b5544edda32ca1d206cc20977..dec29d4c638c5b54403de4a569f5c93aa9114735 100644
+index 8cee36eff190659b5544edda32ca1d206cc20977..d0b3ffe50a0b8666be0ae6fa426a458e89b9e8c8 100644
 --- a/esm/vs/base/browser/dom.js
 +++ b/esm/vs/base/browser/dom.js
-@@ -19,11 +19,19 @@ import { derived, derivedOpts } from '../common/observableInternal/observables/d
+@@ -19,11 +19,22 @@ import { derived, derivedOpts } from '../common/observableInternal/observables/d
   *  Licensed under the MIT License. See License.txt in the project root for license information.
   *--------------------------------------------------------------------------------------------*/
  //# region Multi-Window Support Utilities
@@ -12,28 +12,29 @@ index 8cee36eff190659b5544edda32ca1d206cc20977..dec29d4c638c5b54403de4a569f5c93a
      ensureCodeWindow(mainWindow, 1);
      const mainWindowRegistration = { window: mainWindow, disposables: new DisposableStore() };
      windows.set(mainWindow.vscodeWindowId, mainWindowRegistration);
-+    // Electron reports `document.hasFocus() === true` for every auxiliary document
-+    // opened via `window.open` in the same renderer, so "first document that has
-+    // focus" always resolves to the main window. Track the document that last
-+    // received a DOM focus instead; auxiliary editors otherwise never report
-+    // `editorTextFocus`, breaking Monaco keybindings gated on it (e.g. Escape to
-+    // close a references peek).
 +    let lastFocusedWindowId = mainWindow.vscodeWindowId;
-+    mainWindow.document.addEventListener('focusin', () => { lastFocusedWindowId = mainWindow.vscodeWindowId; }, true);
++    function trackActiveDocument(window, disposables) {
++        const activate = () => { lastFocusedWindowId = window.vscodeWindowId; };
++        // Electron 的多个文档可同时报告 hasFocus；EditContext 在目标 focus 处理器里就要读到新文档。
++        for (const type of ['focus', 'pointerdown']) {
++            // 点击仍是 activeElement 的输入框时不会再派发 focus。
++            window.document.addEventListener(type, activate, true);
++            disposables.add(toDisposable(() => window.document.removeEventListener(type, activate, true)));
++        }
++    }
++    trackActiveDocument(mainWindow, mainWindowRegistration.disposables);
      const onDidRegisterWindow = new Emitter();
      const onDidUnregisterWindow = new Emitter();
      const onWillUnregisterWindow = new Emitter();
-@@ -52,6 +60,9 @@ const { getWindow, getDocument, getWindows, getWindowsCount, getWindowId, getWin
+@@ -52,6 +63,7 @@ const { getWindow, getDocument, getWindows, getWindowsCount, getWindowId, getWin
              disposables.add(addDisposableListener(window, EventType.BEFORE_UNLOAD, () => {
                  onWillUnregisterWindow.fire(window);
              }));
-+            disposables.add(addDisposableListener(window.document, 'focusin', () => {
-+                lastFocusedWindowId = window.vscodeWindowId;
-+            }, true));
++            trackActiveDocument(window, disposables);
              onDidRegisterWindow.fire(registeredWindow);
              return disposables;
          },
-@@ -61,6 +72,9 @@ const { getWindow, getDocument, getWindows, getWindowsCount, getWindowId, getWin
+@@ -61,6 +73,9 @@ const { getWindow, getDocument, getWindows, getWindowsCount, getWindowId, getWin
          getWindowsCount() {
              return windows.size;
          },
@@ -43,7 +44,7 @@ index 8cee36eff190659b5544edda32ca1d206cc20977..dec29d4c638c5b54403de4a569f5c93a
          getWindowId(targetWindow) {
              return targetWindow.vscodeWindowId;
          },
-@@ -570,6 +584,10 @@ function getActiveDocument() {
+@@ -570,6 +585,10 @@ function getActiveDocument() {
      if (getWindowsCount() <= 1) {
          return mainWindow.document;
      }
@@ -54,7 +55,7 @@ index 8cee36eff190659b5544edda32ca1d206cc20977..dec29d4c638c5b54403de4a569f5c93a
      const documents = Array.from(getWindows()).map(({ window }) => window.document);
      return documents.find(doc => doc.hasFocus()) ?? mainWindow.document;
  }
-@@ -1451,4 +1469,4 @@ function isObservable(obj) {
+@@ -1451,4 +1470,4 @@ function isObservable(obj) {
      return !!obj && obj.read !== undefined && obj.reportChanges !== undefined;
  }
  

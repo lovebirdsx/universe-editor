@@ -752,6 +752,11 @@ expect(stats.recent.some((o) => o.channel === 'sessionChangesStore' && o.name ==
 教训：a) **门控对象必须是被测契约的一部分**——同一个 `foldingState` 探针，测 JSON 编辑命令时等 worker 是对的（案例 107/111），测语言无关的 Vim 视图行为时等 worker 就是引入无关 flake。b) `SyntaxRangeProvider` 的缩进 fallback 只在 provider 结算后生效，provider 挂起时**没有超时兜底**；「等折叠区间」对语法 provider 可能是永久空，不是单纯慢。c) 判「慢 vs 停滞」看同一窗口的 evaluate 延迟与并发测试：1–5ms + 兄弟用例全绿 = 主线程空闲，别再加 timeout。d) 全仓扫描：core e2e 里 `foldingState` 门控仅 `editorTextShortcuts`（测 JSON 命令/格式化，保留）与本 spec（已改）；JSON outline/符号是契约本身，不应迁移。
 锚：`apps/editor/e2e/specs/vim/vimMode.spec.ts`；`apps/editor/e2e/pages/vimHelpers.ts`（`foldingState`）；`packages/e2e-contract`（`getActiveEditorFoldingState`）；monaco `contrib/folding/browser/syntaxRangeProvider.js`（`collectSyntaxRanges`）与 `indentRangeProvider.js`；案例 107/111。
 
+**案例 120 — 辅助窗口收到按键，Monaco 却仍以主窗口判断文本焦点**
+信号：`window/auxiliaryWindowPeekEscape` 在 `Shift+F12` 后等待 `.reference-zone-widget` 30s，Ubuntu 首跑和重试同挂，本地 Windows 也复现。按键现场是子窗口 EditContext、光标在目标符号上，引用探针返回 3 个结果；`traceKeybinding('shift+f12')` 却是 `editorHasReferenceProvider=true`、`editorTextFocus=false`。
+根因：两个 Electron 文档能同时保留各自的 `activeElement`。记录焦点事件可见：主窗口收到 `focusin`，随后子窗口只收到 `pointerdown` 和 `keydown`，再点已聚焦的输入框不会重发 `focusin`。即使确实换了元素，`focusin` 也晚于 EditContext 在 `focus` 处理器中读取活跃文档的时刻。
+修：Monaco 在主、辅助文档捕获 `focus` 和 `pointerdown` 更新活跃窗口。回归用真实的 `Shift+F12` 打开、聚焦宿主输入框后单按 `Escape` 关闭；不要重试按键或手动 blur 主窗口。
+锚：`patches/monaco-editor@0.55.1.patch`；`workbench/editor/monaco/__tests__/overrideServicesInit.test.ts`；`e2e/specs/window/auxiliaryWindowPeekEscape.spec.ts`。
 
 ---
 - `@parcel/watcher` Windows 多 worker 竞态的长期根治（升级 / 换 watcher / 进一步隔离），替代长期 `--workers=1`（案例 12/16/26/44 的 `@serial` 都是它的 workaround）。

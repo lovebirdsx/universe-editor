@@ -118,6 +118,7 @@ description: 诊断并修复 CI 偶发、本地稳过的 Playwright e2e 失败�
 - 断言全过只挂 teardown 泄漏门、栈在长活服务的自有订阅、同一 sha 早前全绿=`stop` 与 teardown 赛跑 + 订阅没进 DisposableStore（误报），把订阅 `_register` 到服务 → 案例 117
 - 标题栏下拉按 Escape 不关、received 恒 1 且 retry 同形态、失败提交与被测模块无关=全局键位在 document **capture** 阶段命中即 `stopPropagation`，弹窗只在 window 冒泡监听收不到；改成打开中的菜单在 window capture 抢占该键，并用「开编辑器后点击 + Escape」做确定性回归 → 案例 118
 - 语言无关契约（Vim 折叠导航）的前置门控等 JSON worker、received 恒 `regionAtCursor:false` 且 20s 预算耗尽、evaluate 仍毫秒级=provider 挂起时 SyntaxRangeProvider 的缩进 fallback 永不触发；改用纯文本缩进折叠（案例 107/111 的适用边界）→ 案例 119
+- 辅助窗口 `Shift+F12` 后等不到 peek，子文档输入框已聚焦、引用可查但 `editorTextFocus=false`：点击已有焦点的元素不会再发 `focusin`，查 Monaco 的活跃文档 → 案例 120
 
 ## 关键参考路径
 - `apps/editor/e2e/specs/<领域>/` —— 按领域分目录的 e2e spec（文件名不带 `smoke.` 前缀，优先级靠 tag；共享 helper 在 `apps/editor/e2e/pages/`）；`@p0` 阻塞 CI，`@p1` 次级

@@ -15,7 +15,7 @@
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test, expect } from '../../fixtures/coreTypescriptApp.js'
-import type { ElectronApplication, Page } from '@playwright/test'
+import { waitForAuxWindow } from '../../pages/auxiliaryWindow.js'
 
 const CHANNELS = [
   'export interface IRenderChannel {',
@@ -34,19 +34,6 @@ const CHANNELS = [
 
 /** `IRenderChannel` starts at column 18 (`export interface ` is 17 chars). */
 const SYMBOL_POSITION = { line: 1, column: 18 } as const
-
-async function waitForAuxWindow(
-  electronApp: ElectronApplication,
-  workbench: { runCommand(id: string, ...args: unknown[]): Promise<unknown> },
-  command: string,
-): Promise<Page> {
-  const pagePromise = electronApp.waitForEvent('window')
-  await workbench.runCommand(command)
-  const child = (await pagePromise) as Page
-  await child.waitForLoadState('domcontentloaded')
-  await expect(child.locator('[data-testid="part-editorArea"]')).toBeVisible()
-  return child
-}
 
 test.describe('@p1 auxiliary window peek escape', () => {
   test.use({
@@ -104,24 +91,23 @@ test.describe('@p1 auxiliary window peek escape', () => {
     await child.bringToFront()
     await child.locator('.monaco-editor').first().click()
 
-    await page.evaluate(
-      ([line, column]) => window.__E2E__!.setActiveEditorSelection(line, column, line, column),
-      [SYMBOL_POSITION.line, SYMBOL_POSITION.column] as const,
-    )
-    // E2E windows never take real OS focus and every document reports
-    // `hasFocus()`, so blur the main document to make the auxiliary window the
-    // one key dispatch and active-editor resolution target.
-    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur())
-
+    expect(
+      await page.evaluate(
+        ([line, column]) => window.__E2E__!.setActiveEditorSelection(line, column, line, column),
+        [SYMBOL_POSITION.line, SYMBOL_POSITION.column] as const,
+      ),
+    ).toBe(true)
     await child.keyboard.press('Shift+F12')
-    await expect(child.locator('.reference-zone-widget')).toBeVisible({ timeout: 30_000 })
+    const peek = child.locator('.reference-zone-widget')
+    await expect(peek).toBeVisible({ timeout: 30_000 })
 
-    // Clicking the peek's preview/host editor moves focus out of the reference
-    // tree; Escape must still close the whole peek.
-    await child.evaluate(() =>
-      (document.querySelector('.native-edit-context') as HTMLElement | null)?.focus(),
-    )
+    // 从宿主输入框按 Escape，而不是从有独立关闭键的引用树按。
+    const editorInput = child
+      .getByRole('textbox', { name: 'Editor content', exact: true })
+      .and(child.locator(':not(.reference-zone-widget *)'))
+    await editorInput.focus()
+    await expect(editorInput).toBeFocused()
     await child.keyboard.press('Escape')
-    await expect(child.locator('.reference-zone-widget')).toBeHidden({ timeout: 15_000 })
+    await expect(peek).toBeHidden({ timeout: 15_000 })
   })
 })
