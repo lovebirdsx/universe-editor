@@ -142,6 +142,8 @@ vi.mock('../../editor/vim/attachVim.js', () => ({
   attachVim: vi.fn(() => ({ controller: {}, dispose: vi.fn() })),
 }))
 
+vi.mock('../../editor/monaco/attachDiffContextMenu.js', { spy: true })
+
 import {
   ConfigurationService,
   DisposableStore,
@@ -162,6 +164,7 @@ import { IVimModeService } from '../../../services/vim/vimModeService.js'
 import { IVimInputMethodService } from '../../../../shared/ipc/vimInputMethodService.js'
 import { ServicesContext } from '../../useService.js'
 import { EditorGroupContext } from '../../editor/EditorGroupContext.js'
+import { attachDiffContextMenu } from '../../editor/monaco/attachDiffContextMenu.js'
 import { attachVim } from '../../editor/vim/attachVim.js'
 import { editorVimSurfaceKey } from '../../editor/vim/vimSurfaceKeys.js'
 import { SwarmDiffEditor } from '../SwarmDiffEditor.js'
@@ -529,7 +532,9 @@ describe('SwarmDiffEditor', () => {
     expect(options.inputMethodService).toBe(vim.vimInputMethodService)
   })
 
-  it('opens the modified pane’s native context menu for m', async () => {
+  it('opens the snapshot pane’s Diff menu at the Vim cursor for m', async () => {
+    const openAtCursor = vi.fn(() => true)
+    vi.mocked(attachDiffContextMenu).mockReturnValueOnce({ openAtCursor, dispose: vi.fn() })
     const vim = createVimServices()
     render(
       <ServicesContext.Provider value={createInstantiationService({ vim })}>
@@ -541,12 +546,13 @@ describe('SwarmDiffEditor', () => {
     const editor = await waitForDiffEditor()
 
     const options = vi.mocked(attachVim).mock.calls[0]![0]
-    expect(options.showContextMenu?.({ line: 1, column: 1 })).toBe(true)
+    expect(options.showContextMenu?.({ line: 4, column: 2 })).toBe(true)
     const modified = editor.getModifiedEditor() as { trigger: ReturnType<typeof vi.fn> }
-    expect(modified.trigger).toHaveBeenCalledWith('vim', 'editor.action.showContextMenu', null)
+    expect(openAtCursor).toHaveBeenCalledWith(modified, { lineNumber: 4, column: 2 })
+    expect(modified.trigger).not.toHaveBeenCalled()
   })
 
-  it('routes ]c / [c through the command service', async () => {
+  it('keeps Vim symbol navigation off depot snapshots while routing change navigation', async () => {
     const commandService = { _serviceBrand: undefined, executeCommand: vi.fn(async () => []) }
     render(
       <ServicesContext.Provider
@@ -563,6 +569,10 @@ describe('SwarmDiffEditor', () => {
     await waitForDiffEditor()
 
     const options = vi.mocked(attachVim).mock.calls[0]![0]
+    commandService.executeCommand.mockClear()
+    expect(options.executeSymbolNavigation).toBeDefined()
+    options.executeSymbolNavigation!('editor.action.revealDeclaration')
+    expect(commandService.executeCommand).not.toHaveBeenCalled()
     await options.executeCommand?.('workbench.action.editor.nextChange')
     expect(commandService.executeCommand).toHaveBeenCalledWith(
       'workbench.action.editor.nextChange',

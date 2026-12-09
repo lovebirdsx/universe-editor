@@ -113,6 +113,7 @@ export class HistoryService extends Disposable implements IHistoryService {
   private readonly _back: IHistoryStackEntry[] = []
   private readonly _forward: IHistoryStackEntry[] = []
   private readonly _jumpEntries = new WeakSet<EditorEntryInput>()
+  private _openingTarget: URI | undefined
   // Resources we are currently navigating to (via goBack/goForward), each with
   // the wall-clock deadline until which records for it are swallowed. A single
   // navigation produces multiple records for its target; all are ignored until
@@ -132,10 +133,32 @@ export class HistoryService extends Disposable implements IHistoryService {
     super()
   }
 
+  openJumpTarget<T>(resource: URI, open: () => T): T {
+    const previous = this._openingTarget
+    this._openingTarget = resource
+    try {
+      return open()
+    } finally {
+      this._openingTarget = previous
+    }
+  }
+
   record(entry: EditorEntryInput): void {
     const reviveResource =
       entry.resource instanceof URI ? entry.resource : (URI.revive(entry.resource) as URI)
     if (!reviveResource) return
+    if (!entry.selection && this._uriIdentity.isEqual(reviveResource, this._openingTarget)) return
+    // Closing a failed destination reactivates the tab we are still on in history.
+    // A placeholder for that same stop must not invalidate Forward.
+    const current = this._back.at(-1)
+    if (
+      !entry.selection &&
+      this._forward.length &&
+      current &&
+      !isViewEntry(current) &&
+      this._canMerge(current, entry)
+    )
+      return
     const key = reviveResource.toString()
     const deadline = this._suppressed.get(key)
     if (deadline !== undefined) {
@@ -156,14 +179,19 @@ export class HistoryService extends Disposable implements IHistoryService {
   }
 
   recordJump(
-    editor: Omit<EditorEntryInput, 'selection'>,
-    origin: IHistorySelection,
-    target: IHistorySelection,
+    origin: EditorEntryInput & { selection: IHistorySelection },
+    target: EditorEntryInput & { selection: IHistorySelection },
   ): void {
-    if (sameSelection(origin, target)) return
-    this._suppressed.delete(editor.resource.toString())
-    this._appendEditor({ ...editor, selection: origin }, true)
-    this._appendEditor({ ...editor, selection: target }, true)
+    if (
+      this._uriIdentity.isEqual(origin.resource, target.resource) &&
+      origin.editorId === target.editorId &&
+      origin.groupId === target.groupId &&
+      sameSelection(origin.selection, target.selection)
+    )
+      return
+    this._suppressed.clear()
+    this._appendEditor(origin, true)
+    this._appendEditor(target, true)
     this._finishRecord()
   }
 

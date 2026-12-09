@@ -1316,6 +1316,8 @@ export interface E2EProbe {
   ): { x: number; y: number } | undefined
   /** Whether both definition and reference providers have registered for this language. */
   hasSymbolLocationProviders(languageId: string): boolean
+  /** Register an independent Monaco declaration provider on the active modified model for this test. */
+  installDiffDeclarationProvider(symbol: string, declarationLine: number): boolean
   /**
    * Original/modified text as currently rendered by the active diff editor's live
    * Monaco models (the on-screen truth, not the input's snapshot fields). Undefined
@@ -1338,7 +1340,7 @@ export interface E2EProbe {
    * when the active editor is not an editable diff. Backs the editable-diff save
    * spec's edit → dirty → save round-trip without driving Monaco's DOM.
    */
-  setActiveDiffModifiedText(text: string): boolean
+  setActiveDiffModifiedText(text: string): Promise<boolean>
   // -- Dirty-diff inline peek (quick diff widget) ---------------------------
   /**
    * Open the inline dirty-diff peek at the active editor's given line (the change
@@ -1962,7 +1964,7 @@ export interface E2EProbe {
    */
   getCompletions(uri: string, lineNumber: number, column: number): Promise<readonly string[]>
   /** Reference location URIs at a 1-based position (Shift+F12 backing). */
-  getMarkdownReferences(uri: string, lineNumber: number, column: number): Promise<readonly string[]>
+  getReferences(uri: string, lineNumber: number, column: number): Promise<readonly string[]>
   /**
    * Run the registered markdown `documentPasteEditProvider` with a single
    * `mime`/`data` entry over `selection` (default empty caret at 1:1) and return

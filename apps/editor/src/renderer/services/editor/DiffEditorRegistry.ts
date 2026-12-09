@@ -11,6 +11,8 @@
 import { Emitter } from '@universe-editor/platform'
 import type { DisposableStore, EditorInput, ITextEditorSelection } from '@universe-editor/platform'
 import type { monaco } from '../../workbench/editor/monaco/MonacoLoader.js'
+import { DiffEditorInput } from './DiffEditorInput.js'
+import { bindEditorKeybindingContext } from '../../workbench/editor/monaco/editorKeybindingContext.js'
 
 export type RevealModifiedSelection = (
   selection: ITextEditorSelection,
@@ -18,9 +20,11 @@ export type RevealModifiedSelection = (
 ) => void
 
 interface Registration {
+  unbind: () => void
   editor: monaco.editor.IStandaloneDiffEditor
   groupId: number | undefined
   revealModifiedSelection: RevealModifiedSelection | undefined
+  lastFocusedSide: 'original' | 'modified'
 }
 
 class DiffEditorRegistryImpl {
@@ -36,8 +40,41 @@ class DiffEditorRegistryImpl {
   ): void {
     const list = this._map.get(input) ?? []
     const existing = list.findIndex((r) => r.editor === editor)
-    if (existing !== -1) list.splice(existing, 1)
-    list.push({ editor, groupId, revealModifiedSelection })
+    if (existing !== -1) list.splice(existing, 1)[0]?.unbind()
+    const original = editor.getOriginalEditor?.()
+    const modified = editor.getModifiedEditor?.()
+    const unbindOriginal =
+      original && bindEditorKeybindingContext(input, original, groupId, () => false)
+    const unbindModified =
+      modified &&
+      bindEditorKeybindingContext(input, modified, groupId, () => {
+        const model = modified.getModel()
+        return (
+          !!model &&
+          !model.isDisposed() &&
+          input instanceof DiffEditorInput &&
+          input.peekModifiedModel() === model
+        )
+      })
+    const registration: Registration = {
+      editor,
+      groupId,
+      revealModifiedSelection,
+      lastFocusedSide: original?.hasTextFocus?.() ? 'original' : 'modified',
+      unbind: () => {
+        unbindOriginal?.()
+        unbindModified?.()
+        originalFocus?.dispose()
+        modifiedFocus?.dispose()
+      },
+    }
+    const originalFocus = original?.onDidFocusEditorText?.(() => {
+      registration.lastFocusedSide = 'original'
+    })
+    const modifiedFocus = modified?.onDidFocusEditorText?.(() => {
+      registration.lastFocusedSide = 'modified'
+    })
+    list.push(registration)
     this._map.set(input, list)
     this._onDidChange.fire(input)
   }
@@ -47,7 +84,7 @@ class DiffEditorRegistryImpl {
     if (!list) return
     const index = list.findIndex((r) => r.editor === editor)
     if (index === -1) return
-    list.splice(index, 1)
+    list.splice(index, 1)[0]?.unbind()
     if (list.length === 0) {
       this._map.delete(input)
     }
@@ -56,6 +93,24 @@ class DiffEditorRegistryImpl {
 
   get(input: EditorInput, groupId?: number): monaco.editor.IStandaloneDiffEditor | undefined {
     return this._getRegistration(input, groupId)?.editor
+  }
+
+  getSymbolNavigationEditor(
+    input: DiffEditorInput,
+    groupId: number,
+  ): monaco.editor.ICodeEditor | undefined {
+    const registration = this._getRegistration(input, groupId)
+    if (!registration) return undefined
+    const modified = registration.editor.getModifiedEditor()
+    if (
+      registration.editor.getOriginalEditor().hasTextFocus() ||
+      (!modified.hasTextFocus() && registration.lastFocusedSide === 'original')
+    )
+      return undefined
+    const model = modified.getModel()
+    return model && !model.isDisposed() && model === input.peekModifiedModel()
+      ? modified
+      : undefined
   }
 
   getModifiedSelectionRevealer(

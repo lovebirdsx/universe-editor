@@ -69,12 +69,13 @@ const EDITOR_MOUNT_TIMEOUT_MS = 30_000
 export async function waitForFileEditor(
   input: EditorInput,
   disposables?: DisposableStore,
+  groupId?: number,
 ): Promise<monaco.editor.IStandaloneCodeEditor | undefined> {
   return new Promise((resolve) =>
     whenEditorRegistered(
       input,
       FileEditorRegistry.onDidChange,
-      () => FileEditorRegistry.get(input),
+      () => FileEditorRegistry.get(input, groupId),
       resolve,
       disposables,
     ),
@@ -158,9 +159,9 @@ export async function revealSelectionInInput(
   input: EditorInput,
   selection: ITextEditorSelection,
   disposables?: DisposableStore,
-  options?: RevealSelectionOptions,
+  options?: RevealSelectionOptions & { readonly groupId?: number },
 ): Promise<void> {
-  const editor = await waitForFileEditor(input, disposables)
+  const editor = await waitForFileEditor(input, disposables, options?.groupId)
   if (editor) applyEditorSelection(editor, selection, options)
 }
 

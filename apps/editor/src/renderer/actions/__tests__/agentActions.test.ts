@@ -409,10 +409,6 @@ describe('Agent timeline navigation actions', () => {
     expect(w.moveTimeline).toHaveBeenCalledWith('first')
   })
 
-  // The prompt input is an embedded Monaco editor, so while it has focus both
-  // `editorTextFocus` and `acpChatFocused` hold. findWordAtCursor binds the same
-  // Alt+Up/Down keys at the default weight (when `editorTextFocus && !findWidgetVisible`),
-  // so the timeline nav binding must outrank it regardless of registration order.
   it('binds Alt+Up/Down to timeline nav over findWordAtCursor while the prompt input has focus', () => {
     disposables.push(registerAction2(FocusPreviousAcpTimelineItemAction))
     disposables.push(registerAction2(FocusNextAcpTimelineItemAction))
@@ -420,7 +416,7 @@ describe('Agent timeline navigation actions', () => {
     disposables.push(registerAction2(FindWordAtCursorNextAction))
 
     const ctx = new ContextKeyService()
-    ctx.createKey<boolean>('editorTextFocus', true)
+    ctx.createKey<boolean>('acpPromptInputFocused', true)
     ctx.createKey<boolean>('acpChatFocused', true)
     ctx.createKey<boolean>('hasActiveEditor', true)
 
@@ -432,9 +428,6 @@ describe('Agent timeline navigation actions', () => {
     )
   })
 
-  // Reverse case: a normal text editor has focus (editorTextFocus holds, the chat
-  // doesn't). Alt+Up/Down must stay with findWordAtCursor — the scoped weight
-  // must not leak outside ACP_NAV_WHEN.
   it('keeps Alt+Up/Down with findWordAtCursor in a normal editor (no acpChatFocused)', () => {
     disposables.push(registerAction2(FocusPreviousAcpTimelineItemAction))
     disposables.push(registerAction2(FocusNextAcpTimelineItemAction))
@@ -442,7 +435,7 @@ describe('Agent timeline navigation actions', () => {
     disposables.push(registerAction2(FindWordAtCursorNextAction))
 
     const ctx = new ContextKeyService()
-    ctx.createKey<boolean>('editorTextFocus', true)
+    ctx.createKey<boolean>('fileEditorTextFocus', true)
     ctx.createKey<boolean>('hasActiveEditor', true)
     ctx.createKey<boolean>('editorAreaFocus', true)
     ctx.createKey<string>('activeEditorTypeId', 'some.other.editor')

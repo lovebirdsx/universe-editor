@@ -12,6 +12,8 @@ import {
   URI,
 } from '@universe-editor/platform'
 
+export const FILE_INPUT_TEXT_FOCUS = "editorTextFocus && activeEditorTypeId == 'file'"
+
 export interface ITabTarget {
   readonly group: IEditorGroup
   readonly editor: EditorInput

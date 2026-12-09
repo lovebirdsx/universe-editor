@@ -8,17 +8,21 @@
  *  "Model not found" for files the user hasn't opened.
  *--------------------------------------------------------------------------------------------*/
 
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { editor } from 'monaco-editor'
 
 const rec = vi.hoisted(() => {
   const order: string[] = []
   const state: { initOverrides?: Record<string, unknown> } = {}
+  const focusedEditor = vi.fn<() => editor.ICodeEditor | null>().mockReturnValue(null)
   return {
     order,
     state,
+    focusedEditor,
     reset() {
       order.length = 0
       delete state.initOverrides
+      focusedEditor.mockReset().mockReturnValue(null)
     },
   }
 })
@@ -78,7 +82,13 @@ vi.mock('monaco-editor/esm/vs/editor/standalone/browser/standaloneServices.js', 
     },
     // The hover guard resolves the root IInstantiationService right after
     // initialize; a no-op createInstance keeps this ordering test focused.
-    get: () => ({ createInstance: () => ({ dispose: () => {} }) }),
+    get: (id: unknown) => {
+      if (String(id) === 'codeEditorService') {
+        rec.order.push('resolveCodeEditorService')
+        return { getFocusedCodeEditor: rec.focusedEditor }
+      }
+      return { createInstance: () => ({ dispose: () => {} }) }
+    },
   },
 }))
 
@@ -86,18 +96,14 @@ vi.mock('monaco-editor/esm/vs/editor/standalone/browser/standaloneServices.js', 
 vi.mock('../monacoActionsBridge.js', () => ({ bridgeAllMonacoActions: () => Promise.resolve() }))
 vi.mock('../monacoNlsBootstrap.js', () => ({ applyMonacoNls: () => {} }))
 
-afterEach(() => {
+beforeEach(() => {
+  // The renderer setup pre-warms the loader. Each test drives its own first initialization.
   vi.resetModules()
   rec.reset()
 })
 
 describe('MonacoLoader override-services initialization', () => {
   it('initializes StandaloneServices with our overrides before any service is resolved', async () => {
-    // The renderer setup file pre-warms a separate MonacoLoader instance (with no
-    // overrides). Reset the module graph so we drive a fresh loader, then clear
-    // anything the pre-warm recorded.
-    vi.resetModules()
-    rec.reset()
     const { MonacoLoader } = await import('../MonacoLoader.js')
     const bulk = { __bulk: true }
     const text = { __text: true }
@@ -123,5 +129,84 @@ describe('MonacoLoader override-services initialization', () => {
     // overflow:hidden container and find-widget tooltips get clipped.
     const { monacoWorkbenchLayoutService } = await import('../monacoWorkbenchLayoutService.js')
     expect(rec.state.initOverrides?.['layoutService']).toBe(monacoWorkbenchLayoutService)
+
+    // StandaloneCodeEditor checks instanceof when supplying the active editor to a command.
+    const { StandaloneCodeEditorService } =
+      await import('monaco-editor/esm/vs/editor/standalone/browser/standaloneCodeEditorService.js')
+    const { workbenchCodeEditorService } = await import('../monacoWorkbenchCodeEditorService.js')
+    expect(rec.state.initOverrides?.['codeEditorService']).toBe(workbenchCodeEditorService)
+    expect(workbenchCodeEditorService.ctor.prototype).toBeInstanceOf(StandaloneCodeEditorService)
+  })
+
+  it('returns null for a cancelled workbench open without falling through to the source editor', async () => {
+    const { workbenchCodeEditorService } = await import('../monacoWorkbenchCodeEditorService.js')
+    const { CancelledCodeEditorOpen } = await import('../monacoErrorRouting.js')
+    const service = new workbenchCodeEditorService.ctor({ createKey: () => ({}) }, {})
+    const getModel = vi.fn()
+    const source = { getModel } as unknown as editor.ICodeEditor
+    const input = { resource: { toString: () => 'file:///a.ts' } } as Parameters<
+      typeof service.openCodeEditor
+    >[0]
+    const cancel = service.registerCodeEditorOpenHandler(async () => {
+      throw new CancelledCodeEditorOpen()
+    })
+    try {
+      await expect(service.openCodeEditor(input, source, true)).resolves.toBeNull()
+      expect(getModel).not.toHaveBeenCalled()
+    } finally {
+      cancel.dispose()
+      service.dispose()
+    }
+  })
+
+  it('reads current focus on demand without starting Monaco or caching an editor', async () => {
+    const { MonacoLoader } = await import('../MonacoLoader.js')
+    expect(MonacoLoader.getFocusedCodeEditor()).toBeUndefined()
+    expect(rec.order).toEqual([])
+    await MonacoLoader.ensureInitialized()
+    expect(rec.order).not.toContain('resolveCodeEditorService')
+    const focused = { getId: () => 'focused' } as editor.ICodeEditor
+    rec.focusedEditor.mockReturnValueOnce(focused)
+    expect(MonacoLoader.getFocusedCodeEditor()).toBe(focused)
+    expect(MonacoLoader.getFocusedCodeEditor()).toBeUndefined()
+  })
+
+  it('resolves text and widget focus in the document receiving input', async () => {
+    const { workbenchCodeEditorService } = await import('../monacoWorkbenchCodeEditorService.js')
+    const { registerMonacoWindow } =
+      await import('../../../../services/windows/monacoWindowRegistration.js')
+    const service = new workbenchCodeEditorService.ctor({ createKey: () => ({}) }, {})
+    const frame = document.body.appendChild(document.createElement('iframe'))
+    const auxiliary = frame.contentWindow!
+    const registered = await registerMonacoWindow(auxiliary)
+    try {
+      // Electron can report hasFocus on both documents after switching windows.
+      vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+      vi.spyOn(auxiliary.document, 'hasFocus').mockReturnValue(true)
+      const makeEditor = (doc: Document, textFocus: boolean): editor.ICodeEditor =>
+        ({
+          getDomNode: () => doc.body,
+          hasTextFocus: () => textFocus,
+          hasWidgetFocus: () => true,
+        }) as editor.ICodeEditor
+      const main = makeEditor(document, true)
+      const widget = makeEditor(auxiliary.document, false)
+      const nestedWidget = makeEditor(auxiliary.document, false)
+      const text = makeEditor(auxiliary.document, true)
+      const editors = vi.spyOn(service, 'listCodeEditors').mockReturnValue([main, widget, text])
+      auxiliary.document.dispatchEvent(new Event('focusin'))
+      expect(service.getFocusedCodeEditor()).toBe(text)
+      editors.mockReturnValue([main, widget, nestedWidget])
+      expect(service.getFocusedCodeEditor()).toBe(nestedWidget)
+      editors.mockReturnValue([main])
+      expect(service.getFocusedCodeEditor()).toBeNull()
+      document.dispatchEvent(new Event('focusin'))
+      expect(service.getFocusedCodeEditor()).toBe(main)
+    } finally {
+      vi.restoreAllMocks()
+      registered.dispose()
+      frame.remove()
+      service.dispose()
+    }
   })
 })

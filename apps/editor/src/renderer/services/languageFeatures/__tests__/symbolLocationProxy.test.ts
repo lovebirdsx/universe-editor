@@ -18,7 +18,12 @@ import { DiffEditorRegistry } from '../../editor/DiffEditorRegistry.js'
 import { PendingDocumentSync } from '../../extensions/PendingDocumentSync.js'
 import { diffModelUri } from '../../../workbench/editor/diffModelUri.js'
 import type { monaco } from '../../../workbench/editor/monaco/MonacoLoader.js'
-import { createDefinitionProxy, createReferenceProxy } from '../languageProviderProxy.js'
+import {
+  createDefinitionProxy,
+  createImplementationProxy,
+  createReferenceProxy,
+  createTypeDefinitionProxy,
+} from '../languageProviderProxy.js'
 
 vi.mock('../../../workbench/editor/monaco/MonacoLoader.js', () => ({
   MonacoLoader: { get: () => ({ Uri: URI }), peek: () => undefined },
@@ -39,6 +44,8 @@ const store = new DisposableStore()
 function setup() {
   const host = {
     $provideDefinition: vi.fn(async () => [location]),
+    $provideImplementation: vi.fn(async () => [location]),
+    $provideTypeDefinition: vi.fn(async () => [location]),
     $provideReferences: vi.fn(async () => [location]),
   }
   const languages = host as unknown as IExtHostLanguages
@@ -72,6 +79,36 @@ afterEach(() => {
 })
 
 describe('definition and reference positions use the acknowledged document', () => {
+  it.each(['implementation', 'type definition'] as const)(
+    'guards %s queries before dispatch and after their response',
+    async (kind) => {
+      const h = setup()
+      const open = deferred()
+      const reply = deferred<(typeof location)[]>()
+      h.documents.$acceptDocumentOpen.mockReturnValueOnce(open.promise)
+      const request =
+        kind === 'implementation' ? h.host.$provideImplementation : h.host.$provideTypeDefinition
+      request.mockReturnValueOnce(reply.promise)
+      const provide =
+        kind === 'implementation'
+          ? createImplementationProxy(3, h.languages).provideImplementation
+          : createTypeDefinitionProxy(3, h.languages).provideTypeDefinition
+      h.open()
+      const pending = provide(h.model.model, position, CancellationToken.None)
+      await settle()
+      expect(request).not.toHaveBeenCalled()
+      open.resolve()
+      await settle()
+      expect(request).toHaveBeenCalledExactlyOnceWith(3, h.model.model.uri, lspPosition)
+      h.model.edit(0, 0, 'newer text')
+      reply.resolve([location])
+      expect(await pending).toEqual([])
+      const snapshot = store.add(fakeModel(diffModelUri(resource, 'original').toString(), 'old'))
+      expect(await provide(snapshot.model, position, CancellationToken.None)).toEqual([])
+      expect(request).toHaveBeenCalledTimes(1)
+    },
+  )
+
   it('waits for open and the same change batch for concurrent definition and reference queries', async () => {
     const h = setup()
     const open = deferred()

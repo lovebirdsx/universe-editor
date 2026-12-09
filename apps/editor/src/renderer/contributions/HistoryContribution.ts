@@ -47,8 +47,10 @@ import {
   type ILogger,
 } from '@universe-editor/platform'
 import { GoBackAction, GoForwardAction } from '../actions/historyActions.js'
-import { DiffEditorInput } from '../services/editor/DiffEditorInput.js'
-import { DiffEditorRegistry } from '../services/editor/DiffEditorRegistry.js'
+import {
+  captureDiffJumpSource,
+  toHistorySelection,
+} from '../services/history/diffNavigationHistory.js'
 import { FileEditorInput } from '../services/editor/FileEditorInput.js'
 import { installPerWorkbenchDocument } from '../services/windows/workbenchDocumentEvents.js'
 import { FileEditorRegistry } from '../services/editor/FileEditorRegistry.js'
@@ -83,22 +85,6 @@ interface AttachedListener {
   lastLine: number
 }
 
-function toHistorySelection(selection: monaco.IRange | monaco.IPosition): IHistorySelection {
-  return 'startLineNumber' in selection
-    ? {
-        startLine: selection.startLineNumber,
-        startColumn: selection.startColumn,
-        endLine: selection.endLineNumber,
-        endColumn: selection.endColumn,
-      }
-    : {
-        startLine: selection.lineNumber,
-        startColumn: selection.column,
-        endLine: selection.lineNumber,
-        endColumn: selection.column,
-      }
-}
-
 export class HistoryContribution extends Disposable implements IWorkbenchContribution {
   private readonly _listeners = new Map<MonacoLikeEditor, AttachedListener>()
   private readonly _logger: ILogger
@@ -126,15 +112,10 @@ export class HistoryContribution extends Disposable implements IWorkbenchContrib
 
     this._registerMouseNavigation(commandService)
 
-    // Observe (never intervene in) programmatic editor opens: the handler runs
-    // before monaco applies the target selection, so the source's current
-    // selection is exactly the jump origin. Same-model targets always reach
-    // this handler (EditorOpenerContribution returns null for them); a
-    // cross-file open may short-circuit the chain at EditorOpenerContribution
-    // (registered later, so its handler is tried first) — the active-editor
-    // autorun below covers that case.
-    void MonacoLoader.registerCodeEditorOpenHandler((input, source) =>
-      this._onCodeEditorOpen(input, source),
+    // Same-model jumps reach this observer before Monaco applies the selection.
+    // The opener records Diff-to-file transitions at the actual destination.
+    void MonacoLoader.registerCodeEditorOpenHandler((input, source, sideBySide) =>
+      this._onCodeEditorOpen(input, source, sideBySide),
     ).then((disposable) => {
       if (this._store.isDisposed) disposable.dispose()
       else this._register(disposable)
@@ -490,13 +471,22 @@ export class HistoryContribution extends Disposable implements IWorkbenchContrib
   private async _onCodeEditorOpen(
     input: ICodeEditorOpenInput,
     source: monaco.editor.ICodeEditor | null,
+    sideBySide = false,
   ): Promise<null> {
     const selection = input.options?.selection
     if (!source || !selection) return null
     const targetSelection = toHistorySelection(selection)
     const state = this._listeners.get(source as MonacoLikeEditor)
     if (!state) {
-      this._recordDiffJump(source, input.resource, targetSelection)
+      if (!sideBySide && source.getModel()?.uri.toString() === input.resource.toString()) {
+        const origin = captureDiffJumpSource(source)?.origin
+        if (origin) {
+          this._historyService.recordJump(origin, { ...origin, selection: targetSelection })
+          this._logger.debug(
+            `Diff jump in group ${origin.groupId} to line ${targetSelection.startLine}`,
+          )
+        }
+      }
       return null
     }
     // Cancel a pending debounced flush: it would otherwise fire after the
@@ -528,36 +518,5 @@ export class HistoryContribution extends Disposable implements IWorkbenchContrib
       targetUri
     this._historyService.record({ resource: targetResource, selection: targetSelection })
     return null
-  }
-
-  private _recordDiffJump(
-    source: monaco.editor.ICodeEditor,
-    target: monaco.Uri,
-    targetSelection: IHistorySelection,
-  ): void {
-    const model = source.getModel()
-    // Match the exact Monaco model URI, as the default open handler does.
-    if (!model || model.uri.toString() !== target.toString()) return
-    const registration = DiffEditorRegistry.findByModifiedEditor(source)
-    if (!registration) return
-    const { input, groupId } = registration
-    if (!(input instanceof DiffEditorInput) || input.peekModifiedModel() !== model) return
-    const origin = this._readSelection(source)
-    if (!origin) return
-
-    this._historyService.recordJump(
-      {
-        resource: input.resource,
-        typeId: input.typeId,
-        editorId: input.id,
-        serialized: input.serialize(),
-        ...(groupId !== undefined && { groupId }),
-      },
-      origin,
-      targetSelection,
-    )
-    this._logger.debug(
-      `Diff jump in group ${groupId}: ${origin.startLine}:${origin.startColumn} → ${targetSelection.startLine}:${targetSelection.startColumn}`,
-    )
   }
 }

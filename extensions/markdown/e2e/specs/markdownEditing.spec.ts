@@ -23,6 +23,7 @@
 
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { test, expect } from '../fixtures/markdownApp.js'
 import type { WorkbenchPO } from '@universe-editor/e2e-harness'
 import { mkTempDir } from '@universe-editor/e2e-harness'
@@ -69,6 +70,50 @@ function expectEdit(workbench: WorkbenchPO, c: EditCase) {
 }
 
 test.describe('@p1 markdown editing commands', () => {
+  test('Enter continues a Markdown list in the file and inserts a newline in its live Diff @regression', async ({
+    page,
+    workbench,
+  }) => {
+    await workbench.waitForRestored()
+    const { dir, mdPath } = writeWorkspace()
+    const text = '- item'
+    writeFileSync(mdPath, text)
+    await page.evaluate((path) => window.__E2E__!.openWorkspace(path), dir)
+    await page.evaluate((path) => window.__E2E__!.openFileUri(path), mdPath)
+    await expect
+      .poll(() => page.evaluate(() => window.__E2E__!.hasCommand('markdown.editing.onEnter')), {
+        timeout: 20_000,
+      })
+      .toBe(true)
+    await workbench.focusActiveEditorGroup()
+    await workbench.setActiveEditorCursor(1, text.length + 1)
+    await page.keyboard.press('Enter')
+    await expect.poll(() => workbench.getActiveEditorText()).toMatch(/^- item\r?\n- $/)
+
+    await workbench.setActiveEditorText(text)
+    const uri = pathToFileURL(mdPath).toString()
+    await workbench.runCommand('_workbench.openDiff', {
+      title: 'edit.md',
+      originalUri: uri,
+      original: '- old item',
+      modified: text,
+      openableUri: uri,
+      liveModified: true,
+      pinned: true,
+    })
+    const point = await page.waitForFunction(() =>
+      window.__E2E__!.getActiveDiffTextPoint('modified', 1, 3),
+    )
+    const { x, y } = (await point.jsonValue())!
+    await point.dispose()
+    await page.mouse.click(x, y)
+    await page.keyboard.press('End')
+    await page.keyboard.press('Enter')
+    await expect
+      .poll(() => page.evaluate(() => window.__E2E__!.getActiveDiffContent()?.modified))
+      .toMatch(/^- item\r?\n$/)
+  })
+
   test('covers emphasis, headings, tasks, smart lists, renumber, tables, and keybindings', async ({
     page,
     workbench,

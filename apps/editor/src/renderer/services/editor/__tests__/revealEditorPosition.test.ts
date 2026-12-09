@@ -112,6 +112,17 @@ describe('waitForFileEditor', () => {
     await expect(waitForFileEditor(input)).resolves.toBe(editor)
   })
 
+  it('waits for the requested group even when the input is already mounted elsewhere', async () => {
+    const input = new FileEditorInput(URI.file('D:/a.ts'), {} as never)
+    const other = createEditorStub()
+    const requested = createEditorStub()
+    FileEditorRegistry.register(input, other, 1)
+    const pending = waitForFileEditor(input, undefined, 2)
+    FileEditorRegistry.register(input, requested, 2)
+    await expect(pending).resolves.toBe(requested)
+    input.dispose()
+  })
+
   it('settles undefined when the input is disposed before mounting (tab closed)', async () => {
     const input = new FileEditorInput(URI.file('D:/b.ts'), {} as never)
     const pending = waitForFileEditor(input)

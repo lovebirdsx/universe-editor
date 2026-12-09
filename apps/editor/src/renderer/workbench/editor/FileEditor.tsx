@@ -359,6 +359,13 @@ export function FileEditor({ input }: { input: IEditorInput }) {
         setContextMenu({ ...at, keyboard: true })
         return true
       },
+      executeSymbolNavigation: (id) => {
+        const input = fileInputRef.current
+        if (!(input instanceof FileEditorInput)) return ed.trigger('vim', id, null)
+        const model = ed.getModel()
+        if (group && model)
+          return commandService.executeCommand(id, { input, groupId: group.id, editor: ed, model })
+      },
       getLineHeight: () => ed.getOption(MonacoLoader.get().editor.EditorOption.lineHeight),
       isReadOnly: () => ed.getOption(MonacoLoader.get().editor.EditorOption.readOnly) === true,
       flash: {

@@ -136,102 +136,102 @@
       {
         "command": "numberedBookmarks.toggleBookmark0",
         "key": "ctrl+shift+0",
-        "when": "editorTextFocus"
+        "when": "extensionTextEditorFocus"
       },
       {
         "command": "numberedBookmarks.toggleBookmark1",
         "key": "ctrl+shift+1",
-        "when": "editorTextFocus"
+        "when": "extensionTextEditorFocus"
       },
       {
         "command": "numberedBookmarks.toggleBookmark2",
         "key": "ctrl+shift+2",
-        "when": "editorTextFocus"
+        "when": "extensionTextEditorFocus"
       },
       {
         "command": "numberedBookmarks.toggleBookmark3",
         "key": "ctrl+shift+3",
-        "when": "editorTextFocus"
+        "when": "extensionTextEditorFocus"
       },
       {
         "command": "numberedBookmarks.toggleBookmark4",
         "key": "ctrl+shift+4",
-        "when": "editorTextFocus"
+        "when": "extensionTextEditorFocus"
       },
       {
         "command": "numberedBookmarks.toggleBookmark5",
         "key": "ctrl+shift+5",
-        "when": "editorTextFocus"
+        "when": "extensionTextEditorFocus"
       },
       {
         "command": "numberedBookmarks.toggleBookmark6",
         "key": "ctrl+shift+6",
-        "when": "editorTextFocus"
+        "when": "extensionTextEditorFocus"
       },
       {
         "command": "numberedBookmarks.toggleBookmark7",
         "key": "ctrl+shift+7",
-        "when": "editorTextFocus"
+        "when": "extensionTextEditorFocus"
       },
       {
         "command": "numberedBookmarks.toggleBookmark8",
         "key": "ctrl+shift+8",
-        "when": "editorTextFocus"
+        "when": "extensionTextEditorFocus"
       },
       {
         "command": "numberedBookmarks.toggleBookmark9",
         "key": "ctrl+shift+9",
-        "when": "editorTextFocus"
+        "when": "extensionTextEditorFocus"
       },
       {
         "command": "numberedBookmarks.jumpToBookmark0",
         "key": "ctrl+0",
-        "when": "editorTextFocus"
+        "when": "extensionTextEditorFocus"
       },
       {
         "command": "numberedBookmarks.jumpToBookmark1",
         "key": "ctrl+1",
-        "when": "editorTextFocus"
+        "when": "extensionTextEditorFocus"
       },
       {
         "command": "numberedBookmarks.jumpToBookmark2",
         "key": "ctrl+2",
-        "when": "editorTextFocus"
+        "when": "extensionTextEditorFocus"
       },
       {
         "command": "numberedBookmarks.jumpToBookmark3",
         "key": "ctrl+3",
-        "when": "editorTextFocus"
+        "when": "extensionTextEditorFocus"
       },
       {
         "command": "numberedBookmarks.jumpToBookmark4",
         "key": "ctrl+4",
-        "when": "editorTextFocus"
+        "when": "extensionTextEditorFocus"
       },
       {
         "command": "numberedBookmarks.jumpToBookmark5",
         "key": "ctrl+5",
-        "when": "editorTextFocus"
+        "when": "extensionTextEditorFocus"
       },
       {
         "command": "numberedBookmarks.jumpToBookmark6",
         "key": "ctrl+6",
-        "when": "editorTextFocus"
+        "when": "extensionTextEditorFocus"
       },
       {
         "command": "numberedBookmarks.jumpToBookmark7",
         "key": "ctrl+7",
-        "when": "editorTextFocus"
+        "when": "extensionTextEditorFocus"
       },
       {
         "command": "numberedBookmarks.jumpToBookmark8",
         "key": "ctrl+8",
-        "when": "editorTextFocus"
+        "when": "extensionTextEditorFocus"
       },
       {
         "command": "numberedBookmarks.jumpToBookmark9",
         "key": "ctrl+9",
-        "when": "editorTextFocus"
+        "when": "extensionTextEditorFocus"
       }
     ],
     "configuration": {

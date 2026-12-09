@@ -714,6 +714,10 @@ function makePromptEditor(
     onDidBlurEditorText: (cb: () => void) => listen(blurListeners, cb),
     onDidFocusEditorWidget: (cb: () => void) => listen(widgetFocusListeners, cb),
     onDidBlurEditorWidget: (cb: () => void) => listen(widgetBlurListeners, cb),
+    hasTextFocus: () => {
+      const focused = container.ownerDocument.activeElement
+      return current !== null && (focused === nativeEditContext || focused === ta)
+    },
     // Real semantics (codeEditorWidget.js): false while no model is attached,
     // otherwise true when DOM focus sits anywhere inside the editor (the text
     // input, the find widget, an overflow widget) — hence `contains`, mirroring

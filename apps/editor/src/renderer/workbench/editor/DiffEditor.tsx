@@ -25,6 +25,7 @@ import {
 import { useOptionalService, useService } from '../useService.js'
 import type { monaco } from './monaco/MonacoLoader.js'
 import { MonacoLoader } from './monaco/MonacoLoader.js'
+import { attachDiffContextMenu } from './monaco/attachDiffContextMenu.js'
 import { attachVim, type VimAttachment } from './vim/attachVim.js'
 import { openNativeEditorContextMenu } from './vim/nativeContextMenu.js'
 import { editorVimSurfaceKey } from './vim/vimSurfaceKeys.js'
@@ -275,6 +276,18 @@ export function DiffEditor({ input }: { input: IEditorInput }) {
       group?.id,
       modifiedEditable ? viewState.revealModifiedSelection : undefined,
     )
+    const contextMenu =
+      group && commandService && containerRef.current
+        ? attachDiffContextMenu(
+            containerRef.current,
+            ed,
+            diffInput,
+            group.id,
+            monacoNs,
+            commandService,
+            contextKeyService,
+          )
+        : undefined
 
     // Vim on the modified side, whether the right pane is the live working-tree
     // buffer or a read-only snapshot (commit changes, timeline revisions, depot
@@ -294,17 +307,28 @@ export function DiffEditor({ input }: { input: IEditorInput }) {
         inputMethodService: vimInputMethodService,
         getLineHeight: () =>
           modifiedEditor.getOption(MonacoLoader.get().editor.EditorOption.lineHeight),
-        showContextMenu: () =>
-          openNativeEditorContextMenu(
-            modifiedEditor,
-            MonacoLoader.get().editor.EditorOption.contextmenu,
-          ),
+        showContextMenu: (anchor) =>
+          contextMenu?.openAtCursor(modifiedEditor, {
+            lineNumber: anchor.line,
+            column: anchor.column,
+          }) ??
+          openNativeEditorContextMenu(modifiedEditor, monacoNs.editor.EditorOption.contextmenu),
         isReadOnly: () =>
           modifiedEditor.getOption(MonacoLoader.get().editor.EditorOption.readOnly) === true,
         ...(commandService !== undefined
           ? {
               executeCommand: (id: string, args?: unknown) =>
                 commandService.executeCommand(id, args),
+              executeSymbolNavigation: (id: string) => {
+                const model = modifiedEditor.getModel()
+                if (group && model)
+                  return commandService.executeCommand(id, {
+                    input: diffInput,
+                    groupId: group.id,
+                    editor: modifiedEditor,
+                    model,
+                  })
+              },
             }
           : {}),
       })
@@ -347,6 +371,7 @@ export function DiffEditor({ input }: { input: IEditorInput }) {
         viewStateRef.current = null
       }
       DiffEditorRegistry.unregister(diffInput, ed)
+      contextMenu?.dispose()
       vim?.dispose()
       if (vimRef.current === vim) vimRef.current = null
       if (group !== null && groupsService.groups?.includes?.(group) === false) {

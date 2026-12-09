@@ -118,17 +118,14 @@ function registerDiff(input: DiffEditorInput, groupId: number) {
 function recordDiffJump(history: IHistoryService, diff: DiffEditorInput, groupId: number) {
   const origin = { startLine: 7, startColumn: 3, endLine: 7, endColumn: 9 }
   const target = { startLine: 3, startColumn: 1, endLine: 3, endColumn: 1 }
-  history.recordJump(
-    {
-      resource: diff.resource,
-      typeId: diff.typeId,
-      serialized: diff.serialize(),
-      editorId: diff.id,
-      groupId,
-    },
-    origin,
-    target,
-  )
+  const editor = {
+    resource: diff.resource,
+    typeId: diff.typeId,
+    serialized: diff.serialize(),
+    editorId: diff.id,
+    groupId,
+  }
+  history.recordJump({ ...editor, selection: origin }, { ...editor, selection: target })
 }
 
 describe('History navigation actions', () => {
@@ -199,6 +196,23 @@ describe('History navigation actions', () => {
     // More than the history holds stops at the oldest / newest entry.
     await runCommand(inst, GoForwardAction, disposables, { count: 5 })
     expect(groups.activeGroup.activeEditor).toBe(inputs[2])
+  })
+
+  it('reopens a closed definition in its recorded side group on Forward', async () => {
+    const { groups, history, inst } = setup()
+    const source = groups.activeGroup
+    const side = groups.addGroup(source, GroupDirection.Right)
+    side.openEditor(inst.createInstance(FileEditorInput, URI.file('/keep.ts')), { pinned: true })
+    const origin = inst.createInstance(FileEditorInput, URI.file('/source.ts'))
+    source.openEditor(origin, { pinned: true })
+    groups.activateGroup(source)
+    const target = URI.file('/closed.ts')
+    history.record({ resource: origin.resource, groupId: source.id })
+    history.record({ resource: target, groupId: side.id, typeId: FileEditorInput.TYPE_ID })
+    await runCommand(inst, GoBackAction, disposables)
+    await runCommand(inst, GoForwardAction, disposables)
+    expect(groups.activeGroup).toBe(side)
+    expect(side.activeEditor?.resource?.toString()).toBe(target.toString())
   })
 
   it('GoBack activates the existing tab when the previous file is still open and pinned', async () => {
@@ -534,11 +548,15 @@ describe('History navigation actions', () => {
     const inputA = inst.createInstance(FileEditorInput, uriA)
     groups.activeGroup.openEditor(inputA, { pinned: true, activate: true })
     // A mounted Monaco instance so the reveal resolves immediately.
-    FileEditorRegistry.register(inputA, {
-      setSelection: vi.fn(),
-      revealRangeInCenterIfOutsideViewport: vi.fn(),
-      focus: vi.fn(),
-    } as never)
+    FileEditorRegistry.register(
+      inputA,
+      {
+        setSelection: vi.fn(),
+        revealRangeInCenterIfOutsideViewport: vi.fn(),
+        focus: vi.fn(),
+      } as never,
+      groups.activeGroup.id,
+    )
 
     await runCommand(inst, GoBackAction, disposables)
     expect(groups.activeGroup.activeEditor).toBe(inputA)

@@ -20,21 +20,37 @@ import {
   Action2,
   IEditorGroupsService,
   IProgressService,
+  MenuId,
   ProgressLocation,
   localize,
   localize2,
-  type IAction2Keybinding,
   type IAction2Options,
+  type EditorInput,
   type ILocalizedString,
   type ServicesAccessor,
 } from '@universe-editor/platform'
 import { FileEditorInput } from '../services/editor/FileEditorInput.js'
 import { FileEditorRegistry } from '../services/editor/FileEditorRegistry.js'
+import { DiffEditorInput } from '../services/editor/DiffEditorInput.js'
+import { DiffEditorRegistry } from '../services/editor/DiffEditorRegistry.js'
 import { ILanguageFeaturesService } from '../services/languageFeatures/LanguageFeaturesService.js'
+import { MonacoLoader, type monaco } from '../workbench/editor/monaco/MonacoLoader.js'
+import {
+  getMountedEditorGroupId,
+  getPaneContext,
+} from '../workbench/editor/monaco/editorKeybindingContext.js'
+
+export interface SymbolNavigationContext {
+  readonly input: EditorInput
+  readonly groupId: number
+  readonly editor: monaco.editor.ICodeEditor
+  readonly model: monaco.editor.ITextModel
+}
 
 interface NavCommandDef {
   /** Monaco/VSCode command id, reused verbatim as our Action2 id. */
   readonly id: string
+  readonly provider: string
   readonly title: ILocalizedString
   /**
    * Project default keybinding, mirroring Monaco's. A 2-element tuple expresses a
@@ -49,52 +65,63 @@ interface NavCommandDef {
 const NAVIGATION_COMMANDS: readonly NavCommandDef[] = [
   {
     id: 'editor.action.revealDefinition',
+    provider: 'editorHasDefinitionProvider',
     title: localize2('action.revealDefinition.title', 'Go to Definition'),
     keybinding: 'f12',
   },
   {
     id: 'editor.action.revealDefinitionAside',
+    provider: 'editorHasDefinitionProvider',
     title: localize2('action.revealDefinitionAside.title', 'Open Definition to the Side'),
     keybinding: ['ctrl+k', 'f12'],
   },
   {
     id: 'editor.action.peekDefinition',
+    provider: 'editorHasDefinitionProvider',
     title: localize2('action.peekDefinition.title', 'Peek Definition'),
     keybinding: 'alt+f12',
   },
   {
     id: 'editor.action.revealDeclaration',
+    provider: 'editorHasDeclarationProvider',
     title: localize2('action.revealDeclaration.title', 'Go to Declaration'),
   },
   {
     id: 'editor.action.peekDeclaration',
+    provider: 'editorHasDeclarationProvider',
     title: localize2('action.peekDeclaration.title', 'Peek Declaration'),
   },
   {
     id: 'editor.action.goToTypeDefinition',
+    provider: 'editorHasTypeDefinitionProvider',
     title: localize2('action.goToTypeDefinition.title', 'Go to Type Definition'),
   },
   {
     id: 'editor.action.peekTypeDefinition',
+    provider: 'editorHasTypeDefinitionProvider',
     title: localize2('action.peekTypeDefinition.title', 'Peek Type Definition'),
   },
   {
     id: 'editor.action.goToImplementation',
+    provider: 'editorHasImplementationProvider',
     title: localize2('action.goToImplementation.title', 'Go to Implementations'),
     keybinding: 'ctrl+f12',
   },
   {
     id: 'editor.action.peekImplementation',
+    provider: 'editorHasImplementationProvider',
     title: localize2('action.peekImplementation.title', 'Peek Implementations'),
     keybinding: 'ctrl+shift+f12',
   },
   {
     id: 'editor.action.goToReferences',
+    provider: 'editorHasReferenceProvider',
     title: localize2('action.goToReferences.title', 'Go to References'),
     keybinding: 'shift+f12',
   },
   {
     id: 'editor.action.referenceSearch.trigger',
+    provider: 'editorHasReferenceProvider',
     title: localize2('action.peekReferences.title', 'Peek References'),
   },
 ]
@@ -103,27 +130,60 @@ const NAVIGATION_COMMANDS: readonly NavCommandDef[] = [
  *  spinner instead of stacking a duplicate per F12 press. */
 let navStartingProgress: Promise<void> | undefined
 
-function runMonacoNavAction(accessor: ServicesAccessor, actionId: string): void {
-  const groups = accessor.get(IEditorGroupsService)
-  const active = groups.activeGroup.activeEditor
-  if (!(active instanceof FileEditorInput)) return
-  const editor = FileEditorRegistry.get(active)
-  if (!editor) return
+export function isSymbolNavigationAction(id: string): boolean {
+  return NAVIGATION_COMMANDS.some((command) => command.id === id)
+}
 
-  // Snapshot the remaining services synchronously — the async progress task below
-  // outlives the accessor (Action2 async-accessor rule), so it can't call get().
+function runMonacoNavAction(
+  accessor: ServicesAccessor,
+  def: NavCommandDef,
+  source?: unknown,
+): void {
+  const groups = accessor.get(IEditorGroupsService)
+  const explicit =
+    source && typeof source === 'object' && 'input' in source
+      ? (source as Partial<SymbolNavigationContext>)
+      : undefined
+  const focused = !explicit ? MonacoLoader.getFocusedCodeEditor() : undefined
+  const groupId = explicit?.groupId ?? (focused && getMountedEditorGroupId(focused))
+  const group =
+    groupId === undefined || groupId === groups.activeGroup.id
+      ? groups.activeGroup
+      : groups.getGroup(groupId)
+  if (!group) return
+  const active = group.activeEditor
+  const resolveEditor = () =>
+    active instanceof DiffEditorInput
+      ? DiffEditorRegistry.getSymbolNavigationEditor(active, group.id)
+      : active instanceof FileEditorInput
+        ? FileEditorRegistry.get(active, group.id)
+        : undefined
+  const editor = resolveEditor()
+  if (!editor) return
+  if (explicit) {
+    if (
+      explicit.input !== active ||
+      explicit.groupId !== group.id ||
+      explicit.editor !== editor ||
+      !explicit.model ||
+      explicit.model !== editor.getModel() ||
+      explicit.model.isDisposed()
+    )
+      return
+  } else {
+    if (focused && (focused !== editor || !focused.hasTextFocus())) return
+    if (!focused && editor.hasWidgetFocus?.() && !editor.hasTextFocus()) return
+  }
+
   const languageFeatures = accessor.get(ILanguageFeaturesService)
   const progress = accessor.get(IProgressService)
-
+  const context = getPaneContext(editor)
+  if (context && !context.getContextKeyValue(def.provider)) return
   editor.focus()
-  // Dispatch the navigation now: the Monaco action awaits its providers, which in
-  // turn block on the language server's `initialize` handshake and resolve once
-  // ready — so the jump fires automatically after startup, no user retry needed.
-  editor.trigger('universe', actionId, {})
+  editor.trigger('universe', def.id, {})
 
-  // If a language server is still starting, the dispatch above is silently
-  // blocked. Surface a status-bar spinner (delayed, so a warm server stays
-  // invisible) that clears once every server settles.
+  // A registered proxy provider waits for its language server's initialize handshake.
+  // Only show the progress indicator while a server is actually starting.
   if (!languageFeatures.hasStartingLanguageServer()) return
   if (navStartingProgress !== undefined) return
 
@@ -143,22 +203,28 @@ function runMonacoNavAction(accessor: ServicesAccessor, actionId: string): void 
 }
 
 function createNavAction(def: NavCommandDef): new () => Action2 {
+  const available = `(activeEditorTypeId == 'file' || diffEditorHasSymbolNavigation) && ${def.provider}`
   const options: IAction2Options = {
     id: def.id,
     title: def.title,
     category: localize2('command.category.go', 'Go'),
     precondition: 'hasActiveEditor',
-    f1: true,
+    menu: { id: MenuId.CommandPalette, when: available },
     ...(def.keybinding !== undefined
-      ? { keybinding: { primary: def.keybinding } as IAction2Keybinding }
+      ? {
+          keybinding: {
+            primary: def.keybinding,
+            when: `(editorTextFocus && ${available}) || (diffEditorTextFocus && !diffEditorHasSymbolNavigation)`,
+          },
+        }
       : {}),
   }
   return class extends Action2 {
     constructor() {
       super(options)
     }
-    override run(accessor: ServicesAccessor): void {
-      runMonacoNavAction(accessor, def.id)
+    override run(accessor: ServicesAccessor, source?: unknown): void {
+      runMonacoNavAction(accessor, def, source)
     }
   }
 }

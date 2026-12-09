@@ -23,13 +23,8 @@ import {
   type IDisposable,
 } from '@universe-editor/platform'
 
-/**
- * The merge editor's result pane sets `editorTextFocus` but mounts outside
- * FileEditorRegistry, so the mirrored handler cannot reach an editor there and
- * would only pop "requires an active text editor" — `!isInMergeEditor` keeps
- * these keys silent instead.
- */
-export const EDITOR_TEXT_FOCUS = 'editorTextFocus && !isInMergeEditor'
+/** The workbench wrappers look up the command target in FileEditorRegistry. */
+export const EDITOR_TEXT_FOCUS = 'fileEditorTextFocus'
 
 export interface IMonacoCommandKeybinding {
   readonly id: string

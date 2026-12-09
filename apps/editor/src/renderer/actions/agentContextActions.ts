@@ -46,6 +46,7 @@ import { toMentionName } from '../services/dnd/resourceDropTransfer.js'
 import { currentRemoteAuthority } from '../services/remote/windowRemoteAuthority.js'
 import { scmResourceArgPath } from '../services/scm/scmResourceArg.js'
 import { CATEGORY } from './_agentShared.js'
+import { FILE_INPUT_TEXT_FOCUS } from './editorActionHelpers.js'
 import {
   captureRevealServices,
   createChatTarget,
@@ -65,7 +66,7 @@ export class AddSelectionToExistingAgentChatAction extends Action2 {
         'Add Selection to Existing Agent Chat',
       ),
       category: CATEGORY,
-      precondition: 'editorTextFocus',
+      precondition: FILE_INPUT_TEXT_FOCUS,
       keybinding: { primary: ['ctrl+k', 'ctrl+l'] },
       f1: true,
     })
@@ -94,7 +95,7 @@ export class AddSelectionToNewAgentChatAction extends Action2 {
       id: AddSelectionToNewAgentChatAction.ID,
       title: localize2('action.agent.addSelectionToNewChat', 'Add Selection to New Agent Chat'),
       category: CATEGORY,
-      precondition: 'editorTextFocus',
+      precondition: FILE_INPUT_TEXT_FOCUS,
       f1: true,
     })
   }

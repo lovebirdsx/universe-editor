@@ -5,12 +5,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   ContextKeyService,
+  DeferredPromise,
   EditorInput as ImportedEditorInput,
   Emitter,
+  GroupDirection,
   ICommandService,
   IConfigurationService,
   IContextKeyService,
   IEditorGroupsService,
+  IEditorResolverService,
   IEditorService,
   IFileService,
   IFocusTrackerService,
@@ -19,6 +22,7 @@ import {
   ILoggerService,
   IStorageService,
   IUriIdentityService,
+  IWindowsService,
   InstantiationService,
   NullLogger,
   ServiceCollection,
@@ -47,11 +51,17 @@ import { FileEditorRegistry } from '../../services/editor/FileEditorRegistry.js'
 import { EditorGroupsService } from '../../services/editor/EditorGroupsService.js'
 import { HistoryService } from '../../services/history/HistoryService.js'
 import { HistoryContribution } from '../HistoryContribution.js'
+import { EditorOpenerContribution } from '../EditorOpenerContribution.js'
+import { CancelledCodeEditorOpen } from '../../workbench/editor/monaco/monacoErrorRouting.js'
+import { IAuxiliaryEditorWindowService } from '../../services/windows/auxiliaryEditorWindowService.js'
+import { IWindowFocusService } from '../../services/windows/windowFocusService.js'
 
 // The contribution registers its open handler through MonacoLoader; capture it
 // here so tests can drive the real registration path without loading monaco.
 const openHandlerState = vi.hoisted(() => ({
-  handler: null as null | ((input: unknown, source: unknown) => Promise<unknown>),
+  handler: null as
+    | null
+    | ((input: unknown, source: unknown, sideBySide?: boolean) => Promise<unknown>),
 }))
 
 vi.mock('../../workbench/editor/monaco/MonacoLoader.js', () => ({
@@ -80,7 +90,7 @@ interface FakeMonacoEditor {
   onDidDispose(cb: () => void): { dispose(): void }
   getPosition(): { lineNumber: number; column: number } | null
   getSelection(): FakeSelection | null
-  getModel(): { uri: URI } | null
+  getModel(): { uri: URI; getVersionId(): number; isDisposed(): boolean } | null
   triggerCursor(): void
   triggerDispose(): void
 }
@@ -103,7 +113,7 @@ function makeFakeEditor(uri: URI): FakeMonacoEditor {
       return m.selection
     },
     getModel() {
-      return { uri: m.uri }
+      return { uri: m.uri, getVersionId: () => 1, isDisposed: () => false }
     },
     triggerCursor() {
       cursorEmitter.fire()
@@ -281,7 +291,7 @@ function labels(list: readonly IHistoryStackEntry[]): string[] {
   )
 }
 
-const activeContributions: HistoryContribution[] = []
+const activeContributions: { dispose(): void }[] = []
 
 interface SetupOptions {
   readonly vimEnabled?: boolean
@@ -298,7 +308,8 @@ function setup(options: SetupOptions = {}) {
   services.set(IContextKeyService, contextKeyService)
   const uriIdentity = new UriIdentityService('linux')
   services.set(IUriIdentityService, uriIdentity)
-  services.set(IEditorGroupsService, new EditorGroupsService())
+  const groups = new EditorGroupsService()
+  services.set(IEditorGroupsService, groups)
   const historyService = new HistoryService(uriIdentity)
   services.set(IHistoryService, historyService)
   const editor = makeFakeEditorService()
@@ -316,6 +327,8 @@ function setup(options: SetupOptions = {}) {
   const contrib = inst.createInstance(HistoryContribution)
   activeContributions.push(contrib)
   return {
+    services,
+    groups,
     historyService,
     contextKeyService,
     inst,
@@ -373,6 +386,167 @@ describe('HistoryContribution', () => {
       URI.file('/b.ts').fsPath,
     ])
   })
+
+  it.each([
+    'revealed',
+    'never mounted',
+    'switched groups',
+    'source reopened',
+    'source edited',
+    'caret moved',
+  ] as const)(
+    'records a Diff side-open only after its file selection lands (%s)',
+    async (outcome) => {
+      const { services, groups, historyService, inst, setActiveEditor } = setup()
+      const left = groups.activeGroup
+      const right = groups.addGroup(left, GroupDirection.Right)
+      const uri = URI.file('/source.ts')
+      const diff = inst.createInstance(
+        DiffEditorInput,
+        uri,
+        'before',
+        'after',
+        undefined,
+        uri,
+        true,
+      )
+      const previous = inst.createInstance(FileEditorInput, URI.file('/previous-right.ts'))
+      const target = inst.createInstance(FileEditorInput, URI.file('/definition.ts'))
+      if (outcome === 'revealed') right.openEditor(previous)
+      left.openEditor(diff)
+      groups.activateGroup(left)
+      setActiveEditor(diff)
+      activeContributions.push(
+        groups.onDidActiveGroupChange((group) => setActiveEditor(group.activeEditor)),
+      )
+      activeContributions.push(
+        right.onDidActiveEditorChange(() => {
+          if (groups.activeGroup === right) setActiveEditor(right.activeEditor)
+        }),
+      )
+
+      const source = makeFakeEditor(uri)
+      source.position = { lineNumber: 7, column: 3 }
+      const sourceModel = source.getModel()
+      vi.spyOn(source, 'getModel').mockReturnValue(sourceModel)
+      vi.spyOn(diff, 'peekModifiedModel').mockReturnValue(sourceModel as never)
+      DiffEditorRegistry.register(diff, { getModifiedEditor: () => source } as never, left.id)
+      historyService.record({ resource: URI.file('/forward.ts') })
+      historyService.goBack()
+      const before = historyService.getBackStack().slice()
+      const forward = historyService.getForwardStack().slice()
+      services.set(IEditorResolverService, { createEditorInput: () => target } as never)
+      services.set(IWindowFocusService, { focusGroup: vi.fn() } as never)
+      services.set(IAuxiliaryEditorWindowService, {} as never)
+      services.set(IWindowsService, {} as never)
+      const stat = new DeferredPromise<void>()
+      services.set(IFileService, {
+        ...makeFileService(),
+        async stat(resource) {
+          await stat.p
+          return { resource, isFile: true, isDirectory: false, size: 10, mtime: 1 }
+        },
+      })
+      activeContributions.push(inst.createInstance(EditorOpenerContribution))
+
+      const sameFile = outcome === 'caret moved'
+      const location = { lineNumber: 4, column: 2 }
+      const open = openHandlerState.handler!(
+        { resource: sameFile ? uri : target.resource, options: { selection: location } },
+        source,
+        true,
+      ).catch((error: unknown) => {
+        if (error instanceof CancelledCodeEditorOpen) return error
+        throw error
+      })
+      if (outcome === 'source reopened') {
+        const reopened = inst.createInstance(
+          DiffEditorInput,
+          uri,
+          'before',
+          'after',
+          undefined,
+          uri,
+          true,
+        )
+        expect(reopened.id).toBe(diff.id)
+        left.closeEditor(diff)
+        left.openEditor(reopened)
+      }
+      if (outcome === 'source edited') vi.spyOn(sourceModel!, 'getVersionId').mockReturnValue(2)
+      if (outcome === 'caret moved') source.position = { lineNumber: 2, column: 3 }
+      stat.complete()
+      if (sameFile) {
+        expect(await open).toBeInstanceOf(CancelledCodeEditorOpen)
+        expect(source.position).toEqual({ lineNumber: 2, column: 3 })
+        expect(historyService.getForwardStack()).toEqual(forward)
+        return
+      }
+      if (outcome === 'source reopened' || outcome === 'source edited') {
+        expect(await open).toBeInstanceOf(CancelledCodeEditorOpen)
+        expect(right.activeEditor).toBeUndefined()
+        expect(historyService.getForwardStack()).toEqual(forward)
+        return
+      }
+      await vi.advanceTimersByTimeAsync(1)
+      expect(groups.activeGroup).toBe(right)
+      expect(right.activeEditor).toBe(target)
+      expect(historyService.getBackStack()).toEqual(before)
+      expect(historyService.getForwardStack()).toEqual(forward)
+      if (outcome === 'never mounted') {
+        await vi.advanceTimersByTimeAsync(30_000)
+        expect(await open).toBeInstanceOf(CancelledCodeEditorOpen)
+        right.closeEditor(target)
+        groups.activateGroup(left)
+        expect(historyService.getBackStack()).toEqual(before)
+        expect(historyService.getForwardStack()).toEqual(forward)
+        return
+      }
+
+      if (outcome === 'switched groups') {
+        const other = inst.createInstance(FileEditorInput, URI.file('/chosen-by-user.ts'))
+        left.openEditor(other)
+        groups.activateGroup(left)
+        expect(await open).toBeInstanceOf(CancelledCodeEditorOpen)
+      }
+      const mounted = makeFakeEditor(target.resource)
+      const model = mounted.getModel()
+      vi.spyOn(mounted, 'getModel').mockReturnValue(model)
+      vi.spyOn(target, 'peekModel').mockReturnValue(model as never)
+      const editor = Object.assign(mounted, {
+        focus: vi.fn(),
+        revealPositionInCenterIfOutsideViewport: vi.fn(),
+        setPosition: vi.fn((pos: { lineNumber: number; column: number }) => {
+          mounted.position = pos
+        }),
+      })
+      FileEditorRegistry.register(target, editor as never, right.id)
+      if (outcome === 'switched groups') {
+        expect(editor.setPosition).not.toHaveBeenCalled()
+        expect(editor.focus).not.toHaveBeenCalled()
+        expect(labels(historyService.getBackStack())).toEqual([
+          diff.resource.path,
+          '/chosen-by-user.ts',
+        ])
+        return
+      }
+      expect(await open).toBe(editor)
+      expect(labels(historyService.getBackStack())).toEqual([
+        `${diff.resource.path}@7`,
+        '/definition.ts@4',
+      ])
+      expect(historyService.goBack()).toMatchObject({
+        editorId: diff.id,
+        groupId: left.id,
+        selection: { startColumn: 3 },
+      })
+      expect(historyService.goForward()).toMatchObject({
+        editorId: target.id,
+        groupId: right.id,
+        selection: { startColumn: 2 },
+      })
+    },
+  )
 
   it('clears history when the workspace scope swaps', () => {
     const { historyService, setActiveEditor, swapWorkspaceScope, inst } = setup()

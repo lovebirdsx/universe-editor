@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   ContextKeyService,
   Emitter,
@@ -13,7 +13,10 @@ import {
 } from '@universe-editor/platform'
 import { ContextKeyContribution } from '../ContextKeyContribution.js'
 import { DiffEditorInput } from '../../services/editor/DiffEditorInput.js'
+import { DiffEditorRegistry } from '../../services/editor/DiffEditorRegistry.js'
 import { FileEditorInput } from '../../services/editor/FileEditorInput.js'
+import { FileEditorRegistry } from '../../services/editor/FileEditorRegistry.js'
+import { SchemaViewerInput } from '../../services/editor/SchemaViewerInput.js'
 import { AcpSessionEditorInput } from '../../services/acp/session/acpSessionEditorInput.js'
 import type { IAcpSessionService } from '../../services/acp/session/acpSessionService.js'
 import type {
@@ -296,6 +299,7 @@ describe('ContextKeyContribution', () => {
   afterEach(() => {
     contribution?.dispose()
     contribution = undefined
+    DiffEditorRegistry._resetForTests()
   })
 
   it('seeds platform keys: exactly one of isWindows/isMac/isLinux is true', () => {
@@ -575,6 +579,110 @@ describe('ContextKeyContribution', () => {
     expect(ctx.get('editorLangId')).toBe('python')
     ctx.dispose()
     input.dispose()
+  })
+
+  it('exposes FileEditor focus for read-only schema tabs and extension text focus only for file inputs', () => {
+    const context = new ContextKeyService()
+    const editors = makeEditorStub()
+    const file = new FileEditorInput(URI.file('/ws/file.ts'), makeFileService())
+    const schema = new SchemaViewerInput('file', '{}')
+    const group = Object.assign(makeGroup(0, [file, schema]), { id: 5 })
+    contribution = new ContextKeyContribution(
+      context,
+      makeHostStub('win32') as never,
+      makeLayoutStub() as never,
+      editors as never,
+      makeGroupsStub([group]) as never,
+      new LifecycleService(),
+      makeLanguageFeaturesStub() as never,
+      makeWorkspaceStub() as never,
+      makeWorkbenchWindowsStub() as never,
+    )
+    const pane = {
+      hasTextFocus: () => true,
+      onDidFocusEditorText: Event.None,
+      onDidBlurEditorText: Event.None,
+      onDidChangeModelLanguage: Event.None,
+      onDidChangeModel: Event.None,
+    } as never
+    for (const input of [file, schema]) {
+      editors.activeEditor.set(input, undefined)
+      FileEditorRegistry.register(input, pane, group.id)
+      expect(context.get('fileEditorTextFocus')).toBe(true)
+      expect(context.get('extensionTextEditorFocus')).toBe(input === file)
+      FileEditorRegistry.unregister(input, pane)
+      expect(context.get('fileEditorTextFocus')).toBe(false)
+      input.dispose()
+    }
+    context.dispose()
+  })
+
+  it('derives live Diff text focus and provider keys for the current side, including after palette blur', () => {
+    const ctx = new ContextKeyService()
+    const editors = makeEditorStub()
+    const uri = URI.file('/ws/a.ts')
+    const input = new DiffEditorInput(uri, '', '', uri, uri, true, makeFileService())
+    const group = Object.assign(makeGroup(0, [input]), { id: 3 })
+    const model = { getLanguageId: () => 'typescript', isDisposed: () => false }
+    vi.spyOn(input, 'peekModifiedModel').mockReturnValue(model as never)
+    const pane = () => {
+      const focus = new Emitter<void>()
+      const blur = new Emitter<void>()
+      return {
+        focus,
+        blur,
+        focused: false,
+        getModel: () => model,
+        hasTextFocus() {
+          return this.focused
+        },
+        onDidFocusEditorText: focus.event,
+        onDidBlurEditorText: blur.event,
+        onDidChangeModelLanguage: Event.None,
+        onDidChangeModel: Event.None,
+      }
+    }
+    const original = pane()
+    const modified = pane()
+    const diff = { getOriginalEditor: () => original, getModifiedEditor: () => modified }
+    const features = {
+      ...makeLanguageFeaturesStub(),
+      hasDefinitionProvider: (lang: string) => lang === 'typescript',
+    }
+    contribution = new ContextKeyContribution(
+      ctx,
+      makeHostStub('win32') as never,
+      makeLayoutStub() as never,
+      editors as never,
+      makeGroupsStub([group]) as never,
+      new LifecycleService(),
+      features as never,
+      makeWorkspaceStub() as never,
+      makeWorkbenchWindowsStub() as never,
+    )
+    editors.activeEditor.set(input, undefined)
+    DiffEditorRegistry.register(input, diff as never, group.id)
+    modified.focused = true
+    modified.focus.fire()
+    expect(ctx.get('editorTextFocus')).toBe(true)
+    expect(ctx.get('editorHasDefinitionProvider')).toBe(true)
+    modified.focused = false
+    modified.blur.fire()
+    expect(ctx.get('editorTextFocus')).toBe(false)
+    expect(ctx.get('diffEditorHasSymbolNavigation')).toBe(true)
+    original.focused = true
+    original.focus.fire()
+    expect(ctx.get('editorTextFocus')).toBe(false)
+    expect(ctx.get('diffEditorTextFocus')).toBe(true)
+    expect(ctx.get('editorHasDefinitionProvider')).toBe(false)
+    original.focused = false
+    original.blur.fire()
+    expect(ctx.get('diffEditorTextFocus')).toBe(false)
+    expect(ctx.get('diffEditorHasSymbolNavigation')).toBe(false)
+    DiffEditorRegistry.unregister(input, diff as never)
+    expect(ctx.get('editorTextFocus')).toBe(false)
+    input.dispose()
+    ctx.dispose()
   })
 
   it('editorLangId stops following a previous input after switching editors', () => {

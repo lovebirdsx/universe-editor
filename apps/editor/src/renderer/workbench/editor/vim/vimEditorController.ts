@@ -31,6 +31,7 @@ import {
   type IVimPendingHint,
 } from '@universe-editor/workbench-ui'
 import type { monaco } from '../monaco/MonacoLoader.js'
+import { isSymbolNavigationAction } from '../../../actions/gotoLocationActions.js'
 import type { IVimModeService } from '../../../services/vim/vimModeService.js'
 import { VIM_CORE_IDS } from '../../../services/vim/vimCoreKeymap.js'
 import { LEADER_TOKEN, isModifierChord } from '../../../services/vim/vimKeymapMerge.js'
@@ -176,6 +177,7 @@ export interface IVimEditorControllerOptions {
    * commands registry is not ready yet.
    */
   readonly executeCommand?: (id: string, args?: unknown) => unknown
+  readonly executeSymbolNavigation?: (id: string) => unknown
   /**
    * Editor-surface hook for `m`. Receives the Normal caret or the Visual
    * selection's top-left corner. Return true when a menu was opened; false
@@ -1179,7 +1181,13 @@ export function createVimEditorController(
       console.debug(`[vim] Escape with nothing to clear; running ${idleEscapeCommand}`)
       void runPlatformCommand?.(idleEscapeCommand)
     },
-    'editor-command': (command) => editor.trigger('vim', command.commandId, null),
+    'editor-command'({ commandId }) {
+      if (options.executeSymbolNavigation && isSymbolNavigationAction(commandId)) {
+        void options.executeSymbolNavigation(commandId)
+      } else {
+        editor.trigger('vim', commandId, null)
+      }
+    },
     'platform-command'(command) {
       const steps = Math.max(1, command.count)
       for (let index = 0; index < steps; index++) void runPlatformCommand?.(command.commandId)

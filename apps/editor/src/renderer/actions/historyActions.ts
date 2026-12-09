@@ -121,7 +121,7 @@ async function navigateTo(accessor: ServicesAccessor, entry: IHistoryStackEntry)
       // Alt+←/→) walk the trail in place instead of opening a new tab.
       openDocInGroup(groups.openTargetGroup, input, false)
     } else {
-      input = openInLockAwareGroup(groups, input, { activate: true, pinned: false })
+      input = openInLockAwareGroup(groups, input, { activate: true, pinned: false }, preferred)
     }
     opened = input
     // The preview/doc/lock-aware helpers may have routed the tab to a group in
@@ -158,7 +158,12 @@ async function navigateTo(accessor: ServicesAccessor, entry: IHistoryStackEntry)
   // extends the target's suppression until after the restore's trailing
   // cursor flush — a slow editor mount must not let that flush escape the
   // suppression window and clear the forward stack.
-  void revealSelectionInInput(opened, range).then(() => history.settleNavigation(entry.resource))
+  void revealSelectionInInput(
+    opened,
+    range,
+    undefined,
+    openedGroup && { groupId: openedGroup.id },
+  ).then(() => history.settleNavigation(entry.resource))
 }
 
 function revealDiffHistorySelection(

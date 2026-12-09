@@ -5,6 +5,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   CommandsRegistry,
+  ContextKeyService,
   IEditorGroupsService,
   IFileService,
   IInstantiationService,
@@ -21,8 +22,11 @@ import {
 import { gotoLocationActions } from '../gotoLocationActions.js'
 import { FileEditorInput } from '../../services/editor/FileEditorInput.js'
 import { FileEditorRegistry } from '../../services/editor/FileEditorRegistry.js'
+import { DiffEditorInput } from '../../services/editor/DiffEditorInput.js'
+import { DiffEditorRegistry } from '../../services/editor/DiffEditorRegistry.js'
 import { ILanguageFeaturesService } from '../../services/languageFeatures/LanguageFeaturesService.js'
 import { MonacoModelRegistry } from '../../workbench/editor/monaco/MonacoModelRegistry.js'
+import * as paneKeys from '../../workbench/editor/monaco/editorKeybindingContext.js'
 
 function stubFs() {
   return {
@@ -56,6 +60,8 @@ describe('gotoLocationActions', () => {
       disposables.pop()?.dispose()
     }
     FileEditorRegistry._resetForTests()
+    DiffEditorRegistry._resetForTests()
+    vi.restoreAllMocks()
     MonacoModelRegistry._resetForTests()
   })
 
@@ -89,8 +95,70 @@ describe('gotoLocationActions', () => {
       _serviceBrand: undefined,
       withProgress: withProgressSpy,
     } as never)
-    return { inst, triggerSpy, focusSpy, withProgressSpy }
+    return { services, inst, triggerSpy, focusSpy, withProgressSpy }
   }
+
+  it.each([
+    'editor.action.revealDefinition',
+    'editor.action.revealDefinitionAside',
+    'editor.action.peekDefinition',
+    'editor.action.revealDeclaration',
+    'editor.action.peekDeclaration',
+    'editor.action.goToTypeDefinition',
+    'editor.action.peekTypeDefinition',
+    'editor.action.goToImplementation',
+    'editor.action.peekImplementation',
+    'editor.action.goToReferences',
+    'editor.action.referenceSearch.trigger',
+  ])('routes %s only to the live modified pane in its source group', (id) => {
+    const { inst, services } = setup({ hasActive: false })
+    const uri = URI.file('/ws/a.ts')
+    const input = new DiffEditorInput(uri, '', '', uri, uri, true, stubFs() as never)
+    disposables.push(input)
+    const model = { isDisposed: () => false }
+    vi.spyOn(input, 'peekModifiedModel').mockReturnValue(model as never)
+    const pane = () => ({
+      getModel: () => model,
+      hasTextFocus: () => false,
+      focus: vi.fn(),
+      trigger: vi.fn(),
+    })
+    const original = pane()
+    const modified = pane()
+    const other = pane()
+    const diff = { getOriginalEditor: () => original, getModifiedEditor: () => modified }
+    const group = { id: 1, activeEditor: input }
+    services.set(IEditorGroupsService, { activeGroup: group, getGroup: () => undefined } as never)
+    DiffEditorRegistry.register(input, diff as never, group.id)
+    DiffEditorRegistry.register(input, { ...diff, getModifiedEditor: () => other } as never, 2)
+    const action = gotoLocationActions.find((ctor) => new ctor().desc.id === id)!
+    disposables.push(registerAction2(action))
+    const run = (...args: unknown[]) =>
+      inst.invokeFunction((accessor) => CommandsRegistry.getCommand(id)!.handler(accessor, ...args))
+
+    run()
+    expect(modified.trigger).toHaveBeenCalledExactlyOnceWith('universe', id, {})
+    expect(other.focus).not.toHaveBeenCalled()
+    original.hasTextFocus = () => true
+    run()
+    expect(modified.trigger).toHaveBeenCalledTimes(1)
+    expect(original.trigger).not.toHaveBeenCalled()
+    original.hasTextFocus = () => false
+
+    const source = { input, groupId: group.id, editor: modified, model }
+    run(source)
+    expect(modified.trigger).toHaveBeenCalledTimes(2)
+    run({ ...source, editor: original })
+    run({ ...source, groupId: 2, editor: other })
+    run({ ...source, model: {} })
+    vi.mocked(input.peekModifiedModel).mockReturnValue(undefined)
+    run()
+    run(source)
+    DiffEditorRegistry.unregister(input, diff as never)
+    run(source)
+    expect(modified.trigger).toHaveBeenCalledTimes(2)
+    expect(other.trigger).not.toHaveBeenCalled()
+  })
 
   it('registers every command with category, F1 palette entry', () => {
     for (const ctor of gotoLocationActions) disposables.push(registerAction2(ctor))
@@ -116,6 +184,25 @@ describe('gotoLocationActions', () => {
     expect(KeybindingsRegistry.resolveKeybinding('ctrl+shift+f12')).toBe(
       'editor.action.peekImplementation',
     )
+  })
+
+  it('claims F12 only in a file or Diff text pane, including snapshots with native bindings', () => {
+    for (const ctor of gotoLocationActions) disposables.push(registerAction2(ctor))
+    const keys = new ContextKeyService()
+    disposables.push(keys)
+    keys.set('hasActiveEditor', true)
+    keys.set('activeEditorTypeId', 'file')
+    const resolve = () => KeybindingsRegistry.resolveKeystroke('f12', keys)
+    expect(resolve().kind).toBe('no-match')
+    keys.set('editorTextFocus', true)
+    expect(resolve().kind).toBe('no-match')
+    keys.set('editorHasDefinitionProvider', true)
+    expect(resolve()).toMatchObject({ kind: 'execute', command: 'editor.action.revealDefinition' })
+    keys.set('activeEditorTypeId', 'merge')
+    expect(resolve().kind).toBe('no-match')
+    keys.set('editorTextFocus', false)
+    keys.set('diffEditorTextFocus', true)
+    expect(resolve()).toMatchObject({ kind: 'execute', command: 'editor.action.revealDefinition' })
   })
 
   it('binds Open Definition to the Side as a Ctrl+K F12 chord', () => {
@@ -177,6 +264,19 @@ describe('gotoLocationActions', () => {
     })
 
     expect(withProgressSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not dispatch an unavailable provider while an unrelated language server starts', () => {
+    const { inst, services, triggerSpy, withProgressSpy } = setup({})
+    vi.spyOn(paneKeys, 'getPaneContext').mockReturnValue({
+      getContextKeyValue: () => false,
+    } as never)
+    services.set(ILanguageFeaturesService, { hasStartingLanguageServer: () => true } as never)
+    const id = 'editor.action.revealDeclaration'
+    disposables.push(registerAction2(gotoLocationActions.find((c) => new c().desc.id === id)!))
+    inst.invokeFunction((accessor) => CommandsRegistry.getCommand(id)!.handler(accessor))
+    expect(triggerSpy).not.toHaveBeenCalled()
+    expect(withProgressSpy).not.toHaveBeenCalled()
   })
 
   it('run() is a no-op when there is no active editor', async () => {
