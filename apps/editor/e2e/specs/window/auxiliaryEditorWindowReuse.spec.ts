@@ -75,6 +75,49 @@ test.describe('@p1 auxiliary window reuse', () => {
     expect(await auxiliaryUris(page)).toEqual(expect.arrayContaining([alphaUri, betaUri]))
   })
 
+  test('Alt+Enter focuses the editor opened in the reused auxiliary window', async ({
+    page,
+    workbench,
+    electronApp,
+    launchWorkspace,
+  }) => {
+    if (!launchWorkspace) throw new Error('workspaceSeeder 未生效')
+    await workbench.waitForRestored()
+    await workbench.showExplorer()
+    await focusExplorerRow(page, 'alpha.ts')
+
+    const alphaUri = URI.file(launchWorkspace.file('alpha.ts')).toString()
+    const windowPromise = electronApp.waitForEvent('window')
+    await page.keyboard.press('Alt+Enter')
+    const child = await windowPromise
+    await child.waitForLoadState('domcontentloaded')
+    await expect.poll(() => auxiliaryUris(page), { timeout: 20_000 }).toContain(alphaUri)
+    // The new-window path already focuses the editor.
+    await expect
+      .poll(
+        () => child.evaluate(() => document.activeElement?.closest('.monaco-editor') !== null),
+        { timeout: 20_000 },
+      )
+      .toBe(true)
+
+    // Return to the main window, then Alt+Enter another file into the live one.
+    await page.locator('[data-testid="part-editorArea"]').click({ position: { x: 4, y: 4 } })
+    await workbench.showExplorer()
+    await focusExplorerRow(page, 'beta.ts')
+    const betaUri = URI.file(launchWorkspace.file('beta.ts')).toString()
+    await page.keyboard.press('Alt+Enter')
+    await expect.poll(() => auxiliaryUris(page), { timeout: 20_000 }).toContain(betaUri)
+
+    // Reusing the window is an explicit open: the new tab must receive DOM focus
+    // (the preserve-focus window-activation intent must not veto it).
+    await expect
+      .poll(
+        () => child.evaluate(() => document.activeElement?.closest('.monaco-editor') !== null),
+        { timeout: 20_000 },
+      )
+      .toBe(true)
+  })
+
   test('Alt+Enter focuses the auxiliary window already showing the file', async ({
     page,
     workbench,

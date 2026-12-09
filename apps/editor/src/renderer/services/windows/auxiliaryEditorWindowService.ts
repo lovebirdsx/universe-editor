@@ -1280,6 +1280,12 @@ export class AuxiliaryEditorWindowService
       this._activateWindowAfterMove(entry.window, group, editor)
     } catch (err) {
       this._logger.warn(`activate auxiliary window failed: ${String(err)}`)
+    } finally {
+      // A reused-window open is an explicit reveal: `activatePart(preserveFocus:
+      // true)` above writes an intent that would veto the newly opened editor's
+      // focus. The new-window path clears it by opening after activation; the
+      // reuse path must clear it here or the editor never receives DOM focus.
+      group.preserveFocusOnActivation?.(false)
     }
   }
 

@@ -12,6 +12,7 @@ import {
   type HostPlatform,
 } from '@universe-editor/platform'
 import { ContextKeyContribution } from '../ContextKeyContribution.js'
+import type { IEditorViewTargetService } from '../../services/editor/EditorViewTargetService.js'
 import { DiffEditorInput } from '../../services/editor/DiffEditorInput.js'
 import { DiffEditorRegistry } from '../../services/editor/DiffEditorRegistry.js'
 import { FileEditorInput } from '../../services/editor/FileEditorInput.js'
@@ -463,6 +464,45 @@ describe('ContextKeyContribution', () => {
     expect(ctx.get('isInDiffEditor')).toBe(false)
     expect(ctx.get('textCompareEditorVisible')).toBe(false)
     expect(ctx.get('diffEditorHasOpenableFile')).toBe(false)
+    ctx.dispose()
+  })
+
+  it('textCompareEditorVisible follows the view target, not the focused group', () => {
+    const ctx = new ContextKeyService()
+    const editor = makeEditorStub()
+    const targetGroup = observableValue('targetGroup', makeGroup(0, []) as never)
+    const targetEditor = observableValue<{ id: string } | undefined>('targetEditor', undefined)
+    contribution = new ContextKeyContribution(
+      ctx,
+      makeHostStub('win32') as never,
+      makeLayoutStub() as never,
+      editor as never,
+      makeGroupsStub() as never,
+      new LifecycleService(),
+      makeLanguageFeaturesStub() as never,
+      makeWorkspaceStub() as never,
+      makeWorkbenchWindowsStub() as never,
+      {
+        _serviceBrand: undefined,
+        targetGroup,
+        targetEditor,
+      } as unknown as IEditorViewTargetService,
+    )
+
+    // Focus is on a regular file in the main window, but the open-target editor
+    // surface (an auxiliary window) shows a diff → hunk navigation stays live.
+    editor.activeEditor.set({ id: 'file:///repo/a.ts' }, undefined)
+    const resource = URI.file('/repo/b.ts')
+    targetEditor.set(
+      new DiffEditorInput(resource, 'head', 'work', undefined, resource, true, makeFileService()),
+      undefined,
+    )
+    expect(ctx.get('isInDiffEditor')).toBe(false)
+    expect(ctx.get('textCompareEditorVisible')).toBe(true)
+
+    // Switching the view target away from a diff turns it back off.
+    targetEditor.set({ id: 'file:///repo/a.ts' }, undefined)
+    expect(ctx.get('textCompareEditorVisible')).toBe(false)
     ctx.dispose()
   })
 

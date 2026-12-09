@@ -217,7 +217,7 @@ main 进程有两处不能只看"当前窗口 id"：
 - **窗口激活不是编辑器聚焦意图**：辅助窗口被激活时 `AuxiliaryEditorWindowService` 调 `activatePart(part, { preserveFocus: true, updateOpenTarget: true })`，平台侧落到组的 `preserveFocusOnActivation()`；`EditorGroupView` / `FileEditor` 的自动聚焦据此跳过。否则激活链路会在 `focusView` 之后把焦点抢进编辑器（表现为"命令执行了，焦点却不在目标视图"）。这是意图区分，**不要用延时规避**。
 - **后台文档的 Part 不算聚焦**：Part 容器的 `isFocused()` 读自己的 `ownerDocument.activeElement`，但失去 OS 焦点的文档会保留最后的 activeElement。凡是"当前是否聚焦在某 Part/视图"的产品判定（context key、`Ctrl+Shift+E` 等 toggle 命令）必须在 `isFocused()` 之外再要求该 Part 的 document 等于当前 active workbench document（`services/focus/partFocus.ts` 的 `isPartFocusedInActiveDocument`），否则在辅助窗口打字时主窗口会误判侧栏仍聚焦，命令执行成"关闭侧栏"而不是"显示 Explorer"。
 - **焦点竞争还来自两处细节**：`LayoutService.focusView` 的落点确认读元素自己的 `ownerDocument.activeElement`（主文档判定对辅助元素恒 false）；`_focusPart` 只在没有显式目标视图时才委派给该 Part 上次记住的视图，显式 `focusView(A)` 不能先打开/聚焦记住的视图 B。
-- **复用辅助窗口的激活顺序与迁移一致**：`_openInReusedEntry` / `_focusAuxiliaryWindowShowing` 成功后走 `_activateWindowAfterMove`（`setActive → activateGroup → activatePart(preserveFocus) → focusWindow`）；`activate: false`（Alt 打开但保留焦点）只抑制窗口聚焦与组/part 激活，copy/move 的底层转移仍可能切换组内活动标签；返回的真实 `group` 不受影响。
+- **复用辅助窗口的激活顺序与迁移一致**：`_openInReusedEntry` / `_focusAuxiliaryWindowShowing` 成功后走 `_activateWindowAfterMove`（`setActive → activateGroup → activatePart(preserveFocus) → focusWindow`）；`activate: false`（Alt 打开但保留焦点）只抑制窗口聚焦与组/part 激活，copy/move 的底层转移仍可能切换组内活动标签；返回的真实 `group` 不受影响。**显式复用打开必须在 `activatePart` 之后清掉 `preserveFocusOnActivation`**：否则晚挂载的编辑器会把这次窗口激活当成「非聚焦意图」而拒绝聚焦，表现为新 tab 已在辅助窗口高亮、键盘输入却仍留在原处。
 
 两个关键细节：
 

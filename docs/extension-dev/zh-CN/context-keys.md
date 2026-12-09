@@ -61,7 +61,7 @@
 | `activeEditorLanguageId` | 字符串,活动编辑器语言 id(非文件编辑器为空串) |
 | `activeEditorTypeId` | 字符串,活动编辑器类型 id |
 | `isInDiffEditor` / `isInMergeEditor` | 布尔,活动编辑器是否为 diff / merge |
-| `textCompareEditorVisible` | 布尔,文本对比编辑器可见 |
+| `textCompareEditorVisible` | 布尔,视图目标(打开落点)编辑器是文本对比编辑器;组作用域内仍按组内活动编辑器 |
 | `inKeybindings` | 布尔,快捷键编辑器是活动编辑器 |
 | `editorLangId` | 字符串,活动编辑器语言(Monaco parity) |
 | `editorReadonly` | 布尔,活动编辑器只读 |

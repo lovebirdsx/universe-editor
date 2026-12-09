@@ -39,7 +39,7 @@ import {
   openUriEditor,
 } from '../services/editor/openWithTarget.js'
 import { IWindowFocusService } from '../services/windows/windowFocusService.js'
-import { resolveTargetEditor } from './editorActionHelpers.js'
+import { hasTabActionTarget, resolveTargetEditor } from './editorActionHelpers.js'
 
 export interface OpenDiffPayload {
   readonly title: string
@@ -512,10 +512,27 @@ export class OpenDiffSourceFileAction extends Action2 {
 }
 
 function goToDiff(accessor: ServicesAccessor, direction: 'next' | 'previous', arg?: unknown): void {
-  const target = resolveTargetEditor(accessor, arg)
-  if (!target) return
-  const { group, editor: active } = target
-  if (!(active instanceof DiffEditorInput)) return
+  const groups = accessor.get(IEditorGroupsService)
+  // No explicit tab target (keybinding / Vim chord): a list previews diffs into
+  // the open-target editor surface, which can be an auxiliary window while focus
+  // stays in the list, so fall back to that surface when the focused group isn't
+  // showing a diff. Explicit menu arguments keep their exact-target contract.
+  let group: IEditorGroup | undefined
+  let active: EditorInput | undefined
+  if (hasTabActionTarget(arg)) {
+    const target = resolveTargetEditor(accessor, arg)
+    if (!target) return
+    group = target.group
+    active = target.editor
+  } else {
+    group = groups.activeGroup
+    active = group.activeEditor
+    if (!(active instanceof DiffEditorInput)) {
+      group = groups.openTargetGroup
+      active = group.activeEditor
+    }
+  }
+  if (!group || !(active instanceof DiffEditorInput)) return
   DiffEditorRegistry.get(active, group.id)?.goToDiff(direction)
 }
 

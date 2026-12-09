@@ -1085,6 +1085,27 @@ describe('AuxiliaryEditorWindowService failure paths', () => {
       expect(ctx.windowFocus.focusedWindows).toContain(firstWindow.window)
     })
 
+    it('focuses the newly opened editor after reusing a window from another one', async () => {
+      const first = new TestInput('/reuse-focus-first')
+      const firstWindow = await openAux(first)
+      // Return to the main window, then Alt-open another file: the auxiliary
+      // part is the open target but main is the focused part.
+      ctx.windows.setActiveWindow(ctx.windows.mainWindow)
+      const second = new TestInput('/reuse-focus-second')
+
+      const result = await ctx.service.openEditorInNewWindow(second, { reuseExisting: true })
+
+      expect(result.ok).toBe(true)
+      if (!result.ok) return
+      const target = result.group ?? result.window.part.activeGroup
+      expect(result.window.token).toBe(firstWindow.token)
+      expect(target.activeEditor).toBe(second)
+      expect(ctx.groups.activePart).toBe(result.window.part)
+      // A reused-window open is an explicit reveal: the preserve-focus intent
+      // must be cleared or the late-mounted editor refuses DOM focus.
+      expect(target.lastActivationPreservedFocus).toBe(false)
+    })
+
     it('focuses the window already showing an exact open instance instead of moving it', async () => {
       const input = new TestInput('/reuse-exact')
       const window = await openAux(input)

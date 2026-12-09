@@ -95,9 +95,11 @@ export function editorScopedContextValues(
     hasActiveEditor: editor !== undefined,
     isAuxiliaryEditorWindow: !group.part.isMain,
     isInDiffEditor: editor instanceof DiffEditorInput,
-    // Mirrors the root key the compare-editor actions gate on. Menu `when`
-    // resolves against this scoped service, so without it the title-bar
-    // next/previous buttons silently vanish.
+    // Scoped counterpart of the root key the compare-editor actions gate on.
+    // Menu `when` resolves against this scoped service, so without it the
+    // title-bar next/previous buttons silently vanish. The root key follows the
+    // view target (open-target group) and may be true while this focused-group
+    // value is false — that divergence is intentional.
     textCompareEditorVisible: editor instanceof DiffEditorInput,
     diffEditorHasOpenableFile:
       editor instanceof DiffEditorInput && editor.openableResource !== undefined,

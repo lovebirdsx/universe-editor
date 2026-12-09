@@ -562,6 +562,49 @@ describe('diff title actions follow the { groupId } of a non-active group', () =
     expect(g2.editors).toEqual([other])
   })
 
+  it('navigates the open-target diff when focus is on a plain file in another part', () => {
+    const groups = new EditorGroupsService()
+    const inst = buildServices(groups)
+    const resource = URI.file('/ws/a.txt')
+    const diff = inst.createInstance(
+      DiffEditorInput,
+      resource,
+      'before',
+      'after',
+      undefined,
+      resource,
+      false,
+    )
+    const auxPart = groups.createAuxiliaryPart({ activate: false })
+    const auxGroup = auxPart.activeGroup
+    auxGroup.openEditor(diff, { activate: true, pinned: true })
+    // Cross-window preview state: the auxiliary part is the open target while
+    // the main part owns keyboard focus.
+    groups.activatePart(auxPart, { preserveFocus: true, updateOpenTarget: true })
+    const mainGroup = groups.mainPart.activeGroup
+    mainGroup.openEditor(inst.createInstance(FileEditorInput, URI.file('/ws/b.txt')), {
+      activate: true,
+      pinned: true,
+    })
+    groups.activatePart(groups.mainPart, { preserveFocus: true, updateOpenTarget: false })
+
+    const calls: string[] = []
+    DiffEditorRegistry.register(
+      diff,
+      { goToDiff: (target: string) => calls.push(target) } as never,
+      auxGroup.id,
+    )
+    disposables.push(registerAction2(GoToNextDifferenceAction))
+
+    // Vim passes `{ count }`; it is not an explicit tab target.
+    inst.invokeFunction((accessor) =>
+      CommandsRegistry.getCommand(GoToNextDifferenceAction.ID)!.handler(accessor, { count: 1 }),
+    )
+
+    expect(calls).toEqual(['next'])
+    expect(groups.activeGroup.activeEditor).not.toBe(diff)
+  })
+
   it('binds both navigation keys behind textCompareEditorVisible', () => {
     expect(new GoToNextDifferenceAction().desc).toMatchObject({
       precondition: 'textCompareEditorVisible',

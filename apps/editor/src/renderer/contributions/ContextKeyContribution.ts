@@ -6,7 +6,8 @@
  *   - activeEditorId / hasActiveEditor                          (editor state)
  *   - activeEditorLanguageId / activeEditorTypeId                (active editor attributes)
  *   - inKeybindings                                              (active editor is Keyboard Shortcuts)
- *   - isInDiffEditor / textCompareEditorVisible                  (active editor is a diff)
+ *   - isInDiffEditor                                              (active editor is a diff)
+ *   - textCompareEditorVisible                                   (view-target editor is a diff)
  *   - acpSessionHasAutomation                                    (active session was trigger-started)
  *   - editorFocus                                                (Monaco widget DOM focus)
  *   - editorTextFocus                                            (Monaco text input focus)
@@ -58,6 +59,7 @@ import { MergeEditorInput } from '../services/editor/MergeEditorInput.js'
 import { AcpSessionEditorInput } from '../services/acp/session/acpSessionEditorInput.js'
 import { ILanguageFeaturesService } from '../services/languageFeatures/LanguageFeaturesService.js'
 import { IWorkbenchWindowService } from '../services/windows/workbenchWindowService.js'
+import { IEditorViewTargetService } from '../services/editor/EditorViewTargetService.js'
 import {
   getPaneContext,
   symbolProviderKeys,
@@ -74,6 +76,7 @@ export class ContextKeyContribution extends Disposable implements IWorkbenchCont
     @ILanguageFeaturesService languageFeaturesService: ILanguageFeaturesService,
     @IWorkspaceService workspaceService: IWorkspaceService,
     @IWorkbenchWindowService workbenchWindowService: IWorkbenchWindowService,
+    @IEditorViewTargetService viewTargetService?: IEditorViewTargetService,
   ) {
     super()
 
@@ -150,6 +153,11 @@ export class ContextKeyContribution extends Disposable implements IWorkbenchCont
     this._register(
       autorun((reader) => {
         const editor = editorService.activeEditor.read(reader)
+        // A diff previewed from a list lands in the open-target editor surface
+        // (often an auxiliary window) while focus stays in the list. Hunk
+        // navigation must still target it, so "compare editor visible" follows
+        // the view target too — unlike `isInDiffEditor`, which stays focused-only.
+        const viewTargetEditor = viewTargetService?.targetEditor.read(reader)
         if (editor) {
           activeEditorId.set(editor.id)
           hasActiveEditor.set(true)
@@ -165,7 +173,7 @@ export class ContextKeyContribution extends Disposable implements IWorkbenchCont
         isInDiffEditor.set(isDiff)
         diffEditorHasOpenableFile.set(isDiff && editor.openableResource !== undefined)
         isInMergeEditor.set(editor instanceof MergeEditorInput)
-        textCompareEditorVisible.set(isDiff)
+        textCompareEditorVisible.set(isDiff || viewTargetEditor instanceof DiffEditorInput)
         acpSessionHasAutomation.set(
           editor instanceof AcpSessionEditorInput ? editor.hasAutomation.read(reader) : false,
         )
