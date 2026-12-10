@@ -656,6 +656,24 @@ describe('VimDispatcher', () => {
       expect(vim.unsupported).toEqual([])
     })
 
+    it('runs modifier chords the fallback table declares', () => {
+      focusedFallback()
+      const navigationKeymap: readonly IVimKeymapEntry[] = [
+        ...fallbackKeymap,
+        {
+          id: 'nav.back',
+          keys: ['ctrl+o'],
+          command: 'workbench.action.goBack',
+          surfaces: ['fallback'],
+        },
+      ]
+      const vim = createVim({ getEffectiveKeymap: () => navigationKeymap })
+      const { dispatcher, commands } = createDispatcher({ vim })
+
+      expect(dispatcher.handleKeyDown(doc, press('o', { ctrlKey: true }))).toBe(true)
+      expect(commands).toHaveBeenCalledWith('workbench.action.goBack', { count: 1 })
+    })
+
     it('does not claim modifier chords the fallback table omits', () => {
       focusedFallback()
       const vim = createVim({ getEffectiveKeymap: () => fallbackKeymap })

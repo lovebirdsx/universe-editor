@@ -38,6 +38,7 @@ describe('VIM_APP_KEYMAP', () => {
     for (const kind of [
       'editor',
       'editorArea',
+      'fallback',
       'list',
       'reader',
       'tabs',

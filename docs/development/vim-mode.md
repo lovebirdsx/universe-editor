@@ -121,13 +121,13 @@ Vim 模式是**工作台级**能力，不在 Monaco 内注册原生命令，也�
 
 surface 仲裁优先级（`vimSurfaceRegistry.ts` 的 `KIND_PRIORITY`）：`menu(8) > overlay(7) > list(6) = reader(6) > terminal(5) > editor(4) > tabs/activityBar/viewContainerTabs(3) > editorArea(2) > fallback(1)`。同 kind 取嵌套更深者，再取后挂载者。菜单以虚拟焦点工作，注册后**始终 active**，因此零行菜单必须用 `enabled: false` 卸下。`editorArea` 是空编辑组的兜底 surface（有 active editor 时 `enabled: false`）。
 
-`fallback(1)` 是**整个工作台根**的兜底（注册在 `#root`，见[工作台兜底 surface](#工作台兜底-surfacefallback)），优先级低于所有真实 surface，只认 leader 和弦，未映射键与数字一律透传。
+`fallback(1)` 是**整个工作台根**的兜底（注册在 `#root`，见[工作台兜底 surface](#工作台兜底-surfacefallback)），优先级低于所有真实 surface，认 leader 和弦与显式声明 `fallback` 的导航键（`Ctrl+O/I`），未映射键与数字一律透传。
 
 ### 工作台兜底 surface（`fallback`）
 
 `workbench/vim/useWorkbenchVimFallback.ts` 在工作台内容根 `#root` 上注册唯一一个 `fallback` surface（`Workbench.tsx` 与辅助窗口 `AuxiliaryWindowHost.tsx` 各注册自己 document 的那一个），让**没有专属 surface 的焦点位置**也能用 leader：图片预览、纯 React 编辑器、侧栏 / 面板空白、标题栏 / 状态栏背景。没有它时这些位置在步骤 6 找不到 surface，`<leader>` 链（`<leader>f` / `<leader>e` …）完全失效。
 
-- **只认 leader**：`LEADER_ENTRIES` 不带 `surfaces`，对所有非 editor kind 可见；用户 `vim.keymap` 中未限定 `surfaces` 的条目同样会命中兜底。`NAVIGATION_ENTRIES`（`Ctrl+O/I`）与通用裸键表都显式列 surfaces，不含 `fallback`，因此兜底区域 `Ctrl+O` 仍是全局「打开文件」。
+- **leader 与导航历史**：`LEADER_ENTRIES` 不带 `surfaces`，对所有非 editor kind 可见；用户 `vim.keymap` 中未限定 `surfaces` 的条目同样会命中兜底。`NAVIGATION_ENTRIES`（`Ctrl+O/I`）的 surfaces 显式包含 `fallback`，因此兜底区域与其它 Normal surface 一样支持历史后退 / 前进；通用裸键表仍不含 fallback，未映射的裸键继续透传。
 - **未映射键透传**：`fallback` 刻意**不在** `PRINTABLE_SWALLOW_KINDS` 里，未映射的可打印键放行给宿主局部 handler，也不报 `Unsupported`。
 - **不计数**：注册时 `allowCounts: false`，序列引擎不把 `1`–`9` 当 count 前缀；图片预览的 `3i`、裸 `1`（100%）原样送到局部键盘。
 - **动态让行**（`enabled` getter，不是渲染期布尔）：`#root` 不存在、`isWebviewFocus(doc)`（iframe / `[data-vim-surface="webview"]`）、或 `isInteractiveElement(doc.activeElement)`（button / a[href] / input / select / textarea / summary / contenteditable / 常见 ARIA 控件）时失效——Space / Enter 留给原生控件。必须是 getter：`useVimDispatcher` 在 focusin 时直接 `getActiveVimSurface` 发布 `vimSurface` / 状态栏，不走 dispatcher 的守卫，判定写在别处会让三处结论不一致。
@@ -515,7 +515,7 @@ releaseInputMethod(owner, service)          // 仅当 owner 正持有英文时�
 | Output | `workbench/panel/output/__tests__/outputVimKeymap.test.ts` / `outputVimController.test.ts` / `LogOutputView.test.tsx` |
 | 视口滚动 | `packages/workbench-ui/src/__tests__/scrollViewport.test.ts`、`vimSurfaceAdapters.test.tsx`（Tree/FlatList/Overlay）、`gitGraph/__tests__/useGraphKeyboardNav.vim.test.tsx`、`agents/__tests__/ChatBody.test.tsx` |
 | DI 脚手架 | `renderer/__tests__/_helpers/vimTestHarness.ts`（真 ContextKeyService + ViewDescriptorService，ActivityBar / 容器标题测试共用；新写 surface 测试先看它） |
-| e2e | `vim/vimGlobal.spec.ts` / `vim/vimPriority.spec.ts`（@p0）、`vim/vimEmptyEditorArea.spec.ts`（@p0，空编辑区的 leader / `Ctrl+O/I` / `Unsupported` 反馈与关闭最后编辑器后的焦点交接）、`vim/vimMode.spec.ts` / `vim/vimKeymapNavigation.spec.ts` / `vim/vimTabs.spec.ts` / `vim/vimTerminalNormal.spec.ts` / `vim/vimSettings.spec.ts` / `vim/vimWebview.spec.ts` / `vim/vimChat.spec.ts` / `vim/vimPromptInput.spec.ts` / `vim/vimInteraction.spec.ts`（@p1；状态栏 VISUAL / V-LINE、文本对象与 `.`、leader 与内核前缀的 which-key、补全优先、速查表、空闲 `Esc`、`Unsupported:` 反馈、prompt 输入框的 Insert/Normal 与浮层让行）、`editor/diffKeyboardNav.spec.ts`（只读快照 diff 内部 Vim：`j`、`]c` / `[c`、写键被拒）；公共驱动在 `e2e/pages/vimHelpers.ts`（`setVimEnabled` / `statusIcon` / `statusText` / `feedbackText` / `openTextEditor` / `setText` / `focusExplorerTree` / 光标与文本读取 / `expectStableFor`——断言「一段时间内保持不变」，用于验证按键没有副作用） |
+| e2e | `vim/vimGlobal.spec.ts` / `vim/vimPriority.spec.ts`（@p0）、`vim/vimEmptyEditorArea.spec.ts`（@p0，空编辑区的 leader / `Ctrl+O/I` / `Unsupported` 反馈与关闭最后编辑器后的焦点交接）、`vim/vimFallback.spec.ts`（@p1，兜底 surface 的 leader / 局部键 / `Ctrl+O/I`）、`vim/vimMode.spec.ts` / `vim/vimKeymapNavigation.spec.ts` / `vim/vimTabs.spec.ts` / `vim/vimTerminalNormal.spec.ts` / `vim/vimSettings.spec.ts` / `vim/vimWebview.spec.ts` / `vim/vimChat.spec.ts` / `vim/vimPromptInput.spec.ts` / `vim/vimInteraction.spec.ts`（@p1；状态栏 VISUAL / V-LINE、文本对象与 `.`、leader 与内核前缀的 which-key、补全优先、速查表、空闲 `Esc`、`Unsupported:` 反馈、prompt 输入框的 Insert/Normal 与浮层让行）、`editor/diffKeyboardNav.spec.ts`（只读快照 diff 内部 Vim：`j`、`]c` / `[c`、写键被拒）；公共驱动在 `e2e/pages/vimHelpers.ts`（`setVimEnabled` / `statusIcon` / `statusText` / `feedbackText` / `openTextEditor` / `setText` / `focusExplorerTree` / 光标与文本读取 / `expectStableFor`——断言「一段时间内保持不变」，用于验证按键没有副作用） |
 
 e2e 通过 `window.__E2E__.runCommand('_workbench.updateConfiguration', 'vim.enabled', value)` 开关（先 `whenUserSettingsInitialized`，冷启动早写会丢），并用 `getContextKey` / `getStatusBarEntries` / `getActiveEditorUri` 断言，不戳 Monaco 内部 DOM。
 

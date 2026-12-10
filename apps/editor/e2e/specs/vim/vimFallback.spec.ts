@@ -30,6 +30,13 @@ function writeSvg(): string {
   return file.replace(/\\/g, '/')
 }
 
+function writeText(): string {
+  const dir = mkTempDir('universe-editor-e2e-vim-fallback-')
+  const file = join(dir, 'alpha.txt')
+  writeFileSync(file, 'alpha\n', 'utf8')
+  return file.replace(/\\/g, '/')
+}
+
 async function readTransform(page: Page): Promise<{ x: number; y: number; scale: number }> {
   return page.evaluate((sel) => {
     const el = document.querySelector(sel) as HTMLElement | null
@@ -75,6 +82,10 @@ test.describe('@p1 vim workbench fallback', () => {
     await workbench.waitForRestored()
     await workbench.waitForBootstrapFocusSettled()
     await setVimEnabled(page, true)
+    await page.evaluate((p) => window.__E2E__!.openFileUri(p), writeText())
+    await expect
+      .poll(() => page.evaluate(() => window.__E2E__!.getActiveEditorUri()))
+      .toContain('alpha.txt')
     await openSvg(page, writeSvg())
     await focusedImageEditor(page)
 
@@ -98,6 +109,21 @@ test.describe('@p1 vim workbench fallback', () => {
     await page.keyboard.press('1')
     expect(Math.abs((await contentWidth(page)) - 1600)).toBeLessThanOrEqual(2)
     await page.keyboard.press('r')
+
+    // Ctrl+O / Ctrl+I jump through the shared history from the fallback surface,
+    // instead of falling through to the global Open File dialog.
+    await expect.poll(() => workbench.getContextKey<boolean>('canGoBack')).toBe(true)
+    await page.keyboard.press('Control+o')
+    await expect
+      .poll(() => page.evaluate(() => window.__E2E__!.getActiveEditorUri()))
+      .toContain('alpha.txt')
+    await expect.poll(() => workbench.getContextKey<boolean>('quickInputVisible')).toBe(false)
+    await page.keyboard.press('Control+i')
+    await expect
+      .poll(() => page.evaluate(() => window.__E2E__!.getActiveEditorTypeId()))
+      .toBe('image')
+    await focusedImageEditor(page)
+    await expect.poll(() => workbench.getContextKey<string>('vimSurface')).toBe('fallback')
 
     // Leader chords now have an owner even though the preview registers no surface.
     await page.keyboard.press('Space')

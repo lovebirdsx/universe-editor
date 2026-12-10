@@ -177,8 +177,9 @@ const CHANGE_CHORD_ENTRIES: readonly IVimKeymapEntry[] = [
 ]
 
 // Navigation history is workbench-wide, so the jump keys mean the same on every
-// Normal surface: from the Explorer `Ctrl+O` returns to the last editor location
-// instead of falling through to the global Open File. Menus / overlays excluded.
+// Normal surface: from the Explorer or the workbench fallback `Ctrl+O` returns
+// to the last editor location instead of the global Open File. Menus / overlays
+// excluded.
 const NAVIGATION_ENTRIES: readonly IVimKeymapEntry[] = (
   [
     ['nav.back', 'ctrl+o', 'workbench.action.goBack'],
@@ -191,6 +192,7 @@ const NAVIGATION_ENTRIES: readonly IVimKeymapEntry[] = (
   surfaces: [
     'editor',
     'editorArea',
+    'fallback',
     'list',
     'reader',
     'tabs',

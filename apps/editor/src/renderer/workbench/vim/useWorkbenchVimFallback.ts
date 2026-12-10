@@ -5,10 +5,11 @@
  *  surface, so leader chords keep working where no widget declares a surface of
  *  its own: the image preview, pure React editors, side bar / panel background.
  *
- *  It deliberately claims very little: only entries without `surfaces` (the
- *  leader table) apply, unmapped keys pass through to the host's own handler,
- *  and counts are off so `3i` still reaches the image preview. The registration
- *  must stay dynamic: `useVimDispatcher` publishes the active surface on focusin
+ *  It deliberately claims very little: the leader table and entries that name
+ *  `fallback` (the shared `Ctrl+O/I` history jumps) apply, unmapped keys pass
+ *  through to the host's own handler, and counts are off so `3i` still reaches
+ *  the image preview. The registration must stay dynamic: `useVimDispatcher`
+ *  publishes the active surface on focusin
  *  without consulting the dispatcher, so webview and native-control focus have to
  *  make the surface inactive here, not only inside `dispatch`.
  *--------------------------------------------------------------------------------------------*/

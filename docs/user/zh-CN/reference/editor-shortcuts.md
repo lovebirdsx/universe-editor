@@ -155,7 +155,7 @@
 
 **没有打开任何编辑器时**：点击编辑区空白处或欢迎页后，状态栏同样显示 `NORMAL`，leader 序列（如 `Space e` / `Space f` / `Space p`）与 `Ctrl+O` / `Ctrl+I` 历史导航可用；`j` / `k` 等未映射的可打印键会被吞掉并短暂提示 `Unsupported: <键>`（这里没有可导航的列表）。关闭最后一个编辑器时，如果焦点原本在编辑区，焦点会自动落到空白编辑区并保持 Vim 可用；焦点在资源管理器、Quick Input 等其它位置时不会被抢走。
 
-**没有专属界面的区域（图片预览、纯 React 编辑器、侧栏 / 面板空白等）**：开启全局 Vim 后，这些位置由**工作台兜底**接管 leader 序列，`Space e` / `Space f` / `Space p` 等照常可用，状态栏显示 `NORMAL`。兜底只认 leader：局部键位原样生效（图片预览的 `i` / `o` / `r` / `h` / `j` / `k` / `l` / `d` / `u`、数字前缀 `3i`、裸 `1` 切 100% 都不受影响），未映射的键不会提示 `Unsupported`；焦点在按钮、输入框等原生控件上时兜底会让行，Space / Enter 保持原生行为。`vim.surfaces.fallback` 设为 `false` 即关闭。
+**没有专属界面的区域（图片预览、纯 React 编辑器、侧栏 / 面板空白等）**：开启全局 Vim 后，这些位置由**工作台兜底**接管 leader 序列与 `Ctrl+O` / `Ctrl+I` 历史导航（后退 / 前进），`Space e` / `Space f` / `Space p` 等照常可用，状态栏显示 `NORMAL`。局部键位原样生效（图片预览的 `i` / `o` / `r` / `h` / `j` / `k` / `l` / `d` / `u`、数字前缀 `3i`、裸 `1` 切 100% 都不受影响），未映射的键不会提示 `Unsupported`；焦点在按钮、输入框等原生控件上时兜底会让行，Space / Enter 保持原生行为。`vim.surfaces.fallback` 设为 `false` 即关闭。
 
 **常见问题**：
 
@@ -177,7 +177,7 @@
 
 任一窗口有 Vim surface 持有焦点时，状态栏显示当前模式文字：`NORMAL` / `INSERT` / `VISUAL` / `V-LINE` / `V-BLOCK`，终端 Normal 显示 `TERMINAL`。Caps Lock 开启且当前不是 Insert 模式时，模式文字旁还会显示 `CAPS`：普通模式命令不受 Caps Lock 影响，要输入大写命令用 `Shift`（例如 CapsLock 下 `Shift+J` 仍是合并行）；Insert 模式仍按系统大小写输入。紧挨着有一个反馈条目：显示已输入但尚未完成的按键（如 `"a2d`、`g`、`3gg`、`<Space>w`），以及按下没有映射的键时短暂出现的 `Unsupported: <键>`。不需要这些可把 `vim.showStatusBar` 设为 `false`。关闭 `vim.enabled` 会立即恢复所有界面的普通键位。
 
-可以按界面单独关闭：`vim.surfaces.lists`（树 / 列表 / Markdown 预览与文档中心）、`vim.surfaces.menus`（菜单）、`vim.surfaces.overlays`（浮层 / 选择器 / 通知中心）、`vim.surfaces.tabs`（编辑器标签栏）、`vim.surfaces.activityBar`（ActivityBar 与视图容器标题）、`vim.surfaces.terminalNormalMode`（终端 Normal Mode）、`vim.surfaces.editor`（编辑器文本、Chat 输入框、Output 面板与空白编辑区）、`vim.surfaces.fallback`（工作台兜底：图片预览等没有专属界面的焦点位置仍可用 leader，局部键位不受影响）。
+可以按界面单独关闭：`vim.surfaces.lists`（树 / 列表 / Markdown 预览与文档中心）、`vim.surfaces.menus`（菜单）、`vim.surfaces.overlays`（浮层 / 选择器 / 通知中心）、`vim.surfaces.tabs`（编辑器标签栏）、`vim.surfaces.activityBar`（ActivityBar 与视图容器标题）、`vim.surfaces.terminalNormalMode`（终端 Normal Mode）、`vim.surfaces.editor`（编辑器文本、Chat 输入框、Output 面板与空白编辑区）、`vim.surfaces.fallback`（工作台兜底：图片预览等没有专属界面的焦点位置仍可用 leader 与 `Ctrl+O` / `Ctrl+I` 前进后退，局部键位不受影响）。
 
 ### 模式、记忆与透传
 
