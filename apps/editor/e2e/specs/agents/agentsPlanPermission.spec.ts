@@ -149,3 +149,31 @@ test('计划反馈草稿在切换编辑器 tab 后保留 @regression', async ({ 
 
   await expect(page.getByTestId('acp-permission-steer-input')).toHaveValue('keep the worker pool')
 })
+
+test('计划反馈草稿在两个会话页签之间切换后保留 @regression', async ({ page, workbench }) => {
+  await requestPlan(page, 'off')
+  const firstSessionId = await page.evaluate(() => window.__E2E__!.getActiveAcpSessionId())
+  expect(firstSessionId).toBeDefined()
+  const input = page.getByTestId('acp-permission-steer-input')
+  await expect(input).toHaveCount(1)
+  await input.fill('keep the worker pool')
+
+  // 会话页签之间切换走的是另一条渲染路径：EditorGroupView 复用同一个
+  // AcpSessionEditor / ChatBody 实例、只换 input prop，卡片并不整棵卸载。
+  // 草稿挂在 service 的 pending 请求上，切回来必须仍在（不得串到新会话）。
+  await page.evaluate(() => {
+    void window.__E2E__!.runCommand('workbench.action.agent.newSession')
+  })
+  await expect.poll(() => page.evaluate(() => window.__E2E__!.getAcpSessionCount())).toBe(2)
+  await expect
+    .poll(() => page.evaluate(() => window.__E2E__!.getActiveAcpSessionId()))
+    .not.toBe(firstSessionId)
+  await expect(page.getByTestId('acp-permission-steer-input')).toHaveCount(0)
+
+  // 两个页签的 typeId 都是 acp.session，只能按会话 id 判断切回。
+  await workbench.runCommand('workbench.action.previousEditor')
+  await expect
+    .poll(() => page.evaluate(() => window.__E2E__!.getActiveAcpSessionId()))
+    .toBe(firstSessionId)
+  await expect(page.getByTestId('acp-permission-steer-input')).toHaveValue('keep the worker pool')
+})
