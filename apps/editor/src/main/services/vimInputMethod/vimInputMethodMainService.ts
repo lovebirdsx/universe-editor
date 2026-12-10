@@ -113,6 +113,7 @@ export class VimInputMethodMainService implements IVimInputMethodService, IDispo
   readonly _serviceBrand: undefined
   private saved: SavedInputMethod | null = null
   private englishHeld = false
+  private suspended = false
   private activeHwnd = 0
   private hookReassertCount = 0
   private hookReassertWindowStart = 0
@@ -164,6 +165,7 @@ export class VimInputMethodMainService implements IVimInputMethodService, IDispo
     if (this.disposed) return
     this.disposed = true
     this.englishHeld = false
+    this.suspended = false
     this.activeHwnd = 0
     for (const tracked of [...this.trackedWindows]) tracked.dispose()
     this.trackedWindows.clear()
@@ -173,6 +175,12 @@ export class VimInputMethodMainService implements IVimInputMethodService, IDispo
     if (this.disposed) return false
     const api = await this.loadApi()
     if (api === null || this.disposed) return false
+    // A suspended hold was released for a Vim-owned text input; re-holding must
+    // not let the input's hand-picked layout replace the Insert restore target.
+    if (this.suspended) {
+      this.suspended = false
+      return this.reassertEnglish(api, false)
+    }
     // Once English is held (or a previous switch is still waiting to restore),
     // re-check what is really active without clobbering the state to restore.
     if (this.englishHeld || this.saved !== null) return this.reassertEnglish(api)
@@ -213,6 +221,26 @@ export class VimInputMethodMainService implements IVimInputMethodService, IDispo
   }
 
   /**
+   * Release the English hold while a Vim-owned text input (the flash pattern
+   * box) owns focus. The box must open in English, but the user may switch by
+   * hand, and that choice is not the IME Insert restores: `saved` is kept as is
+   * and the next `switchToEnglish()` re-holds English without replacing it.
+   */
+  async suspend(): Promise<void> {
+    if (this.disposed) return
+    const api = await this.loadApi()
+    if (api === null || this.disposed) return
+    // Normal already asked for English; a quick Esc -> s can reach us before
+    // the OS applied it, so apply it here without touching the saved target.
+    // A failure is best-effort: stay suspended anyway, or the language-change
+    // hook would pull the box back to English the moment the user picks Chinese.
+    this.reassertEnglish(api, false)
+    this.suspended = true
+    this.englishHeld = false
+    this.activeHwnd = 0
+  }
+
+  /**
    * Window a switch/restore should target. The global foreground window is only
    * trusted when it belongs to this process: right after Win+Space the IME's own
    * UI window can be foreground, and saving that hwnd (or its layout) would
@@ -232,8 +260,13 @@ export class VimInputMethodMainService implements IVimInputMethodService, IDispo
     return { hwnd: fallback, threadId: api.GetWindowThreadProcessId(fallback, [null]) }
   }
 
-  /** English was claimed earlier; make sure it still is, without losing the state to restore. */
-  private reassertEnglish(api: Win32Imports): boolean {
+  /**
+   * English was claimed earlier; make sure it still is, without losing the state
+   * to restore. `rememberHandPicked` is false when re-holding after a suspended
+   * text input: the layout picked inside that input must not become Insert's
+   * restore target.
+   */
+  private reassertEnglish(api: Win32Imports, rememberHandPicked = true): boolean {
     try {
       const { hwnd, threadId } = this.resolveTarget(api)
       if (hwnd === 0) return false
@@ -242,8 +275,10 @@ export class VimInputMethodMainService implements IVimInputMethodService, IDispo
         if (outcome === 'failed') return false
         // The user may have flipped the IME back to Chinese, or the saved target
         // may be gone: the window in use now is what Insert must restore.
-        if (outcome === 'changed' || this.saved.hwnd !== hwnd) {
+        if (outcome === 'changed' && rememberHandPicked) {
           this.saved = { kind: 'conversion', hwnd }
+        } else if (this.saved.hwnd !== hwnd) {
+          this.saved = { ...this.saved, hwnd }
         }
         this.englishHeld = true
         this.activeHwnd = hwnd
@@ -260,7 +295,11 @@ export class VimInputMethodMainService implements IVimInputMethodService, IDispo
           }
           // The user picked this layout by hand while we held English: it is the
           // target Insert has to restore, so replace any stale saved state.
-          this.saved = { kind: 'layout', hwnd, hkl: currentHkl }
+          if (rememberHandPicked) {
+            this.saved = { kind: 'layout', hwnd, hkl: currentHkl }
+          } else if (this.saved !== null && this.saved.hwnd !== hwnd) {
+            this.saved = { ...this.saved, hwnd }
+          }
         } else if (this.saved !== null && this.saved.hwnd !== hwnd) {
           // Still English: retarget the restore state at the window in use, so a
           // closed or stale saved hwnd cannot strand Insert in English.
@@ -272,7 +311,10 @@ export class VimInputMethodMainService implements IVimInputMethodService, IDispo
       }
       const outcome = this.setConversionMode(api, hwnd, false)
       if (outcome === 'failed') return false
-      if (outcome === 'changed' || (this.saved !== null && this.saved.hwnd !== hwnd)) {
+      if (
+        (outcome === 'changed' && rememberHandPicked) ||
+        (this.saved !== null && this.saved.hwnd !== hwnd)
+      ) {
         this.saved = { kind: 'conversion', hwnd }
       }
       this.englishHeld = true
@@ -343,6 +385,7 @@ export class VimInputMethodMainService implements IVimInputMethodService, IDispo
 
   async restore(): Promise<void> {
     this.englishHeld = false
+    this.suspended = false
     this.activeHwnd = 0
     const saved = this.saved
     if (saved === null) return

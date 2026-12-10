@@ -235,7 +235,162 @@ describe('VimInputMethodMainService', () => {
 
     await expect(service.switchToEnglish()).resolves.toBe(false)
     await expect(service.restore()).resolves.toBeUndefined()
+    await expect(service.suspend()).resolves.toBeUndefined()
     expect((logger as unknown as { warn: ReturnType<typeof vi.fn> }).warn).not.toHaveBeenCalled()
+  })
+
+  describe('suspending the English hold for a Vim text input', () => {
+    const ZH_TW_HKL = 0x04040404
+
+    function createTrackingApi(state: { layout: number; posts: number[][] }): Win32Imports {
+      return createApi({
+        GetKeyboardLayout: () => state.layout,
+        PostMessageW: (hwnd: number, message: number, wParam: number, lParam: number) => {
+          state.posts.push([hwnd, message, wParam, lParam])
+          state.layout = lParam
+          return 1
+        },
+      })
+    }
+
+    it('keeps the Insert restore target while the box lets the user switch by hand', async () => {
+      const state = { layout: ZH_CN_HKL, posts: [] as number[][] }
+      const service = new VimInputMethodMainService(createLogger(), async () =>
+        createTrackingApi(state),
+      )
+
+      // Entering Normal switched Chinese to English and saved the Chinese layout.
+      await service.switchToEnglish()
+      expect(state.layout).toBe(EN_US_HKL)
+
+      // `s` opens the pattern box: the lock is released but English stays on.
+      await service.suspend()
+      expect(state.layout).toBe(EN_US_HKL)
+
+      // The user picks a different Chinese layout by hand inside the box.
+      state.layout = ZH_TW_HKL
+
+      // Closing the box re-holds English without replacing what Insert restores.
+      await expect(service.switchToEnglish()).resolves.toBe(true)
+      expect(state.layout).toBe(EN_US_HKL)
+
+      // Insert still restores the layout saved when Normal began, not the box's pick.
+      await service.restore()
+      expect(state.layout).toBe(ZH_CN_HKL)
+      expect(state.posts.at(-1)).toEqual([HWND, 0x0050, 0, ZH_CN_HKL])
+    })
+
+    it('applies English itself when the Normal switch has not reached the OS yet', async () => {
+      const state = { layout: ZH_CN_HKL, posts: [] as number[][] }
+      const service = new VimInputMethodMainService(createLogger(), async () =>
+        createTrackingApi(state),
+      )
+
+      await service.switchToEnglish()
+      expect(state.layout).toBe(EN_US_HKL)
+
+      // A quick Esc -> s can open the box before the OS applied the switch.
+      state.layout = ZH_CN_HKL
+      await service.suspend()
+      expect(state.layout).toBe(EN_US_HKL)
+
+      // The original Chinese layout is still the target Insert restores.
+      await service.restore()
+      expect(state.layout).toBe(ZH_CN_HKL)
+    })
+
+    it('re-holds conversion-mode English when the user flipped back before suspending', async () => {
+      let conversion = 0x0001
+      const setStatus = vi.fn((_himc: number, value: number) => {
+        conversion = value
+        return 1
+      })
+      const api = createApi({
+        LoadKeyboardLayoutW: () => 0,
+        ImmGetContext: () => 0x200,
+        ImmGetConversionStatus: (_himc, out) => {
+          out[0] = conversion
+          return 1
+        },
+        ImmSetConversionStatus: setStatus,
+      })
+      const service = new VimInputMethodMainService(createLogger(), async () => api)
+
+      await service.switchToEnglish()
+      // The user flipped the IME back to Chinese while Normal still held English.
+      conversion = 0x0001
+      await service.suspend()
+      expect(conversion).toBe(0)
+
+      // The restore target is unchanged: Insert still goes back to native mode.
+      await service.restore()
+      expect(conversion).toBe(0x0001)
+    })
+
+    it('does not leak a hand-picked layout into Insert when Normal began in English', async () => {
+      const state = { layout: EN_US_HKL, posts: [] as number[][] }
+      const service = new VimInputMethodMainService(createLogger(), async () =>
+        createTrackingApi(state),
+      )
+
+      // Nothing to save: Normal was entered while the IME was already English.
+      await service.switchToEnglish()
+      expect(state.posts).toHaveLength(0)
+
+      await service.suspend()
+      state.layout = ZH_CN_HKL
+      await service.switchToEnglish()
+      expect(state.layout).toBe(EN_US_HKL)
+
+      // No restore target: Insert keeps English like it did when Normal began.
+      await service.restore()
+      expect(state.layout).toBe(EN_US_HKL)
+      expect(state.posts).toEqual([[HWND, 0x0050, 0, EN_US_HKL]])
+    })
+
+    it('still restores the saved input method when the editor is torn down while suspended', async () => {
+      const state = { layout: ZH_CN_HKL, posts: [] as number[][] }
+      const service = new VimInputMethodMainService(createLogger(), async () =>
+        createTrackingApi(state),
+      )
+
+      await service.switchToEnglish()
+      await service.suspend()
+      await service.restore()
+
+      expect(state.layout).toBe(ZH_CN_HKL)
+    })
+
+    it('re-holds conversion-mode English after a suspended input without changing the restore mode', async () => {
+      let conversion = 0x0001
+      const setStatus = vi.fn((_himc: number, value: number) => {
+        conversion = value
+        return 1
+      })
+      const api = createApi({
+        LoadKeyboardLayoutW: () => 0,
+        ImmGetContext: () => 0x200,
+        ImmGetConversionStatus: (_himc, out) => {
+          out[0] = conversion
+          return 1
+        },
+        ImmSetConversionStatus: setStatus,
+      })
+      const service = new VimInputMethodMainService(createLogger(), async () => api)
+
+      await service.switchToEnglish()
+      expect(conversion).toBe(0)
+      await service.suspend()
+
+      // The user flips the IME back to Chinese inside the box; closing re-holds English.
+      conversion = 0x0001
+      await expect(service.switchToEnglish()).resolves.toBe(true)
+      expect(conversion).toBe(0)
+
+      // Insert still restores native (Chinese) mode as it would without the box.
+      await service.restore()
+      expect(conversion).toBe(0x0001)
+    })
   })
 
   it('returns false when the foreground window is unavailable', async () => {

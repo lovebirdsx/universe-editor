@@ -586,6 +586,7 @@ export function createVimModeServiceFake() {
 export function createInputMethodFake() {
   return {
     switchToEnglish: vi.fn(async () => true),
+    suspend: vi.fn(async () => undefined),
     restore: vi.fn(async () => undefined),
   }
 }

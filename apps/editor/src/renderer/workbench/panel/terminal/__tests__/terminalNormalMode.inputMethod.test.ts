@@ -54,6 +54,7 @@ function setup() {
   const inputMethod = {
     _serviceBrand: undefined,
     switchToEnglish: vi.fn(async () => true),
+    suspend: vi.fn(async () => undefined),
     restore: vi.fn(async () => undefined),
   }
   const make = (surfaceKey = 'terminal:t1') =>

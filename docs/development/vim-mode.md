@@ -465,19 +465,21 @@ Normal 下切英文是**窗口级**状态（main 只存一份「保存的输入�
 ```ts
 requestInputMethod(owner, service, desired) // 'english' | 'native'
 reassertInputMethod(owner, service)         // 持有英文时突破去重再次确认英文
+suspendInputMethod(owner, service)          // 为 Vim 自有的文本输入临时释放英文锁（保留 restore 目标）
 releaseInputMethod(owner, service)          // 仅当 owner 正持有英文时才归还
 ```
 
 - `english` 会把窗口级所有权交给调用方（后到者替换前任持有者）；`native` 只有在「调用方持有英文」或「无人持有」时才生效，所以从没切过英文的 surface 无法撤销别人的切换。
 - 只在 `english` ↔ `native` 迁移时发 IPC，调用串行化（快速 `Esc` → `i` 不会乱序）；`switchToEnglish` 失败会退回 `native` 状态，下次击键重试。
 - **锁定期间外部切走自动拉回**：主进程 `VimInputMethodMainService.trackWindow` 在主窗口与辅助窗口上监听 `WM_INPUTLANGCHANGE`（`0x0051`）；`englishHeld` 为真且窗口聚焦时，`Win+Space` / `Alt+Shift` / 语言栏切走输入法会立即重发切回英文（500ms 窗口内最多重试 3 次以防外部工具死循环互抢）；切回前把用户手选的布局记入 `saved`，Insert 恢复的就是它。切换 / 恢复的目标一律取当前前台窗口（仅信任本进程的窗口，否则回退到上次操作的窗口），`saved` 里的 hwnd 已失效或指向旧窗口时重定向到正在使用的窗口；恢复失败不清 `saved`，下次再试。对于不触发 `WM_INPUTLANGCHANGE` 的同布局中英切换，`VimImeCoordinator` 观察裸 `Shift` 点按释放调 `reassertInputMethod`，编辑器 controller 另在 Normal / Visual 下监听 `onDidCompositionStart` / `onDidCompositionEnd` 撤销意外上屏文本、恢复选区并重申英文。
+- **flash pattern 框挂起英文锁**（`vim.flash.englishInputMethod`，默认开，属于 `vim.autoSwitchInputMethod` 的子行为）：`s` / 操作符后 `r` 的 pattern 框是 Normal 下的真实 `<input>`，聚焦时 Monaco 文本区失焦。若不处理，`syncInputMethod` 的失焦分支会 `release` → main `restore()` 把进入 Normal 前的输入法（常为中文）切进框里；关闭框回到 Normal 后 `switchToEnglish()` 又会把框内手选的布局写进 `saved`，下次 `s` 继续中文。现在失焦且 `flash.inputFocused()` 时改调 `suspendInputMethod`：renderer 状态 `english → suspended` 并让出 owner；main 的 `suspend()` 尽力重申英文后置 `suspended`、清 `englishHeld` / `activeHwnd`，**保留 `saved`**；框内可手动切 IME，`reassertInputMethod` 在 suspended 下是 no-op。焦点回到 Normal 时 `requestInputMethod('english')` 走 resume——`switchToEnglish()` 见 `suspended` 调 `reassertEnglish(api, false)`，只重申英文、不把框内选择写回 `saved`。框被点走（prompt 失焦取消、未把焦点还给编辑器）时 `flashSession` 的 `onDismiss` 让 controller `releaseInputMethod` 归还，编辑器销毁同理；`suspend` IPC 失败且状态仍是 suspended 时回退 native 并补发 `restore()`。关闭该设置恢复旧行为（失焦即 `restore`）；修改只影响之后打开的框。
 - owner 是任意对象（controller / coordinator 实例本身），测试里用 `resetVimInputMethodForTests()` 清理模块级状态。
 
 三方各管各的：
 
 | 谁 | 管什么 |
 | --- | --- |
-| 编辑器 controller | 文本聚焦且非 Insert → english；Insert / 关闭 → native；**没有文本焦点的编辑器从不 request**，只在 `syncInputMethod` 里 `release`，所以后台分屏 / 后台编辑器响应配置变化或被销毁时不会把焦点编辑器的英文抢回中文 |
+| 编辑器 controller | 文本聚焦且非 Insert → english；Insert / 关闭 → native；**没有文本焦点的编辑器从不 request**，只在 `syncInputMethod` 里 `release`，所以后台分屏 / 后台编辑器响应配置变化或被销毁时不会把焦点编辑器的英文抢回中文。flash pattern 框打开且 `vim.flash.englishInputMethod` 开启时，失焦分支改为 `suspend`（见上） |
 | 终端 controller | `terminal-normal` 且有焦点 → english，失焦 / detach / 退出 Normal → release；reparent 后重新挂载若焦点仍在则继续持有 |
 | `VimImeCoordinator` | 其余所有 surface（列表 / 树 / 菜单 / 标签栏…）：活跃且 Normal → english，离开后只归还**自己拿过的**；跟踪所有工作台 document（主窗口 + 辅助窗口）的焦点，全部失焦时释放（Alt+Tab 到别的应用不带着英文走），回焦时重新声明 |
 

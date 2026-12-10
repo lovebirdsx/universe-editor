@@ -8,12 +8,14 @@ import {
   releaseInputMethod,
   requestInputMethod,
   resetVimInputMethodForTests,
+  suspendInputMethod,
 } from '../vimInputMethod.js'
 
 function createService(overrides: { switchToEnglish?: () => Promise<boolean> } = {}) {
   return {
     _serviceBrand: undefined,
     switchToEnglish: vi.fn(overrides.switchToEnglish ?? (async () => true)),
+    suspend: vi.fn(async () => undefined),
     restore: vi.fn(async () => undefined),
   }
 }
@@ -46,6 +48,7 @@ describe('vimInputMethod', () => {
         order.push('english')
         return true
       }),
+      suspend: vi.fn(async () => undefined),
       restore: vi.fn(async () => {
         order.push('native')
       }),
@@ -174,6 +177,7 @@ describe('vimInputMethod', () => {
         order.push('english')
         return true
       }),
+      suspend: vi.fn(async () => undefined),
       restore: vi.fn(async () => {
         order.push('native')
       }),
@@ -186,5 +190,160 @@ describe('vimInputMethod', () => {
     requestInputMethod(owner, service, 'native')
     await flush()
     expect(order).toEqual(['english', 'native'])
+  })
+
+  it('suspends English for a text input and re-holds it when the owner asks again', async () => {
+    const service = createService()
+    const owner = {}
+    requestInputMethod(owner, service, 'english')
+    await flush()
+
+    suspendInputMethod(owner, service)
+    await flush()
+    expect(service.suspend).toHaveBeenCalledTimes(1)
+
+    // While suspended the user may switch by hand; a re-assert must not fight it.
+    reassertInputMethod(owner, service)
+    await flush()
+    expect(service.switchToEnglish).toHaveBeenCalledTimes(1)
+
+    // Closing the input hands the keyboard back to the Normal surface.
+    requestInputMethod(owner, service, 'english')
+    await flush()
+    expect(service.switchToEnglish).toHaveBeenCalledTimes(2)
+  })
+
+  it('restores when a suspended owner goes away before focus returns', async () => {
+    const service = createService()
+    const owner = {}
+    requestInputMethod(owner, service, 'english')
+    await flush()
+    suspendInputMethod(owner, service)
+    await flush()
+
+    releaseInputMethod(owner, service)
+    await flush()
+    expect(service.restore).toHaveBeenCalledTimes(1)
+    expect(service.switchToEnglish).toHaveBeenCalledTimes(1)
+  })
+
+  it('ignores suspend from an owner that does not hold English', async () => {
+    const service = createService()
+    const owner = {}
+    const stranger = {}
+    requestInputMethod(owner, service, 'english')
+    await flush()
+
+    suspendInputMethod(stranger, service)
+    await flush()
+    expect(service.suspend).not.toHaveBeenCalled()
+
+    // The real owner can still hand English back.
+    releaseInputMethod(owner, service)
+    await flush()
+    expect(service.restore).toHaveBeenCalledTimes(1)
+  })
+
+  it('lets a newly focused surface take over English while another is suspended', async () => {
+    const service = createService()
+    const box = {}
+    const other = {}
+    requestInputMethod(box, service, 'english')
+    await flush()
+    suspendInputMethod(box, service)
+    await flush()
+
+    // Another editor gains text focus while the box is open: it is not blocked.
+    requestInputMethod(other, service, 'english')
+    await flush()
+    expect(service.switchToEnglish).toHaveBeenCalledTimes(2)
+
+    // The suspended surface no longer holds anything, so it cannot release English.
+    releaseInputMethod(box, service)
+    await flush()
+    expect(service.restore).not.toHaveBeenCalled()
+    releaseInputMethod(other, service)
+    await flush()
+    expect(service.restore).toHaveBeenCalledTimes(1)
+  })
+
+  it('falls back to native and restores when suspend fails', async () => {
+    const debug = vi.spyOn(console, 'debug').mockImplementation(() => undefined)
+    const service = createService()
+    service.suspend.mockRejectedValueOnce(new Error('ipc down'))
+    const owner = {}
+    requestInputMethod(owner, service, 'english')
+    await flush()
+
+    suspendInputMethod(owner, service)
+    await flush()
+    expect(debug).toHaveBeenCalledWith(expect.stringContaining('[vim]'), expect.any(Error))
+    // Main may have applied the suspend before the call failed: put it back.
+    expect(service.restore).toHaveBeenCalledTimes(1)
+
+    // The state is native: the owner no longer hands anything back.
+    releaseInputMethod(owner, service)
+    await flush()
+    expect(service.restore).toHaveBeenCalledTimes(1)
+    debug.mockRestore()
+  })
+
+  it('does not fall back when the owner asked for English during a failed suspend', async () => {
+    const debug = vi.spyOn(console, 'debug').mockImplementation(() => undefined)
+    const service = createService()
+    const owner = {}
+    requestInputMethod(owner, service, 'english')
+    await flush()
+
+    let rejectSuspend: ((error: Error) => void) | undefined
+    service.suspend.mockImplementationOnce(
+      () =>
+        new Promise<undefined>((_resolve, reject) => {
+          rejectSuspend = reject
+        }),
+    )
+    suspendInputMethod(owner, service)
+    await Promise.resolve()
+    expect(rejectSuspend).toBeDefined()
+
+    // Esc closed the box before the failed suspend came back.
+    requestInputMethod(owner, service, 'english')
+    rejectSuspend!(new Error('ipc down'))
+    await flush()
+
+    expect(service.restore).not.toHaveBeenCalled()
+    expect(service.switchToEnglish).toHaveBeenCalledTimes(2)
+    debug.mockRestore()
+  })
+
+  it('skips a queued suspend when the owner is back in English before it runs', async () => {
+    const service = createService({
+      switchToEnglish: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 5))
+        return true
+      },
+    })
+    const owner = {}
+    requestInputMethod(owner, service, 'english')
+    suspendInputMethod(owner, service)
+    requestInputMethod(owner, service, 'english')
+    await new Promise((resolve) => setTimeout(resolve, 20))
+
+    expect(service.suspend).not.toHaveBeenCalled()
+    expect(service.switchToEnglish).toHaveBeenCalledTimes(2)
+  })
+
+  it('restores when the suspended surface turns native before focus returns', async () => {
+    const service = createService()
+    const owner = {}
+    requestInputMethod(owner, service, 'english')
+    await flush()
+    suspendInputMethod(owner, service)
+    await flush()
+
+    // Closing the box into Insert asks for native directly instead of releasing.
+    requestInputMethod(owner, service, 'native')
+    await flush()
+    expect(service.restore).toHaveBeenCalledTimes(1)
   })
 })

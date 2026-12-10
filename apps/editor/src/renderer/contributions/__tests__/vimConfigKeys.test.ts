@@ -19,6 +19,7 @@ const EDITOR_CORE_ONLY_KEYS = [
   'vim.deleteCharToBlackHole',
   'vim.prompt.defaultMode',
   'vim.flash.enabled',
+  'vim.flash.englishInputMethod',
   'vim.flash.find.enabled',
   'vim.flash.find.jumpToFirst',
   'vim.flash.search.enabled',

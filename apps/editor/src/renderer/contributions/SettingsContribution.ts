@@ -416,6 +416,14 @@ export class SettingsContribution extends Disposable implements IWorkbenchContri
               'Enable flash-style label jumping. Normal and Visual `s` search for a pattern and overlay labels on visible matches; operator-pending `r` uses a label target as the operator range. `cl` performs the old `s` (substitute character). Turn this off to restore the previous `s` behaviour and disable all flash features.',
             ),
           },
+          'vim.flash.englishInputMethod': {
+            type: 'boolean',
+            default: true,
+            description: localize(
+              'settings.vim.flash.englishInputMethod.description',
+              'Start the flash pattern box (Normal/Visual `s` and operator `r`) in English while `vim.autoSwitchInputMethod` is on. The Normal-mode English hold is released while the box is open, so the input method can still be switched by hand; the choice made there is not remembered. Turn off to restore the input method that was active when Normal began. Changes apply to boxes opened afterwards.',
+            ),
+          },
           'vim.flash.find.enabled': {
             type: 'boolean',
             default: true,

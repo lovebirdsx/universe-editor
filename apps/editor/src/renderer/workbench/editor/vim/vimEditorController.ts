@@ -42,7 +42,12 @@ import { createVimEdits, visualStartPosition } from './vimEdits.js'
 import { createFlashSession } from './flash/flashSession.js'
 import type { FlashConfig, FlashSessionSpec, FlashTarget } from './flash/flashTypes.js'
 import type { FlashEditorEntry } from './flash/flashHost.js'
-import { reassertInputMethod, releaseInputMethod, requestInputMethod } from './vimInputMethod.js'
+import {
+  reassertInputMethod,
+  releaseInputMethod,
+  requestInputMethod,
+  suspendInputMethod,
+} from './vimInputMethod.js'
 import { consumeEvent, isImeKeyEvent, toVimKeyInput } from './vimKeyUtils.js'
 import {
   buildPrefixTables,
@@ -347,6 +352,7 @@ export function createVimEditorController(
   let enabled = configService.get<boolean>('vim.enabled') === true
   let surfaceEnabled = configService.get<boolean>('vim.surfaces.editor') !== false
   let autoSwitchInputMethod = configService.get<boolean>('vim.autoSwitchInputMethod') !== false
+  let flashEnglishInputMethod = configService.get<boolean>('vim.flash.englishInputMethod') !== false
   let useSystemClipboard = configService.get<boolean>('vim.useSystemClipboard') === true
   let deleteCharToBlackHole = configService.get<boolean>('vim.deleteCharToBlackHole') === true
   let textFocused = false
@@ -416,6 +422,14 @@ export function createVimEditorController(
     // A surface without text focus never asks for anything: it only gives back
     // the English it may still hold, so a background editor cannot fight the focused one.
     if (!textFocused) {
+      // The flash pattern box is still a Normal-mode surface: start it in
+      // English, but drop the lock so the user may switch by hand. The start
+      // (`s`) itself asked for English, so the box reuses that layout. This is
+      // part of the auto-switch feature: without it Normal never holds English.
+      if (autoSwitchInputMethod && flashEnglishInputMethod && flash.inputFocused()) {
+        suspendInputMethod(imeOwner, inputMethodService)
+        return
+      }
       releaseInputMethod(imeOwner, inputMethodService)
       return
     }
@@ -677,6 +691,9 @@ export function createVimEditorController(
     getEditors: () => flashOptions?.getEditors() ?? [],
     config: readFlashConfig,
     onPick: handleFlashPick,
+    // The box was clicked away instead of handing focus back: give English back
+    // so the surface that took the focus does not inherit it.
+    onDismiss: () => releaseInputMethod(imeOwner, inputMethodService),
   })
   const search = createVimSearchController({
     editor,
@@ -1702,6 +1719,11 @@ export function createVimEditorController(
       }
       if (event.affectsConfiguration('vim.autoSwitchInputMethod')) {
         autoSwitchInputMethod = configService.get<boolean>('vim.autoSwitchInputMethod') !== false
+        reevaluate = true
+      }
+      if (event.affectsConfiguration('vim.flash.englishInputMethod')) {
+        flashEnglishInputMethod =
+          configService.get<boolean>('vim.flash.englishInputMethod') !== false
         reevaluate = true
       }
       if (reevaluate) syncContextKeys()

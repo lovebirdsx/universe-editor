@@ -6,8 +6,9 @@
  *  not apply.
  *--------------------------------------------------------------------------------------------*/
 
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createTextEditor, createVimHarness } from './fakeVimEditor.js'
+import { resetVimInputMethodForTests } from '../vimInputMethod.js'
 import { resetVimSessionForTests } from '../vimSession.js'
 import type { VimEditorSelection } from '../vimTypes.js'
 import type { FlashEditorEntry } from '../flash/flashHost.js'
@@ -59,7 +60,68 @@ function press(target: EventTarget, key: string): void {
 }
 
 describe('flash in the Vim controller', () => {
-  beforeEach(() => resetVimSessionForTests())
+  beforeEach(() => {
+    resetVimSessionForTests()
+    resetVimInputMethodForTests()
+  })
+
+  it('suspends the English hold while the s pattern box owns focus', async () => {
+    const { fake, keys, inputMethod } = createVimHarness(['foo foo'], {
+      controller: flashOptions(),
+    })
+    keys('s')
+
+    // The prompt focuses a real <input>; the fake editor reports the text blur itself.
+    fake.blur()
+    await vi.waitFor(() => expect(inputMethod.suspend).toHaveBeenCalledTimes(1))
+    expect(inputMethod.restore).not.toHaveBeenCalled()
+
+    // Back on the Normal surface, English is held again without touching the restore target.
+    fake.focus()
+    await vi.waitFor(() => expect(inputMethod.switchToEnglish).toHaveBeenCalledTimes(2))
+  })
+
+  it('releases English when the box is clicked away without returning focus', async () => {
+    const { fake, keys, inputMethod } = createVimHarness(['foo foo'], {
+      controller: flashOptions(),
+    })
+    keys('s')
+    fake.blur()
+    await vi.waitFor(() => expect(inputMethod.suspend).toHaveBeenCalledTimes(1))
+
+    // Clicking another surface blurs the input: the session is cancelled and the
+    // editor never gets focus back, so the suspended English must be returned.
+    const input = patternInput(fake.editor.getContainerDomNode())
+    input.dispatchEvent(new Event('blur'))
+    await vi.waitFor(() => expect(inputMethod.restore).toHaveBeenCalledTimes(1))
+
+    fake.focus()
+    await vi.waitFor(() => expect(inputMethod.switchToEnglish).toHaveBeenCalledTimes(2))
+  })
+
+  it('keeps the pre-Normal input method in the s pattern box when the setting is off', async () => {
+    const { fake, keys, inputMethod } = createVimHarness(['foo foo'], {
+      controller: flashOptions(),
+      config: { 'vim.flash.englishInputMethod': false },
+    })
+    keys('s')
+    fake.blur()
+    await vi.waitFor(() => expect(inputMethod.restore).toHaveBeenCalledTimes(1))
+    expect(inputMethod.suspend).not.toHaveBeenCalled()
+  })
+
+  it('restores the input method when the setting is turned off while the box is open', async () => {
+    const { fake, keys, inputMethod, config } = createVimHarness(['foo foo'], {
+      controller: flashOptions(),
+    })
+    keys('s')
+    fake.blur()
+    await vi.waitFor(() => expect(inputMethod.suspend).toHaveBeenCalledTimes(1))
+
+    config.set('vim.flash.englishInputMethod', false)
+    config.fire('vim.flash.englishInputMethod')
+    await vi.waitFor(() => expect(inputMethod.restore).toHaveBeenCalledTimes(1))
+  })
 
   it('jumps to the picked s target', () => {
     const { fake, keys } = createVimHarness(['foo bar foo', 'baz foo'], {

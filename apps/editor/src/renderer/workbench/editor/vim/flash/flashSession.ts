@@ -28,6 +28,12 @@ export interface FlashSessionOptions {
   readonly getEditors: () => readonly FlashEditorEntry[]
   readonly config: () => FlashConfig
   readonly onPick: (target: FlashTarget, editor: VimEditor, spec: FlashSessionSpec) => void
+  /**
+   * The session closed without handing focus back to the source editor (the box
+   * was clicked away or cancelled elsewhere). A held input method must then be
+   * released so it does not leak English into the surface that took the focus.
+   */
+  readonly onDismiss?: () => void
 }
 
 export interface FlashSession {
@@ -433,6 +439,7 @@ export function createFlashSession(options: FlashSessionOptions): FlashSession {
   }
 
   function cleanup(restoreFocus: boolean): void {
+    const dismissed = prompt !== null
     prompt?.dispose()
     prompt = null
     host?.dispose()
@@ -450,6 +457,8 @@ export function createFlashSession(options: FlashSessionOptions): FlashSession {
       } catch {
         /* editor already disposed */
       }
+    } else if (dismissed) {
+      options.onDismiss?.()
     }
   }
 

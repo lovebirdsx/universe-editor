@@ -19,6 +19,12 @@ export interface IVimInputMethodService {
    * when the platform is unsupported or the switch failed (callers retry).
    */
   switchToEnglish(): Promise<boolean>
+  /**
+   * Stop holding English while a Vim-owned text input owns focus, so the user
+   * may switch by hand. The input method saved for Insert is kept untouched; the
+   * next {@link switchToEnglish} re-holds English without replacing it.
+   */
+  suspend(): Promise<void>
   /** Restore the input method saved by the last {@link switchToEnglish}. */
   restore(): Promise<void>
 }

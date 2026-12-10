@@ -68,6 +68,7 @@ function harness(options: { enabled?: boolean; autoSwitch?: boolean } = {}) {
   const inputMethod = {
     _serviceBrand: undefined,
     switchToEnglish: vi.fn(async () => true),
+    suspend: vi.fn(async () => undefined),
     restore: vi.fn(async () => undefined),
   }
   const config = {

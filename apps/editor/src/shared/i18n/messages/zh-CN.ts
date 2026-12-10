@@ -1601,6 +1601,8 @@ export const ZH_CN_MESSAGES: MessageMap = {
     '未显式选择寄存器时，Normal 模式的 `x` / `X`（以及 `Delete`）删除的内容写入黑洞寄存器，不再覆盖无名寄存器、编号寄存器和小删除寄存器；显式指定的寄存器（如 `"a`、`"+`）仍然生效。',
   'settings.vim.flash.enabled.description':
     '启用 flash 式标签跳转。Normal/Visual 模式按 `s` 输入搜索串后，在可视区命中上叠加标签，输入标签即可跳转；operator-pending 下的 `r` 以标签目标作为 operator 范围。替换字符改用 `cl`。关闭后恢复原有 `s` 行为并停用全部 flash 功能。',
+  'settings.vim.flash.englishInputMethod.description':
+    '在 `vim.autoSwitchInputMethod` 开启时，从 Normal/Visual 的 `s` 或 operator 的 `r` 打开 flash 模式输入框默认使用英文输入法。输入框打开期间会临时解除 Normal 的英文锁定，仍可手动切换输入法；输入框里的选择不会被记住，回到 Insert 仍恢复进入 Normal 前的输入法。关闭后输入框恢复进入 Normal 前的输入法。修改只影响之后打开的输入框。',
   'settings.vim.flash.find.enabled.description':
     '`f`、`F`、`t`、`T` 在可视区内有多处命中时给所有命中打标签，可输入标签跳到任意一处；`vim.flash.find.jumpToFirst` 控制是否同时立即跳到第一处。单命中、带计数或多光标场景保持原行为。',
   'settings.vim.flash.find.jumpToFirst.description':

@@ -20,8 +20,12 @@ export type VimInputMethodTarget = 'english' | 'native'
 /** Identity of a surface asking for the input method (the controller / coordinator instance). */
 export type VimInputMethodOwner = object
 
-let inputMethodState: VimInputMethodTarget | null = null
+type InputMethodState = VimInputMethodTarget | 'suspended' | null
+
+let inputMethodState: InputMethodState = null
 let englishOwner: VimInputMethodOwner | null = null
+/** The owner whose English was suspended for a Vim-owned text input. */
+let suspendedBy: VimInputMethodOwner | null = null
 let reassertQueued = false
 let inputMethodChain: Promise<void> = Promise.resolve()
 
@@ -46,7 +50,45 @@ export function requestInputMethod(
   }
   if (desired === inputMethodState) return
   inputMethodState = desired
+  suspendedBy = null
   enqueueSwitch(desired, owner, service)
+}
+
+/**
+ * Release the English hold while a Vim-owned text input (the flash pattern box)
+ * owns focus, so the user may switch by hand. Main keeps the input method saved
+ * for Insert; the next `english` request re-holds English without replacing it.
+ */
+export function suspendInputMethod(
+  owner: VimInputMethodOwner,
+  service: IVimInputMethodService,
+): void {
+  if (englishOwner !== owner || inputMethodState !== 'english') return
+  inputMethodState = 'suspended'
+  englishOwner = null
+  suspendedBy = owner
+  inputMethodChain = inputMethodChain
+    .then(async () => {
+      if (inputMethodState !== 'suspended') return
+      await service.suspend()
+    })
+    .catch((error: unknown) => {
+      console.debug('[vim] input method suspend failed; restoring', error)
+      // A newer request (Esc back to Normal) may already have replaced the
+      // suspended state; only fall back when this suspend is still current.
+      if (inputMethodState !== 'suspended' || suspendedBy !== owner) return
+      inputMethodState = 'native'
+      suspendedBy = null
+      // Main may have applied the suspend before the call failed; restore so
+      // both sides agree on native instead of leaving Insert in English.
+      inputMethodChain = inputMethodChain
+        .then(async () => {
+          await service.restore()
+        })
+        .catch((restoreError: unknown) => {
+          console.debug('[vim] input method restore failed', restoreError)
+        })
+    })
 }
 
 /**
@@ -116,7 +158,9 @@ export function releaseInputMethod(
   owner: VimInputMethodOwner,
   service: IVimInputMethodService,
 ): void {
-  if (englishOwner !== owner) return
+  if (englishOwner !== owner && !(inputMethodState === 'suspended' && suspendedBy === owner)) {
+    return
+  }
   requestInputMethod(owner, service, 'native')
 }
 
@@ -124,6 +168,7 @@ export function releaseInputMethod(
 export function resetVimInputMethodForTests(): void {
   inputMethodState = null
   englishOwner = null
+  suspendedBy = null
   reassertQueued = false
   inputMethodChain = Promise.resolve()
 }

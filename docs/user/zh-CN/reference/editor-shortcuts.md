@@ -234,7 +234,7 @@
 | 重复上一次修改 | `.`（含 Insert 中输入的按键：文字、`Backspace`，自动缩进 / 自动闭合括号会按当时的上下文重新触发；Insert 里用方向键移动光标后，只重做移动之前输入的部分；`3.` 用新计数重做；跨分屏共享） |
 
 **flash 标签跳转**（默认开启，`vim.flash.enabled`）：把光标处到可见匹配之间的选择变成「输入标签直达」，标签只覆盖当前视口；Normal `s` 与搜索标签可跨分屏。
-- `s`：输入 pattern，实时给可见匹配打标签；`Tab` 进入标签阶段，输入标签跳到命中处，`Enter` 跳到搜索方向上最近的命中，`Esc` 取消。Visual 下 `s` 同样按标签扩展选区。
+- `s`：输入 pattern，实时给可见匹配打标签；`Tab` 进入标签阶段，输入标签跳到命中处，`Enter` 跳到搜索方向上最近的命中，`Esc` 取消。Visual 下 `s` 同样按标签扩展选区。在 `vim.autoSwitchInputMethod` 开启时，pattern 框进入默认英文输入法（`vim.flash.englishInputMethod`，默认开）：Normal 的英文锁会临时释放，你仍可在框里手动切中文，但这次选择不会被记住，下次 `s` 仍是英文，`i` 也照常恢复进入 Normal 前的输入法；关闭该设置则恢复旧行为（框里使用进入 Normal 前的输入法）。操作符后的 `r` 同理。
 - 操作符后 `r`：`dr` / `yr` / `cr` / `>r` / `<r` 等先输入 pattern，再选标签，把操作符应用到「光标 → 命中」的范围；`r` 在操作符待定态不与 surround 的 `ys/cs/ds` 冲突。
 - `f/F/t/T`：当前行内命中多于一处时自动打标签，并立即跳到运动方向上的第一处（与原生落点一致；`t/T` 的相邻命中按原生语义保持不动）。落地处移出标签，其余命中重新计算标签；继续输入标签可改选。按其他可打印键会关闭标签并把该键交给 Vim（leader / 工作台快捷键也先关闭标签再执行），`Enter` / `Esc` 只关闭标签并停在第一处。把 `vim.flash.find.jumpToFirst` 设为 `false` 可恢复「只显示标签、光标不动」的旧行为。
 - 搜索：`/` / `?` 输入时匹配处会显示标签，`Tab` 进入标签阶段后输入标签直达并提交搜索；`*` / `#` 在可见匹配多于一处时直接打标签。
@@ -490,6 +490,7 @@ Panel / 辅助侧边栏的**标签式**容器标题聚焦时：`h` / `l` 切换�
 | `vim.enabled` | `false` | 全局开关。关闭后所有 Vim surface 恢复普通键位 |
 | `vim.showStatusBar` | `true` | 状态栏显示当前 surface 的模式文字与待定键反馈 |
 | `vim.autoSwitchInputMethod` | `true` | Normal / 终端 Normal 时切英文输入法，Insert 恢复；仅 Windows 生效 |
+| `vim.flash.englishInputMethod` | `true` | 在 `vim.autoSwitchInputMethod` 开启时，flash pattern 框（`s` / 操作符后 `r`）进入时默认英文输入法；框内可手动切换，但选择不会被记住。关闭后框内恢复进入 Normal 前的输入法；修改只影响之后打开的框 |
 | `vim.searchCaseSensitivity` | `smart` | 编辑器 `/` 与 `?` 搜索的大小写策略：`smart` / `sensitive` / `insensitive` |
 | `vim.highlightSearch` | `false` | 编辑器搜索：高亮全部匹配并在编辑时刷新；Normal 下 `Esc` 清除 |
 | `vim.whichKey` | `true` | leader 与编辑器内核多键前缀停顿约 0.3 秒后列出可用的下一个键；补全弹窗可见时不显示 |
