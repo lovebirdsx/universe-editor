@@ -177,10 +177,8 @@ export class VimInputMethodMainService implements IVimInputMethodService, IDispo
     // re-check what is really active without clobbering the state to restore.
     if (this.englishHeld || this.saved !== null) return this.reassertEnglish(api)
     try {
-      const hwnd = api.GetForegroundWindow()
-      if (hwnd === 0) return false
-      const threadId = api.GetWindowThreadProcessId(hwnd, [null])
-      if (threadId === 0) return false
+      const { hwnd, threadId } = this.resolveTarget(api)
+      if (hwnd === 0 || threadId === 0) return false
 
       const currentHkl = api.GetKeyboardLayout(threadId)
       const englishHkl = api.LoadKeyboardLayoutW(EN_US_KLID, KLF_LOAD_ONLY)
@@ -214,40 +212,72 @@ export class VimInputMethodMainService implements IVimInputMethodService, IDispo
     }
   }
 
+  /**
+   * Window a switch/restore should target. The global foreground window is only
+   * trusted when it belongs to this process: right after Win+Space the IME's own
+   * UI window can be foreground, and saving that hwnd (or its layout) would
+   * poison the restore target into a window that soon disappears.
+   */
+  private resolveTarget(api: Win32Imports): { hwnd: number; threadId: number } {
+    const foreground = api.GetForegroundWindow()
+    if (foreground !== 0) {
+      const processId: [number | null] = [null]
+      const threadId = api.GetWindowThreadProcessId(foreground, processId)
+      if (threadId !== 0 && (processId[0] === null || processId[0] === process.pid)) {
+        return { hwnd: foreground, threadId }
+      }
+    }
+    const fallback = this.activeHwnd !== 0 ? this.activeHwnd : (this.saved?.hwnd ?? 0)
+    if (fallback === 0) return { hwnd: 0, threadId: 0 }
+    return { hwnd: fallback, threadId: api.GetWindowThreadProcessId(fallback, [null]) }
+  }
+
   /** English was claimed earlier; make sure it still is, without losing the state to restore. */
   private reassertEnglish(api: Win32Imports): boolean {
     try {
-      const hwnd = api.GetForegroundWindow() || this.activeHwnd || this.saved?.hwnd || 0
+      const { hwnd, threadId } = this.resolveTarget(api)
       if (hwnd === 0) return false
       if (this.saved?.kind === 'conversion') {
-        const ok = this.setConversionMode(api, hwnd, false) !== 'failed'
-        if (ok) {
-          this.englishHeld = true
-          this.activeHwnd = hwnd
-        }
-        return ok
-      }
-      const englishHkl = api.LoadKeyboardLayoutW(EN_US_KLID, KLF_LOAD_ONLY)
-      if (englishHkl !== 0) {
-        const threadId = api.GetWindowThreadProcessId(hwnd, [null])
-        if (threadId === 0) return false
-        if (
-          api.GetKeyboardLayout(threadId) !== englishHkl &&
-          api.PostMessageW(hwnd, WM_INPUTLANGCHANGEREQUEST, 0, englishHkl) === 0
-        ) {
-          this.logger.warn(`[vim] failed to re-request English for hwnd ${hwnd}`)
-          return false
+        const outcome = this.setConversionMode(api, hwnd, false)
+        if (outcome === 'failed') return false
+        // The user may have flipped the IME back to Chinese, or the saved target
+        // may be gone: the window in use now is what Insert must restore.
+        if (outcome === 'changed' || this.saved.hwnd !== hwnd) {
+          this.saved = { kind: 'conversion', hwnd }
         }
         this.englishHeld = true
         this.activeHwnd = hwnd
         return true
       }
-      const ok = this.setConversionMode(api, hwnd, false) !== 'failed'
-      if (ok) {
+      const englishHkl = api.LoadKeyboardLayoutW(EN_US_KLID, KLF_LOAD_ONLY)
+      if (englishHkl !== 0) {
+        if (threadId === 0) return false
+        const currentHkl = api.GetKeyboardLayout(threadId)
+        if (currentHkl !== englishHkl) {
+          if (api.PostMessageW(hwnd, WM_INPUTLANGCHANGEREQUEST, 0, englishHkl) === 0) {
+            this.logger.warn(`[vim] failed to re-request English for hwnd ${hwnd}`)
+            return false
+          }
+          // The user picked this layout by hand while we held English: it is the
+          // target Insert has to restore, so replace any stale saved state.
+          this.saved = { kind: 'layout', hwnd, hkl: currentHkl }
+        } else if (this.saved !== null && this.saved.hwnd !== hwnd) {
+          // Still English: retarget the restore state at the window in use, so a
+          // closed or stale saved hwnd cannot strand Insert in English.
+          this.saved = { ...this.saved, hwnd }
+        }
         this.englishHeld = true
         this.activeHwnd = hwnd
+        return true
       }
-      return ok
+      const outcome = this.setConversionMode(api, hwnd, false)
+      if (outcome === 'failed') return false
+      if (outcome === 'changed' || (this.saved !== null && this.saved.hwnd !== hwnd)) {
+        this.saved = { kind: 'conversion', hwnd }
+      }
+      this.englishHeld = true
+      this.activeHwnd = hwnd
+      return true
     } catch (error) {
       this.logger.warn('[vim] failed to re-assert English input method', error)
       return false
@@ -261,17 +291,27 @@ export class VimInputMethodMainService implements IVimInputMethodService, IDispo
     if (api === null || !this.englishHeld || this.disposed) return
     if (win.isDestroyed?.() === true || win.isFocused?.() === false) return
     try {
-      const hwnd = api.GetForegroundWindow() || this.activeHwnd || this.saved?.hwnd || 0
-      if (hwnd === 0) return
+      const { hwnd, threadId } = this.resolveTarget(api)
+      if (hwnd === 0 || threadId === 0) return
       const englishHkl = api.LoadKeyboardLayoutW(EN_US_KLID, KLF_LOAD_ONLY)
       if (englishHkl !== 0 && this.saved?.kind !== 'conversion') {
-        const threadId = api.GetWindowThreadProcessId(hwnd, [null])
-        if (threadId === 0) return
-        if (api.GetKeyboardLayout(threadId) === englishHkl) return
+        const currentHkl = api.GetKeyboardLayout(threadId)
+        if (currentHkl === englishHkl) {
+          // Our own pull-back: keep the restore state, but point it at the window
+          // the user is typing in now.
+          if (this.saved !== null && this.saved.hwnd !== hwnd) {
+            this.saved = { ...this.saved, hwnd }
+          }
+          return
+        }
         if (!this.consumeHookReassertBudget()) return
         if (api.PostMessageW(hwnd, WM_INPUTLANGCHANGEREQUEST, 0, englishHkl) === 0) {
           this.logger.warn(`[vim] failed to re-request English on language change for hwnd ${hwnd}`)
+          return
         }
+        // The user switched by hand while English was locked: remember it so
+        // Insert restores the layout they actually chose.
+        this.saved = { kind: 'layout', hwnd, hkl: currentHkl }
         return
       }
       const outcome = this.setConversionMode(api, hwnd, false, () =>
@@ -279,6 +319,8 @@ export class VimInputMethodMainService implements IVimInputMethodService, IDispo
       )
       if (outcome === 'failed') {
         this.logger.warn('[vim] failed to re-assert English conversion mode on language change')
+      } else if (outcome === 'changed' || (this.saved !== null && this.saved.hwnd !== hwnd)) {
+        this.saved = { kind: 'conversion', hwnd }
       }
     } catch (error) {
       this.logger.warn('[vim] failed to handle input-language change', error)
@@ -306,17 +348,27 @@ export class VimInputMethodMainService implements IVimInputMethodService, IDispo
     if (saved === null) return
     const api = await this.loadApi()
     if (api === null) return
+    // Restore where the user is typing now, not where Normal was entered: the
+    // saved window may have been closed or belongs to another workbench window.
     // `saved` is cleared only once the OS accepted the restore: a transient
     // failure must stay retryable, or the user is stranded in English.
     try {
+      const target = this.resolveTarget(api).hwnd || saved.hwnd
       if (saved.kind === 'layout') {
-        if (api.PostMessageW(saved.hwnd, WM_INPUTLANGCHANGEREQUEST, 0, saved.hkl) === 0) {
-          this.logger.warn(`[vim] failed to restore input language for hwnd ${saved.hwnd}`)
+        if (api.PostMessageW(target, WM_INPUTLANGCHANGEREQUEST, 0, saved.hkl) === 0) {
+          if (
+            target === saved.hwnd ||
+            api.PostMessageW(saved.hwnd, WM_INPUTLANGCHANGEREQUEST, 0, saved.hkl) === 0
+          ) {
+            this.logger.warn(`[vim] failed to restore input language for hwnd ${saved.hwnd}`)
+            return
+          }
+        }
+      } else if (this.setConversionMode(api, target, true) === 'failed') {
+        if (target === saved.hwnd || this.setConversionMode(api, saved.hwnd, true) === 'failed') {
+          this.logger.warn('[vim] failed to restore the IME conversion mode')
           return
         }
-      } else if (this.setConversionMode(api, saved.hwnd, true) === 'failed') {
-        this.logger.warn('[vim] failed to restore the IME conversion mode')
-        return
       }
       if (this.saved === saved) this.saved = null
     } catch (error) {

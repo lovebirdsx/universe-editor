@@ -470,7 +470,7 @@ releaseInputMethod(owner, service)          // 仅当 owner 正持有英文时�
 
 - `english` 会把窗口级所有权交给调用方（后到者替换前任持有者）；`native` 只有在「调用方持有英文」或「无人持有」时才生效，所以从没切过英文的 surface 无法撤销别人的切换。
 - 只在 `english` ↔ `native` 迁移时发 IPC，调用串行化（快速 `Esc` → `i` 不会乱序）；`switchToEnglish` 失败会退回 `native` 状态，下次击键重试。
-- **锁定期间外部切走自动拉回**：主进程 `VimInputMethodMainService.trackWindow` 在主窗口与辅助窗口上监听 `WM_INPUTLANGCHANGE`（`0x0051`）；`englishHeld` 为真且窗口聚焦时，`Win+Space` / `Alt+Shift` / 语言栏切走输入法会立即重发切回英文（500ms 窗口内最多重试 3 次以防外部工具死循环互抢），且不覆盖首次进入 Normal 时保存的 `saved`。对于不触发 `WM_INPUTLANGCHANGE` 的同布局中英切换，`VimImeCoordinator` 观察裸 `Shift` 点按释放调 `reassertInputMethod`，编辑器 controller 另在 Normal / Visual 下监听 `onDidCompositionStart` / `onDidCompositionEnd` 撤销意外上屏文本、恢复选区并重申英文。
+- **锁定期间外部切走自动拉回**：主进程 `VimInputMethodMainService.trackWindow` 在主窗口与辅助窗口上监听 `WM_INPUTLANGCHANGE`（`0x0051`）；`englishHeld` 为真且窗口聚焦时，`Win+Space` / `Alt+Shift` / 语言栏切走输入法会立即重发切回英文（500ms 窗口内最多重试 3 次以防外部工具死循环互抢）；切回前把用户手选的布局记入 `saved`，Insert 恢复的就是它。切换 / 恢复的目标一律取当前前台窗口（仅信任本进程的窗口，否则回退到上次操作的窗口），`saved` 里的 hwnd 已失效或指向旧窗口时重定向到正在使用的窗口；恢复失败不清 `saved`，下次再试。对于不触发 `WM_INPUTLANGCHANGE` 的同布局中英切换，`VimImeCoordinator` 观察裸 `Shift` 点按释放调 `reassertInputMethod`，编辑器 controller 另在 Normal / Visual 下监听 `onDidCompositionStart` / `onDidCompositionEnd` 撤销意外上屏文本、恢复选区并重申英文。
 - owner 是任意对象（controller / coordinator 实例本身），测试里用 `resetVimInputMethodForTests()` 清理模块级状态。
 
 三方各管各的：

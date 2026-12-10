@@ -336,6 +336,129 @@ describe('VimInputMethodMainService', () => {
     expect(setStatus).not.toHaveBeenCalled()
   })
 
+  describe('restore target follows the window in use', () => {
+    const OTHER_HWND = 0x200
+    const OTHER_THREAD = 43
+
+    function createTwoWindowApi(state: {
+      foreground: number
+      failOld: boolean
+      layouts: Map<number, number>
+      posts: number[][]
+    }): Win32Imports {
+      return createApi({
+        GetForegroundWindow: () => state.foreground,
+        GetWindowThreadProcessId: (hwnd: number) => (hwnd === HWND ? THREAD_ID : OTHER_THREAD),
+        GetKeyboardLayout: (threadId: number) => state.layouts.get(threadId) ?? EN_US_HKL,
+        PostMessageW: (hwnd: number, message: number, wParam: number, lParam: number) => {
+          state.posts.push([hwnd, message, wParam, lParam])
+          if (hwnd === HWND && state.failOld) return 0
+          state.layouts.set(hwnd === HWND ? THREAD_ID : OTHER_THREAD, lParam)
+          return 1
+        },
+      })
+    }
+
+    it('restores into the window in use when the saved window is gone', async () => {
+      const state = {
+        foreground: HWND,
+        failOld: false,
+        layouts: new Map([
+          [THREAD_ID, ZH_CN_HKL],
+          [OTHER_THREAD, ZH_CN_HKL],
+        ]),
+        posts: [] as number[][],
+      }
+      const service = new VimInputMethodMainService(createLogger(), async () =>
+        createTwoWindowApi(state),
+      )
+
+      await service.switchToEnglish()
+      expect(state.layouts.get(THREAD_ID)).toBe(EN_US_HKL)
+
+      // The saved window disappears; the user works in another workbench window
+      // and picks Chinese by hand before pressing Esc.
+      state.failOld = true
+      state.foreground = OTHER_HWND
+      state.layouts.set(OTHER_THREAD, ZH_CN_HKL)
+
+      await service.switchToEnglish()
+      await service.restore()
+      expect(state.layouts.get(OTHER_THREAD)).toBe(ZH_CN_HKL)
+      expect(state.posts.filter((post) => post[0] === OTHER_HWND)).toEqual([
+        [OTHER_HWND, 0x0050, 0, EN_US_HKL],
+        [OTHER_HWND, 0x0050, 0, ZH_CN_HKL],
+      ])
+    })
+
+    it('retargets a stale saved window even when the current window is still English', async () => {
+      const state = {
+        foreground: HWND,
+        failOld: false,
+        layouts: new Map([
+          [THREAD_ID, ZH_CN_HKL],
+          [OTHER_THREAD, EN_US_HKL],
+        ]),
+        posts: [] as number[][],
+      }
+      const service = new VimInputMethodMainService(createLogger(), async () =>
+        createTwoWindowApi(state),
+      )
+
+      await service.switchToEnglish()
+
+      state.failOld = true
+      state.foreground = OTHER_HWND
+
+      await service.switchToEnglish()
+      await service.restore()
+      expect(state.layouts.get(OTHER_THREAD)).toBe(ZH_CN_HKL)
+    })
+
+    it('re-asserting a hand-picked layout saves it for Insert', async () => {
+      const state = {
+        foreground: HWND,
+        failOld: false,
+        layouts: new Map([[THREAD_ID, EN_US_HKL]]),
+        posts: [] as number[][],
+      }
+      const service = new VimInputMethodMainService(createLogger(), async () =>
+        createTwoWindowApi(state),
+      )
+
+      // Normal was entered in English: nothing to restore, English stays held.
+      await service.switchToEnglish()
+      expect(state.posts).toHaveLength(0)
+
+      // The user Win+Space'd to Chinese while English was held; Esc re-asserts
+      // English but must remember the hand-picked layout for Insert.
+      state.layouts.set(THREAD_ID, ZH_CN_HKL)
+      await service.switchToEnglish()
+      expect(state.layouts.get(THREAD_ID)).toBe(EN_US_HKL)
+
+      await service.restore()
+      expect(state.layouts.get(THREAD_ID)).toBe(ZH_CN_HKL)
+    })
+
+    it('ignores a foreground window owned by another process', async () => {
+      const posts: number[][] = []
+      const api = createApi({
+        GetWindowThreadProcessId: (_hwnd: number, processId: [number | null]) => {
+          processId[0] = process.pid + 1
+          return THREAD_ID
+        },
+        PostMessageW: (...args: number[]) => {
+          posts.push(args)
+          return 1
+        },
+      })
+      const service = new VimInputMethodMainService(createLogger(), async () => api)
+
+      await expect(service.switchToEnglish()).resolves.toBe(false)
+      expect(posts).toHaveLength(0)
+    })
+  })
+
   describe('WM_INPUTLANGCHANGE lock while holding English', () => {
     const flushAsync = () => new Promise((resolve) => setTimeout(resolve, 0))
 
@@ -380,7 +503,7 @@ describe('VimInputMethodMainService', () => {
       service.dispose()
     })
 
-    it('pulls Win+Space back even when English was already active on entry (saved === null)', async () => {
+    it('pulls Win+Space back and remembers the hand-picked layout for Insert', async () => {
       let currentLayout = EN_US_HKL
       const posts: number[][] = []
       const api = createApi({
@@ -405,9 +528,11 @@ describe('VimInputMethodMainService', () => {
       expect(currentLayout).toBe(EN_US_HKL)
       expect(posts).toEqual([[HWND, 0x0050, 0, EN_US_HKL]])
 
-      // Leaving Normal does not switch to Chinese because the user started in English.
+      // The hand-picked layout is the target Insert restores, even though Normal
+      // was entered in English.
       await service.restore()
-      expect(posts).toHaveLength(1)
+      expect(posts).toHaveLength(2)
+      expect(currentLayout).toBe(ZH_CN_HKL)
 
       service.dispose()
     })
