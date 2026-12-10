@@ -125,6 +125,22 @@ function makeFakeEditor(uri: URI): FakeMonacoEditor {
   return m
 }
 
+class FakeSessionInput extends ImportedEditorInput {
+  static readonly TYPE_ID = 'acp.session'
+  override get typeId() {
+    return FakeSessionInput.TYPE_ID
+  }
+  override get resource() {
+    return URI.from({ scheme: 'universe', path: '/acp/session/s1' })
+  }
+  override getName() {
+    return 'Session'
+  }
+  override serialize() {
+    return JSON.stringify({ sessionId: 's1' })
+  }
+}
+
 function makeFileService(): IFileServiceType {
   return {
     _serviceBrand: undefined,
@@ -1078,6 +1094,84 @@ describe('HistoryContribution', () => {
     vi.advanceTimersByTime(300)
     expect(editorsOf(historyService.getBackStack()).length).toBe(backLength)
     expect(editorsOf(historyService.getForwardStack()).length).toBe(forwardLength)
+  })
+
+  it('goForward does not fabricate a stop for a freshly remounted file', () => {
+    const { historyService, inst, setActiveEditor } = setup()
+    const uri = URI.file('/a.ts')
+    const inputA = inst.createInstance(FileEditorInput, uri)
+    setActiveEditor(inputA)
+    const firstMount = makeFakeEditor(uri)
+    FileEditorRegistry.register(
+      inputA,
+      firstMount as unknown as Parameters<typeof FileEditorRegistry.register>[1],
+    )
+    firstMount.position = { lineNumber: 5, column: 1 }
+    firstMount.triggerCursor()
+    vi.advanceTimersByTime(300) // A@5 recorded
+
+    // Opening the session unmounts the FileEditor and detaches its listener.
+    setActiveEditor(new FakeSessionInput())
+    firstMount.triggerDispose()
+    expect(labels(editorsOf(historyService.getBackStack()))).toEqual(['/a.ts@5', '/acp/session/s1'])
+
+    // GoBack lands on A inside the suppression window. The reveal restores the
+    // same position the view state already holds, so no cursor event fires.
+    expect(asEditor(historyService.goBack())?.resource.path).toBe('/a.ts')
+    setActiveEditor(inputA)
+    vi.advanceTimersByTime(2000) // suppression window has expired
+
+    // The remounted editor registers a brand-new cursor listener that never
+    // observed this file (lastResource === undefined) and has no timer.
+    const secondMount = makeFakeEditor(uri)
+    secondMount.position = { lineNumber: 1, column: 1 }
+    FileEditorRegistry.register(
+      inputA,
+      secondMount as unknown as Parameters<typeof FileEditorRegistry.register>[1],
+    )
+
+    expect(asEditor(historyService.goForward())?.typeId).toBe('acp.session')
+    // An unconditional flush used to record /a.ts@1 right before goForward
+    // read the stack: forward was cleared and a phantom stop stayed in back.
+    expect(labels(editorsOf(historyService.getBackStack()))).toEqual(['/a.ts@5', '/acp/session/s1'])
+  })
+
+  it('goForward still lands a pending significant move before navigating', () => {
+    const { historyService, inst, setActiveEditor } = setup()
+    const uri = URI.file('/a.ts')
+    const inputA = inst.createInstance(FileEditorInput, uri)
+    setActiveEditor(inputA)
+    const firstMount = makeFakeEditor(uri)
+    FileEditorRegistry.register(
+      inputA,
+      firstMount as unknown as Parameters<typeof FileEditorRegistry.register>[1],
+    )
+    firstMount.position = { lineNumber: 5, column: 1 }
+    firstMount.triggerCursor()
+    vi.advanceTimersByTime(300)
+
+    setActiveEditor(new FakeSessionInput())
+    firstMount.triggerDispose()
+    historyService.goBack()
+    setActiveEditor(inputA)
+    vi.advanceTimersByTime(2000)
+
+    const secondMount = makeFakeEditor(uri)
+    secondMount.position = { lineNumber: 50, column: 1 }
+    FileEditorRegistry.register(
+      inputA,
+      secondMount as unknown as Parameters<typeof FileEditorRegistry.register>[1],
+    )
+    // The debounce has not fired yet: the flush must still capture it as the
+    // current position, while the forward target stays reachable.
+    secondMount.triggerCursor()
+
+    expect(asEditor(historyService.goForward())?.typeId).toBe('acp.session')
+    expect(labels(editorsOf(historyService.getBackStack()))).toEqual([
+      '/a.ts@5',
+      '/a.ts@50',
+      '/acp/session/s1',
+    ])
   })
 
   it('records the full selection range on flush and on leaving an editor', () => {

@@ -423,6 +423,27 @@ describe('HistoryService', () => {
     }
   })
 
+  it('settleNavigation never shortens an existing suppression window', () => {
+    vi.useFakeTimers()
+    try {
+      const h = makeHistoryService()
+      h.record(entry('/a.ts'))
+      h.record(entry('/b.ts'))
+      h.goBack() // target /a.ts — suppressed until now + 1000
+      // A fast reveal settles immediately; that must extend, not overwrite with
+      // the shorter SUPPRESS_SETTLE_MS window.
+      h.settleNavigation(URI.file('/a.ts'))
+      vi.advanceTimersByTime(900)
+      h.record(entry('/a.ts', 5, 1))
+      expect(forwardEditors(h).length).toBe(1) // still inside the original window
+      vi.advanceTimersByTime(200) // 1100 > 1000
+      h.record(entry('/a.ts', 6, 1))
+      expect(forwardEditors(h).length).toBe(0) // expired — recorded for real
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('settleNavigation is a no-op for a resource that is not being suppressed', () => {
     const h = makeHistoryService()
     h.record(entry('/a.ts'))
@@ -468,6 +489,66 @@ describe('HistoryService', () => {
     h.onWillNavigate(() => forwardDepths.push(forwardEditors(h).length))
     h.goForward()
     expect(forwardDepths).toEqual([1])
+  })
+
+  it('goForward keeps its target when an onWillNavigate listener records the current file', () => {
+    // Regression: the contribution flushes a cursor move synchronously on
+    // onWillNavigate. A record fired there clears the forward stack — goForward
+    // used to read the (now empty) stack afterwards and silently return
+    // undefined. GoBack rebuilds forward after the event, so only the forward
+    // direction broke.
+    vi.useFakeTimers()
+    try {
+      const h = makeHistoryService()
+      const session = {
+        resource: URI.from({ scheme: 'universe', path: '/acp/session/s1' }),
+        typeId: 'acp.session',
+      }
+      h.record(entry('/a.ts', 10))
+      h.record(session)
+      h.goBack() // lands on /a.ts, forward = [session], /a.ts is suppressed
+      expect(h.canGoForward()).toBe(true)
+      // The user pauses past the suppression window (the session repro waits
+      // ~1.5s), so the listener's record below is user navigation that really
+      // clears forward — not a reveal echo the window would swallow.
+      vi.advanceTimersByTime(1001)
+      h.onWillNavigate(() => h.record(entry('/a.ts', 30)))
+      const target = h.goForward()
+      expect(editorEntry(target).resource.path).toBe('/acp/session/s1')
+      expect(forwardEditors(h)).toHaveLength(0)
+      expect(h.canGoForward()).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('goForward keeps its target when an onWillNavigate listener records a view', () => {
+    // Same asymmetry on the Vim path: recordView clears the forward stack.
+    const h = makeHistoryService()
+    h.record(entry('/a.ts', 10))
+    h.record(entry('/b.ts', 20))
+    h.goBack() // forward = [b]
+    h.onWillNavigate(() => h.recordView('workbench.view.explorer'))
+    const target = h.goForward()
+    expect(editorEntry(target).resource.fsPath).toBe(URI.file('/b.ts').fsPath)
+  })
+
+  it('goForward with a count lands on the pre-event snapshot target', () => {
+    vi.useFakeTimers()
+    try {
+      const h = makeHistoryService()
+      h.record(entry('/a.ts', 1))
+      h.record(entry('/b.ts', 2))
+      h.record(entry('/c.ts', 3))
+      h.goBack({ count: 2 }) // back = [a], forward = [c, b], /a.ts is suppressed
+      vi.advanceTimersByTime(1001) // let the listener's record really clear forward
+      h.onWillNavigate(() => h.record(entry('/a.ts', 9)))
+      const target = h.goForward({ count: 2 })
+      expect(editorEntry(target).resource.fsPath).toBe(URI.file('/c.ts').fsPath)
+      expect(backEditors(h).map((e) => e.selection?.startLine)).toEqual([1, 9, 2, 3])
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('collapse merges fields instead of wiping them', () => {

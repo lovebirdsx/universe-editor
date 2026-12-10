@@ -9,7 +9,7 @@
  *       carrying a target selection (F12 family, peek jumps, marker
  *       navigation, ...) — those move only the cursor, so the cursor listener
  *       alone would swallow short jumps under the significance threshold.
- *    3. A synchronous flush of the active editor's pending debounce on
+ *    3. A synchronous flush of the active editor's *pending* debounce on
  *       onWillNavigate, so a significant move made moments before Alt+Left is
  *       popped as the "current" entry rather than lost entirely.
  *    4. Two ContextKeys (canGoBack / canGoForward) driven by onDidChange so
@@ -299,9 +299,11 @@ export class HistoryContribution extends Disposable implements IWorkbenchContrib
 
   private _onWillNavigate(): void {
     // A goBack/goForward pops the stack before the reveal: flush the active
-    // editor's pending debounced move first, or a significant move made
+    // editor's *pending* debounced move first, or a significant move made
     // moments ago would be popped off as the stale "current" entry and the
-    // real current position would exist in neither stack.
+    // real current position would exist in neither stack. Without a pending
+    // timer there is nothing to settle — and flushing a freshly remounted
+    // editor would fabricate a stop that clears the forward stack.
     this._flushActiveEditor()
     if (!this._viewTracking) return
     // The focus tracker reports a move one task late; settle it now so Esc
@@ -501,10 +503,14 @@ export class HistoryContribution extends Disposable implements IWorkbenchContrib
     if (!editor) return
     const state = this._listeners.get(editor)
     if (!state) return
-    if (state.timer) {
-      clearTimeout(state.timer)
-      state.timer = undefined
-    }
+    // Only a debounced move is pending state. A freshly remounted editor
+    // (e.g. coming back from a session tab) starts with lastResource undefined;
+    // flushing it unconditionally would record its first frame as a file
+    // change, clearing the forward stack. A settled/no-move caret is already
+    // captured by _captureLeaving / updateCurrent.
+    if (!state.timer) return
+    clearTimeout(state.timer)
+    state.timer = undefined
     this._flush(state)
   }
 

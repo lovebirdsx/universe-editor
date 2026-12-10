@@ -70,13 +70,21 @@ export interface IHistoryService {
   readonly onDidChange: Event<void>
 
   /**
-   * Fires synchronously at the very start of goBack/goForward — before the
-   * stack is inspected or mutated. Listeners use this to flush a pending
+   * Fires synchronously at the very start of goBack/goForward, before either
+   * stack is mutated. goBack inspects the back stack after it fires; goForward
+   * snapshots the forward stack first, so its landing target is the one that
+   * existed before this event. Listeners use the event to flush a pending
    * debounced cursor record into the stack first: a significant move still
    * sitting in the debounce window would otherwise be popped off as the
    * "current" entry and permanently lost (the real current position ends up in
    * neither stack). Firing before the depth check lets such a flush even turn
    * an about-to-fail goBack into a valid one.
+   *
+   * Listeners may append the current position to the back stack, but must not
+   * cancel the navigation: goBack consumes the flushed entry when it rebuilds
+   * the forward stack afterwards, and goForward targets its pre-event snapshot.
+   * A record triggered here clears `forward` by design and is not treated as a
+   * user intent to abandon the forward step.
    */
   readonly onWillNavigate: Event<void>
 
@@ -123,21 +131,26 @@ export interface IHistoryService {
    */
   goBack(options?: IHistoryNavigateOptions): IHistoryStackEntry | undefined
 
-  /** Step forward; same contract as goBack. */
+  /**
+   * Step forward; same contract as goBack, except the landing target comes from
+   * the forward stack as it stood before `onWillNavigate` fired. The event may
+   * record the current position (which clears `forward`), but that side effect
+   * must not cancel the forward step the user asked for.
+   */
   goForward(options?: IHistoryNavigateOptions): IHistoryStackEntry | undefined
 
   /**
    * Called by the navigation action once its reveal of `resource` completes.
-   * Extends that resource's record-suppression deadline to now + 350ms: the
-   * reveal takes variable time (editor mount, selection restore) and the
-   * cursor listener debounces another 250ms on top, so without this a slow
-   * reveal escapes the original suppression window and its trailing flush
-   * clears the freshly built forward stack. Deliberately re-arms even when
-   * the original window already expired: after a multi-second model build the
-   * trailing flush lands long past the initial deadline, and it is exactly
-   * that flush this extension must swallow. No-op when `resource` has no
-   * pending suppression entry (a genuine navigation elsewhere already cleared
-   * it).
+   * Extends that resource's record-suppression deadline to at least
+   * now + 350ms (never shortens an existing window): the reveal takes variable
+   * time (editor mount, selection restore) and the cursor listener debounces
+   * another 250ms on top, so without this a slow reveal escapes the original
+   * suppression window and its trailing flush clears the freshly built forward
+   * stack. Deliberately re-arms even when the original window already expired:
+   * after a multi-second model build the trailing flush lands long past the
+   * initial deadline, and it is exactly that flush this extension must swallow.
+   * No-op when `resource` has no pending suppression entry (a genuine
+   * navigation elsewhere already cleared it).
    */
   settleNavigation(resource: URI): void
 

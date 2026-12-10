@@ -18,6 +18,12 @@
  *  resource inside a window is genuine user navigation and passes through
  *  (closing every open window). Stack depth is bounded; consecutive same-line
  *  entries on the same file collapse into one, except for explicit jumps.
+ *
+ *  Direction asymmetry: goBack runs the flush first and *rebuilds* `_forward`
+ *  from the popped entries afterwards, so a record fired by the flush cannot
+ *  break it. goForward instead snapshots `_forward` before firing: the flush's
+ *  record clears the stack, and that side effect must not cancel the user's
+ *  forward intent.
  *--------------------------------------------------------------------------------------------*/
 
 import {
@@ -352,20 +358,28 @@ export class HistoryService extends Disposable implements IHistoryService {
   }
 
   goForward(options?: IHistoryNavigateOptions): IHistoryStackEntry | undefined {
+    // onWillNavigate listeners flush a pending cursor move / view focus into
+    // the back stack. That record clears `_forward` by design (a record is user
+    // navigation), but here it is a side effect of preparing this very
+    // navigation — it must not cancel the forward intent. Snapshot the stack
+    // first; goBack does not need this because it rebuilds `_forward` after the
+    // event.
+    const forward = this._forward.slice()
     this._onWillNavigate.fire()
     const isStale = options?.isStale
     const targetIndex = this._findLanding(
-      this._forward,
-      this._forward.length - 1,
+      forward,
+      forward.length - 1,
       normalizeCount(options?.count),
       isStale,
     )
     if (targetIndex === undefined) return undefined
-    for (let i = this._forward.length - 1; i >= targetIndex; i--) {
-      const e = this._forward[i]
+    for (let i = forward.length - 1; i >= targetIndex; i--) {
+      const e = forward[i]
       if (e && !isStale?.(e)) this._back.push(e)
     }
-    this._forward.length = targetIndex
+    // Mutate in place so getForwardStack() keeps returning the same array.
+    this._forward.splice(0, this._forward.length, ...forward.slice(0, targetIndex))
     if (this._back.length > MAX_DEPTH) this._back.splice(0, this._back.length - MAX_DEPTH)
     return this._land(this._back[this._back.length - 1])
   }
@@ -426,8 +440,11 @@ export class HistoryService extends Disposable implements IHistoryService {
 
   settleNavigation(resource: URI): void {
     const key = resource.toString()
-    if (this._suppressed.has(key)) {
-      this._suppressed.set(key, Date.now() + SUPPRESS_SETTLE_MS)
+    const deadline = this._suppressed.get(key)
+    if (deadline !== undefined) {
+      // Extend, never shorten: a fast reveal must not replace the 1000ms window
+      // with the shorter settle window.
+      this._suppressed.set(key, Math.max(deadline, Date.now() + SUPPRESS_SETTLE_MS))
     }
   }
 

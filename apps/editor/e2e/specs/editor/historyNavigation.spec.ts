@@ -170,3 +170,54 @@ test.describe('@p0 history navigation', () => {
     }
   })
 })
+
+test.describe('history navigation regression', () => {
+  test('GoForward after GoBack returns to a non-text editor once the suppression window lapses @regression', async ({
+    page,
+    workbench,
+  }) => {
+    await workbench.waitForRestored()
+
+    const tmpDir = mkTempDir('universe-editor-history-forward-')
+    const fileA = join(tmpDir, 'a.txt')
+    writeFileSync(fileA, 'content of a\n')
+
+    try {
+      await page.evaluate(([fsPath]) => window.__E2E__!.openFileUri(fsPath!, { pinned: true }), [
+        fileA.replace(/\\/g, '/'),
+      ] as const)
+      await expect
+        .poll(() => page.evaluate(() => window.__E2E__!.getActiveEditorTypeId()), { timeout: 5000 })
+        .toBe('file')
+
+      await workbench.runCommand('workbench.action.openSettings')
+      await expect
+        .poll(() => page.evaluate(() => window.__E2E__!.getActiveEditorTypeId()), { timeout: 5000 })
+        .toBe('settings')
+
+      await workbench.runCommand('workbench.action.goBack')
+      await expect
+        .poll(() => page.evaluate(() => window.__E2E__!.getActiveEditorUri()), { timeout: 5000 })
+        .toContain('a.txt')
+
+      // Regression repro: the file editor was unmounted while Settings was
+      // showing, so its remounted cursor listener has never observed the file.
+      // Waiting past the 1000ms suppression window used to make the pre-command
+      // flush record a phantom stop and clear the forward stack, silently
+      // dead-ending GoForward. Keep this wait above the window.
+      await page.waitForTimeout(1500)
+      await expect.poll(() => workbench.getContextKey<boolean>('canGoForward')).toBe(true)
+
+      await workbench.runCommand('workbench.action.goForward')
+      await expect
+        .poll(() => page.evaluate(() => window.__E2E__!.getActiveEditorTypeId()), { timeout: 5000 })
+        .toBe('settings')
+    } finally {
+      try {
+        rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+      } catch {
+        /* best-effort */
+      }
+    }
+  })
+})
