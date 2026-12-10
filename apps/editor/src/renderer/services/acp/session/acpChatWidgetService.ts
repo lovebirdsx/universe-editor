@@ -144,8 +144,8 @@ export interface AcpChatWidget {
   findNext(): void
   /** Move to the previous find match. */
   findPrev(): void
-  /** Enter single-card Vim mode (`s` Flash jump / `v` / `V`) on the focused card. */
-  enterCardVim(mode: 'jump' | 'visual' | 'visual-line'): boolean
+  /** Enter single-card Vim mode (`n` Normal / `s` Flash jump / `v` / `V` Visual) on the focused card. */
+  enterCardVim(mode: 'normal' | 'jump' | 'visual' | 'visual-line'): boolean
   /** Exit single-card Vim mode back to the chat timeline list surface. */
   exitCardVim(): void
   /** Whether single-card Vim mode is currently active in this chat widget. */

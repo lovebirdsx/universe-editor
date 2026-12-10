@@ -15,7 +15,7 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { Page } from '@playwright/test'
 import { test, expect } from '../../fixtures/sharedApp.js'
-import { setVimEnabled } from '../../pages/vimHelpers.js'
+import { setVimEnabled, statusText } from '../../pages/vimHelpers.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const ECHO_AGENT_PATH = resolve(__dirname, '../../../src/test-fixtures/echoAgent.cjs')
@@ -95,5 +95,43 @@ test.describe('@p1 vim chat card', () => {
     // The quote command exits card Vim and focuses the prompt input, which is
     // its own editor surface.
     await expect.poll(() => activeVimSurface(page), POLL).toMatch(/^prompt:/)
+  })
+
+  test('n enters card Normal directly without Flash or Visual', async ({ page, workbench }) => {
+    await workbench.waitForRestored()
+    await workbench.waitForBootstrapFocusSettled()
+    await setVimEnabled(page, true)
+    await startEchoSession(page)
+    await page.evaluate(() => window.__E2E__!.sendAcpPrompt('alpha target word beta'))
+    await expect
+      .poll(() => page.evaluate(() => window.__E2E__!.getAcpMessages().length), POLL)
+      .toBe(2)
+
+    const cards = page.locator('[data-testid="acp-timeline"] [data-timeline-key]')
+    const replyCard = cards.filter({ hasText: 'echo: alpha target word beta' }).first()
+    await expect(replyCard).toBeVisible(POLL)
+    await replyCard.click()
+    await expect.poll(() => activeVimSurface(page), POLL).toMatch(/^list:chat:/)
+
+    // `n` goes straight to card Normal: no Flash prompt, no Visual selection.
+    await page.keyboard.press('n')
+
+    const overlay = page.getByTestId('acp-card-vim-overlay')
+    await expect(overlay).toHaveAttribute('data-mode', 'normal')
+    await expect(page.getByTestId('acp-card-vim-cursor')).toBeVisible()
+    await expect(page.locator('.vim-flash-input')).toBeHidden()
+    expect(await page.evaluate(() => window.getSelection()?.toString() ?? '')).toBe('')
+    await expect.poll(() => statusText(page), POLL).toBe('NORMAL')
+
+    // The dispatcher reports the active surface on the next stroke; `l` also
+    // proves the card surface owns the keyboard (the list would just collapse).
+    await page.keyboard.press('l')
+    await expect.poll(() => activeVimSurface(page), POLL).toMatch(/^editor:chat-card:/)
+    await expect(overlay).toHaveAttribute('data-mode', 'normal')
+
+    // Esc hands the keyboard back to the timeline list surface.
+    await page.keyboard.press('Escape')
+    await page.keyboard.press('j')
+    await expect.poll(() => activeVimSurface(page), POLL).toMatch(/^list:chat:/)
   })
 })

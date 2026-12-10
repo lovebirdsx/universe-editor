@@ -17,7 +17,7 @@ import {
   type VimSurfaceKind,
 } from '@universe-editor/workbench-ui'
 import { VIM_APP_KEYMAP } from '../vimAppKeymap.js'
-import { VIM_SURFACE_KEYMAPS } from '../vimSurfaceKeymaps.js'
+import { CHAT_CARD_VIM_SURFACE_KEYMAP, VIM_SURFACE_KEYMAPS } from '../vimSurfaceKeymaps.js'
 import { entryAppliesTo } from '../vimKeymapMerge.js'
 
 function entriesFor(kind: VimSurfaceKind, keys: readonly string[]): IVimKeymapEntry[] {
@@ -66,6 +66,20 @@ describe('VIM_APP_KEYMAP', () => {
       expect(entry, `${key} -> ${command}`).toBeDefined()
       expect(entry?.when).toBe('acpChatFocused')
     }
+  })
+
+  it('maps n to card Normal only on the chat timeline sidecar', () => {
+    const entry = CHAT_CARD_VIM_SURFACE_KEYMAP.find(
+      (candidate) => candidate.id === 'list.chatCardNormal',
+    )
+    expect(entry?.keys).toEqual(['n'])
+    expect(entry?.command).toBe('workbench.action.agent.cardVimNormal')
+    expect(entry?.surfaces).toEqual(['list'])
+    expect(
+      VIM_APP_KEYMAP.some(
+        (candidate) => candidate.command === 'workbench.action.agent.cardVimNormal',
+      ),
+    ).toBe(false)
   })
 
   it('navigates compare-editor hunks from a list while a diff is visible', () => {

@@ -12,6 +12,7 @@ import {
   type ServicesAccessor,
 } from '@universe-editor/platform'
 import {
+  AgentCardVimNormalAction,
   AgentCardVimJumpAction,
   AgentCardVimVisualAction,
   AgentCardVimVisualLineAction,
@@ -79,7 +80,11 @@ describe('formatMarkdownBlockquote', () => {
 })
 
 describe('card Vim entry actions', () => {
-  it('enters the focused card in jump / visual / visual-line mode', () => {
+  it('enters the focused card in normal / jump / visual / visual-line mode', () => {
+    const normal = fakeWidget()
+    invoke(normal, (accessor) => new AgentCardVimNormalAction().run(accessor))
+    expect(normal.enterCardVim).toHaveBeenCalledWith('normal')
+
     const jump = fakeWidget()
     invoke(jump, (accessor) => new AgentCardVimJumpAction().run(accessor))
     expect(jump.enterCardVim).toHaveBeenCalledWith('jump')

@@ -246,8 +246,8 @@ export interface WidgetHandle {
   closeFind: () => void
   findNext: () => void
   findPrev: () => void
-  /** Enter single-card Vim on the keyboard-focused card (`s` / `v` / `V`). */
-  enterCardVim: (mode: 'jump' | 'visual' | 'visual-line') => boolean
+  /** Enter single-card Vim on the keyboard-focused card (`n` Normal, `s` Flash, `v` / `V` Visual). */
+  enterCardVim: (mode: 'normal' | 'jump' | 'visual' | 'visual-line') => boolean
   /** Leave single-card Vim back to the timeline list surface. */
   exitCardVim: () => void
   isCardVimActive: () => boolean

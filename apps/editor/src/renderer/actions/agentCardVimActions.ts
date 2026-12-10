@@ -2,7 +2,7 @@
  *  Copyright (c) Universe Editor Authors. All rights reserved.
  *  Single-card Vim commands for the AI Session timeline. The timeline is a
  *  `list` Vim surface, so printable keys never reach it as text; the per-surface
- *  keymap (`CHAT_CARD_VIM_SURFACE_KEYMAP`) translates `s` / `v` / `V` into
+ *  keymap (`CHAT_CARD_VIM_SURFACE_KEYMAP`) translates `n` / `s` / `v` / `V` into
  *  these commands, which enter card-local Vim on the focused card. Quote
  *  Selection to Input is the context-menu half: it appends the active Visual
  *  selection to the session prompt as a Markdown blockquote.
@@ -19,6 +19,22 @@ import {
   readChatSelectionText,
   resolveNavWidget,
 } from './_agentShared.js'
+
+export class AgentCardVimNormalAction extends Action2 {
+  static readonly ID = 'workbench.action.agent.cardVimNormal'
+  constructor() {
+    super({
+      id: AgentCardVimNormalAction.ID,
+      title: localize2('action.agent.cardVimNormal', 'Enter Card Normal Mode'),
+      category: CATEGORY,
+      precondition: ACP_NAV_WHEN,
+      f1: false,
+    })
+  }
+  override run(accessor: ServicesAccessor): void {
+    resolveNavWidget(accessor)?.enterCardVim('normal')
+  }
+}
 
 export class AgentCardVimJumpAction extends Action2 {
   static readonly ID = 'workbench.action.agent.cardVimJump'

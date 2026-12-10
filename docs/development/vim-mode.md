@@ -192,14 +192,14 @@ useVimSurface({
 
 ### Chat 卡片 surface（`editor:chat-card:*`）
 
-AI 会话时间线默认是 `list:chat:<sessionId>` surface（整卡焦点导航）。在聚焦卡片上按 `s` / `v` / `V` 时，`ChatBody` 通过 `useCardVim` 额外注册一个 `editor:chat-card:<sessionId>` surface 覆盖**同一容器**：`kind: 'editor'` 让它走编辑器内核（`handleStroke` + 共享序列引擎 + `getPendingHint` + 状态栏 `NORMAL` / `VISUAL` / `V-LINE`），而列表 surface 的 `enabled` 在 `cardVim.active` 时变 false，两者互斥让位。卡片态复用 `vim.surfaces.editor` 开关（关掉即无卡片内 `s` / `v` / `V`）。
+AI 会话时间线默认是 `list:chat:<sessionId>` surface（整卡焦点导航）。在聚焦卡片上按 `n` / `s` / `v` / `V` 时，`ChatBody` 通过 `useCardVim` 额外注册一个 `editor:chat-card:<sessionId>` surface 覆盖**同一容器**：`kind: 'editor'` 让它走编辑器内核（`handleStroke` + 共享序列引擎 + `getPendingHint` + 状态栏 `NORMAL` / `VISUAL` / `V-LINE`），而列表 surface 的 `enabled` 在 `cardVim.active` 时变 false，两者互斥让位。卡片态复用 `vim.surfaces.editor` 开关（关掉即无卡片内 `n` / `s` / `v` / `V`）。
 
 - **文本模型是只读 DOM 投影**：`workbench/agents/cardVim/domCardTextModel.ts` 递归遍历卡片 `[data-testid="acp-collapsible-body"]`，投影成实现 `VimTextModel` 的快照，编辑器纯函数（motions / word motions / text objects / visual / operators / registers）零修改复用。装饰性节点（`SKIP_TAGS` 里的标签、`aria-hidden`、`role=toolbar/button`、`data-find-widget`）不进入投影。
 - **光标与选区**：`cardVimController.ts` 持有 `{ mode, anchor, cursor }`，每次变更把 `VimRange` 转成原生 DOM `Range` 写入 `window.getSelection()`；块状光标、Flash 标签与匹配高亮由 `cardVimOverlay.ts` 渲染在 `.chatBody` 的视口裁剪浮层里（`position: fixed` + `overflow: hidden`，避开虚拟行的 `translateY` 包含块）。
 - **`s` 复用 Flash 管线**：`cardFlashSession.ts` 与编辑器同款两阶段（输入 → `Tab` 冻结 → 标签 / `Enter` 跳第 `count` 个 / `Backspace` 回退 / `Esc` 取消），目标收集自卡片内可见行段。
 - **`y` 只拷贝不写**：写入剪贴板与 Vim 寄存器后**留在卡片 Normal**（停在选区起点），`Esc` 逐层回退（Flash → Visual → 卡片 Normal → 列表 surface）。写命令（`d` / `c` / `p` / `i`）报 `Unsupported` 且不改 DOM。
 - **右键菜单保活**：`m` / `Shift+F10` / `ContextMenu` 通过 `onRequestContextMenu` 打开 `MenuId.AcpChatContext`；控制器在 `notifyContextMenuOpened` 时快照 `Range`，菜单焦点切换清空 Selection 后的微任务 / 下一帧重新写回，使 `Copy`、`New Side Task`、`Quote Selection to Input` 稳定读到选中文本（`_agentShared.ts` 的 `readChatSelectionText` 再以 `getCardVimSelectedText()` 兜底）。
-- **入口命令**：`workbench.action.agent.cardVimJump` / `cardVimVisual` / `cardVimVisualLine`（`actions/agentCardVimActions.ts`），键位在 `services/vim/vimSurfaceKeymaps.ts` 的 `CHAT_CARD_VIM_SURFACE_KEYMAP` 以 per-surface 键位登记；`quoteSelectionToInput` 挂 `ACP_COPY_GROUP`，`when: acpChatHasSelection && !acpChatReadOnly`。
+- **入口命令**：`workbench.action.agent.cardVimNormal` / `cardVimJump` / `cardVimVisual` / `cardVimVisualLine`（`actions/agentCardVimActions.ts`），键位在 `services/vim/vimSurfaceKeymaps.ts` 的 `CHAT_CARD_VIM_SURFACE_KEYMAP` 以 per-surface 键位登记（`n` 直接进入 Normal、不启 Flash；`s` 复用 Flash、`v` / `V` 进入 Visual）；`quoteSelectionToInput` 挂 `ACP_COPY_GROUP`，`when: acpChatHasSelection && !acpChatReadOnly`。
 
 ### 新增 surface 的步骤
 

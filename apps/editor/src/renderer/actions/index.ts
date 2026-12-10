@@ -473,6 +473,7 @@ import {
   ChatFindNextAction,
   ChatFindPreviousAction,
   ChatFindCloseAction,
+  AgentCardVimNormalAction,
   AgentCardVimJumpAction,
   AgentCardVimVisualAction,
   AgentCardVimVisualLineAction,
@@ -1050,7 +1051,8 @@ registerAction2(ChatFindNextAction)
 registerAction2(ChatFindPreviousAction)
 registerAction2(ChatFindCloseAction)
 // Single-card Vim — the timeline `list` surface's per-surface keymap routes
-// `s` / `v` / `V` here; Quote Selection to Input is the context-menu tail.
+// `n` / `s` / `v` / `V` here; Quote Selection to Input is the context-menu tail.
+registerAction2(AgentCardVimNormalAction)
 registerAction2(AgentCardVimJumpAction)
 registerAction2(AgentCardVimVisualAction)
 registerAction2(AgentCardVimVisualLineAction)

@@ -714,6 +714,7 @@ export const ZH_CN_MESSAGES: MessageMap = {
   'agent.copyMessageImage.failed': '复制消息图片失败。',
   'agent.copyMessageImage.tooLarge': '消息太长，无法生成图片，可改用「复制消息」。',
   'agent.copyMessageImage.unavailable': '这条消息当前不在画面中，请滚动到它再试一次。',
+  'action.agent.cardVimNormal': '卡片内普通模式',
   'action.agent.cardVimJump': '卡片内跳转定位',
   'action.agent.cardVimVisual': '卡片内选择文本',
   'action.agent.cardVimVisualLine': '卡片内按行选择',

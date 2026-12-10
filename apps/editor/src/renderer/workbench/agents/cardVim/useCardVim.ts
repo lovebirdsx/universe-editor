@@ -32,6 +32,14 @@ const BODY_TESTID = 'acp-collapsible-body'
 const DEFAULT_LABEL_CHARS = 'asdfghjkl'
 const DEFAULT_MAX_TARGETS = 300
 
+/** Key shown in the Unsupported status feedback when the target card cannot be entered. */
+const ENTRY_MODE_KEY: Readonly<Record<CardVimEntryMode, string>> = {
+  normal: 'n',
+  jump: 's',
+  visual: 'v',
+  'visual-line': 'V',
+}
+
 export interface UseCardVimOptions {
   readonly sessionId: string
   readonly containerRef: RefObject<HTMLDivElement | null>
@@ -295,9 +303,7 @@ export function useCardVim(options: UseCardVimOptions): UseCardVimResult {
       if (root === null) return false
       const entered = controller.enter(key, root, entryMode)
       if (!entered) {
-        vimModeServiceRef.current?.reportUnsupportedKey(
-          entryMode === 'jump' ? 's' : entryMode === 'visual-line' ? 'V' : 'v',
-        )
+        vimModeServiceRef.current?.reportUnsupportedKey(ENTRY_MODE_KEY[entryMode])
       }
       return entered
     },

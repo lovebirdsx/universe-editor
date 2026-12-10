@@ -138,6 +138,18 @@ describe('createCardVimController', () => {
     controller.dispose()
   })
 
+  it('enters card Normal without opening the Flash prompt', () => {
+    const { scrollContainer, cardBody, controller } = mountFixture()
+
+    expect(controller.enter('m:1', cardBody, 'normal')).toBe(true)
+    expect(controller.active).toBe(true)
+    expect(controller.mode).toBe('normal')
+    expect(controller.flashActive).toBe(false)
+    expect(scrollContainer.querySelector<HTMLElement>('.vim-flash-prompt')?.hidden).toBe(true)
+
+    controller.dispose()
+  })
+
   it('selects text with motions, text objects, `o` swap, Flash `s` in Visual, yanks to clipboard staying in card Normal, and supports `gv`', () => {
     const { scrollContainer, cardBody, controller, clipboardWrites } = mountFixture()
 
