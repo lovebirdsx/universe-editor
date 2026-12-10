@@ -495,6 +495,7 @@ releaseInputMethod(owner, service)          // 仅当 owner 正持有英文时�
 - **`recordView` 去重**：栈顶已是同一 view 时什么都不做（Ctrl+I 落地不清 forward）；否则删掉栈里旧的同 id 条目、合并因此相邻的同文件同行编辑器条目，再压栈并清 forward。所以在 view 和编辑器之间来回切换不会让栈增长。
 - **提升**：在 view 里空格预览文件时焦点留在 view，预览的 record 压在 view 之上。`onWillNavigate` 先按 `document.activeElement` 现读位置（focus tracker 晚一个 task），若在 view 里就 `recordView` 把它提升到栈顶，否则 Ctrl+O 只会弹掉预览、落回当前 view。
 - **count 在服务内部步进**：`goBack({ count, isStale })` 只 fire 一次 `onWillNavigate`，避免循环调用时每步都重新提升。`isStale`（`historyActions` 里用 `isViewAvailable` 判断 view 是否已注销或被 `when` 隐藏）为真的条目不消耗 count、直接丢弃；没有可落点时两个栈都不改。view 目标不设抑制窗口。
+- **多窗口同文件副本**：带光标的位置条目记录 `IHistoryEntry.groupId`（`FileEditorRegistry.groupOf` 反查实际挂载组）；子阈值粘滞走 `updateCurrent(resource, selection, groupId)`，同组条目优先、无组条目补写组、已有其它组的停靠点不改写。`navigateTo` 的组搜索顺序是「条目记录组 → 当前聚焦窗口的活动组 → 其余组」，所以同一文件在主窗口与辅助窗口各有一份时，`Ctrl+O` 落在记录该位置的窗口；无位置的占位条目按当前聚焦窗口落地。
 - **已知限制**：`LayoutService.focusView` 用静态默认容器，被拖到别的容器的 view 可能聚焦失败；失败时不回滚栈；view 条目不记录选中行。
 
 ## Webview

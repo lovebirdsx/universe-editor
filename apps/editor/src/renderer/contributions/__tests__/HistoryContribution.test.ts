@@ -771,6 +771,80 @@ describe('HistoryContribution', () => {
     ])
   })
 
+  it('stamps a cursor flush with the mount group of an auxiliary part', () => {
+    const { groups, historyService, inst } = setup()
+    const auxGroup = groups.createAuxiliaryPart({ activate: true }).activeGroup
+    const uri = URI.file('/a.ts')
+    const input = inst.createInstance(FileEditorInput, uri)
+    auxGroup.openEditor(input, { pinned: true, activate: true })
+    const editor = makeFakeEditor(uri)
+    FileEditorRegistry.register(
+      input,
+      editor as unknown as Parameters<typeof FileEditorRegistry.register>[1],
+      auxGroup.id,
+    )
+    editor.position = { lineNumber: 20, column: 1 }
+    editor.triggerCursor()
+    vi.advanceTimersByTime(300)
+
+    const top = editorsOf(historyService.getBackStack()).at(-1)
+    expect(top?.selection?.startLine).toBe(20)
+    expect(top?.groupId).toBe(auxGroup.id)
+  })
+
+  it('captures a leaving editor’s caret with its mount group', () => {
+    const { groups, historyService, inst, setActiveEditor } = setup()
+    const uriA = URI.file('/a.ts')
+    const inputA = inst.createInstance(FileEditorInput, uriA)
+    const mainGroup = groups.activeGroup
+    mainGroup.openEditor(inputA, { activate: true })
+    setActiveEditor(inputA)
+    const editorA = makeFakeEditor(uriA)
+    FileEditorRegistry.register(
+      inputA,
+      editorA as unknown as Parameters<typeof FileEditorRegistry.register>[1],
+      mainGroup.id,
+    )
+    editorA.position = { lineNumber: 2, column: 3 }
+    editorA.triggerCursor()
+
+    setActiveEditor(inst.createInstance(FileEditorInput, URI.file('/b.ts')))
+
+    const aEntry = editorsOf(historyService.getBackStack()).find(
+      (e) => e.resource.fsPath === uriA.fsPath,
+    )
+    expect(aEntry?.selection?.startLine).toBe(2)
+    expect(aEntry?.groupId).toBe(mainGroup.id)
+  })
+
+  it('does not record when focus moves to a same-URI copy in another window', () => {
+    const { groups, historyService, inst, setActiveEditor } = setup()
+    const uri = URI.file('/a.ts')
+    const mainInput = inst.createInstance(FileEditorInput, uri)
+    const mainGroup = groups.activeGroup
+    mainGroup.openEditor(mainInput, { activate: true })
+    setActiveEditor(mainInput)
+    const mainEditor = makeFakeEditor(uri)
+    FileEditorRegistry.register(
+      mainInput,
+      mainEditor as unknown as Parameters<typeof FileEditorRegistry.register>[1],
+      mainGroup.id,
+    )
+    const before = historyService.getBackStack().slice()
+
+    // A copy in an auxiliary window is a different input instance for the same
+    // URI. Its pending debounce must not leak a stop for the old window.
+    mainEditor.position = { lineNumber: 30, column: 1 }
+    mainEditor.triggerCursor()
+    const auxGroup = groups.createAuxiliaryPart({ activate: true }).activeGroup
+    const auxInput = inst.createInstance(FileEditorInput, uri)
+    auxGroup.openEditor(auxInput, { activate: true })
+    setActiveEditor(auxInput)
+
+    vi.advanceTimersByTime(300)
+    expect(historyService.getBackStack()).toEqual(before)
+  })
+
   it('detaches when the Monaco editor disposes', () => {
     const { historyService, inst } = setup()
     const uri = URI.file('/a.ts')

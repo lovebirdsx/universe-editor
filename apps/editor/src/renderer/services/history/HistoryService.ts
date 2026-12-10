@@ -244,17 +244,62 @@ export class HistoryService extends Disposable implements IHistoryService {
     return merged
   }
 
-  updateCurrent(resource: URI, selection: IHistorySelection): void {
+  updateCurrent(resource: URI, selection: IHistorySelection, groupId?: number): void {
+    if (groupId === undefined) {
+      this._rewriteCurrent(
+        this._findCurrent(resource, () => true),
+        selection,
+      )
+      return
+    }
+    // Split / auxiliary-window copies of one file each have their own stop;
+    // a sub-threshold move in one must not slide the other's position.
+    const sameGroup = this._findCurrent(resource, (entry) => entry.groupId === groupId)
+    if (sameGroup !== -1) {
+      this._rewriteCurrent(sameGroup, selection)
+      return
+    }
+    // Entries recorded before group identity was tracked belong to no window.
+    const ungrouped = this._findCurrent(resource, (entry) => entry.groupId === undefined)
+    if (ungrouped !== -1) {
+      this._rewriteCurrent(ungrouped, selection, groupId)
+      return
+    }
+    // Only stops recorded in other groups exist: slide the newest one but keep
+    // its group — that window is still where GoBack/GoForward should land.
+    this._rewriteCurrent(
+      this._findCurrent(resource, () => true),
+      selection,
+    )
+  }
+
+  private _findCurrent(resource: URI, predicate: (entry: IHistoryEntry) => boolean): number {
     for (let i = this._back.length - 1; i >= 0; i--) {
-      const e = this._back[i]
-      if (e && !isViewEntry(e) && this._uriIdentity.isEqual(e.resource, resource)) {
-        const updated = { ...e, selection, timestamp: Date.now() }
-        if (this._jumpEntries.has(e)) this._jumpEntries.add(updated)
-        this._back[i] = updated
-        this._onDidChange.fire()
-        return
+      const entry = this._back[i]
+      if (
+        entry &&
+        !isViewEntry(entry) &&
+        this._uriIdentity.isEqual(entry.resource, resource) &&
+        predicate(entry)
+      ) {
+        return i
       }
     }
+    return -1
+  }
+
+  private _rewriteCurrent(index: number, selection: IHistorySelection, groupId?: number): void {
+    const entry = this._back[index]
+    if (!entry || isViewEntry(entry)) return
+    const updated: IHistoryEntry = {
+      ...entry,
+      selection,
+      ...(groupId !== undefined && { groupId }),
+      timestamp: Date.now(),
+    }
+    if (this._jumpEntries.has(entry)) this._jumpEntries.add(updated)
+    this._back[index] = updated
+    this._onDidChange.fire()
   }
 
   recordView(viewId: string): void {

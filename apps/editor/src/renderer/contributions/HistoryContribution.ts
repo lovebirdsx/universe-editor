@@ -145,22 +145,41 @@ export class HistoryContribution extends Disposable implements IWorkbenchContrib
     // entries in-place once Monaco mounts and the user moves the caret.
     let lastRecordedResource: string | undefined
     let lastActiveInput: EditorInput | undefined
+    let lastActiveGroupId: number | undefined
     this._register(
       autorun((reader) => {
         const active = this._editorService.activeEditor.read(reader)
         if (!(active instanceof EditorInput)) return
         const resource = active.resource
         if (!resource) return
+        const groupId = this._groupsService.activeGroup.id
+        if (active === lastActiveInput) {
+          // Same instance re-published (re-activated in a split): only refresh
+          // the group the eventual leaving capture must read its mount from.
+          lastActiveGroupId = groupId
+          return
+        }
         const uri = resource.toString()
-        if (uri === lastRecordedResource) return
+        if (uri === lastRecordedResource) {
+          // The same file in another window is a clone, not a navigation. Drop
+          // the outgoing mount's pending debounce so it cannot push a stop for
+          // the old window, then follow the new mount.
+          this._cancelPendingFlush(lastActiveInput, lastActiveGroupId)
+          lastActiveInput = active
+          lastActiveGroupId = groupId
+          return
+        }
         // Before leaving the previous editor, fold its current caret into its
         // existing stack entry. A small intra-file move (1→2) never crosses the
         // cursor listener's significance threshold, so without this GoBack would
         // return to the stale entry position rather than where the user left off
         // (matches vscode, which snapshots the outgoing editor's view state).
-        this._captureLeaving(lastActiveInput)
+        this._captureLeaving(lastActiveInput, lastActiveGroupId)
         lastActiveInput = active
+        lastActiveGroupId = groupId
         lastRecordedResource = uri
+        // No groupId: an open placeholder carries no caret position, so it must
+        // land wherever the user is when they navigate back to it.
         this._historyService.record({
           resource,
           typeId: active.typeId,
@@ -177,6 +196,7 @@ export class HistoryContribution extends Disposable implements IWorkbenchContrib
       storageService.onDidChangeWorkspaceScope(() => {
         lastRecordedResource = undefined
         lastActiveInput = undefined
+        lastActiveGroupId = undefined
         this._lastLocation = undefined
         this._historyService.clear()
       }),
@@ -308,10 +328,12 @@ export class HistoryContribution extends Disposable implements IWorkbenchContrib
     const resource = active.resource
     if (!resource) return
     let selection: IHistorySelection | null = null
+    let groupId: number | undefined
     if (active instanceof FileEditorInput) {
       const group = this._groupsService.activeGroup
       const editor = FileEditorRegistry.get(active, group.id) ?? FileEditorRegistry.get(active)
       if (editor) {
+        groupId = FileEditorRegistry.groupOf(editor) ?? group.id
         const state = this._listeners.get(editor)
         if (state?.timer) {
           clearTimeout(state.timer)
@@ -328,14 +350,19 @@ export class HistoryContribution extends Disposable implements IWorkbenchContrib
     this._historyService.record({
       resource,
       ...(selection && { selection }),
+      ...(groupId !== undefined && { groupId }),
       typeId: active.typeId,
       serialized: active.serialize?.(),
     })
   }
 
-  private _captureLeaving(input: EditorInput | undefined): void {
+  private _captureLeaving(input: EditorInput | undefined, groupId?: number): void {
     if (!(input instanceof FileEditorInput)) return
-    const editor = FileEditorRegistry.get(input)
+    // Prefer the mount in the group the input was active in: a split or
+    // auxiliary-window duplicate must not hand us the other window's caret.
+    const editor =
+      (groupId !== undefined ? FileEditorRegistry.get(input, groupId) : undefined) ??
+      FileEditorRegistry.get(input)
     if (!editor) return
     // Cancel a pending debounced flush for this editor: it would otherwise fire
     // after the new editor was recorded and push a stale, out-of-order entry.
@@ -351,7 +378,25 @@ export class HistoryContribution extends Disposable implements IWorkbenchContrib
       state.lastResource = input.resource.toString()
       state.lastLine = pos.lineNumber
     }
-    this._historyService.updateCurrent(input.resource, selection)
+    this._historyService.updateCurrent(
+      input.resource,
+      selection,
+      FileEditorRegistry.groupOf(editor) ?? groupId,
+    )
+  }
+
+  /** Drop a pending debounced flush without recording it. */
+  private _cancelPendingFlush(input: EditorInput | undefined, groupId?: number): void {
+    if (!(input instanceof FileEditorInput)) return
+    const editor =
+      (groupId !== undefined ? FileEditorRegistry.get(input, groupId) : undefined) ??
+      FileEditorRegistry.get(input)
+    if (!editor) return
+    const state = this._listeners.get(editor)
+    if (state?.timer) {
+      clearTimeout(state.timer)
+      state.timer = undefined
+    }
   }
 
   private _attach(editor: MonacoLikeEditor, resource: URI): void {
@@ -410,6 +455,7 @@ export class HistoryContribution extends Disposable implements IWorkbenchContrib
     const uri = state.resource.toString()
     const fileChanged = uri !== state.lastResource
     const lineDelta = Math.abs(pos.lineNumber - state.lastLine)
+    const groupId = FileEditorRegistry.groupOf(state.editor)
     if (!fileChanged && lineDelta <= SIGNIFICANT_LINE_DELTA) {
       // Sub-threshold intra-file move: don't grow the stack, but slide the top
       // entry to the new selection so a subsequent far jump (go-to-definition)
@@ -417,7 +463,7 @@ export class HistoryContribution extends Disposable implements IWorkbenchContrib
       // past the real jump origin to wherever the caret last crossed the
       // threshold (matches vscode, which replaces the current entry on small
       // moves).
-      this._historyService.updateCurrent(state.resource, selection)
+      this._historyService.updateCurrent(state.resource, selection, groupId)
       state.lastLine = pos.lineNumber
       return
     }
@@ -428,6 +474,7 @@ export class HistoryContribution extends Disposable implements IWorkbenchContrib
     this._historyService.record({
       resource: state.resource,
       selection,
+      ...(groupId !== undefined && { groupId }),
     })
   }
 
@@ -506,9 +553,14 @@ export class HistoryContribution extends Disposable implements IWorkbenchContrib
     const originResource = state.resource
     state.lastResource = originResource.toString()
     state.lastLine = originPos.lineNumber
+    const originGroupId = FileEditorRegistry.groupOf(state.editor)
     // Same-file same-line origins fold into the existing top entry (record's
     // own collapse rule) — a no-op in the common F12-from-rest case.
-    this._historyService.record({ resource: originResource, selection: originSelection })
+    this._historyService.record({
+      resource: originResource,
+      selection: originSelection,
+      ...(originGroupId !== undefined && { groupId: originGroupId }),
+    })
 
     const targetUri = URI.parse(input.resource.toString())
     // Normalize to the already-open input's resource when the target is an
@@ -516,7 +568,16 @@ export class HistoryContribution extends Disposable implements IWorkbenchContrib
     const targetResource =
       findExistingFileEditor(this._groupsService, this._uriIdentity, targetUri)?.editor.resource ??
       targetUri
-    this._historyService.record({ resource: targetResource, selection: targetSelection })
+    // A same-file jump happened in the source editor; a cross-file target's
+    // destination group is not known here yet (the open runs after this
+    // observer), so leave it for the active-group fallback at navigation time.
+    const targetGroupId =
+      targetResource.toString() === originResource.toString() ? originGroupId : undefined
+    this._historyService.record({
+      resource: targetResource,
+      selection: targetSelection,
+      ...(targetGroupId !== undefined && { groupId: targetGroupId }),
+    })
     return null
   }
 }

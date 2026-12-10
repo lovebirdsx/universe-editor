@@ -81,7 +81,8 @@ function setup(historyOverride?: IHistoryService) {
   services.set(IWindowFocusService, new FakeWindowFocusService())
   const inst = new InstantiationService(services)
   services.set(IInstantiationService, inst)
-  return { groups, history, inst, services }
+  const windowFocus = services.get(IWindowFocusService) as FakeWindowFocusService
+  return { groups, history, inst, services, windowFocus }
 }
 
 async function runCommand(
@@ -113,6 +114,16 @@ function registerDiff(input: DiffEditorInput, groupId: number) {
     reveal,
   )
   return reveal
+}
+
+function registerFileEditor(input: FileEditorInput, groupId: number) {
+  const editor = {
+    setSelection: vi.fn(),
+    revealRangeInCenterIfOutsideViewport: vi.fn(),
+    focus: vi.fn(),
+  }
+  FileEditorRegistry.register(input, editor as never, groupId)
+  return editor
 }
 
 function recordDiffJump(history: IHistoryService, diff: DiffEditorInput, groupId: number) {
@@ -338,6 +349,71 @@ describe('History navigation actions', () => {
     )
     groups.activateGroup(first)
     expect(revealB.mock.calls[1]?.[1].isDisposed).toBe(true)
+  })
+
+  it('GoBack lands an ungrouped entry in the active auxiliary window when both windows show the same file', async () => {
+    const { groups, history, inst, windowFocus } = setup()
+    const uriA = URI.file('/repo/a.ts')
+    const mainGroup = groups.activeGroup
+    const mainInput = inst.createInstance(FileEditorInput, uriA)
+    mainGroup.openEditor(mainInput, { pinned: true, activate: true })
+    const mainEditor = registerFileEditor(mainInput, mainGroup.id)
+
+    const auxGroup = groups.createAuxiliaryPart({ activate: true }).activeGroup
+    const auxInput = inst.createInstance(FileEditorInput, uriA)
+    auxGroup.openEditor(auxInput, { pinned: true, activate: true })
+    const auxEditor = registerFileEditor(auxInput, auxGroup.id)
+
+    // Global creation order puts the main group first: the old search lands
+    // there even though the user is working in the auxiliary window.
+    expect(groups.groups[0]).toBe(mainGroup)
+    expect(groups.activeGroup).toBe(auxGroup)
+
+    // A cursor entry recorded before entries carried groupId.
+    history.record({
+      resource: uriA,
+      selection: { startLine: 20, startColumn: 1, endLine: 20, endColumn: 1 },
+    })
+    history.record({
+      resource: URI.file('/repo/b.ts'),
+      selection: { startLine: 1, startColumn: 1, endLine: 1, endColumn: 1 },
+    })
+
+    await runCommand(inst, GoBackAction, disposables)
+
+    expect(windowFocus.focusedGroups.at(-1)).toBe(auxGroup)
+    expect(auxEditor.setSelection).toHaveBeenCalledWith({
+      startLineNumber: 20,
+      startColumn: 1,
+      endLineNumber: 20,
+      endColumn: 1,
+    })
+    expect(mainEditor.setSelection).not.toHaveBeenCalled()
+  })
+
+  it('prefers the recorded group over the active group for the same file', async () => {
+    const { groups, history, inst, windowFocus } = setup()
+    const uriA = URI.file('/repo/a.ts')
+    const mainGroup = groups.activeGroup
+    mainGroup.openEditor(inst.createInstance(FileEditorInput, uriA), {
+      pinned: true,
+      activate: true,
+    })
+
+    const auxGroup = groups.createAuxiliaryPart({ activate: true }).activeGroup
+    auxGroup.openEditor(inst.createInstance(FileEditorInput, uriA), {
+      pinned: true,
+      activate: true,
+    })
+    expect(groups.activeGroup).toBe(auxGroup)
+
+    history.record({ resource: uriA, groupId: mainGroup.id })
+    history.record({ resource: URI.file('/repo/b.ts') })
+
+    await runCommand(inst, GoBackAction, disposables)
+
+    // The position was recorded in the main window; the recorded group wins.
+    expect(windowFocus.focusedGroups.at(-1)).toBe(mainGroup)
   })
 
   it('reopens a closed live Diff and reveals only on its actual mount', async () => {

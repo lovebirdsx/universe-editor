@@ -64,6 +64,25 @@ class FileEditorRegistryImpl {
     return list[list.length - 1]?.editor
   }
 
+  /**
+   * Which group mounted this exact editor instance. History recording uses it
+   * to pin a cursor position to the window it was taken in; the same URI can be
+   * open in several groups (split / auxiliary window). Returns the last defined
+   * registration so a preview-replace's transient duplicate cannot read as
+   * ungrouped.
+   */
+  groupOf(editor: monaco.editor.IStandaloneCodeEditor): number | undefined {
+    let groupId: number | undefined
+    for (const list of this._map.values()) {
+      for (const registration of list) {
+        if (registration.editor === editor && registration.groupId !== undefined) {
+          groupId = registration.groupId
+        }
+      }
+    }
+    return groupId
+  }
+
   /** Every live editor mount, in registration order; flash labels use this for cross-split picks. */
   entries(): readonly {
     readonly input: EditorInput

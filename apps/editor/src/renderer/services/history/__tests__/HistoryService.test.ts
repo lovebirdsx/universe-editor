@@ -341,6 +341,46 @@ describe('HistoryService', () => {
     expect(backEditors(h).length).toBe(1)
   })
 
+  it('updateCurrent prefers the entry recorded in the same group', () => {
+    const h = makeHistoryService()
+    h.record({ ...entry('/a.ts', 1), groupId: 1 })
+    h.record({ ...entry('/a.ts', 50), groupId: 2 })
+    h.updateCurrent(
+      URI.file('/a.ts'),
+      { startLine: 5, startColumn: 1, endLine: 5, endColumn: 1 },
+      1,
+    )
+    expect(backEditors(h).find((e) => e.groupId === 1)?.selection?.startLine).toBe(5)
+    expect(backEditors(h).find((e) => e.groupId === 2)?.selection?.startLine).toBe(50)
+    expect(backEditors(h).length).toBe(2)
+  })
+
+  it('updateCurrent keeps a different group stop labelled when no same-group entry exists', () => {
+    const h = makeHistoryService()
+    h.record({ ...entry('/a.ts', 1), groupId: 1 })
+    h.updateCurrent(
+      URI.file('/a.ts'),
+      { startLine: 9, startColumn: 1, endLine: 9, endColumn: 1 },
+      2,
+    )
+    const top = backEditors(h)[0]
+    expect(top?.selection?.startLine).toBe(9)
+    expect(top?.groupId).toBe(1)
+  })
+
+  it('updateCurrent stamps the current group onto an ungrouped entry', () => {
+    const h = makeHistoryService()
+    h.record(entry('/a.ts'))
+    h.updateCurrent(
+      URI.file('/a.ts'),
+      { startLine: 9, startColumn: 1, endLine: 9, endColumn: 1 },
+      2,
+    )
+    const top = backEditors(h)[0]
+    expect(top?.selection?.startLine).toBe(9)
+    expect(top?.groupId).toBe(2)
+  })
+
   it('suppresses late records for each navigation target independently (multi-resource window)', () => {
     const h = makeHistoryService()
     h.record(entry('/a.ts'))

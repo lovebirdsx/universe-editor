@@ -96,8 +96,14 @@ export interface IHistoryService {
    * in place, without changing stack order or touching the forward stack.
    * Used to capture a leaving editor's final caret when switching away (the
    * move was too small to record on its own). No-op if `resource` has no entry.
+   *
+   * Pass `groupId` when the caret belongs to a specific editor mount: an entry
+   * recorded in the same group is preferred, an ungrouped entry is upgraded
+   * with the group, and an entry already recorded in another group keeps its
+   * group (its window remains the navigation target). Without `groupId` the
+   * most recent entry for the resource is rewritten, as before.
    */
-  updateCurrent(resource: URI, selection: IHistorySelection): void
+  updateCurrent(resource: URI, selection: IHistorySelection, groupId?: number): void
 
   /**
    * Record that `viewId` now holds focus. A no-op when it already is the top

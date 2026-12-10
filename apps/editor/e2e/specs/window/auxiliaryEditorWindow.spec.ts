@@ -24,6 +24,7 @@ import {
   markDocumentUnfocused,
   waitForAuxWindow,
 } from '../../pages/auxiliaryWindow.js'
+import { setVimEnabled } from '../../pages/vimHelpers.js'
 
 const ECHO_AGENT_PATH = resolve(
   dirname(fileURLToPath(import.meta.url)),
@@ -1471,6 +1472,68 @@ test.describe('@p0 auxiliary editor windows', () => {
       })
 
       await expectAuxiliaryFocus(electronApp, child, workbench, 'history-aux-alpha.txt')
+    })
+
+    test('Ctrl+O in an auxiliary copy jumps back in that window, not the main-window duplicate @regression', async ({
+      electronApp,
+      workbench,
+      page,
+    }) => {
+      test.slow()
+      await workbench.waitForRestored()
+      await workbench.waitForBootstrapFocusSettled()
+      await setVimEnabled(page, true)
+      const body = Array.from({ length: 60 }, (_, i) => `line ${i + 1}`).join('\n')
+      const file = seedFile('history-aux-duplicate.txt', `${body}\n`)
+      await page.evaluate((p) => window.__E2E__!.openFileUri(p), file)
+      await expect(workbench.editor.monacoEditor).toBeVisible()
+
+      // Copy, not move: the main window keeps its own tab for the same URI, so
+      // navigation must tell the two identical editors apart by group.
+      const child = await waitForAuxWindow(
+        electronApp,
+        workbench,
+        'workbench.action.copyEditorToNewWindow',
+      )
+      const token = (await auxWindows(page))[0]!.token
+      await expect
+        .poll(async () => (await auxWindows(page))[0]?.groups.flatMap((g) => g.editorUris) ?? [])
+        .toContainEqual(expect.stringContaining('history-aux-duplicate.txt'))
+      const auxGroupId = (await auxWindows(page))[0]!.groups[0]!.id
+
+      await page.evaluate((t) => window.__E2E__!.focusAuxiliaryWindow(t), token)
+      await child.locator('[data-testid="part-editorArea"] .monaco-editor').first().click()
+      await expect.poll(() => workbench.getContextKey<string>('vimMode')).toBe('normal')
+      await expect.poll(() => workbench.getActiveGroupId()).toBe(String(auxGroupId))
+
+      // Let each significant move cross the 250ms debounce so both stops are
+      // recorded with the auxiliary group, matching a user moving around here.
+      expect(await page.evaluate(() => window.__E2E__!.setActiveEditorCursor(20, 1))).toBe(true)
+      await page.waitForTimeout(400)
+      expect(await page.evaluate(() => window.__E2E__!.setActiveEditorCursor(45, 1))).toBe(true)
+      await page.waitForTimeout(400)
+
+      await child.keyboard.press('Control+o')
+
+      // Aux stays active and focused; the main-window duplicate must not take
+      // over just because its group was created first.
+      await expect
+        .poll(() =>
+          page.evaluate(() => {
+            const windows = window.__E2E__!.getWorkbenchWindows()
+            const aux = windows.find((w) => !w.isMain)
+            const main = windows.find((w) => w.isMain)
+            return aux?.active === true && aux.focusedPart === true && main?.focusedPart === false
+          }),
+        )
+        .toBe(true)
+      await expect.poll(() => workbench.getActiveGroupId()).toBe(String(auxGroupId))
+      await expect
+        .poll(() => page.evaluate(() => window.__E2E__!.getActiveEditorCursor()))
+        .toEqual({ lineNumber: 20, column: 1 })
+
+      await page.evaluate((t) => window.__E2E__!.requestCloseAuxiliaryWindow(t), token)
+      await expect.poll(async () => (await auxWindows(page)).length).toBe(0)
     })
 
     test('Ctrl+Tab switching to an editor in an auxiliary window focuses that window', async ({

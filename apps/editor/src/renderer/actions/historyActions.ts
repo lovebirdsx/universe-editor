@@ -62,9 +62,17 @@ async function navigateTo(accessor: ServicesAccessor, entry: IHistoryStackEntry)
 
   let opened: EditorInput | undefined
   let openedGroup: IEditorGroup | undefined
-  const searchGroups = preferred
-    ? [preferred, ...groups.groups.filter((group) => group !== preferred)]
-    : groups.groups
+  // A recorded group pins the position to the window it was taken in. Entries
+  // without one (open placeholders) land in the group the user is working in,
+  // so a duplicate of the same URI in another window cannot yank them there —
+  // `groups.groups` is creation-ordered and would otherwise hit the main part.
+  const searchGroups: IEditorGroup[] = []
+  const seen = new Set<IEditorGroup>()
+  for (const group of [preferred, groups.activeGroup, ...groups.groups]) {
+    if (!group || seen.has(group)) continue
+    seen.add(group)
+    searchGroups.push(group)
+  }
   for (const group of searchGroups) {
     const editor = group.editors.find(matches)
     if (!editor) continue
