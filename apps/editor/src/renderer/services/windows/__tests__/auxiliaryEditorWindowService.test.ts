@@ -460,6 +460,9 @@ describe('AuxiliaryEditorWindowService failure paths', () => {
     ctx.service.restoreAllToMainWindow()
 
     expect(ctx.windowFocus.focusMainWindowCalls).toBe(1)
+    // Restore is an explicit reveal: the salvaged editor must not inherit the
+    // window-activation preserve intent (same failure mode as a move).
+    expect(ctx.groups.mainPart.activeGroup.lastActivationPreservedFocus).toBe(false)
   })
 
   it('syncs the active part and window in both directions', async () => {
@@ -536,6 +539,7 @@ describe('AuxiliaryEditorWindowService failure paths', () => {
     expect(ctx.groups.mainPart.groups).toEqual([first, second])
     expect(first.contains(kept)).toBe(true)
     expect(second.contains(moved)).toBe(true)
+    expect(second.lastActivationPreservedFocus).toBe(false)
     // The normal path leaves no orphan part/window or failure notification.
     expect(ctx.groups.parts).toHaveLength(1)
     expect(ctx.service.serialize().windows).toHaveLength(0)
@@ -649,6 +653,9 @@ describe('AuxiliaryEditorWindowService failure paths', () => {
       expect(ctx.groups.activePart).toBe(ctx.groups.mainPart)
       expect(ctx.windows.activeWindow).toBe(ctx.windows.mainWindow)
       expect(ctx.windowFocus.focusMainWindowCalls).toBe(1)
+      // An explicit move back is a reveal too: the migrated editor must receive
+      // focus instead of the window-activation intent vetoing it.
+      expect(target.lastActivationPreservedFocus).toBe(false)
     })
 
     it('closes the auxiliary window after its last editor leaves', async () => {
@@ -738,6 +745,7 @@ describe('AuxiliaryEditorWindowService failure paths', () => {
       expect(target.activeEditor).toBe(first)
       expect(source.count).toBe(0)
       expect(ctx.windowFocus.focusMainWindowCalls).toBe(1)
+      expect(target.lastActivationPreservedFocus).toBe(false)
       await Promise.resolve()
       expect(ctx.aux.requestClose).toHaveBeenCalledWith(window.token)
     })
@@ -821,6 +829,9 @@ describe('AuxiliaryEditorWindowService failure paths', () => {
       const sourceWindow = await openAux(input)
       const destination = (await ctx.service.createEmptyWindow({ explicitEmpty: true })).window!
       const source = sourceWindow.part.activeGroup
+      // The command runs in the source window: the destination is not active,
+      // so the transfer really latches the window-activation intent.
+      ctx.groups.activatePart(sourceWindow.part, { updateOpenTarget: true })
 
       expect(ctx.service.openEditorInWindow(input, source, destination.window)).toBe(true)
 
@@ -830,8 +841,28 @@ describe('AuxiliaryEditorWindowService failure paths', () => {
       expect(ctx.groups.activePart).toBe(destination.part)
       expect(ctx.windows.activeWindow).toBe(destination.window)
       expect(ctx.windowFocus.focusedWindows).toContain(destination.window)
+      // A transfer is an explicit reveal: the window-activation preserve intent
+      // must not survive it, or the moved editor refuses DOM focus until Esc.
+      expect(destination.part.activeGroup.lastActivationPreservedFocus).toBe(false)
       await Promise.resolve()
       expect(ctx.aux.requestClose).toHaveBeenCalledWith(sourceWindow.token)
+    })
+
+    it('clears the activation intent when the command runs outside the destination window', async () => {
+      // The real workflow starts in the source window: the destination is an
+      // existing window that is not the active part. Only then does
+      // `activatePart(preserveFocus: true)` latch the intent on the transfer.
+      const input = new TestInput('/inactive-destination')
+      const main = ctx.groups.mainPart.activeGroup
+      main.openEditor(input)
+      const destination = (await ctx.service.createEmptyWindow({ explicitEmpty: true })).window!
+      ctx.groups.activatePart(ctx.groups.mainPart, { updateOpenTarget: true })
+
+      expect(ctx.service.openEditorInWindow(input, main, destination.window)).toBe(true)
+
+      expect(destination.part.activeGroup.activeEditor).toBe(input)
+      expect(ctx.groups.activePart).toBe(destination.part)
+      expect(destination.part.activeGroup.lastActivationPreservedFocus).toBe(false)
     })
 
     it('copies one editor into another auxiliary window and keeps the source tab', async () => {
@@ -842,6 +873,8 @@ describe('AuxiliaryEditorWindowService failure paths', () => {
         const destination = (await ctx.service.createEmptyWindow({ explicitEmpty: true })).window!
         const source = sourceWindow.part.activeGroup
         source.stickEditor(input)
+        // The command runs in the source window: the destination is not active.
+        ctx.groups.activatePart(sourceWindow.part, { updateOpenTarget: true })
 
         expect(
           ctx.service.openEditorInWindow(input, source, destination.window, { mode: 'copy' }),
@@ -855,6 +888,7 @@ describe('AuxiliaryEditorWindowService failure paths', () => {
         expect(clones[0]).not.toBe(input)
         expect(destination.part.activeGroup.isSticky(clones[0]!)).toBe(true)
         expect(ctx.windows.activeWindow).toBe(destination.window)
+        expect(destination.part.activeGroup.lastActivationPreservedFocus).toBe(false)
       } finally {
         registration.dispose()
       }
@@ -880,6 +914,7 @@ describe('AuxiliaryEditorWindowService failure paths', () => {
         ).toBe(true)
         expect(ctx.windows.activeWindow).toBe(ctx.windows.mainWindow)
         expect(ctx.windowFocus.focusMainWindowCalls).toBe(1)
+        expect(ctx.groups.mainPart.activeGroup.lastActivationPreservedFocus).toBe(false)
       } finally {
         registration.dispose()
       }
@@ -909,6 +944,8 @@ describe('AuxiliaryEditorWindowService failure paths', () => {
       source.stickEditor(first)
       source.setActive(first)
       const destination = (await ctx.service.createEmptyWindow({ explicitEmpty: true })).window!
+      // The command runs in the source window: the destination is not active.
+      ctx.groups.activatePart(sourceWindow.part, { updateOpenTarget: true })
 
       expect(ctx.service.openGroupInWindow(source, destination.window)).toBe(true)
 
@@ -922,6 +959,7 @@ describe('AuxiliaryEditorWindowService failure paths', () => {
       expect(source.count).toBe(0)
       expect(ctx.windows.activeWindow).toBe(destination.window)
       expect(ctx.windowFocus.focusedWindows).toContain(destination.window)
+      expect(target.lastActivationPreservedFocus).toBe(false)
     })
 
     it('carries cursor/view state into the destination group', async () => {
@@ -953,6 +991,8 @@ describe('AuxiliaryEditorWindowService failure paths', () => {
         source.openEditor(second)
         source.stickEditor(first)
         const destination = (await ctx.service.createEmptyWindow({ explicitEmpty: true })).window!
+        // The command runs in the source window: the destination is not active.
+        ctx.groups.activatePart(sourceWindow.part, { updateOpenTarget: true })
 
         expect(ctx.service.openGroupInWindow(source, destination.window, { mode: 'copy' })).toBe(
           true,
@@ -969,6 +1009,7 @@ describe('AuxiliaryEditorWindowService failure paths', () => {
         expect(source.contains(first)).toBe(true)
         expect(source.contains(second)).toBe(true)
         expect(ctx.windows.activeWindow).toBe(destination.window)
+        expect(target.lastActivationPreservedFocus).toBe(false)
       } finally {
         registration.dispose()
       }
@@ -984,6 +1025,7 @@ describe('AuxiliaryEditorWindowService failure paths', () => {
       expect(ctx.groups.mainPart.activeGroup.contains(input)).toBe(true)
       expect(source.contains(input)).toBe(false)
       expect(ctx.windowFocus.focusMainWindowCalls).toBe(1)
+      expect(ctx.groups.mainPart.activeGroup.lastActivationPreservedFocus).toBe(false)
     })
 
     it('keeps the destination view state when the editor is already open there', async () => {

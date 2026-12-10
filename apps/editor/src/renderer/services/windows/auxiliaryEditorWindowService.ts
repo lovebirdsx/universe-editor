@@ -878,6 +878,10 @@ export class AuxiliaryEditorWindowService
       updateOpenTarget: true,
     })
     this._windowFocus.focusMainWindow()
+    // Restoring is an explicit reveal of the salvaged editors, not a mere
+    // window activation: clear the intent so the active one receives focus
+    // instead of waiting for an Esc (same invariant as `_activateWindowAfterMove`).
+    target.preserveFocusOnActivation?.(false)
   }
 
   serialize(): ISerializedAuxiliaryWindowsState {
@@ -1108,8 +1112,8 @@ export class AuxiliaryEditorWindowService
   /**
    * Bring the main window forward after an editor migration. Runs synchronously
    * before `_watchEmpty`'s microtask, so the window that is about to close can
-   * never reclaim the active state. `preserveFocus` keeps the keyboard focus out
-   * of Monaco, matching `restoreAllToMainWindow`.
+   * never reclaim the active state. The move is an explicit reveal: the migrated
+   * editor receives keyboard focus (see `_activateWindowAfterMove`).
    */
   private _activateMainWindowAfterMove(target: IEditorGroup): void {
     this._activateWindowAfterMove(this._workbenchWindows.mainWindow, target)
@@ -1119,20 +1123,34 @@ export class AuxiliaryEditorWindowService
    * Bring a workbench window forward after a transfer. Order cannot change:
    * `activatePart` reads the part's active group for the preserve-focus intent
    * and the open target.
+   *
+   * A transfer is an explicit reveal of the editor the user just moved/copied
+   * into the chosen window, so the window-activation intent written by
+   * `activatePart` — and by any activation listener it synchronously triggers —
+   * must be cleared after all of them. Otherwise the late-mounted editor reads
+   * `lastActivationPreservedFocus` and refuses DOM focus until the next
+   * activation — the reported "moved editor needs an extra Esc" bug. The
+   * `finally` keeps that guarantee even when a listener throws. The intent stays
+   * reserved for paths that only bring a window forward (native window
+   * activation, close-window salvage).
    */
   private _activateWindowAfterMove(
     target: IWorkbenchWindow,
     targetGroup: IEditorGroup,
     editor?: EditorInput,
   ): void {
-    if (editor && targetGroup.contains(editor)) targetGroup.setActive(editor)
-    this._groups.activateGroup(targetGroup)
-    this._groups.activatePart(target.part, {
-      preserveFocus: true,
-      updateOpenTarget: true,
-    })
-    if (target.isMain) this._windowFocus.focusMainWindow()
-    else this._windowFocus.focusWindow(target)
+    try {
+      if (editor && targetGroup.contains(editor)) targetGroup.setActive(editor)
+      this._groups.activateGroup(targetGroup)
+      this._groups.activatePart(target.part, {
+        preserveFocus: true,
+        updateOpenTarget: true,
+      })
+      if (target.isMain) this._windowFocus.focusMainWindow()
+      else this._windowFocus.focusWindow(target)
+    } finally {
+      targetGroup.preserveFocusOnActivation?.(false)
+    }
   }
 
   /**
@@ -1281,10 +1299,9 @@ export class AuxiliaryEditorWindowService
     } catch (err) {
       this._logger.warn(`activate auxiliary window failed: ${String(err)}`)
     } finally {
-      // A reused-window open is an explicit reveal: `activatePart(preserveFocus:
-      // true)` above writes an intent that would veto the newly opened editor's
-      // focus. The new-window path clears it by opening after activation; the
-      // reuse path must clear it here or the editor never receives DOM focus.
+      // Defensive: `_activateWindowAfterMove` already clears the intent after
+      // the window activation, but a throwing listener can cut it short — a
+      // reused-window open must never leave the intent latched on the group.
       group.preserveFocusOnActivation?.(false)
     }
   }

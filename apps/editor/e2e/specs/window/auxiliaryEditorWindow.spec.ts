@@ -121,7 +121,9 @@ async function expectAuxiliaryFocus(
   await expect
     .poll(() =>
       child.evaluate(
-        () => document.activeElement?.closest('[data-testid="part-editorArea"]') !== null,
+        () =>
+          document.activeElement !== null &&
+          document.activeElement.closest('[data-testid="part-editorArea"]') !== null,
       ),
     )
     .toBe(true)
@@ -273,6 +275,9 @@ test.describe('@p0 auxiliary editor windows', () => {
     await workbench.runCommand('workbench.action.splitEditorRight')
     await expect.poll(async () => (await auxWindows(page))[0]?.groups.length ?? 0).toBe(2)
 
+    // Drop stale DOM focus in the main document: restoring is an explicit
+    // reveal, so the salvaged editor must focus without an extra Esc.
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur())
     await page.evaluate(() =>
       window.__E2E__!.runCommand('workbench.action.restoreEditorsToMainWindow'),
     )
@@ -283,6 +288,15 @@ test.describe('@p0 auxiliary editor windows', () => {
     )
     expect(restored).toContainEqual(expect.stringContaining('move-me.txt'))
     expect(restored).toContainEqual(expect.stringContaining('move-me-second.txt'))
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            document.activeElement !== null &&
+            document.activeElement.closest('[data-testid="part-editorArea"]') !== null,
+        ),
+      )
+      .toBe(true)
   })
 
   test('move editor back to the main window', async ({ electronApp, workbench, page }) => {
@@ -300,6 +314,9 @@ test.describe('@p0 auxiliary editor windows', () => {
     const token = (await auxWindows(page))[0]!.token
     await page.evaluate((t) => window.__E2E__!.focusAuxiliaryWindow(t), token)
     await expect.poll(async () => (await auxWindows(page))[0]?.active ?? false).toBe(true)
+    // The main document kept no editor DOM focus while the editor lived in the
+    // auxiliary window; the move back must hand it back explicitly.
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur())
 
     await page.evaluate(() => window.__E2E__!.runCommand('workbench.action.moveEditorToMainWindow'))
 
@@ -313,6 +330,17 @@ test.describe('@p0 auxiliary editor windows', () => {
     )!
     expect(main.active).toBe(true)
     expect(main.focusedPart).toBe(true)
+    // Moving back is an explicit reveal as well: the editor owns DOM focus in
+    // the main window instead of requiring another Esc.
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            document.activeElement !== null &&
+            document.activeElement.closest('[data-testid="part-editorArea"]') !== null,
+        ),
+      )
+      .toBe(true)
   })
 
   test('move editor group back to the main window', async ({ electronApp, workbench, page }) => {
@@ -338,6 +366,7 @@ test.describe('@p0 auxiliary editor windows', () => {
     const token = (await auxWindows(page))[0]!.token
     await page.evaluate((t) => window.__E2E__!.focusAuxiliaryWindow(t), token)
     await expect.poll(async () => (await auxWindows(page))[0]?.active ?? false).toBe(true)
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur())
 
     await page.evaluate(() =>
       window.__E2E__!.runCommand('workbench.action.moveEditorGroupToMainWindow'),
@@ -350,6 +379,16 @@ test.describe('@p0 auxiliary editor windows', () => {
     )
     expect(restored).toContainEqual(expect.stringContaining('group-back-a.txt'))
     expect(restored).toContainEqual(expect.stringContaining('group-back-b.txt'))
+    // The group move is an explicit reveal: its active editor owns DOM focus.
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            document.activeElement !== null &&
+            document.activeElement.closest('[data-testid="part-editorArea"]') !== null,
+        ),
+      )
+      .toBe(true)
   })
 
   test.describe('move/copy into an open window', () => {
@@ -371,7 +410,11 @@ test.describe('@p0 auxiliary editor windows', () => {
       await expect(workbench.editor.monacoEditor).toBeVisible()
       const mainGroup = (await page.evaluate(() => window.__E2E__!.getWorkbenchWindows()))[0]!
         .groupIds[0]!
-      await waitForAuxWindow(electronApp, workbench, 'workbench.action.moveEditorToNewWindow')
+      const child = await waitForAuxWindow(
+        electronApp,
+        workbench,
+        'workbench.action.moveEditorToNewWindow',
+      )
       await expect
         .poll(async () => (await auxWindows(page))[0]?.groups.flatMap((g) => g.editorUris) ?? [])
         .toContainEqual(expect.stringContaining('pick-into-a.txt'))
@@ -389,8 +432,15 @@ test.describe('@p0 auxiliary editor windows', () => {
           page.evaluate((id) => window.__E2E__!.getEditorGroupEditorUris(id), String(mainGroup)),
         )
         .toContainEqual(expect.stringContaining('pick-into-b.txt'))
+      // The destination window never had focus in this workflow; drop the stale
+      // DOM focus its document kept from the first transfer. Otherwise the old
+      // textarea masks a missing reveal pass and the assertion below is green
+      // even when the moved editor never receives focus.
+      await child.evaluate(() => (document.activeElement as HTMLElement | null)?.blur())
 
       // Fire-and-forget: the command awaits the picker.
+      await installFocusProbe(electronApp)
+      await clearFocusRequests(electronApp)
       await page.evaluate((id) => {
         void window.__E2E__!.runCommand('workbench.action.moveEditorToWindow', { groupId: id })
       }, mainGroup)
@@ -418,6 +468,10 @@ test.describe('@p0 auxiliary editor windows', () => {
       )!
       expect(destination.active).toBe(true)
       expect(destination.focusedPart).toBe(true)
+      // The transfer is an explicit reveal: the moved editor must own DOM focus
+      // in the destination window. A latched window-activation preserve intent
+      // leaves it unfocused until the next activation (the extra-Esc bug).
+      await expectAuxiliaryFocus(electronApp, child, workbench, 'pick-into-b.txt')
     })
 
     test('copies an editor into an already-open auxiliary window', async ({
@@ -433,7 +487,11 @@ test.describe('@p0 auxiliary editor windows', () => {
       await expect(workbench.editor.monacoEditor).toBeVisible()
       const mainGroup = (await page.evaluate(() => window.__E2E__!.getWorkbenchWindows()))[0]!
         .groupIds[0]!
-      await waitForAuxWindow(electronApp, workbench, 'workbench.action.moveEditorToNewWindow')
+      const child = await waitForAuxWindow(
+        electronApp,
+        workbench,
+        'workbench.action.moveEditorToNewWindow',
+      )
       await expect
         .poll(async () => (await auxWindows(page))[0]?.groups.flatMap((g) => g.editorUris) ?? [])
         .toContainEqual(expect.stringContaining('pick-copy-source.txt'))
@@ -446,7 +504,12 @@ test.describe('@p0 auxiliary editor windows', () => {
           page.evaluate((id) => window.__E2E__!.getEditorGroupEditorUris(id), String(mainGroup)),
         )
         .toContainEqual(expect.stringContaining('pick-copy-target.txt'))
+      // Drop stale DOM focus in the destination so only a real reveal pass can
+      // satisfy the focus assertion below (same masking as the move test).
+      await child.evaluate(() => (document.activeElement as HTMLElement | null)?.blur())
 
+      await installFocusProbe(electronApp)
+      await clearFocusRequests(electronApp)
       await page.evaluate((id) => {
         void window.__E2E__!.runCommand('workbench.action.copyEditorToWindow', { groupId: id })
       }, mainGroup)
@@ -464,6 +527,9 @@ test.describe('@p0 auxiliary editor windows', () => {
           String(mainGroup),
         ),
       ).toContainEqual(expect.stringContaining('pick-copy-target.txt'))
+      // Same reveal semantics as the move path: the copied editor receives DOM
+      // focus in the destination window.
+      await expectAuxiliaryFocus(electronApp, child, workbench, 'pick-copy-target.txt')
     })
 
     test('moves a whole group into an empty auxiliary window', async ({
@@ -480,13 +546,22 @@ test.describe('@p0 auxiliary editor windows', () => {
       const mainGroup = (await page.evaluate(() => window.__E2E__!.getWorkbenchWindows()))[0]!
         .groupIds[0]!
 
-      await waitForAuxWindow(electronApp, workbench, 'workbench.action.newEmptyEditorWindow')
+      const child = await waitForAuxWindow(
+        electronApp,
+        workbench,
+        'workbench.action.newEmptyEditorWindow',
+      )
       await expect
         .poll(async () => (await auxWindows(page))[0]?.groups.flatMap((g) => g.editorUris) ?? [])
         .toEqual([])
 
       await page.evaluate(() => window.__E2E__!.focusMainWindow())
       await activateMainWindow(page)
+      // The editor-area click may land on the first tab; pin the expected focus
+      // target: the moved group restores whichever editor was active at transfer.
+      await page.locator('[data-testid="editor-group-tabbar"] [role="tab"]').nth(1).click()
+      await installFocusProbe(electronApp)
+      await clearFocusRequests(electronApp)
       await page.evaluate((id) => {
         void window.__E2E__!.runCommand('workbench.action.moveEditorGroupToWindow', {
           groupId: id,
@@ -515,6 +590,9 @@ test.describe('@p0 auxiliary editor windows', () => {
       ).toEqual([])
       // Landing content clears the explicit-empty keep-alive.
       await expect.poll(async () => (await auxWindows(page))[0]?.explicitEmpty).toBe(false)
+      // The group transfer is an explicit reveal: its active editor owns DOM
+      // focus in the destination window.
+      await expectAuxiliaryFocus(electronApp, child, workbench, 'pick-group-b.txt')
     })
   })
 
