@@ -22,7 +22,7 @@ import pixelmatch from 'pixelmatch'
 import { writeFileSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
-import { seedBaselineUserData, mkTempDir } from '@universe-editor/e2e-harness'
+import { seedBaselineUserData, mkTempDir, INITIAL_SETTINGS } from '@universe-editor/e2e-harness'
 import { closeApp, launchCoreGitApp } from '../../fixtures/coreGitApp.js'
 import { evaluateWhenRestored } from '../../pages/WorkbenchPO.js'
 
@@ -42,6 +42,14 @@ function git(cwd: string, ...args: string[]): string {
 function makeUserDataDir(): string {
   const userDataDir = mkTempDir('universe-editor-e2e-ggrh-')
   seedBaselineUserData(userDataDir)
+  // Opening the graph focuses the commit list, and the focus pulse paints the
+  // editor-group border for 350 ms — its glow reaches into the lane strip this
+  // spec compares in pixels. Pin the animation off instead of racing it.
+  writeFileSync(
+    join(userDataDir, 'settings.json'),
+    JSON.stringify({ ...JSON.parse(INITIAL_SETTINGS), 'workbench.focusPulse.enabled': false }),
+    'utf8',
+  )
   return userDataDir
 }
 
