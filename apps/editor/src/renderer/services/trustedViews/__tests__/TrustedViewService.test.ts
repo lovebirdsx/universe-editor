@@ -46,6 +46,7 @@ function setup(
     $resolveSession: vi.fn().mockResolvedValue(undefined),
     $request: vi.fn().mockResolvedValue('response'),
     $disposeSession: vi.fn().mockResolvedValue(undefined),
+    $postVisibility: vi.fn().mockResolvedValue(undefined),
   } satisfies IExtHostTrustedViews
   const activateByEvent = vi.fn().mockResolvedValue(undefined)
   const service = new TrustedViewService(
@@ -97,7 +98,7 @@ describe('TrustedViewService', () => {
     expect(handle.context.extensionId).toBe('acme.ext')
 
     handle.dispose()
-    expect(extHost.$disposeSession).toHaveBeenCalledWith(handle.sessionId)
+    expect(extHost.$disposeSession).toHaveBeenCalledWith(handle.sessionId, 'close')
     service.dispose()
   })
 
@@ -330,6 +331,78 @@ describe('TrustedViewService', () => {
     expect(empty.context.state).toBeUndefined()
     handle.dispose()
     empty.dispose()
+    service.dispose()
+  })
+
+  it('bridges dirty / save / revert / close / visibility for editor sessions', async () => {
+    const { service, extHost } = setup()
+    service.registerView({
+      viewId: 'acme.status',
+      extensionId: 'acme.ext',
+      extensionLocation: EXTENSION_LOCATION,
+      contribution: editorContribution(),
+    })
+    service.markProviderRegistered('acme.status')
+
+    const setDirty = vi.fn()
+    const closeSelf = vi.fn()
+    const handle = service.beginSession('acme.status', {
+      setDirty,
+      closeSelf,
+      visible: false,
+    })
+    await handle.ready
+    expect(handle.context.visible).toBe(false)
+
+    handle.context.setDirty(true)
+    expect(setDirty).toHaveBeenCalledWith(true)
+
+    const save = vi.fn().mockResolvedValue(true)
+    handle.context.onDidRequestSave(save)
+    await expect(handle.requestSave()).resolves.toBe(true)
+
+    const revert = vi.fn().mockResolvedValue(undefined)
+    handle.context.onDidRequestRevert(revert)
+    await handle.requestRevert()
+    expect(revert).toHaveBeenCalledTimes(1)
+
+    const close = vi.fn().mockResolvedValue(false)
+    handle.context.onBeforeClose(close)
+    await expect(handle.requestClose('shutdown')).resolves.toBe(false)
+    expect(close).toHaveBeenCalledWith('shutdown')
+
+    const visibility = vi.fn()
+    handle.context.onDidChangeVisibility(visibility)
+    handle.setVisible(true)
+    handle.setVisible(true)
+    expect(visibility).toHaveBeenCalledTimes(1)
+    expect(visibility).toHaveBeenCalledWith(true)
+    expect(extHost.$postVisibility).toHaveBeenCalledWith(handle.sessionId, true)
+
+    handle.context.close()
+    expect(closeSelf).toHaveBeenCalledTimes(1)
+
+    handle.markDisposeReason('shutdown')
+    handle.dispose()
+    expect(extHost.$disposeSession).toHaveBeenCalledWith(handle.sessionId, 'shutdown')
+    service.dispose()
+  })
+
+  it('returns undefined when the component registered no save / close handler', async () => {
+    const { service } = setup()
+    service.registerView({
+      viewId: 'acme.status',
+      extensionId: 'acme.ext',
+      extensionLocation: EXTENSION_LOCATION,
+      contribution: editorContribution(),
+    })
+    service.markProviderRegistered('acme.status')
+    const handle = service.beginSession('acme.status')
+    await handle.ready
+
+    await expect(handle.requestSave()).resolves.toBeUndefined()
+    await expect(handle.requestClose('user')).resolves.toBeUndefined()
+    handle.dispose()
     service.dispose()
   })
 })

@@ -16,6 +16,7 @@ import {
   TrustedViewService,
 } from '../../../services/trustedViews/TrustedViewService.js'
 import { TrustedViewHost } from '../TrustedViewHost.js'
+import { TrustedViewEditorInput } from '../../../services/editor/TrustedViewEditorInput.js'
 
 const VIEW_ID = 'acme.status'
 
@@ -28,6 +29,7 @@ function setup(options: { loader?: (url: string) => Promise<unknown> } = {}) {
     $resolveSession: vi.fn().mockResolvedValue(undefined),
     $request: vi.fn().mockResolvedValue(undefined),
     $disposeSession: vi.fn().mockResolvedValue(undefined),
+    $postVisibility: vi.fn().mockResolvedValue(undefined),
   } satisfies IExtHostTrustedViews
   const service = new TrustedViewService(
     { allowRoots: vi.fn().mockResolvedValue(undefined) } as unknown as IResourceAccessService,
@@ -160,6 +162,36 @@ describe('TrustedViewHost', () => {
       'boom from extension',
     )
     errorSpy.mockRestore()
+    service.dispose()
+  })
+
+  it('does not restart the session when only closeSelf identity changes', async () => {
+    const { service, extHost, services } = setup()
+    service.markProviderRegistered(VIEW_ID)
+    const input = new TrustedViewEditorInput({
+      extensionId: 'acme.ext',
+      viewId: VIEW_ID,
+      key: 'k1',
+    })
+    const inst = new InstantiationService(services)
+    const tree = (closeSelf: () => void) => (
+      <ServicesContext.Provider value={inst}>
+        <TrustedViewHost viewId={VIEW_ID} input={input} closeSelf={closeSelf} />
+      </ServicesContext.Provider>
+    )
+
+    const { rerender } = render(tree(() => undefined))
+    const body = await screen.findByTestId('trusted-view-body')
+    // StrictMode already ran one mount→cleanup cycle; only a *new* dispose
+    // after the rerender would prove the session restarted.
+    const disposes = extHost.$disposeSession.mock.calls.length
+    // closeSelf closes over `groups.groups` (a getter that may return a fresh
+    // array); a new identity must not dispose / re-begin the session.
+    await act(async () => {
+      rerender(tree(() => undefined))
+    })
+    expect(screen.getByTestId('trusted-view-body')).toBe(body)
+    expect(extHost.$disposeSession).toHaveBeenCalledTimes(disposes)
     service.dispose()
   })
 

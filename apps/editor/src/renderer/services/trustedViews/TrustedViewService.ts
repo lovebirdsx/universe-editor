@@ -35,8 +35,10 @@ import {
 import {
   getTrustedViewsRuntime,
   setTrustedViewsRuntime,
+  type TrustedViewCloseReason,
   type TrustedViewComponentProps,
   type TrustedViewContext,
+  type TrustedViewDisposeReason,
   type TrustedViewLocation,
 } from '@universe-editor/trusted-view-api'
 import { IResourceAccessService } from '../../../shared/ipc/resourceAccessService.js'
@@ -58,6 +60,12 @@ export interface ITrustedViewSessionOptions {
   readonly state?: unknown
   /** Editor tab label updater; omitted for sidebar views. */
   readonly setTitle?: (title: string) => void
+  /** Editor: reflect `ctx.setDirty` on the tab input. Omitted for views. */
+  readonly setDirty?: (dirty: boolean) => void
+  /** Editor: close the tab without asking again (`ctx.close`). */
+  readonly closeSelf?: () => void
+  /** Editor: initial visibility; hidden tabs stay mounted. Defaults to true. */
+  readonly visible?: boolean
 }
 
 export interface ITrustedViewSessionHandle {
@@ -65,7 +73,23 @@ export interface ITrustedViewSessionHandle {
   readonly context: TrustedViewContext
   /** Resolves with the module's default component once the session is resolved. */
   readonly ready: Promise<ComponentType<TrustedViewComponentProps>>
-  dispose(): void
+  /**
+   * Ask the component's registered save handler. `undefined` when the
+   * component registered none (the caller decides what that means).
+   */
+  requestSave(): Promise<boolean | undefined>
+  /** Ask the component to revert; no-op when no handler is registered. */
+  requestRevert(): Promise<void>
+  /**
+   * Ask the component whether the tab may close. `undefined` when the
+   * component registered no handler.
+   */
+  requestClose(reason: TrustedViewCloseReason): Promise<boolean | undefined>
+  /** Update visibility and notify the component; hiding does not dispose. */
+  setVisible(visible: boolean): void
+  /** Override the reason reported by the next `dispose()`. */
+  markDisposeReason(reason: TrustedViewDisposeReason): void
+  dispose(reason?: TrustedViewDisposeReason): void
 }
 
 /** A session that timed out but can be revived by a late registration. */
@@ -138,9 +162,17 @@ interface IActiveSession {
   readonly viewId: string
   readonly state: unknown
   readonly setTitle: ((title: string) => void) | undefined
+  readonly setDirty: ((dirty: boolean) => void) | undefined
+  readonly closeSelf: (() => void) | undefined
   readonly listeners: Set<(name: string, data: unknown) => void>
+  readonly visibilityListeners: Set<(visible: boolean) => void>
+  readonly saveHandlers: Set<() => boolean | Promise<boolean>>
+  readonly revertHandlers: Set<() => void | Promise<void>>
+  readonly closeHandlers: Set<(reason: TrustedViewCloseReason) => boolean | Promise<boolean>>
   readonly styles: HTMLStyleElement[]
   readonly abort: AbortController
+  visible: boolean
+  disposeReason: TrustedViewDisposeReason | undefined
   registration: ITrustedViewRegistration | undefined
   resolved: boolean
   /** Timed out on registration/provider; may be revived by a late arrival. */
@@ -227,7 +259,7 @@ export class TrustedViewService extends Disposable implements ITrustedViewServic
         this._views.delete(registration.viewId)
         this._components.delete(registration.viewId)
         this._onDidChangeView.fire(registration.viewId)
-        this._invalidateSessions(registration.viewId)
+        this._invalidateSessions(registration.viewId, 'provider-unregistered')
       },
     }
   }
@@ -323,9 +355,17 @@ export class TrustedViewService extends Disposable implements ITrustedViewServic
       viewId,
       state: options.state,
       setTitle: options.setTitle,
+      setDirty: options.setDirty,
+      closeSelf: options.closeSelf,
       listeners: new Set(),
+      visibilityListeners: new Set(),
+      saveHandlers: new Set(),
+      revertHandlers: new Set(),
+      closeHandlers: new Set(),
       styles: [],
       abort: new AbortController(),
+      visible: options.visible ?? true,
+      disposeReason: undefined,
       registration: this._views.get(viewId),
       resolved: false,
       failed: false,
@@ -342,7 +382,55 @@ export class TrustedViewService extends Disposable implements ITrustedViewServic
       sessionId: session.id,
       context,
       ready,
-      dispose: () => this._disposeSession(session),
+      requestSave: () => this._requestSave(session),
+      requestRevert: () => this._requestRevert(session),
+      requestClose: (reason) => this._requestClose(session, reason),
+      setVisible: (visible) => this._setVisible(session, visible),
+      markDisposeReason: (reason) => {
+        session.disposeReason = reason
+      },
+      dispose: (reason) => this._disposeSession(session, reason),
+    }
+  }
+
+  private async _requestSave(session: IActiveSession): Promise<boolean | undefined> {
+    if (session.disposed || session.saveHandlers.size === 0) return undefined
+    let saved = true
+    for (const handler of [...session.saveHandlers]) saved = (await handler()) && saved
+    return saved
+  }
+
+  private async _requestRevert(session: IActiveSession): Promise<void> {
+    if (session.disposed) return
+    for (const handler of [...session.revertHandlers]) await handler()
+  }
+
+  private async _requestClose(
+    session: IActiveSession,
+    reason: TrustedViewCloseReason,
+  ): Promise<boolean | undefined> {
+    if (session.disposed || session.closeHandlers.size === 0) return undefined
+    let allowed = true
+    for (const handler of [...session.closeHandlers]) allowed = (await handler(reason)) && allowed
+    return allowed
+  }
+
+  private _setVisible(session: IActiveSession, visible: boolean): void {
+    if (session.disposed || session.visible === visible) return
+    session.visible = visible
+    void this._extHost?.$postVisibility(session.id, visible).catch((err: unknown) => {
+      this._logger.debug(
+        `failed to post visibility ${visible} for trusted view session ${session.id}: ${errorMessage(err)}`,
+      )
+    })
+    for (const listener of [...session.visibilityListeners]) {
+      try {
+        listener(visible)
+      } catch (err) {
+        this._logger.warn(
+          `trusted view visibility listener threw for ${session.viewId}: ${errorMessage(err)}`,
+        )
+      }
     }
   }
 
@@ -489,6 +577,53 @@ export class TrustedViewService extends Disposable implements ITrustedViewServic
         if (session.registration?.contribution.location !== 'editor') return
         session.setTitle?.(title)
       },
+      setDirty: (dirty) => {
+        if (session.registration?.contribution.location !== 'editor') return
+        session.setDirty?.(dirty)
+      },
+      get visible(): boolean {
+        return session.visible
+      },
+      onDidChangeVisibility: (listener) => {
+        if (session.disposed) return { dispose: () => {} }
+        session.visibilityListeners.add(listener)
+        return {
+          dispose: () => {
+            session.visibilityListeners.delete(listener)
+          },
+        }
+      },
+      onDidRequestSave: (handler) => {
+        if (session.disposed) return { dispose: () => {} }
+        session.saveHandlers.add(handler)
+        return {
+          dispose: () => {
+            session.saveHandlers.delete(handler)
+          },
+        }
+      },
+      onDidRequestRevert: (handler) => {
+        if (session.disposed) return { dispose: () => {} }
+        session.revertHandlers.add(handler)
+        return {
+          dispose: () => {
+            session.revertHandlers.delete(handler)
+          },
+        }
+      },
+      onBeforeClose: (handler) => {
+        if (session.disposed) return { dispose: () => {} }
+        session.closeHandlers.add(handler)
+        return {
+          dispose: () => {
+            session.closeHandlers.delete(handler)
+          },
+        }
+      },
+      close: () => {
+        if (session.registration?.contribution.location !== 'editor') return
+        session.closeSelf?.()
+      },
       addStyleSheet: (css) => this._addStyleSheet(session, css),
       log: {
         info: (message) => this._log(session, 'info', message),
@@ -519,16 +654,23 @@ export class TrustedViewService extends Disposable implements ITrustedViewServic
     }
   }
 
-  private _disposeSession(session: IActiveSession): void {
+  private _disposeSession(
+    session: IActiveSession,
+    reason: TrustedViewDisposeReason = session.disposeReason ?? 'close',
+  ): void {
     if (session.disposed) return
     session.disposed = true
     session.abort.abort()
     this._sessions.delete(session.id)
     session.listeners.clear()
+    session.visibilityListeners.clear()
+    session.saveHandlers.clear()
+    session.revertHandlers.clear()
+    session.closeHandlers.clear()
     for (const style of session.styles.splice(0)) style.parentNode?.removeChild(style)
     const extHost = this._extHost
     if (extHost) {
-      void extHost.$disposeSession(session.id).catch((err: unknown) => {
+      void extHost.$disposeSession(session.id, reason).catch((err: unknown) => {
         this._logger.debug(
           `failed to dispose trusted view session ${session.id}: ${errorMessage(err)}`,
         )
@@ -536,9 +678,9 @@ export class TrustedViewService extends Disposable implements ITrustedViewServic
     }
   }
 
-  private _invalidateSessions(viewId: string): void {
+  private _invalidateSessions(viewId: string, reason: TrustedViewDisposeReason): void {
     for (const session of [...this._sessions.values()]) {
-      if (session.viewId === viewId) this._disposeSession(session)
+      if (session.viewId === viewId) this._disposeSession(session, reason)
     }
     this._onDidInvalidateSessions.fire({ viewId })
   }
@@ -590,7 +732,7 @@ export class TrustedViewService extends Disposable implements ITrustedViewServic
   markProviderUnregistered(viewId: string): void {
     this._pendingProviders.delete(viewId)
     if (!this._providers.delete(viewId)) return
-    this._invalidateSessions(viewId)
+    this._invalidateSessions(viewId, 'provider-unregistered')
   }
 
   postEvent(sessionId: string, name: string, data: unknown): void {
@@ -615,8 +757,13 @@ export class TrustedViewService extends Disposable implements ITrustedViewServic
     for (const session of [...this._sessions.values()]) {
       session.disposed = true
       session.abort.abort()
+      session.disposeReason = 'extension-host-restart'
       this._sessions.delete(session.id)
       session.listeners.clear()
+      session.visibilityListeners.clear()
+      session.saveHandlers.clear()
+      session.revertHandlers.clear()
+      session.closeHandlers.clear()
       for (const style of session.styles.splice(0)) style.parentNode?.removeChild(style)
     }
     this._extHost = undefined

@@ -21,7 +21,7 @@ export async function closeEditorWithConfirm(
   dialogService: IDialogService,
 ): Promise<boolean> {
   if (input.confirmClose) {
-    const ok = await input.confirmClose(dialogService)
+    const ok = await input.confirmClose(dialogService, 'user')
     if (!ok) return false
     group.closeEditor(input)
     return true

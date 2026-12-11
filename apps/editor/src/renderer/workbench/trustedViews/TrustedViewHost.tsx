@@ -18,14 +18,17 @@ import {
   type ComponentType,
   type ReactNode,
 } from 'react'
-import { localize, type IEditorInput } from '@universe-editor/platform'
+import { IEditorGroupsService, localize, type IEditorInput } from '@universe-editor/platform'
 import type {
   TrustedViewComponentProps,
   TrustedViewContext,
 } from '@universe-editor/trusted-view-api'
 import { useService } from '../useService.js'
 import { ITrustedViewService } from '../../services/trustedViews/TrustedViewService.js'
-import { TrustedViewEditorInput } from '../../services/editor/TrustedViewEditorInput.js'
+import {
+  TrustedViewEditorInput,
+  type ITrustedViewEditorController,
+} from '../../services/editor/TrustedViewEditorInput.js'
 import type { IViewComponentProps } from '../../services/views/ViewComponentRegistry.js'
 import styles from './TrustedViewHost.module.css'
 
@@ -33,6 +36,10 @@ export interface ITrustedViewHostProps {
   readonly viewId: string
   readonly state?: unknown
   readonly setTitle?: (title: string) => void
+  /** Editor tab input; omitted for sidebar views. */
+  readonly input?: TrustedViewEditorInput
+  /** Close this editor tab without asking (used after `closed`). */
+  readonly closeSelf?: () => void
   /** Fired once the view's manifest contribution is known (late registration included). */
   readonly onRegistration?: (extensionId: string, name: string) => void
 }
@@ -79,6 +86,8 @@ export function TrustedViewHost({
   viewId,
   state,
   setTitle,
+  input,
+  closeSelf,
   onRegistration,
 }: ITrustedViewHostProps) {
   const trustedViews = useService(ITrustedViewService)
@@ -86,6 +95,13 @@ export function TrustedViewHost({
   const [loaded, setLoaded] = useState<ILoadedView | null>(null)
   const [error, setError] = useState<Error | null>(null)
   const currentSessionId = useRef<string>('')
+  // `closeSelf` closes over `groups.groups` (a getter that may return a fresh
+  // array). Keep the latest implementation in a ref so a new identity can never
+  // restart the session effect and tear down the mounted component.
+  const closeSelfRef = useRef(closeSelf)
+  useEffect(() => {
+    closeSelfRef.current = closeSelf
+  }, [closeSelf])
 
   useEffect(() => {
     const subscription = trustedViews.onDidInvalidateSessions((event) => {
@@ -129,8 +145,27 @@ export function TrustedViewHost({
     const handle = trustedViews.beginSession(viewId, {
       ...(state !== undefined ? { state } : {}),
       ...(setTitle !== undefined ? { setTitle } : {}),
+      ...(input !== undefined
+        ? {
+            setDirty: (dirty: boolean) => input.setDirty(dirty),
+            visible: input.isVisible,
+            closeSelf: () => closeSelfRef.current?.(),
+          }
+        : {}),
     })
     currentSessionId.current = handle.sessionId
+    let controller: ITrustedViewEditorController | undefined
+    let visibility: { dispose(): void } | undefined
+    if (input !== undefined) {
+      controller = {
+        requestSave: () => handle.requestSave(),
+        requestRevert: () => handle.requestRevert(),
+        requestClose: (reason) => handle.requestClose(reason),
+        setVisible: (visible) => handle.setVisible(visible),
+      }
+      input.attachController(controller)
+      visibility = input.onDidChangeVisibility((visible) => handle.setVisible(visible))
+    }
     handle.ready.then(
       (component) => {
         if (cancelled) return
@@ -143,9 +178,11 @@ export function TrustedViewHost({
     )
     return () => {
       cancelled = true
-      handle.dispose()
+      visibility?.dispose()
+      if (controller !== undefined) input?.detachController(controller)
+      handle.dispose(input?.consumeDisposeReason())
     }
-  }, [trustedViews, viewId, generation, state, setTitle])
+  }, [trustedViews, viewId, generation, state, setTitle, input])
 
   const extensionId = trustedViews.getView(viewId)?.extensionId ?? 'unknown'
   const LoadedComponent = loaded?.component
@@ -196,6 +233,7 @@ export function TrustedViewView({ viewId }: IViewComponentProps) {
 /** Editor binding for `TrustedViewEditorInput`. */
 export function TrustedViewEditor({ input }: { input: IEditorInput }) {
   const trusted = input instanceof TrustedViewEditorInput ? input : undefined
+  const groups = useService(IEditorGroupsService)
   const setTitle = useCallback(
     (title: string) => {
       trusted?.setTitle(title)
@@ -208,12 +246,24 @@ export function TrustedViewEditor({ input }: { input: IEditorInput }) {
     },
     [trusted],
   )
+  const closeSelf = useCallback(() => {
+    if (trusted === undefined) return
+    for (const group of groups.groups) {
+      if (!group.editors.includes(trusted)) continue
+      // `closed` already settled the document; do not ask again.
+      trusted.markDisposeReason('close')
+      group.closeEditor(trusted)
+      return
+    }
+  }, [groups, trusted])
   if (!trusted) return null
   return (
     <TrustedViewHost
       viewId={trusted.viewId}
       state={trusted.state}
       setTitle={setTitle}
+      input={trusted}
+      closeSelf={closeSelf}
       onRegistration={onRegistration}
     />
   )

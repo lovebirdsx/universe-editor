@@ -55,6 +55,7 @@ import { TriggerRunNotificationContribution } from '../TriggerRunNotificationCon
 import { TriggerManagerStatusContribution } from '../TriggerManagerStatusContribution.js'
 import { FirstRunAgentOnboardingContribution } from '../FirstRunAgentOnboardingContribution.js'
 import { SessionShutdownParticipant } from '../SessionShutdownParticipant.js'
+import { TrustedViewShutdownParticipant } from '../TrustedViewShutdownParticipant.js'
 import { StartupPerformanceStatusContribution } from '../StartupPerformanceStatusContribution.js'
 import { TerminalEditorLifecycleContribution } from '../TerminalEditorLifecycleContribution.js'
 import { MonacoKeybindingSyncContribution } from '../MonacoKeybindingSyncContribution.js'
@@ -437,6 +438,14 @@ ContributionsRegistry.registerContribution(
 ContributionsRegistry.registerContribution(
   'workbench.contrib.sessionShutdownParticipant',
   SessionShutdownParticipant,
+  WorkbenchPhase.AfterRestore,
+)
+
+// Dirty trusted-view tabs get the same veto: the extension decides save /
+// discard / cancel before the window goes away.
+ContributionsRegistry.registerContribution(
+  'workbench.contrib.trustedViewShutdownParticipant',
+  TrustedViewShutdownParticipant,
   WorkbenchPhase.AfterRestore,
 )
 

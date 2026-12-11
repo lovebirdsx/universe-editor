@@ -11,6 +11,20 @@
  */
 import type { CancellationToken, Disposable, Event } from './util.js'
 
+/**
+ * Why a trusted-view session was disposed. A hidden tab is not disposed, so
+ * extensions can tell "hidden" (visibility event) apart from an actual close.
+ */
+export type TrustedViewDisposeReason =
+  | 'close'
+  | 'extension-host-restart'
+  | 'provider-unregistered'
+  | 'shutdown'
+
+export interface TrustedViewDisposeEvent {
+  readonly reason: TrustedViewDisposeReason
+}
+
 /** One mounted renderer component, as seen by the extension. */
 export interface TrustedViewSession {
   /** Renderer-allocated id; one per component mount. */
@@ -18,10 +32,14 @@ export interface TrustedViewSession {
   readonly viewId: string
   /** Editor: state passed to `openTrustedEditor`; view: undefined. */
   readonly state: unknown
+  /** Editor: false while the tab is hidden (the session stays alive). */
+  readonly visible: boolean
+  /** Fires when the editor tab is shown / hidden; hiding is not a dispose. */
+  readonly onDidChangeVisibility: Event<boolean>
   /** Push an event to the component's `ctx.onEvent` listeners. */
   postEvent(name: string, data?: unknown): void
   /** Component unmounted / tab closed / host torn down. */
-  readonly onDidDispose: Event<void>
+  readonly onDidDispose: Event<TrustedViewDisposeEvent>
 }
 
 /**

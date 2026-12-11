@@ -1109,9 +1109,7 @@ export const EditorGroupView = memo(function EditorGroupView({
     windowFocus,
   ])
 
-  const renderContent = () => {
-    const active = group.activeEditor
-    if (!active) return fallback ?? null
+  const renderEditor = (active: EditorInput, reactKey?: string) => {
     const provider = EditorRegistry.getProvider(active.typeId)
     if (!provider) {
       return <div className={styles['welcome']}>No editor provider for "{active.typeId}"</div>
@@ -1147,17 +1145,50 @@ export const EditorGroupView = memo(function EditorGroupView({
       provider.componentKey === PerforceGraphEditorInput.TYPE_ID
     ) {
       return (
-        <EditorGroupContext.Provider value={group}>
+        <EditorGroupContext.Provider value={group} key={reactKey}>
           <Component key={active.id} input={active} />
         </EditorGroupContext.Provider>
       )
     }
     return (
-      <EditorGroupContext.Provider value={group}>
+      <EditorGroupContext.Provider value={group} key={reactKey}>
         <Component input={active} />
       </EditorGroupContext.Provider>
     )
   }
+
+  const renderContent = () => {
+    const active = group.activeEditor
+    if (!active) return fallback ?? null
+    // Inputs that must keep their component mounted while hidden (trusted
+    // views) get a stable keyed slot; hiding them is not a close.
+    const keepAlive = group.editors.filter((editor) => editor.keepAliveWhenInactive)
+    if (keepAlive.length === 0) return renderEditor(active)
+    return (
+      <>
+        {keepAlive.map((editor) => (
+          <div
+            key={editor.id}
+            className={styles['editorSlot']}
+            data-editor-slot={editor.id}
+            hidden={editor !== active}
+          >
+            {renderEditor(editor, editor.id)}
+          </div>
+        ))}
+        {!active.keepAliveWhenInactive ? renderEditor(active) : null}
+      </>
+    )
+  }
+
+  // Visibility is derived from the active tab; calling it in an effect keeps
+  // render pure while still updating before the browser paints.
+  useLayoutEffect(() => {
+    const active = group.activeEditor
+    for (const editor of group.editors) {
+      editor.setVisible?.(editor === active)
+    }
+  }, [group, activeEditor, groupVersion])
 
   return (
     <div

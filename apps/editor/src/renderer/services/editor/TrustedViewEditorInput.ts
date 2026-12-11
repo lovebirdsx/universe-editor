@@ -9,7 +9,19 @@
  *  focuses the existing one.
  *--------------------------------------------------------------------------------------------*/
 
-import { EditorInput, URI } from '@universe-editor/platform'
+import {
+  EditorInput,
+  Emitter,
+  URI,
+  localize,
+  type EditorCloseReason,
+  type Event,
+  type IDialogService,
+} from '@universe-editor/platform'
+import type {
+  TrustedViewCloseReason,
+  TrustedViewDisposeReason,
+} from '@universe-editor/trusted-view-api'
 
 export interface ITrustedViewEditorInputOptions {
   readonly extensionId: string
@@ -28,6 +40,15 @@ interface ISerializedTrustedViewEditor {
   readonly key: string
 }
 
+export interface ITrustedViewEditorController {
+  /** `undefined` when the component registered no save handler. */
+  requestSave(): Promise<boolean | undefined>
+  requestRevert(): Promise<void>
+  /** `undefined` when the component registered no close handler. */
+  requestClose(reason: TrustedViewCloseReason): Promise<boolean | undefined>
+  setVisible(visible: boolean): void
+}
+
 export class TrustedViewEditorInput extends EditorInput {
   static readonly TYPE_ID = 'trustedView'
 
@@ -40,6 +61,11 @@ export class TrustedViewEditorInput extends EditorInput {
   private readonly _title: string | undefined
   private _titleOverride: string | undefined
   private _contributionName: string | undefined
+  private _controller: ITrustedViewEditorController | undefined
+  private _disposeReason: TrustedViewDisposeReason | undefined
+  private _visible = true
+  private readonly _onDidChangeVisibility = this._register(new Emitter<boolean>())
+  readonly onDidChangeVisibility: Event<boolean> = this._onDidChangeVisibility.event
 
   constructor(options: ITrustedViewEditorInputOptions) {
     super()
@@ -85,6 +111,96 @@ export class TrustedViewEditorInput extends EditorInput {
     const before = this.getName()
     this._contributionName = name
     if (this.getName() !== before) this._onDidChangeLabel.fire()
+  }
+
+  /**
+   * A trusted view keeps its component (and host session) mounted while the
+   * tab is hidden, so hiding cannot be mistaken for closing.
+   */
+  override get keepAliveWhenInactive(): boolean {
+    return true
+  }
+
+  get isVisible(): boolean {
+    return this._visible
+  }
+
+  setVisible(visible: boolean): void {
+    if (this._visible === visible) return
+    this._visible = visible
+    this._controller?.setVisible(visible)
+    this._onDidChangeVisibility.fire(visible)
+  }
+
+  /** TrustedViewHost attaches its session bridge after the component mounts. */
+  attachController(controller: ITrustedViewEditorController): void {
+    this._controller = controller
+  }
+
+  detachController(controller: ITrustedViewEditorController): void {
+    if (this._controller === controller) this._controller = undefined
+  }
+
+  /** Pre-set the reason reported to `session.onDidDispose`. */
+  markDisposeReason(reason: TrustedViewDisposeReason): void {
+    this._disposeReason = reason
+  }
+
+  consumeDisposeReason(): TrustedViewDisposeReason | undefined {
+    const reason = this._disposeReason
+    this._disposeReason = undefined
+    return reason
+  }
+
+  override async save(): Promise<boolean> {
+    // This never clears `isDirty`: the backing document decides when it is
+    // clean and reports it through the plugin's `dirty` event → setDirty(false).
+    // A failed (false) or absent (undefined) save must leave the tab dirty, so
+    // a refused save on a mirror tab can never look like a successful save.
+    if (this._controller === undefined) return !this.isDirty
+    const saved = await this._controller.requestSave()
+    // No handler: a dirty tab cannot claim it saved.
+    return saved ?? !this.isDirty
+  }
+
+  override async revert(): Promise<void> {
+    await this._controller?.requestRevert()
+  }
+
+  override async confirmClose(
+    dialogService: IDialogService,
+    reason: EditorCloseReason = 'user',
+  ): Promise<boolean> {
+    const trustedReason: TrustedViewCloseReason = reason === 'shutdown' ? 'shutdown' : 'user'
+    const allowed = await this._controller?.requestClose(trustedReason)
+    if (allowed !== undefined) {
+      if (allowed) this.markDisposeReason(reason === 'shutdown' ? 'shutdown' : 'close')
+      return allowed
+    }
+    if (!this.isDirty) return true
+
+    // A trusted view that never registered a close handler has no way to save;
+    // keep the default confirmation so the user can still discard or cancel.
+    const result = await dialogService.confirm({
+      message: localize(
+        'dialog.closeEditor.message',
+        'Do you want to save the changes you made to {label}?',
+        { label: this.label },
+      ),
+      detail: localize(
+        'dialog.closeEditor.detail',
+        "Your changes will be lost if you don't save them.",
+      ),
+      primaryButton: localize('common.save', 'Save'),
+      secondaryButton: localize('dialog.closeEditor.dontSave', "Don't Save"),
+      cancelButton: localize('common.cancel', 'Cancel'),
+      type: 'warning',
+    })
+    if (result.choice === 'cancel') return false
+    if (result.choice === 'primary') return await this.save()
+    this.setDirty(false)
+    this.markDisposeReason(reason === 'shutdown' ? 'shutdown' : 'close')
+    return true
   }
 
   override serialize(): ISerializedTrustedViewEditor {

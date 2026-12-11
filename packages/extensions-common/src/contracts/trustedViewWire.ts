@@ -59,7 +59,12 @@ export interface IExtHostTrustedViews {
     token?: CancellationToken,
   ): Promise<unknown>
   /** The component unmounted / tab closed: fire `onDidDispose`, drop the session. */
-  $disposeSession(sessionId: string): Promise<void>
+  $disposeSession(sessionId: string, reason?: string): Promise<void>
+  /**
+   * The editor tab was shown / hidden. Hidden tabs keep their session alive;
+   * this only lets the provider pause work that should not run while hidden.
+   */
+  $postVisibility(sessionId: string, visible: boolean): Promise<void>
 }
 
 /** Wire form of `context.trustedViews.openEditor` options (null instead of undefined). */

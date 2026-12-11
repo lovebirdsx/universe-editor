@@ -25,6 +25,9 @@ export interface IEditorInput {
 
 // -------- EditorInput (abstract base class) --------
 
+/** Why an editor is being closed; used by `confirmClose` implementations. */
+export type EditorCloseReason = 'shutdown' | 'user'
+
 /**
  * Abstract base class for editor inputs. Subclass and provide `typeId`,
  * `resource`, and `getName()`. Existing `IEditorInput` structural consumers
@@ -92,8 +95,9 @@ export abstract class EditorInput extends Disposable implements IEditorInput {
    * Optional gate run before the editor is closed. Return `false` to abort the
    * close (user cancelled). Inputs without in-memory dirty state (e.g. agent
    * sessions) use this instead of `isDirty` to confirm destructive closes.
+   * `reason` lets the input distinguish a user close from a window shutdown.
    */
-  confirmClose?(dialogService: IDialogService): Promise<boolean>
+  confirmClose?(dialogService: IDialogService, reason?: EditorCloseReason): Promise<boolean>
 
   /**
    * Request focus for this input's mounted view. Non-Monaco editors (e.g.
@@ -122,6 +126,21 @@ export abstract class EditorInput extends Disposable implements IEditorInput {
    * Persistence falls back to `serialize()` when this hook is absent.
    */
   serializeForPersistence?(): unknown
+
+  /**
+   * When true the editor component stays mounted while its tab is hidden in an
+   * active group, and only visibility events are fired. Used by editor tabs
+   * whose in-memory state must survive a tab switch (trusted views).
+   */
+  get keepAliveWhenInactive(): boolean {
+    return false
+  }
+
+  /**
+   * Visibility hook for `keepAliveWhenInactive` inputs. Called by the editor
+   * group when the tab becomes active / inactive; hiding is not a dispose.
+   */
+  setVisible?(visible: boolean): void
 
   /**
    * Optional string icon id for the tab. When undefined the tab falls back to a

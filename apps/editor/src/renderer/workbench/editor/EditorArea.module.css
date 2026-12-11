@@ -279,8 +279,33 @@
 
 .editorContent {
   flex: 1;
+  /* Column-flex item: `auto` minimum would let tall content grow the body past
+   * the group and make percentage-height children resolve against an
+   * indefinite height. Keep the used height definite under overflow: auto. */
+  min-height: 0;
   overflow: auto;
   position: relative;
+}
+
+/* Stable slot for keep-alive editors (hidden tabs remain mounted).
+ * `.editorContent` is a column-flex item, so its height is definite; the slot
+ * fills it and is itself a column flex container so the trusted-view root (which
+ * sizes itself with height: 100%) has a definite height to resolve against.
+ * `[hidden]` must re-win over `display: flex` (author styles beat the UA sheet). */
+.editorSlot {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+.editorSlot[hidden] {
+  display: none;
+}
+
+.editorSlot > * {
+  flex: 1 1 auto;
+  min-height: 0;
 }
 
 .editorContent:focus {

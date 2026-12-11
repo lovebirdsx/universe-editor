@@ -10,10 +10,11 @@
  * view id that **that** extension's manifest declares. A view id declared by
  * two extensions is ambiguous and rejected for both.
  */
-import { CancellationToken, Emitter, type Event } from '@universe-editor/platform'
+import { CancellationToken, Emitter } from '@universe-editor/platform'
 import type {
   Disposable,
   OpenTrustedEditorOptions,
+  TrustedViewDisposeReason,
   TrustedViewProvider,
   TrustedViewSession,
   TrustedViewsApi,
@@ -37,8 +38,11 @@ interface ISessionEntry {
 }
 
 class HostTrustedViewSession implements TrustedViewSession {
-  private readonly _onDidDispose = new Emitter<void>()
-  readonly onDidDispose: Event<void> = this._onDidDispose.event
+  private readonly _onDidDispose = new Emitter<{ readonly reason: TrustedViewDisposeReason }>()
+  readonly onDidDispose = this._onDidDispose.event
+  private readonly _onDidChangeVisibility = new Emitter<boolean>()
+  readonly onDidChangeVisibility = this._onDidChangeVisibility.event
+  private _visible = true
   private _disposed = false
 
   constructor(
@@ -48,16 +52,27 @@ class HostTrustedViewSession implements TrustedViewSession {
     private readonly _post: (name: string, data: unknown) => void,
   ) {}
 
+  get visible(): boolean {
+    return this._visible
+  }
+
   postEvent(name: string, data?: unknown): void {
     if (this._disposed) return
     this._post(name, data)
   }
 
-  dispose(): void {
+  setVisible(visible: boolean): void {
+    if (this._disposed || this._visible === visible) return
+    this._visible = visible
+    this._onDidChangeVisibility.fire(visible)
+  }
+
+  dispose(reason: TrustedViewDisposeReason = 'close'): void {
     if (this._disposed) return
     this._disposed = true
-    this._onDidDispose.fire()
+    this._onDidDispose.fire({ reason })
     this._onDidDispose.dispose()
+    this._onDidChangeVisibility.dispose()
   }
 }
 
@@ -133,7 +148,7 @@ export class HostTrustedViewsRegistry {
   unregisterProvider(viewId: string): void {
     if (!this._providers.delete(viewId)) return
     for (const [sessionId, entry] of [...this._sessions]) {
-      if (entry.viewId === viewId) this.disposeSession(sessionId)
+      if (entry.viewId === viewId) this.disposeSession(sessionId, 'provider-unregistered')
     }
     void this._mainThread.$unregisterProvider(viewId).catch((err: unknown) => {
       console.warn(
@@ -192,11 +207,16 @@ export class HostTrustedViewsRegistry {
   }
 
   /** IExtHostTrustedViews.$disposeSession */
-  disposeSession(sessionId: string): void {
+  disposeSession(sessionId: string, reason: TrustedViewDisposeReason = 'close'): void {
     const entry = this._sessions.get(sessionId)
     if (!entry) return
     this._sessions.delete(sessionId)
-    entry.session.dispose()
+    entry.session.dispose(reason)
+  }
+
+  /** IExtHostTrustedViews.$postVisibility */
+  postVisibility(sessionId: string, visible: boolean): void {
+    this._sessions.get(sessionId)?.session.setVisible(visible)
   }
 
   /** `context.trustedViews.openEditor`: ask the renderer to open/focus the editor tab. */
@@ -221,6 +241,8 @@ export class HostTrustedViewsRegistry {
 
   dispose(): void {
     for (const viewId of [...this._providers.keys()]) this.unregisterProvider(viewId)
-    for (const sessionId of [...this._sessions.keys()]) this.disposeSession(sessionId)
+    for (const sessionId of [...this._sessions.keys()]) {
+      this.disposeSession(sessionId, 'extension-host-restart')
+    }
   }
 }

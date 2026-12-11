@@ -16,6 +16,8 @@ import type { TreeDataProvider, TreeView, TreeViewOptions } from './treeView.js'
 import type { TrustedViewsApi } from './trustedViews.js'
 export type {
   OpenTrustedEditorOptions,
+  TrustedViewDisposeEvent,
+  TrustedViewDisposeReason,
   TrustedViewProvider,
   TrustedViewSession,
   TrustedViewsApi,

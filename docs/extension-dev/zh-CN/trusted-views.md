@@ -32,28 +32,28 @@
         "location": "view",
         "container": "explorer",
         "entry": "./dist/renderer/status.js",
-        "icon": "$(pulse)"
+        "icon": "$(pulse)",
       },
       {
         "id": "acme.serviceDetail",
         "name": "Service Detail",
         "location": "editor",
-        "entry": "./dist/renderer/detail.js"
-      }
-    ]
-  }
+        "entry": "./dist/renderer/detail.js",
+      },
+    ],
+  },
 }
 ```
 
-| 字段 | 必填 | 说明 |
-|---|---|---|
-| `id` | 是 | 匹配 `^[A-Za-z][A-Za-z0-9._-]*$`，全局唯一；冲突时后扫描到的条目被跳过并记 warning |
-| `name` | 是 | 显示名，支持 `%key%` 本地化 |
-| `location` | 是 | `"view"`（侧栏视图）或 `"editor"`（编辑器标签） |
-| `container` | `view` 必填 | `explorer` / `search` / `scm` / `outline`，或本扩展/其他扩展在 `viewsContainers.activitybar` 声明的容器 id；`editor` 禁止填写 |
-| `entry` | 是 | 相对扩展根、不得逃逸（`..`、绝对路径、盘符均拒），后缀 `.js` / `.mjs`，必须是浏览器目标 ESM |
-| `icon` | 否 | 视图标题图标：任意已注册 codicon（`$(id)` 或裸 id，可带 `~modifier`）。仅 `location: "view"` 显示为该视图的标题图标；不会替换所在容器/活动栏的图标 |
-| `when` | 否 | 可见性条件，仅 `view` 可用；`editor` 禁止填写 |
+| 字段        | 必填        | 说明                                                                                                                                               |
+| ----------- | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`        | 是          | 匹配 `^[A-Za-z][A-Za-z0-9._-]*$`，全局唯一；冲突时后扫描到的条目被跳过并记 warning                                                                 |
+| `name`      | 是          | 显示名，支持 `%key%` 本地化                                                                                                                        |
+| `location`  | 是          | `"view"`（侧栏视图）或 `"editor"`（编辑器标签）                                                                                                    |
+| `container` | `view` 必填 | `explorer` / `search` / `scm` / `outline`，或本扩展/其他扩展在 `viewsContainers.activitybar` 声明的容器 id；`editor` 禁止填写                      |
+| `entry`     | 是          | 相对扩展根、不得逃逸（`..`、绝对路径、盘符均拒），后缀 `.js` / `.mjs`，必须是浏览器目标 ESM                                                        |
+| `icon`      | 否          | 视图标题图标：任意已注册 codicon（`$(id)` 或裸 id，可带 `~modifier`）。仅 `location: "view"` 显示为该视图的标题图标；不会替换所在容器/活动栏的图标 |
+| `when`      | 否          | 可见性条件，仅 `view` 可用；`editor` 禁止填写                                                                                                      |
 
 字段速查也见 [贡献点参考 · trustedViews](./contribution-points.md#trustedviews)。
 
@@ -83,18 +83,23 @@ export function activate(context: ExtensionContext) {
 
 provider 接口：
 
-| 成员 | 说明 |
-|---|---|
-| `resolveSession?(session)` | 每次组件挂载调用一次；可 async |
+| 成员                                          | 说明                                        |
+| --------------------------------------------- | ------------------------------------------- |
+| `resolveSession?(session)`                    | 每次组件挂载调用一次；可 async              |
 | `handleRequest(session, method, args, token)` | 处理 `ctx.request`；返回值/异常原样回到组件 |
 
 session 对象：
 
-| 成员 | 说明 |
-|---|---|
-| `id` / `viewId` | 会话 id（每次挂载一个）与视图 id |
-| `state` | `editor`：`openTrustedEditor` 传入的 state；`view`：`undefined` || `postEvent(name, data?)` | 推送给组件 `ctx.onEvent` 监听者 |
-| `onDidDispose` | 组件卸载、标签关闭或扩展宿主断开时触发 |
+| 成员                     | 说明                                                            |
+| ------------------------ | --------------------------------------------------------------- |
+| `id` / `viewId`          | 会话 id（每次挂载一个）与视图 id                                |
+| `state`                  | `editor`：`openTrustedEditor` 传入的 state；`view`：`undefined` |
+| `visible`                | 编辑器标签当前是否可见；隐藏标签会保活，不会因此销毁会话        |
+| `onDidChangeVisibility`  | 标签显示 / 隐藏时触发（`Event<boolean>`）；隐藏不是 dispose     |
+| `postEvent(name, data?)` | 推送给组件 `ctx.onEvent` 监听者                                 |
+| `onDidDispose`           | 组件卸载、标签关闭或扩展宿主断开时触发，事件为 `{ reason }`     |
+
+`onDidDispose` 的 `reason` 取值：`'close'`（用户关闭标签）、`'shutdown'`（窗口退出）、`'provider-unregistered'`（扩展注销了 provider）、`'extension-host-restart'`（扩展宿主重启，随后会重新 `resolveSession`）。隐藏标签不会触发它。
 
 `context.trustedViews.openEditor(viewId, { title?, state?, key?, preserveFocus? })` 用于 `location: "editor"`：`state` 必须 JSON 可序列化（会持久化用于恢复）；相同 `viewId` + `key` 已打开时聚焦已有标签而不新开。
 
@@ -115,16 +120,23 @@ export default function StatusView({ context }: { context: TrustedViewContext })
 
 `TrustedViewContext`：
 
-| 成员 | 说明 |
-|---|---|
-| `extensionId` / `viewId` / `sessionId` | 身份信息 |
-| `location` | `'view'` 或 `'editor'` |
-| `state` | 编辑器标签的恢复状态；`view` 为 `undefined` |
-| `request<T>(method, ...args)` | Promise；转发到 provider 的 `handleRequest` |
-| `onEvent(listener)` | 订阅 `session.postEvent`；返回可 dispose 的订阅 |
-| `setTitle(title)` | 设置编辑器标签标题；`view` 下忽略 |
-| `addStyleSheet(css)` | 注入样式，返回的 disposable 或组件卸载时自动移除 |
-| `log.info/warn/error(msg)` | 写入宿主日志 |
+| 成员                                   | 说明                                                                                                                                            |
+| -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `extensionId` / `viewId` / `sessionId` | 身份信息                                                                                                                                        |
+| `location`                             | `'view'` 或 `'editor'`                                                                                                                          |
+| `state`                                | 编辑器标签的恢复状态；`view` 为 `undefined`                                                                                                     |
+| `request<T>(method, ...args)`          | Promise；转发到 provider 的 `handleRequest`                                                                                                     |
+| `onEvent(listener)`                    | 订阅 `session.postEvent`；返回可 dispose 的订阅                                                                                                 |
+| `setTitle(title)`                      | 设置编辑器标签标题；`view` 下忽略                                                                                                               |
+| `setDirty(dirty)`                      | 标记编辑器标签为未保存（页签红点 / Save All / 关闭确认）；`view` 下忽略。宿主不会自行清除，保存或放弃后由组件调 `setDirty(false)`               |
+| `visible`                              | 标签当前是否可见；隐藏标签仍挂载                                                                                                                |
+| `onDidChangeVisibility(listener)`      | 标签显示 / 隐藏时触发；隐藏不退订、不销毁                                                                                                       |
+| `onDidRequestSave(listener)`           | 宿主请求保存（Ctrl+S / Save All）。返回 `false` 或抛错则保持未保存                                                                              |
+| `onDidRequestRevert(listener)`         | 宿主请求放弃内存修改、回到已持久化状态                                                                                                          |
+| `onBeforeClose(listener)`              | 宿主准备关闭标签（标签 × / Ctrl+W / 窗口退出，参数为 `'user'` 或 `'shutdown'`）。返回 `false` 否决，页签保持打开；返回 Promise 期间等待扩展回复 |
+| `close()`                              | 文档已在别处关闭时，让宿主直接关掉对应页签、不再询问；`view` 下忽略                                                                             |
+| `addStyleSheet(css)`                   | 注入样式，返回的 disposable 或组件卸载时自动移除                                                                                                |
+| `log.info/warn/error(msg)`             | 写入宿主日志                                                                                                                                    |
 
 组件**只能**通过 ctx 与扩展通信。不要 import 编辑器的任何内部模块，也不要依赖 `window` 上恰好可见的宿主对象——那些都不属于契约。
 
@@ -177,7 +189,9 @@ await build({
 ## 生命周期
 
 - **激活**：组件首次挂载时宿主派发 `onView:<id>` 激活事件（需显式写进 `activationEvents`），你的扩展在此注册 provider。
-- **会话**：每次挂载生成一个 session；组件卸载、标签关闭或扩展宿主断开触发 `onDidDispose`，provider 应在此清理监听。重新挂载会产生新会话。
+- **会话**：每次挂载生成一个 session；组件卸载、标签关闭或扩展宿主断开触发 `onDidDispose`（带 `reason`），provider 应在此清理监听。重新挂载会产生新会话。
+- **隐藏不是关闭**：切换到其它页签只会触发 `visible` / `onDidChangeVisibility`，组件保持挂载、session 保持存活；只有真正的关闭才销毁。
+- **关闭否决**：通过 `onBeforeClose` 返回 `false`（或 resolve 为 `false` 的 Promise）可以阻止关闭；用户关闭时 reason 为 `'user'`，窗口退出时为 `'shutdown'`。窗口退出时会逐个询问未保存（`setDirty(true)`）的标签，全部允许才继续退出。
 - **扩展宿主重启**：编辑器界面会重新为所有活动会话调用 `resolveSession`，组件随后重挂载；会话 id 的重复 resolve 是幂等的。
 - **编辑器标签恢复**：标签的 `TrustedViewEditorInput` 会序列化 `{ extensionId, viewId, title, state, key }`，重启后自动恢复并重新建立会话。贡献晚到时界面会等待该扩展注册后再挂载。
 - **失败隔离**：每个组件包 ErrorBoundary，加载或渲染失败只显示错误占位，不影响编辑器其余部分。
@@ -239,11 +253,11 @@ acme-tools/
         "name": "Service Status",
         "location": "view",
         "container": "explorer",
-        "entry": "./dist/renderer/status.js"
-      }
-    ]
+        "entry": "./dist/renderer/status.js",
+      },
+    ],
   },
-  "files": ["dist"]
+  "files": ["dist"],
 }
 ```
 

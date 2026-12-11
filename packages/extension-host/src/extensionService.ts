@@ -870,8 +870,16 @@ export class ExtensionService implements IExtensionHostBridge {
   }
 
   /** IExtHostTrustedViews.$disposeSession */
-  disposeTrustedViewSession(sessionId: string): void {
-    this._trustedViews?.disposeSession(sessionId)
+  disposeTrustedViewSession(sessionId: string, reason?: string): void {
+    this._trustedViews?.disposeSession(
+      sessionId,
+      reason as Parameters<HostTrustedViewsRegistry['disposeSession']>[1],
+    )
+  }
+
+  /** IExtHostTrustedViews.$postVisibility */
+  postTrustedViewVisibility(sessionId: string, visible: boolean): void {
+    this._trustedViews?.postVisibility(sessionId, visible)
   }
 
   /** IExtHostChat.$resolveChatContextItem */

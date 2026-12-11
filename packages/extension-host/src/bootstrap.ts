@@ -400,8 +400,11 @@ const extHostTrustedViews: IExtHostTrustedViews = {
     (await serviceReady).resolveTrustedViewSession(viewId, sessionId, state),
   $request: async (sessionId, method, args, token) =>
     (await serviceReady).requestTrustedView(sessionId, method, args, token),
-  $disposeSession: async (sessionId) => {
-    ;(await serviceReady).disposeTrustedViewSession(sessionId)
+  $disposeSession: async (sessionId, reason) => {
+    ;(await serviceReady).disposeTrustedViewSession(sessionId, reason)
+  },
+  $postVisibility: async (sessionId, visible) => {
+    ;(await serviceReady).postTrustedViewVisibility(sessionId, visible)
   },
 }
 const extHostChat: IExtHostChat = {
