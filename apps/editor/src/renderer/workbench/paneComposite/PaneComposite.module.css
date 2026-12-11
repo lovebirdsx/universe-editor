@@ -252,6 +252,9 @@
   flex-direction: column;
   height: 100%;
   min-height: 0;
+  /* Containing block for the focus-pulse overlay. No offsets / stacking context,
+     so the flex geometry above is unchanged. */
+  position: relative;
 }
 
 .viewBody > * {

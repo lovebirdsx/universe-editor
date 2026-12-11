@@ -129,6 +129,24 @@ describe('EditorGroupView', () => {
     expect(screen.getByText('welcome-fallback')).toBeTruthy()
   })
 
+  it('marks the group as a focus zone with a pulse overlay', () => {
+    const svc = new EditorGroupsService()
+    const { container } = renderWithServices(
+      <EditorGroupView
+        group={svc.activeGroup}
+        groupsService={svc}
+        resolveComponent={((k: string) => (map as Map<string, unknown>).get(k)) as never}
+      />,
+    )
+    const root = container.firstElementChild!
+    expect(root.getAttribute('data-focus-zone')).toBe('editor-group')
+    const overlay = Array.from(root.children).find((child) =>
+      child.hasAttribute('data-focus-pulse'),
+    )
+    expect(overlay?.getAttribute('aria-hidden')).toBe('true')
+    svc.dispose()
+  })
+
   it('renders one tab per editor', () => {
     const svc = new EditorGroupsService()
     svc.activeGroup.openEditor(new FakeEditor('a'))

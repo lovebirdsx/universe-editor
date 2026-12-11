@@ -100,6 +100,7 @@ import { AcpSessionEditorInput } from '../../services/acp/session/acpSessionEdit
 import { ChevronLeft, ChevronRight, Folder, GitBranch, Lock, Pin } from 'lucide-react'
 import { useEditorTabsVim } from './useEditorTabsVim.js'
 import { useEditorAreaVim } from './useEditorAreaVim.js'
+import { FocusPulseOverlay } from '../focus/FocusPulseOverlay.js'
 import styles from './EditorArea.module.css'
 
 const EMPTY_DECORATIONS: IObservable<IScmDecorationsSnapshot> = observableValue(
@@ -1196,6 +1197,7 @@ export const EditorGroupView = memo(function EditorGroupView({
       onMouseDown={handleFocus}
       data-group-id={group.id}
       data-group-active={isActiveGroup}
+      data-focus-zone="editor-group"
     >
       {group.editors.length > 0 && (
         <div className={styles['tabBarWrapper']}>
@@ -1342,6 +1344,7 @@ export const EditorGroupView = memo(function EditorGroupView({
           />
         )}
       </div>
+      <FocusPulseOverlay />
       {tabMenu && (
         <EditorTabContextMenu
           x={tabMenu.x}

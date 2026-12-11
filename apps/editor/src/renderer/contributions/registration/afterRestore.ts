@@ -30,6 +30,7 @@ import { SearchResultsFileWatchContribution } from '../SearchResultsFileWatchCon
 import { GlobalDragAndDropContribution } from '../GlobalDragAndDropContribution.js'
 import { WorkspaceRecentMenuContribution } from '../WorkspaceRecentMenuContribution.js'
 import { WorkspaceFocusRestoreContribution } from '../WorkspaceFocusRestoreContribution.js'
+import { FocusPulseContribution } from '../FocusPulseContribution.js'
 import { WorkspaceExplorerRevealContribution } from '../WorkspaceExplorerRevealContribution.js'
 import { WindowTitleContribution } from '../WindowTitleContribution.js'
 import { ExplorerAutoRevealContribution } from '../ExplorerAutoRevealContribution.js'
@@ -308,6 +309,15 @@ ContributionsRegistry.registerContribution(
 ContributionsRegistry.registerContribution(
   'workbench.contrib.workspaceFocusRestore',
   WorkspaceFocusRestoreContribution,
+  WorkbenchPhase.AfterRestore,
+)
+
+// Transient focus pulse on views / editor groups. AfterRestore so the first
+// render has mounted the overlays; it also seeds focus that was restored before
+// the listeners attached.
+ContributionsRegistry.registerContribution(
+  'workbench.contrib.focusPulse',
+  FocusPulseContribution,
   WorkbenchPhase.AfterRestore,
 )
 

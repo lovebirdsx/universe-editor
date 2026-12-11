@@ -5,6 +5,7 @@ import { ViewTitleActions } from '../viewContainerHeader/ViewTitleActions.js'
 import { useViewScopedContextKey } from '../viewContainerHeader/useViewScopedContextKey.js'
 import { VIEW_DRAG_MIME, dragContainsView, viewDragData } from '../dnd/viewDragData.js'
 import { resolveIcon } from '../icons/icon-map.js'
+import { FocusPulseOverlay } from '../focus/FocusPulseOverlay.js'
 import styles from './ViewPane.module.css'
 
 interface ViewPaneProps {
@@ -89,6 +90,7 @@ export function ViewPane({
     <section
       className={sectionClass}
       data-view-pane={viewId}
+      data-focus-zone="view-pane"
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
@@ -133,6 +135,7 @@ export function ViewPane({
         </div>
       </div>
       <div className={`${styles['body']} ${open ? '' : styles['collapsed']}`}>{children}</div>
+      <FocusPulseOverlay />
     </section>
   )
 }

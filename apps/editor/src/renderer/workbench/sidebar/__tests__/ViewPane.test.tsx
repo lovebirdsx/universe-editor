@@ -38,3 +38,15 @@ describe('ViewPane title icon', () => {
     expect(container.querySelectorAll('svg')).toHaveLength(1)
   })
 })
+
+describe('ViewPane focus zone', () => {
+  it('marks the pane and renders a pulse overlay', () => {
+    const container = renderPane('files')
+    const section = container.querySelector('section[data-view-pane="test.view"]')
+    expect(section?.getAttribute('data-focus-zone')).toBe('view-pane')
+    const overlay = Array.from(section?.children ?? []).find((child) =>
+      child.hasAttribute('data-focus-pulse'),
+    )
+    expect(overlay?.getAttribute('aria-hidden')).toBe('true')
+  })
+})

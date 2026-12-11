@@ -60,6 +60,7 @@ const rendererDomTests = [
   'src/renderer/services/focus/__tests__/workbenchFocusRestorer.test.ts',
   'src/renderer/services/focus/__tests__/searchViewFocusLink.test.ts',
   'src/renderer/services/focus/__tests__/RendererFocusTrackerService.test.ts',
+  'src/renderer/services/focus/__tests__/focusPulse.test.ts',
   'src/renderer/workbench/__tests__/domUtils.test.ts',
   'src/renderer/services/layout/__tests__/LayoutService.parts.test.ts',
   'src/renderer/services/editor/__tests__/UntitledEditorInput.test.ts',

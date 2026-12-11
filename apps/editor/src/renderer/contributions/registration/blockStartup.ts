@@ -36,6 +36,7 @@ import { MarkdownConfigurationContribution } from '../MarkdownConfigurationContr
 import { ExtensionsConfigurationContribution } from '../ExtensionsConfigurationContribution.js'
 import { WindowZoomConfigurationContribution } from '../WindowZoomConfigurationContribution.js'
 import { EditorWindowConfigurationContribution } from '../EditorWindowConfigurationContribution.js'
+import { FocusPulseConfigurationContribution } from '../FocusPulseConfigurationContribution.js'
 import { BreadcrumbsConfigurationContribution } from '../BreadcrumbsConfigurationContribution.js'
 import { ScmConfigurationContribution } from '../ScmConfigurationContribution.js'
 import { BuiltInEditorBindingsContribution } from '../BuiltInEditorBindingsContribution.js'
@@ -305,6 +306,14 @@ ContributionsRegistry.registerContribution(
 ContributionsRegistry.registerContribution(
   'workbench.contrib.editorWindowConfiguration',
   EditorWindowConfigurationContribution,
+  WorkbenchPhase.BlockStartup,
+)
+
+// workbench.focusPulse.* settings. BlockStartup so the Settings editor sees the
+// schema before the first focus change can pulse.
+ContributionsRegistry.registerContribution(
+  'workbench.contrib.focusPulseConfiguration',
+  FocusPulseConfigurationContribution,
   WorkbenchPhase.BlockStartup,
 )
 

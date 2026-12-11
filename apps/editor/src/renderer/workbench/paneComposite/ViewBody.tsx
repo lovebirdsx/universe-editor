@@ -14,6 +14,7 @@
 
 import { useCallback, useRef, type CSSProperties, type ReactNode } from 'react'
 import { useViewFocusable } from '../useViewFocusable.js'
+import { FocusPulseOverlay } from '../focus/FocusPulseOverlay.js'
 
 interface Props {
   viewId: string
@@ -34,6 +35,7 @@ export function ViewBody({ viewId, className, style, children }: Props) {
     <div
       ref={ref}
       data-view-id={viewId}
+      data-focus-zone="view"
       // Programmatically focusable only: views own their own tab order, this is
       // just somewhere for focus to land when the view offers nothing better.
       tabIndex={-1}
@@ -41,6 +43,7 @@ export function ViewBody({ viewId, className, style, children }: Props) {
       style={style}
     >
       {children}
+      <FocusPulseOverlay />
     </div>
   )
 }
