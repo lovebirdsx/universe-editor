@@ -118,6 +118,11 @@ export interface IUseFlatListNavigationOptions {
    */
   readonly focusSelectsFirst?: boolean | undefined
   /**
+   * Row to land on when focus seeds an empty cursor (a view restoring its last
+   * focused row). Out-of-range values fall back to the first row.
+   */
+  readonly landingIndex?: number | undefined
+  /**
    * Stable view identity for Vim mode memory (`list:<vimSurfaceId>`). Omit for
    * a per-instance auto key.
    */
@@ -383,10 +388,13 @@ export function useFlatListNavigation(options: IUseFlatListNavigationOptions): I
   // otherwise nothing visibly reacts until the first keystroke. Returns false
   // only when there was a seed to do and no row to do it with.
   const seedFirstRow = useCallback((): boolean => {
-    const { focusedIndex, count, onFocusChange, focusSelectsFirst } = optionsRef.current
+    const { focusedIndex, count, onFocusChange, focusSelectsFirst, landingIndex } =
+      optionsRef.current
     if (focusSelectsFirst === false || focusedIndex >= 0) return true
     if (count === 0) return false
-    onFocusChange(0)
+    onFocusChange(
+      landingIndex !== undefined && landingIndex >= 0 && landingIndex < count ? landingIndex : 0,
+    )
     return true
   }, [])
 

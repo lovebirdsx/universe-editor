@@ -45,7 +45,7 @@ import { resourceDisplayPath } from '../../services/files/fileSystemScheme.js'
 import { recordPerfPhase } from '../../services/performance/perfPhases.js'
 import { useObservable, useOptionalService } from '../useService.js'
 import { searchViewState } from './searchViewState.js'
-import { searchSession } from './searchSession.js'
+import { rememberSearchFocus, searchSession } from './searchSession.js'
 import {
   EMPTY_SNAPSHOT,
   buildSearchSnapshot,
@@ -92,6 +92,8 @@ function resolveExpanded(node: SearchNode, mode: CollapseResults): boolean {
 export interface SearchResultsTreeProps {
   results: readonly IFileMatch[]
   rootUri?: URI | null
+  /** Identifies the query the current rows belong to; stale memories are never replayed. */
+  focusMemoryKey?: string
   onActivateMatch: (
     resource: URI,
     match: ITextSearchMatch,
@@ -123,6 +125,12 @@ export interface SearchResultsTreeHandle {
    * null when the file is not in the current results.
    */
   focusResource(resource: URI, preferMatchId: string | null): HTMLElement | null
+  /**
+   * Focus the node `nodeId`, provided it still exists. For match rows the line
+   * number must also still match: match ids are positional, so after a result
+   * refresh the same id can name a different line.
+   */
+  focusNode(nodeId: string, expectedLineNumber: number | null): HTMLElement | null
 }
 
 function highlight(
@@ -155,6 +163,7 @@ export const SearchResultsTree = forwardRef<SearchResultsTreeHandle, SearchResul
     {
       results,
       rootUri = null,
+      focusMemoryKey = '',
       onActivateMatch,
       onReplaceFile,
       onReplaceMatch,
@@ -260,9 +269,50 @@ export const SearchResultsTree = forwardRef<SearchResultsTreeHandle, SearchResul
       return [...seen]
     }, [model])
 
-    useImperativeHandle(
-      handleRef,
-      () => ({
+    // Remember the row the user is actually on (not only where they pressed
+    // Enter): focusView restores the last cursor position when the view is
+    // re-entered, and arrows/clicks move the cursor without activating.
+    const rememberNodeFocus = useCallback(
+      (node: SearchNode) => {
+        rememberSearchFocus({
+          queryKey: focusMemoryKey,
+          nodeId: node.id,
+          kind: node.kind,
+          ...(node.kind !== 'folder' ? { resource: node.resource } : {}),
+          ...(node.kind === 'match' ? { lineNumber: node.match.lineNumber } : {}),
+        })
+      },
+      [focusMemoryKey],
+    )
+    useEffect(() => {
+      const d = model.onDidChangeSelection(() => {
+        const focusedId = model.focused
+        if (focusedId === null) return
+        const node = nodeByIdRef.current.get(focusedId)
+        if (node) rememberNodeFocus(node)
+      })
+      return () => d.dispose()
+    }, [model, rememberNodeFocus])
+
+    useImperativeHandle(handleRef, () => {
+      // Expand the ancestor chain so the target is visible, then select and
+      // focus it. Shared by resource- and id-based restoration.
+      const focusNodeById = (targetId: string): HTMLElement | null => {
+        if (!nodeByIdRef.current.has(targetId)) return null
+        const parentMap = snapshotRef.current.parentMap
+        const toExpand: (readonly [string, boolean])[] = []
+        let parent = parentMap.get(targetId)
+        while (parent) {
+          toExpand.push([parent.id, true] as const)
+          parent = parentMap.get(parent.id)
+        }
+        if (toExpand.length > 0) model.setExpansion(toExpand)
+        model.setSelection([targetId], targetId)
+        const el = containerRef.current
+        el?.focus()
+        return el
+      }
+      return {
         focusFirst() {
           const first = model.getVisibleNodes()[0]
           if (!first) return
@@ -278,24 +328,20 @@ export const SearchResultsTree = forwardRef<SearchResultsTreeHandle, SearchResul
             preferMatchId != null &&
             map.has(preferMatchId) &&
             parentMap.get(preferMatchId)?.id === fileId
-          const targetId = useMatch ? (preferMatchId as string) : fileId
-          // Expand the ancestor chain so the target is visible (folders in tree
-          // mode, the file node when the match is a leaf below it).
-          const toExpand: (readonly [string, boolean])[] = []
-          let parent = parentMap.get(targetId)
-          while (parent) {
-            toExpand.push([parent.id, true] as const)
-            parent = parentMap.get(parent.id)
-          }
-          if (toExpand.length > 0) model.setExpansion(toExpand)
-          model.setSelection([targetId], targetId)
-          const el = containerRef.current
-          el?.focus()
-          return el
+          return focusNodeById(useMatch ? (preferMatchId as string) : fileId)
         },
-      }),
-      [model],
-    )
+        focusNode(nodeId, expectedLineNumber) {
+          const node = nodeByIdRef.current.get(nodeId)
+          if (!node) return null
+          if (expectedLineNumber !== null) {
+            if (node.kind !== 'match' || node.match.lineNumber !== expectedLineNumber) {
+              return null
+            }
+          }
+          return focusNodeById(nodeId)
+        },
+      }
+    }, [model])
 
     useLayoutEffect(() => {
       // Seed newly-seen expandable nodes, respecting any saved collapsed state from
@@ -670,7 +716,7 @@ export const SearchResultsTree = forwardRef<SearchResultsTreeHandle, SearchResul
             const n = node.element
             const target = resolveOpenTarget(opts.modifiers)
             if (n.kind === 'match') {
-              searchSession.lastActivatedFocusId = n.id
+              rememberNodeFocus(n)
               onActivateMatch(n.resource, n.match, n.rangeIndex, {
                 preview: opts.preview,
                 target,
@@ -683,7 +729,7 @@ export const SearchResultsTree = forwardRef<SearchResultsTreeHandle, SearchResul
             if (n.kind === 'file' && opts.modifiers) {
               const first = n.fileMatch.matches[0]
               if (!first) return
-              searchSession.lastActivatedFocusId = n.id
+              rememberNodeFocus(n)
               onActivateMatch(n.resource, first, 0, {
                 preview: false,
                 target,

@@ -63,6 +63,7 @@ import {
 import { IScmService } from '../../services/extensions/ScmService.js'
 import { useObservable, useService } from '../useService.js'
 import { useViewFocusable } from '../useViewFocusable.js'
+import { useTreeRowFocusMemory } from '../useTreeRowFocusMemory.js'
 import {
   JumpToSwarmChangesAction,
   OpenSwarmReviewByIdAction,
@@ -73,7 +74,6 @@ import {
   IconButton,
   Input,
   Spinner,
-  seedTreeFocusCursor,
   Tree,
   TreeModel,
   cx,
@@ -81,7 +81,6 @@ import {
   copyText,
   useOwnedTreeModel,
   type ITreeDataSource,
-  type ITreeFocusSource,
   type ITreeRowRenderContext,
 } from '@universe-editor/workbench-ui'
 import {
@@ -1065,18 +1064,14 @@ export function SwarmReviewsView() {
     return () => d.dispose()
   }, [treeModel])
 
-  // Landing focus: keep an existing (still visible) cursor, else pick the first
-  // review row so the arrow keys have somewhere to start.
-  const onTreeFocus = useCallback(
-    (source: ITreeFocusSource) => {
-      const visible = treeModel.getVisibleNodes()
-      const focusedId = treeModel.focused
-      if (focusedId !== null && visible.some((n) => n.id === focusedId)) return
-      const first = visible.find((n) => n.element.kind === 'review') ?? visible[0]
-      if (first) seedTreeFocusCursor(treeModel, first.id, source)
-    },
-    [treeModel],
-  )
+  // Restore the review the user was on; fall back to the first review row.
+  const onTreeFocus = useTreeRowFocusMemory({
+    memoryKey: SWARM_REVIEWS_VIEW_ID,
+    model: treeModel,
+    getRowKey: (node) => (node.kind === 'review' ? node.review.id : undefined),
+    getFallbackNode: (visible) => visible.find((n) => n.element.kind === 'review') ?? visible[0],
+    getContainer: () => treeRef.current,
+  })
 
   const renderRow = (ctx: ITreeRowRenderContext<SwarmReviewsNode>) => {
     const node = ctx.node.element

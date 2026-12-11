@@ -480,6 +480,35 @@ describe('useFlatListNavigation — focus seeds the cursor', () => {
     expect(selected()).toEqual([])
   })
 
+  it('lands on landingIndex instead of the first row', () => {
+    const onFocusChange = vi.fn()
+    render(<Harness landingIndex={3} onFocusChange={onFocusChange} />)
+    fireEvent.focus(list())
+    expect(onFocusChange).toHaveBeenCalledWith(3)
+    expect(selected()).toEqual(['row-3'])
+  })
+
+  it('falls back to the first row when landingIndex is out of range', () => {
+    const onFocusChange = vi.fn()
+    render(<Harness landingIndex={99} onFocusChange={onFocusChange} />)
+    fireEvent.focus(list())
+    expect(onFocusChange).toHaveBeenCalledWith(0)
+    expect(selected()).toEqual(['row-0'])
+  })
+
+  it('honours landingIndex once rows arrive after an early focus', () => {
+    const onFocusChange = vi.fn()
+    const { rerender } = render(
+      <Harness itemCount={0} landingIndex={2} onFocusChange={onFocusChange} />,
+    )
+    fireEvent.focus(list())
+    expect(onFocusChange).not.toHaveBeenCalled()
+
+    rerender(<Harness itemCount={3} landingIndex={2} onFocusChange={onFocusChange} />)
+    expect(onFocusChange).toHaveBeenCalledWith(2)
+    expect(selected()).toEqual(['row-2'])
+  })
+
   it('focusSelectsFirst=false opts out entirely', () => {
     const onFocusChange = vi.fn()
     render(<Harness focusSelectsFirst={false} onFocusChange={onFocusChange} />)

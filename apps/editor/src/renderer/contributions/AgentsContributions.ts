@@ -26,7 +26,7 @@ import { registerEditorWithComponent } from '../services/editor/EditorComponentR
 import { IEditorViewTargetService } from '../services/editor/EditorViewTargetService.js'
 import { SessionListPanel } from '../workbench/agents/SessionListPanel.js'
 import { SessionsViewToolbar } from '../workbench/agents/SessionsViewToolbar.js'
-import { McpServersView } from '../workbench/agents/McpServersView.js'
+import { McpServersView, MCP_SERVERS_VIEW_ID } from '../workbench/agents/McpServersView.js'
 import { AcpSessionEditor } from '../workbench/agents/AcpSessionEditor.js'
 import { McpDebugPanel } from '../workbench/agents/McpDebugPanel.js'
 import { AcpSessionEditorInput } from '../services/acp/session/acpSessionEditorInput.js'
@@ -473,7 +473,7 @@ export class SessionsViewContainerContribution
     this._register(
       registerViewWithComponent(
         {
-          id: 'workbench.view.sessions.mcp',
+          id: MCP_SERVERS_VIEW_ID,
           name: localize('view.sessions.mcp', 'MCP Servers'),
           containerId: 'workbench.view.sessions',
           order: 2,

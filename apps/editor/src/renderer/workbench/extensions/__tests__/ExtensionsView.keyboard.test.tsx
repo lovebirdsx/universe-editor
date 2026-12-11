@@ -7,7 +7,7 @@
  *  section boundary without the user noticing there is one.
  *--------------------------------------------------------------------------------------------*/
 
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import {
   Emitter,
@@ -25,6 +25,11 @@ import {
   type IExtensionEntry,
 } from '../../../services/extensionsWorkbench/ExtensionsWorkbenchService.js'
 import { ServicesContext } from '../../useService.js'
+import { resetViewFocusMemory } from '../../viewFocusMemory.js'
+
+beforeEach(() => {
+  resetViewFocusMemory()
+})
 
 function entry(id: string, over: Partial<IExtensionEntry> = {}): IExtensionEntry {
   return {

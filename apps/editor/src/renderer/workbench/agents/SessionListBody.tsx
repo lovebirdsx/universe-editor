@@ -61,6 +61,7 @@ import {
 } from '@universe-editor/workbench-ui'
 import { useObservable, useService } from '../useService.js'
 import { useViewFocusable } from '../useViewFocusable.js'
+import { recallViewRow, rememberViewRow } from '../viewFocusMemory.js'
 import { IWindowFocusService } from '../../services/windows/windowFocusService.js'
 import { IAuxiliaryEditorWindowService } from '../../services/windows/auxiliaryEditorWindowService.js'
 import { resolveOpenTarget, type OpenTarget } from '../../services/editor/openTarget.js'
@@ -859,6 +860,10 @@ export function SessionListBody({
     readonly index: number
     readonly filterKey: string
   } | null>(null)
+  // Read the live list at arm time: with a confirmation dialog the render-time
+  // index may be stale by the time the delete actually starts.
+  const visibleRef = useRef(visible)
+  visibleRef.current = visible
   useLayoutEffect(() => {
     const pending = pendingCursorRef.current
     if (pending === null) return
@@ -872,16 +877,18 @@ export function SessionListBody({
     pendingCursorRef.current = null
     setFocusedIndex(visible.length === 0 ? -1 : Math.min(pending.index, visible.length - 1))
   }, [visible, filterKey])
-  const onFocusChange = useCallback((index: number) => {
-    // A cursor move requested by the user or the pointer wins over a removal
-    // whose async tail has not landed yet.
-    pendingCursorRef.current = null
-    setFocusedIndex(index)
-  }, [])
-  // Read the live list at arm time: with a confirmation dialog the render-time
-  // index may be stale by the time the delete actually starts.
-  const visibleRef = useRef(visible)
-  visibleRef.current = visible
+  const onFocusChange = useCallback(
+    (index: number) => {
+      // A cursor move requested by the user or the pointer wins over a removal
+      // whose async tail has not landed yet.
+      pendingCursorRef.current = null
+      setFocusedIndex(index)
+      if (viewId === undefined) return
+      const id = visibleRef.current[index]?.id
+      if (id !== undefined) rememberViewRow(viewId, id)
+    },
+    [viewId],
+  )
   const clampedFocusedIndexRef = useRef(clampedFocusedIndex)
   clampedFocusedIndexRef.current = clampedFocusedIndex
   const filterKeyRef = useRef(filterKey)
@@ -895,6 +902,11 @@ export function SessionListBody({
 
   const getItemKey = useCallback((index: number) => visible[index]?.id ?? '', [visible])
   const getContainer = useCallback(() => scrollRef.current, [])
+  const rememberedSessionId = viewId === undefined ? undefined : recallViewRow(viewId)
+  const landingIndex =
+    rememberedSessionId === undefined
+      ? -1
+      : visible.findIndex((entry) => entry.id === rememberedSessionId)
 
   const nav = useFlatListNavigation({
     count: visible.length,
@@ -902,6 +914,7 @@ export function SessionListBody({
     onFocusChange,
     getItemKey,
     getContainer,
+    ...(landingIndex >= 0 ? { landingIndex } : {}),
     ariaLabel: localize('acp.sessions.list', 'Sessions'),
     modifierActivation: true,
     // Enter/Space open the row under the cursor — the keyboard counterpart of a

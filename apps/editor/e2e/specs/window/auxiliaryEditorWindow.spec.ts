@@ -2743,4 +2743,77 @@ test.describe('search reveals matches in auxiliary windows', () => {
     await page.evaluate((t) => window.__E2E__!.requestCloseAuxiliaryWindow(t), token)
     await expect.poll(async () => (await auxWindows(page)).length).toBe(0)
   })
+
+  test('Alt+Left returns to the result row that opened an auxiliary editor @regression', async ({
+    electronApp,
+    workbench,
+    page,
+    launchWorkspace,
+  }) => {
+    test.slow()
+    await workbench.waitForRestored()
+    await workbench.waitForBootstrapFocusSettled()
+    // View entries exist only while Vim mode is on.
+    await setVimEnabled(page, true)
+
+    const openedPath = launchWorkspace!.file('search-aux-open.txt')
+    await page.evaluate((p) => window.__E2E__!.openFileUri(p), openedPath)
+    await expect(workbench.editor.monacoEditor).toBeVisible()
+
+    const child = await waitForAuxWindow(
+      electronApp,
+      workbench,
+      'workbench.action.moveEditorToNewWindow',
+    )
+    const token = (await auxWindows(page))[0]!.token
+    await child.locator('.monaco-editor').first().click()
+    await expect.poll(async () => (await auxWindows(page))[0]?.active ?? false).toBe(true)
+
+    // Alt+Tab back to the main window: focus moves, the open target stays aux.
+    await markDocumentUnfocused(child)
+    await installFocusProbe(electronApp)
+    await clearFocusRequests(electronApp)
+    await page.evaluate(() => window.__E2E__!.focusMainWindow())
+    const windows = () => page.evaluate(() => window.__E2E__!.getWorkbenchWindows())
+    await expect.poll(async () => (await windows()).find((w) => w.isMain)?.focusedPart).toBe(true)
+    await expect
+      .poll(async () => (await windows()).find((w) => !w.isMain)?.openTargetPart)
+      .toBe(true)
+    const searchView = page.getByTestId('search-view')
+    const searchInput = searchView.getByRole('textbox', { name: 'Search', exact: true })
+    await workbench.activityBar.click(SEARCH)
+    await expect(searchView).toBeVisible()
+    await searchInput.fill(OPEN_NEEDLE)
+    await expect(searchView.getByText(OPEN_NEEDLE)).toBeVisible({ timeout: 10_000 })
+    await searchInput.press('Tab')
+    await page.keyboard.press('ArrowDown')
+
+    // The row the user is about to open: its line and preview identify it.
+    const selectedRow = searchView.locator('[role="treeitem"][aria-selected="true"]')
+    await expect(selectedRow).toContainText(OPEN_NEEDLE)
+    await page.keyboard.press('Enter')
+    await expectAuxiliaryFocus(electronApp, child, workbench, 'search-aux-open.txt')
+
+    // Go Back from the auxiliary window must focus the main window's Search view
+    // on the row that was opened — not the query input and not an older row.
+    await child.keyboard.press('Alt+ArrowLeft')
+    await expect
+      .poll(async () => {
+        const windows = await page.evaluate(() => window.__E2E__!.getWorkbenchWindows())
+        return windows.find((w) => w.isMain)?.focusedPart === true
+      })
+      .toBe(true)
+    await expect(selectedRow).toContainText(OPEN_NEEDLE)
+    await expect(selectedRow).toContainText(String(OPEN_LINE))
+    await expect
+      .poll(() =>
+        searchView
+          .getByRole('tree', { name: 'Search results' })
+          .evaluate((el) => el === el.ownerDocument.activeElement),
+      )
+      .toBe(true)
+
+    await page.evaluate((t) => window.__E2E__!.requestCloseAuxiliaryWindow(t), token)
+    await expect.poll(async () => (await auxWindows(page)).length).toBe(0)
+  })
 })

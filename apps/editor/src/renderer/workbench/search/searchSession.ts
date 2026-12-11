@@ -10,7 +10,20 @@
  *  workspace switch re-runs the query instead of showing stale matches.
  *--------------------------------------------------------------------------------------------*/
 
-import type { IFileMatch } from '@universe-editor/platform'
+import type { IFileMatch, URI } from '@universe-editor/platform'
+
+/**
+ * The result row the user last focused (or opened). Only valid for the query it
+ * was captured under: match ids are positional, so both the node id and the line
+ * must still line up when it is replayed after a result refresh.
+ */
+export interface SearchFocusMemory {
+  readonly queryKey: string
+  readonly nodeId: string
+  readonly kind: 'file' | 'match' | 'folder'
+  readonly resource?: URI
+  readonly lineNumber?: number
+}
 
 export interface SearchSessionState {
   pattern: string
@@ -32,11 +45,8 @@ export interface SearchSessionState {
    * for a deliberate collapse when the setting later changes.
    */
   treeExpansionOverrides: ReadonlyMap<string, boolean>
-  /**
-   * The node id last opened from the results tree (a match row, or a file row
-   * opened with a modifier), so a re-focus can target it.
-   */
-  lastActivatedFocusId?: string
+  /** The result row last focused or opened, for a re-focus to target it. */
+  lastFocusedResult?: SearchFocusMemory
   /**
    * Set by FindInFilesAction from the active editor's selection. SearchView reads
    * and clears it on mount so opening the panel seeds the query with selected text.
@@ -73,7 +83,15 @@ export function resetSearchSession(): void {
   Object.assign(searchSession, emptyState())
   // Optional fields aren't part of emptyState (exactOptionalPropertyTypes), so
   // clear any carried-over value explicitly.
-  delete searchSession.lastActivatedFocusId
+  delete searchSession.lastFocusedResult
   delete searchSession.seedPattern
   delete searchSession.seedIncludes
+}
+
+export function rememberSearchFocus(memory: SearchFocusMemory): void {
+  searchSession.lastFocusedResult = memory
+}
+
+export function clearSearchFocusMemory(): void {
+  delete searchSession.lastFocusedResult
 }

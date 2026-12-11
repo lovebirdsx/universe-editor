@@ -33,17 +33,16 @@ import {
 import { viewActivationEvent, type ITreeItemDto } from '@universe-editor/extensions-common'
 import {
   ContextMenu,
-  seedTreeFocusCursor,
   Tree,
   TreeModel,
   useOwnedTreeModel,
   isKeyboardContextMenu,
   type ITreeDataSource,
-  type ITreeFocusSource,
 } from '@universe-editor/workbench-ui'
 import { ChevronDown, ChevronRight } from 'lucide-react'
 import { useOptionalService, useService } from '../useService.js'
 import { useViewFocusable } from '../useViewFocusable.js'
+import { useTreeRowFocusMemory } from '../useTreeRowFocusMemory.js'
 import { IExtensionHostClientService } from '../../services/extensions/ExtensionHostClientService.js'
 import { ITreeViewsService } from '../../services/extensions/TreeViewsService.js'
 import { resolveIcon } from '../icons/icon-map.js'
@@ -177,17 +176,14 @@ export function ExtensionTreeView({ viewId }: IViewComponentProps) {
     [treeViews, viewId],
   )
 
-  // Focus landing in the tree without a focused row selects the first row.
-  const onTreeFocus = useCallback(
-    (source: ITreeFocusSource) => {
-      const visible = model.getVisibleNodes()
-      const focusedId = model.focused
-      if (focusedId != null && visible.some((n) => n.id === focusedId)) return
-      const targetId = visible[0]?.id
-      if (targetId != null) seedTreeFocusCursor(model, targetId, source)
-    },
-    [model],
-  )
+  // Restore the row the user was on; fall back to the first row.
+  const onTreeFocus = useTreeRowFocusMemory({
+    memoryKey: viewId === undefined ? undefined : `extensionTree:${viewId}`,
+    model,
+    getRowKey: (item) => String(item.handle),
+    getFallbackNode: (visible) => visible[0],
+    getContainer: () => containerRef.current,
+  })
 
   const openRowMenu = useCallback(
     (e: ReactMouseEvent, item: ITreeItemDto) => {

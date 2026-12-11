@@ -8,15 +8,19 @@
  *  or no MCP servers are involved; offers a shortcut to the settings.
  *--------------------------------------------------------------------------------------------*/
 
-import { useRef, useState } from 'react'
+import { useCallback, useRef, useState } from 'react'
 import { ICommandService, localize, runWithInvocationModifiers } from '@universe-editor/platform'
 import { useFlatListNavigation } from '@universe-editor/workbench-ui'
 import { useObservable, useService } from '../useService.js'
+import { useViewFocusable } from '../useViewFocusable.js'
+import { recallViewRow, rememberViewRow } from '../viewFocusMemory.js'
 import {
   IAcpSessionService,
   type IAcpSession,
 } from '../../services/acp/session/acpSessionService.js'
 import styles from './agents.module.css'
+
+export const MCP_SERVERS_VIEW_ID = 'workbench.view.sessions.mcp'
 
 export function McpServersView() {
   const service = useService(IAcpSessionService)
@@ -32,17 +36,37 @@ function McpServerList({ session }: { session: IAcpSession }) {
   const toolCalls = useObservable(session.toolCalls)
   const commands = useService(ICommandService)
   const listRef = useRef<HTMLUListElement | null>(null)
-  const [focusedIndex, setFocusedIndex] = useState(0)
-  const activeIndex = Math.min(focusedIndex, Math.max(0, servers.length - 1))
+  const [focusedIndex, setFocusedIndex] = useState(-1)
+  const activeIndex =
+    focusedIndex < 0 ? -1 : Math.min(focusedIndex, Math.max(0, servers.length - 1))
+  const memoryKey = `acpMcp:${session.id}`
+  const rememberedName = recallViewRow(memoryKey)
+  const landingIndex =
+    rememberedName === undefined ? -1 : servers.findIndex((s) => s.name === rememberedName)
+  const getContainer = useCallback(() => listRef.current, [])
+  const onFocusChange = useCallback(
+    (index: number) => {
+      setFocusedIndex(index)
+      const name = servers[index]?.name
+      if (name !== undefined) rememberViewRow(memoryKey, name)
+    },
+    [memoryKey, servers],
+  )
+
+  useViewFocusable(
+    MCP_SERVERS_VIEW_ID,
+    useCallback(() => listRef.current, []),
+  )
 
   // Rows carry no per-server action; Enter mirrors the empty-state shortcut and
   // opens the MCP settings form. j/k still works on a configured-but-inert list.
   const nav = useFlatListNavigation({
     count: servers.length,
     focusedIndex: activeIndex,
-    onFocusChange: setFocusedIndex,
+    onFocusChange,
     getItemKey: (index) => servers[index]?.name ?? '',
-    getContainer: () => listRef.current,
+    getContainer,
+    ...(landingIndex >= 0 ? { landingIndex } : {}),
     ariaLabel: localize('acp.mcp.list', 'MCP servers'),
     onActivate: () => {
       void commands.executeCommand('workbench.action.agent.openMcpSettings')

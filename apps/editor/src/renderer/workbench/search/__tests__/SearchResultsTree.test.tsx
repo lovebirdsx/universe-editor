@@ -23,6 +23,7 @@ afterEach(() => {
   cleanup()
   searchViewState.setViewMode('list')
   searchSession.treeExpansionOverrides = new Map()
+  delete searchSession.lastFocusedResult
 })
 
 function makeMatch(path: string, line: number, preview: string): IFileMatch {
@@ -521,5 +522,88 @@ describe('SearchResultsTree — focusResource', () => {
 
     expect(focused).toBeNull()
     expect(screen.queryByRole('treeitem', { selected: true })).toBeNull()
+  })
+})
+
+describe('SearchResultsTree — focusNode and focus memory', () => {
+  it('focuses a match by id when the remembered line still matches', () => {
+    const resource = URI.file('/ws/a.ts')
+    const matchId = `match:${resource.toString()}:1`
+    const ref = createRef<SearchResultsTreeHandle>()
+    render(
+      <SearchResultsTree
+        ref={ref}
+        focusMemoryKey="query-1"
+        results={[makeFile('/ws/a.ts', ['one', 'two'])]}
+        onActivateMatch={() => {}}
+      />,
+    )
+
+    let focused: HTMLElement | null = null
+    act(() => {
+      focused = ref.current!.focusNode(matchId, 2)
+    })
+
+    expect(focused).toBe(screen.getByRole('tree', { name: 'Search results' }))
+    expect(selectedRowKey()).toBe(matchId)
+  })
+
+  it('rejects a match whose line drifted and leaves the cursor alone', () => {
+    const resource = URI.file('/ws/a.ts')
+    const matchId = `match:${resource.toString()}:1`
+    const ref = createRef<SearchResultsTreeHandle>()
+    render(
+      <SearchResultsTree
+        ref={ref}
+        focusMemoryKey="query-1"
+        results={[makeFile('/ws/a.ts', ['one', 'two'])]}
+        onActivateMatch={() => {}}
+      />,
+    )
+
+    let focused: HTMLElement | null = null
+    act(() => {
+      focused = ref.current!.focusNode(matchId, 999)
+    })
+
+    expect(focused).toBeNull()
+    expect(screen.queryByRole('treeitem', { selected: true })).toBeNull()
+  })
+
+  it('records the focused row together with the query it belongs to', () => {
+    render(
+      <SearchResultsTree
+        focusMemoryKey="query-1"
+        results={[makeFile('/ws/a.ts', ['one', 'two'])]}
+        onActivateMatch={() => {}}
+      />,
+    )
+
+    fireEvent.click(screen.getByText('two'))
+
+    expect(searchSession.lastFocusedResult).toMatchObject({
+      queryKey: 'query-1',
+      nodeId: `match:${URI.file('/ws/a.ts').toString()}:1`,
+      kind: 'match',
+      lineNumber: 2,
+    })
+  })
+
+  it('records a file row too', () => {
+    render(
+      <SearchResultsTree
+        focusMemoryKey="query-1"
+        results={[makeFile('/ws/a.ts', ['one'])]}
+        onActivateMatch={() => {}}
+      />,
+    )
+
+    fireEvent.click(screen.getByText('a.ts'))
+
+    expect(searchSession.lastFocusedResult).toMatchObject({
+      queryKey: 'query-1',
+      nodeId: `file:${URI.file('/ws/a.ts').toString()}`,
+      kind: 'file',
+    })
   })
 })

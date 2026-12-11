@@ -37,6 +37,12 @@ import {
 } from '@universe-editor/workbench-ui'
 import { useEventValue, useObservable, useService } from '../useService.js'
 import { useViewFocusable } from '../useViewFocusable.js'
+import {
+  recallViewRow,
+  recallViewSurface,
+  rememberViewRow,
+  rememberViewSurface,
+} from '../viewFocusMemory.js'
 import { readDroppedResources } from '../../services/dnd/resourceDropTransfer.js'
 import {
   IExtensionsWorkbenchService,
@@ -161,16 +167,32 @@ export function ExtensionsView() {
   const [menu, setMenu] = useState<ExtensionActionsMenuState | undefined>(undefined)
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set())
   const [focusedKey, setFocusedKey] = useState<string | undefined>(undefined)
+  const [focusSurface, setFocusSurface] = useState<'input' | 'list'>(() =>
+    recallViewSurface(VIEW_ID) === 'list' ? 'list' : 'input',
+  )
   const inputRef = useRef<HTMLInputElement | null>(null)
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const getContainer = useCallback(() => scrollRef.current, [])
 
   useScrollRestore('extensions', getContainer)
 
+  // Return to the surface the user left from: the list when they were on a row,
+  // otherwise the query input.
   useViewFocusable(
     VIEW_ID,
-    useCallback(() => inputRef.current, []),
+    useCallback(
+      () => (focusSurface === 'list' ? (scrollRef.current ?? inputRef.current) : inputRef.current),
+      [focusSurface],
+    ),
   )
+  const focusInput = useCallback(() => {
+    setFocusSurface('input')
+    rememberViewSurface(VIEW_ID, 'input')
+  }, [])
+  const focusList = useCallback(() => {
+    setFocusSurface('list')
+    rememberViewSurface(VIEW_ID, 'list')
+  }, [])
 
   useEffect(() => {
     void service.isMarketplaceEnabled().then((enabled) => {
@@ -387,6 +409,10 @@ export function ExtensionsView() {
     [navigable, headerNavIndexOf, collapsed, setSectionCollapsed],
   )
 
+  const rememberedRowKey = recallViewRow(VIEW_ID)
+  const landingIndex =
+    rememberedRowKey === undefined ? -1 : navigable.findIndex((row) => row.key === rememberedRowKey)
+
   const nav = useFlatListNavigation({
     count: navigable.length,
     focusedIndex,
@@ -395,12 +421,15 @@ export function ExtensionsView() {
         // The user picked a row; a suppression armed by an earlier query no
         // longer applies to this cursor.
         suppressRecoveryRef.current = false
-        setFocusedKey(navigable[index]?.key)
+        const key = navigable[index]?.key
+        setFocusedKey(key)
+        if (key !== undefined) rememberViewRow(VIEW_ID, key)
       },
       [navigable],
     ),
     getItemKey: useCallback((index: number) => navigable[index]?.key ?? '', [navigable]),
     getContainer,
+    ...(landingIndex >= 0 ? { landingIndex } : {}),
     ariaLabel: localize('extensions.list', 'Extensions'),
     vimSurfaceId: 'extensions',
     onActivate: useCallback(
@@ -477,6 +506,7 @@ export function ExtensionsView() {
           ref={inputRef}
           value={query}
           onChange={(e) => onQueryChange(e.target.value)}
+          onFocus={focusInput}
           placeholder={localize(
             'extensions.search.placeholder',
             'Search Extensions (@builtin for built-ins, @updates for outdated)',
@@ -492,7 +522,15 @@ export function ExtensionsView() {
         />
       )}
 
-      <div {...nav.containerProps} className={styles.scroll} ref={scrollRef}>
+      <div
+        {...nav.containerProps}
+        onFocus={() => {
+          nav.containerProps.onFocus()
+          focusList()
+        }}
+        className={styles.scroll}
+        ref={scrollRef}
+      >
         {rows.map((row, index) => {
           if (row.kind === 'empty') {
             return (

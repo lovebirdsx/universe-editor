@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   CommandsRegistry,
   ICommandService,
@@ -48,6 +48,11 @@ import { swarmChangesViewState } from '../swarmChangesViewState.js'
 import { EditorGroupsService } from '../../../services/editor/EditorGroupsService.js'
 import { IAuxiliaryEditorWindowService } from '../../../services/windows/auxiliaryEditorWindowService.js'
 import { canApproveReview, swarmReviewName, SwarmReviewsView } from '../SwarmReviewsView.js'
+import { resetViewFocusMemory } from '../../viewFocusMemory.js'
+
+beforeEach(() => {
+  resetViewFocusMemory()
+})
 
 const review: SwarmReviewDto = {
   id: '1001',

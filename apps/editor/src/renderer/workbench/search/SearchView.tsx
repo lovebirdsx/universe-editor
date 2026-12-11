@@ -16,15 +16,17 @@ import {
   IWorkspaceService,
   localize,
   URI,
+  type IEditorInput,
 } from '@universe-editor/platform'
 import { FileEditorInput } from '../../services/editor/FileEditorInput.js'
 import { UntitledEditorInput } from '../../services/editor/UntitledEditorInput.js'
+import { IEditorViewTargetService } from '../../services/editor/EditorViewTargetService.js'
 import { SearchInputBar } from './SearchInputBar.js'
 import { SearchResultsTree, type SearchResultsTreeHandle } from './SearchResultsTree.js'
 import { useSearchEngine, type ISearchQuery } from './useSearchEngine.js'
 import { useSearchActions } from './useSearchActions.js'
 import { searchViewState } from './searchViewState.js'
-import { searchSession } from './searchSession.js'
+import { searchSession, clearSearchFocusMemory } from './searchSession.js'
 import { useViewFocusable } from '../useViewFocusable.js'
 import { useObservable, useService } from '../useService.js'
 import styles from './SearchView.module.css'
@@ -75,41 +77,82 @@ export function SearchView() {
   const rootUri = workspaceService.current?.folder ?? null
 
   const editorService = useService(IEditorService)
+  const viewTarget = useService(IEditorViewTargetService)
   const uriIdentity = useService(IUriIdentityService)
   // Read latest results from a ref so the focusable getter can stay stable.
   const resultsRef = useRef(results)
   resultsRef.current = results
+  // The remembered row is only replayed under the query it was captured in.
+  const queryKey = useMemo(() => JSON.stringify(query), [query])
+  const queryKeyRef = useRef(queryKey)
+  queryKeyRef.current = queryKey
 
-  // Focus target for FindInFilesAction: when the active editor's file is in the
-  // results, focus the tree at that file (or the match last opened from it);
-  // otherwise focus the query input. Handing back the element that actually got
-  // focus keeps FocusableRegistry from falling back to the ViewBody wrapper and
-  // stealing focus from the tree again.
+  // Focus the result file backing `input`, if present. Uses the *result's* URI
+  // spelling for the node id (case/encoding can differ from the editor's).
+  const focusEditorResult = useCallback(
+    (input: IEditorInput | null | undefined): HTMLElement | null => {
+      const resource =
+        input instanceof FileEditorInput || input instanceof UntitledEditorInput
+          ? input.resource
+          : null
+      if (!resource || resultsRef.current.length === 0) return null
+      for (const fm of resultsRef.current) {
+        const fileUri = URI.revive(fm.resource) as URI
+        if (!uriIdentity.isEqual(fileUri, resource)) continue
+        return treeRef.current?.focusResource(fileUri, null) ?? null
+      }
+      return null
+    },
+    [uriIdentity],
+  )
+
+  // Focus target for FindInFilesAction / Go Back: restore the last focused
+  // result row, then the file opened in the last-used editor surface (the open
+  // target — auxiliary windows are kept apart from the focused main window's
+  // active editor), and only then the query input. Handing back the element
+  // that actually got focus keeps FocusableRegistry from falling back to the
+  // ViewBody wrapper and stealing focus from the tree again.
   useViewFocusable(
     'workbench.view.search.results',
     useCallback(() => {
-      const active = editorService.activeEditor.get()
-      const resource =
-        active instanceof FileEditorInput || active instanceof UntitledEditorInput
-          ? active.resource
-          : null
-      const current = resultsRef.current
       const tree = treeRef.current
-      if (current.length > 0 && resource && tree) {
-        for (const fm of current) {
-          // Use *its* URI for the node id: the editor's resource string can
-          // differ in spelling (case, encoding) from the one the search
-          // snapshot was built with.
-          const fileUri = URI.revive(fm.resource) as URI
-          if (!uriIdentity.isEqual(fileUri, resource)) continue
-          const focused = tree.focusResource(fileUri, searchSession.lastActivatedFocusId ?? null)
-          if (focused) return focused
-          break
+      const memory = searchSession.lastFocusedResult
+      if (tree && memory && memory.queryKey === queryKeyRef.current) {
+        const focused = tree.focusNode(
+          memory.nodeId,
+          memory.kind === 'match' ? (memory.lineNumber ?? null) : null,
+        )
+        if (focused) return focused
+        // Positional match ids drift across result refreshes; the file row is
+        // the stable fallback.
+        if (memory.resource) {
+          const current = resultsRef.current
+          for (const fm of current) {
+            const fileUri = URI.revive(fm.resource) as URI
+            if (!uriIdentity.isEqual(fileUri, memory.resource)) continue
+            const fileFocused = tree.focusResource(fileUri, null)
+            if (fileFocused) return fileFocused
+            break
+          }
         }
       }
+      const fromTarget = focusEditorResult(viewTarget.targetEditor.get())
+      if (fromTarget) return fromTarget
+      // Compatibility fallback: layouts without an auxiliary window keep
+      // activeEditor equal to the open target.
+      const fromActive = focusEditorResult(editorService.activeEditor.get())
+      if (fromActive) return fromActive
       return inputRef.current
-    }, [editorService, uriIdentity]),
+    }, [editorService, focusEditorResult, uriIdentity, viewTarget]),
   )
+
+  // A new query invalidates the remembered row (results are about to change).
+  const seenQueryKey = useRef(queryKey)
+  useEffect(() => {
+    if (seenQueryKey.current === queryKey) return
+    seenQueryKey.current = queryKey
+    clearSearchFocusMemory()
+  }, [queryKey])
 
   // Persist transient state so switching sidebars away and back restores it.
   useEffect(() => {
@@ -156,6 +199,7 @@ export function SearchView() {
   useEffect(() => {
     if (clearSignal === seenClear.current) return
     seenClear.current = clearSignal
+    clearSearchFocusMemory()
     setPattern('')
     setReplacePattern('')
     setIncludesText('')
@@ -179,6 +223,9 @@ export function SearchView() {
     const seed = searchSession.seedPattern
     if (seed === undefined) return
     delete searchSession.seedPattern
+    // FindInFiles focuses the view in the same turn; clear synchronously so the
+    // previous query's remembered row cannot be replayed.
+    clearSearchFocusMemory()
     setPattern(seed)
     searchViewState.addHistory(seed)
     inputRef.current?.focus()
@@ -195,6 +242,7 @@ export function SearchView() {
     const seed = searchSession.seedIncludes
     if (seed === undefined) return
     delete searchSession.seedIncludes
+    clearSearchFocusMemory()
     setIncludesText(seed)
     setFiltersVisible(true)
     inputRef.current?.focus()
@@ -295,6 +343,7 @@ export function SearchView() {
         ref={treeRef}
         results={results}
         rootUri={rootUri}
+        focusMemoryKey={queryKey}
         onActivateMatch={onActivateMatch}
         onReplaceFile={onReplaceFile}
         onReplaceMatch={onReplaceMatch}

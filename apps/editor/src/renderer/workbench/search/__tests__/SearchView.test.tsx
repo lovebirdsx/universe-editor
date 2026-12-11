@@ -34,9 +34,10 @@ import {
 } from '@universe-editor/platform'
 import { SearchView } from '../SearchView.js'
 import { ServicesContext } from '../../useService.js'
-import { resetSearchSession, searchSession } from '../searchSession.js'
+import { rememberSearchFocus, resetSearchSession } from '../searchSession.js'
 import { searchViewState } from '../searchViewState.js'
 import { FileEditorInput } from '../../../services/editor/FileEditorInput.js'
+import { IEditorViewTargetService } from '../../../services/editor/EditorViewTargetService.js'
 import { FocusableRegistry } from '../../../services/focus/FocusableRegistry.js'
 import { stubConfigurationService } from './stubConfigurationService.js'
 
@@ -87,6 +88,11 @@ class FakeEditorService {
   saveAllEditors(): Promise<boolean> {
     return Promise.resolve(true)
   }
+}
+
+class FakeEditorViewTarget {
+  declare readonly _serviceBrand: undefined
+  targetEditor = observableValue<IEditorInput | undefined>('fake.targetEditor', undefined)
 }
 
 class FakeStatusBar {
@@ -140,6 +146,7 @@ function renderWithServices(
 ) {
   const services = new ServiceCollection()
   const editor = new FakeEditorService()
+  const target = new FakeEditorViewTarget()
   const status = new FakeStatusBar()
   const registry = new FocusableRegistry()
   const watcherEmitter = new Emitter<readonly IFileChangeEvent[]>()
@@ -162,6 +169,7 @@ function renderWithServices(
   }
   services.set(ITextSearchService, search)
   services.set(IEditorService, editor as never)
+  services.set(IEditorViewTargetService, target as never)
   services.set(IStatusBarService, status as never)
   services.set(IFileService, stubFile as never)
   services.set(IFileWatcherService, watcher as never)
@@ -174,6 +182,7 @@ function renderWithServices(
   return {
     inst,
     editor,
+    target,
     status,
     registry,
     watcherEmitter,
@@ -393,13 +402,29 @@ describe('SearchView', () => {
       return { ...ctx, input }
     }
 
-    it('returns the tree container for the last activated match, not the ViewBody fallback', async () => {
+    function queryKeyFor(pattern: string): string {
+      return JSON.stringify({
+        pattern,
+        isRegex: false,
+        matchCase: false,
+        matchWholeWord: false,
+        includes: [],
+        excludes: [],
+        useExcludeSettings: true,
+      })
+    }
+
+    it('returns the tree container for the last focused match, not the ViewBody fallback', async () => {
       const ctx = await renderWithResult()
       const resource = URI.file('/ws/a.ts')
       const matchId = `match:${resource.toString()}:0`
-      const active = ctx.inst.createInstance(FileEditorInput, resource)
-      ctx.editor.activeEditor.set(active, undefined)
-      searchSession.lastActivatedFocusId = matchId
+      rememberSearchFocus({
+        queryKey: queryKeyFor('foo'),
+        nodeId: matchId,
+        kind: 'match',
+        resource,
+        lineNumber: 1,
+      })
       // Registered by every real ViewBody; a primary that resolves to null would
       // make FocusableRegistry hand this element back instead of the tree.
       const fallback = document.createElement('div')
@@ -419,19 +444,25 @@ describe('SearchView', () => {
           .querySelector('[role="treeitem"][aria-selected="true"]')
           ?.getAttribute('data-row-key'),
       ).toBe(matchId)
-      active.dispose()
       fallback.remove()
     })
 
-    it('matches the active editor to a result whose path only differs in case', async () => {
-      // The node id must be built from the *result's* URI: on a case-insensitive
-      // platform the editor's and the result's spellings compare equal, but only
-      // one of them names an existing tree node.
-      const ctx = await renderWithResult({ path: '/ws/A.ts', platform: 'win32' })
-      const active = ctx.inst.createInstance(FileEditorInput, URI.file('/ws/a.ts'))
-      ctx.editor.activeEditor.set(active, undefined)
-      const matchId = `match:${URI.file('/ws/A.ts').toString()}:0`
-      searchSession.lastActivatedFocusId = matchId
+    it('restores the remembered row even when neither editor matches', async () => {
+      // Auxiliary-window case: the search result was opened into the open target,
+      // while focusing the main window's sidebar makes activeEditor point at a
+      // different window/file. The remembered row must win.
+      const ctx = await renderWithResult()
+      const resource = URI.file('/ws/a.ts')
+      const matchId = `match:${resource.toString()}:0`
+      rememberSearchFocus({
+        queryKey: queryKeyFor('foo'),
+        nodeId: matchId,
+        kind: 'match',
+        resource,
+        lineNumber: 1,
+      })
+      const other = ctx.inst.createInstance(FileEditorInput, URI.file('/ws/other.ts'))
+      ctx.editor.activeEditor.set(other, undefined)
 
       let focused: unknown = null
       act(() => {
@@ -444,14 +475,57 @@ describe('SearchView', () => {
           .querySelector('[role="treeitem"][aria-selected="true"]')
           ?.getAttribute('data-row-key'),
       ).toBe(matchId)
-      active.dispose()
+      other.dispose()
     })
 
-    it('falls back to the query input when the active editor is not in the results', async () => {
+    it('matches the open target editor to a result whose path only differs in case', async () => {
+      // The node id must be built from the *result's* URI: on a case-insensitive
+      // platform the editor's and the result's spellings compare equal, but only
+      // one of them names an existing tree node.
+      const ctx = await renderWithResult({ path: '/ws/A.ts', platform: 'win32' })
+      const target = ctx.inst.createInstance(FileEditorInput, URI.file('/ws/a.ts'))
+      ctx.target.targetEditor.set(target, undefined)
+
+      let focused: unknown = null
+      act(() => {
+        focused = ctx.registry.get(VIEW_ID)!()
+      })
+
+      expect(focused).toBe(screen.getByRole('tree', { name: 'Search results' }))
+      expect(
+        document
+          .querySelector('[role="treeitem"][aria-selected="true"]')
+          ?.getAttribute('data-row-key'),
+      ).toBe(`file:${URI.file('/ws/A.ts').toString()}`)
+      target.dispose()
+    })
+
+    it("prefers the open target over the focused window's active editor", async () => {
+      const ctx = await renderWithResult()
+      const target = ctx.inst.createInstance(FileEditorInput, URI.file('/ws/a.ts'))
+      const active = ctx.inst.createInstance(FileEditorInput, URI.file('/ws/other.ts'))
+      ctx.target.targetEditor.set(target, undefined)
+      ctx.editor.activeEditor.set(active, undefined)
+
+      let focused: unknown = null
+      act(() => {
+        focused = ctx.registry.get(VIEW_ID)!()
+      })
+
+      expect(focused).toBe(screen.getByRole('tree', { name: 'Search results' }))
+      expect(
+        document
+          .querySelector('[role="treeitem"][aria-selected="true"]')
+          ?.getAttribute('data-row-key'),
+      ).toBe(`file:${URI.file('/ws/a.ts').toString()}`)
+      active.dispose()
+      target.dispose()
+    })
+
+    it('falls back to the query input when neither the remembered row nor an editor matches', async () => {
       const ctx = await renderWithResult()
       const active = ctx.inst.createInstance(FileEditorInput, URI.file('/ws/other.ts'))
       ctx.editor.activeEditor.set(active, undefined)
-      searchSession.lastActivatedFocusId = `match:${URI.file('/ws/a.ts').toString()}:0`
 
       let focused: unknown = null
       act(() => {
@@ -460,6 +534,55 @@ describe('SearchView', () => {
 
       expect(focused).toBe(ctx.input)
       active.dispose()
+    })
+
+    it('falls back to the file row when the remembered match line drifted', async () => {
+      const ctx = await renderWithResult()
+      const resource = URI.file('/ws/a.ts')
+      rememberSearchFocus({
+        queryKey: queryKeyFor('foo'),
+        nodeId: `match:${resource.toString()}:0`,
+        kind: 'match',
+        resource,
+        lineNumber: 999,
+      })
+
+      let focused: unknown = null
+      act(() => {
+        focused = ctx.registry.get(VIEW_ID)!()
+      })
+
+      expect(focused).toBe(screen.getByRole('tree', { name: 'Search results' }))
+      expect(
+        document
+          .querySelector('[role="treeitem"][aria-selected="true"]')
+          ?.getAttribute('data-row-key'),
+      ).toBe(`file:${resource.toString()}`)
+    })
+
+    it('drops the remembered row when the query changes', async () => {
+      const ctx = await renderWithResult()
+      const resource = URI.file('/ws/a.ts')
+      rememberSearchFocus({
+        queryKey: queryKeyFor('foo'),
+        nodeId: `match:${resource.toString()}:0`,
+        kind: 'match',
+        resource,
+        lineNumber: 1,
+      })
+      act(() => {
+        fireEvent.change(ctx.input, { target: { value: 'bar' } })
+      })
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(PAST_DEBOUNCE_MS)
+      })
+
+      let focused: unknown = null
+      act(() => {
+        focused = ctx.registry.get(VIEW_ID)!()
+      })
+
+      expect(focused).toBe(ctx.input)
     })
   })
 })
