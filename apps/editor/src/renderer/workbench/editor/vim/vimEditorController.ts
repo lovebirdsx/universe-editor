@@ -67,6 +67,7 @@ import {
   multiCursorKind,
   readSelections,
   selectionCaret,
+  selectionRange,
 } from './vimSelections.js'
 import { getVimRegister, isVimClipboardRegister, type VimRegisterContent } from './vimRegisters.js'
 import { createVimSearchController } from './vimSearchController.js'
@@ -1022,7 +1023,7 @@ export function createVimEditorController(
       if (readMultiCursorKind() !== 'none') {
         setCursors(
           readSelections(editor).map((selection) => {
-            const cursor = selectionCaret(selection)
+            const cursor = motionOrigin(selection, command.motion)
             const resolved = resolveMotionAt(model, command.motion, command.count, baseArgs, cursor)
             // A motion that cannot move from one caret leaves that caret where it was.
             return resolved.target ?? cursor
@@ -1425,6 +1426,23 @@ export function createVimEditorController(
       display === null ? args : { ...args, displayOffset: display.offset },
     )
     return { target, display, lineVertical, want }
+  }
+
+  /**
+   * Where a live selection folds to before a Normal-mode motion. Monaco's native
+   * ArrowDown / ArrowUp start a vertical move from the selection's normalized
+   * end / start (`cursorMoveOperations.moveDown/moveUp`); matching that makes
+   * `j`/`k` and the arrows behave the same with Vim on. Every other motion keeps
+   * the direction-carrying caret; empty selections fold identically either way.
+   */
+  function motionOrigin(selection: VimEditorSelection, motion: VimMotion): VimPosition {
+    if (motion !== 'j' && motion !== 'gj' && motion !== 'k' && motion !== 'gk') {
+      return selectionCaret(selection)
+    }
+    const range = selectionRange(selection)
+    return motion === 'j' || motion === 'gj'
+      ? { line: range.endLineNumber, column: range.endColumn }
+      : { line: range.startLineNumber, column: range.startColumn }
   }
 
   /**

@@ -298,7 +298,7 @@ Monaco 原生支持多选区、多光标输入与 undo 的 selection 快照，Vi
 | --- | --- | --- |
 | `gb` | `DEFAULT_PREFIX_TABLES.g` 的 `b` 条目（`normalOnly: true`、`noOperator: true`） | 执行 `editor.action.addSelectionToNextFindMatch`；Visual 下由 `resolvePrefixKey` 拒绝、`vimPendingHints` 的 Visual g 表过滤 |
 | `Ctrl+Shift+L` / `Ctrl+Alt+↓↑` | 不由 Vim 处理（`isNativeMultiCursorChord` 在 Normal 透传，Visual 吞掉） | 沿用 Monaco 原生命令。Visual 吞掉是为了避免 Monaco 改选区而 controller 的 `visual` 状态不同步 |
-| motion | controller 的 motion handler | `carets` 下逐 caret 调 `resolveMotionAt()`；解析失败的 caret 原地不动；`setCursors()` 后清空 `desiredColumn` / `desiredDisplayOffset`。`selections` 下先收拢到 caret 再走单光标路径 |
+| motion | controller 的 motion handler | `carets` 下逐 caret 调 `resolveMotionAt()`；解析失败的 caret 原地不动；`setCursors()` 后清空 `desiredColumn` / `desiredDisplayOffset`。`selections` 下按运动方向收拢到选区边缘（`j/gj` 取归一化 end、`k/gk` 取归一化 start，对齐 Monaco 原生 ArrowDown/ArrowUp；其余 motion 仍取 active 端），再逐个 `resolveMotionAt()` 并 `setCursors()` 折叠 |
 | `d/c/y` + motion | `edits.runOperatorAtCursors()` | 逐 caret 推导目标、按 range 去重，再把所有范围 `normalizeCharRanges()`（重叠合并、相邻独立）后才生成寄存器内容与删除范围——重叠的 `dj` / `yG` 不会在寄存器里出现两次。寄存器按文档序以 `\n` 连接，全部 linewise 时标记 linewise；linewise yank 的落点保留原列 |
 | `selections` 下的 `d/D/c/C/y/Y` | reducer 产出 `multi-cursor-operator`（不进入 operator-pending）→ `edits.runSelectionOperator()` | 非空 selection 直接取范围，空 selection 退化为 `x/s/y` 的单字符语义（`X` 的方向会传进来）；同样 normalize + 去重。已有 `pendingOperator` 时不再短路，避免 `>` 后按 `d` 绕过「第二个操作符非法」的守卫 |
 | `x/s/r/~/X` | `vimEdits.ts` 按 kind 分派 | 有非空选区时作用于每个选区（`X` 对空 caret 向左取字符），否则作用于每个 caret；`insertPositionsAt()` 为 `i/a/I/A` 逐 selection 放 caret（`I/A` 按行去重），直接 `editor.setSelections` 而非 `setPosition`，避免 Normal 的 clamp 把行尾插入挤回上一字符。`u` / `Ctrl+R` 仍走 undo / redo |

@@ -413,4 +413,59 @@ test.describe('@p1 vim mode', () => {
       await expectFoldKept()
     })
   })
+
+  test('j/k collapse a ranged selection by direction @regression', async ({ page, workbench }) => {
+    test.slow()
+    await workbench.waitForRestored()
+    await workbench.waitForBootstrapFocusSettled()
+    await openEditor(page, workbench)
+
+    const selectRange = () =>
+      page.evaluate(() => window.__E2E__!.setActiveEditorSelection(2, 3, 3, 5))
+
+    await test.step('native arrows collapse to the selection edges', async () => {
+      await expect.poll(selectRange).toBe(true)
+      await page.keyboard.press('ArrowDown')
+      await expect.poll(() => cursor(page)).toEqual({ lineNumber: 4, column: 5 })
+
+      await expect.poll(selectRange).toBe(true)
+      await page.keyboard.press('ArrowUp')
+      await expect.poll(() => cursor(page)).toEqual({ lineNumber: 1, column: 3 })
+    })
+
+    await setVimEnabled(page, true)
+    await expect.poll(() => statusIcon(page)).toBe('vim-normal')
+
+    await test.step('j drops below the selection bottom', async () => {
+      await expect.poll(selectRange).toBe(true)
+      await page.keyboard.press('j')
+      await expect.poll(() => cursor(page)).toEqual({ lineNumber: 4, column: 5 })
+      await expect
+        .poll(() => page.evaluate(() => window.__E2E__!.getActiveEditorSelection()))
+        .toEqual({
+          startLineNumber: 4,
+          startColumn: 5,
+          endLineNumber: 4,
+          endColumn: 5,
+        })
+    })
+
+    await test.step('k rises above the selection top', async () => {
+      await expect.poll(selectRange).toBe(true)
+      await page.keyboard.press('k')
+      await expect.poll(() => cursor(page)).toEqual({ lineNumber: 1, column: 3 })
+    })
+
+    await test.step('arrow keys behave like j and k', async () => {
+      await expect.poll(selectRange).toBe(true)
+      await page.keyboard.press('ArrowDown')
+      await expect.poll(() => cursor(page)).toEqual({ lineNumber: 4, column: 5 })
+
+      await expect.poll(selectRange).toBe(true)
+      await page.keyboard.press('ArrowUp')
+      await expect.poll(() => cursor(page)).toEqual({ lineNumber: 1, column: 3 })
+    })
+
+    await expect.poll(() => text(page)).toBe(BODY)
+  })
 })

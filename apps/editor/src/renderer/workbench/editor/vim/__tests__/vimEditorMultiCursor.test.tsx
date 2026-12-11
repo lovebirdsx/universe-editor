@@ -41,6 +41,25 @@ function range(line: number, startColumn: number, endColumn: number): VimEditorS
   }
 }
 
+/** A Monaco selection with a drag direction: anchor where the drag started, position the moving end. */
+function drag(anchor: VimPosition, position: VimPosition): VimEditorSelection {
+  const forward =
+    anchor.line < position.line ||
+    (anchor.line === position.line && anchor.column <= position.column)
+  const start = forward ? anchor : position
+  const end = forward ? position : anchor
+  return {
+    startLineNumber: start.line,
+    startColumn: start.column,
+    endLineNumber: end.line,
+    endColumn: end.column,
+    selectionStartLineNumber: anchor.line,
+    selectionStartColumn: anchor.column,
+    positionLineNumber: position.line,
+    positionColumn: position.column,
+  }
+}
+
 function setCarets(fake: Fake, ...positions: VimPosition[]): void {
   fake.editor.setSelections(positions.map((position) => caret(position.line, position.column)))
 }
@@ -66,6 +85,16 @@ describe('multi-cursor motions', () => {
     h.keys('l')
     expect(h.fake.cursors()).toEqual([{ line: 1, column: 5 }])
     expect(h.fake.selection()).toMatchObject({ startColumn: 5, endColumn: 5 })
+  })
+
+  it('collapses each selection toward its own directional edge', () => {
+    const h = createVimHarness(['alpha', 'bravo', 'charlie', 'delta', 'echo'])
+    setRanges(h.fake, drag({ line: 1, column: 2 }, { line: 2, column: 3 }), caret(4, 1))
+    h.keys('j')
+    expect(h.fake.cursors()).toEqual([
+      { line: 3, column: 3 },
+      { line: 5, column: 1 },
+    ])
   })
 })
 
@@ -210,6 +239,80 @@ describe('single non-empty mouse selection', () => {
     h.keys('<Esc>')
     expect(h.fake.selections()).toHaveLength(1)
     expect(h.fake.selections()[0]).toMatchObject({ startColumn: 1, endColumn: 3 })
+  })
+
+  it('moves j below the selection and k above it', () => {
+    const h = createVimHarness(['alpha beta', 'gamma delta', 'epsilon zeta', 'eta theta', ''])
+    setRanges(h.fake, drag({ line: 2, column: 3 }, { line: 3, column: 5 }))
+    h.keys('j')
+    expect(h.fake.cursors()).toEqual([{ line: 4, column: 5 }])
+    expect(h.fake.selection()).toEqual({
+      startLineNumber: 4,
+      startColumn: 5,
+      endLineNumber: 4,
+      endColumn: 5,
+    })
+
+    setRanges(h.fake, drag({ line: 2, column: 3 }, { line: 3, column: 5 }))
+    h.keys('k')
+    expect(h.fake.cursors()).toEqual([{ line: 1, column: 3 }])
+  })
+
+  it('uses the normalized edges even when the selection was dragged upward', () => {
+    const h = createVimHarness(['alpha beta', 'gamma delta', 'epsilon zeta', 'eta theta', ''])
+    setRanges(h.fake, drag({ line: 3, column: 5 }, { line: 2, column: 3 }))
+    h.keys('j')
+    expect(h.fake.cursors()).toEqual([{ line: 4, column: 5 }])
+
+    setRanges(h.fake, drag({ line: 3, column: 5 }, { line: 2, column: 3 }))
+    h.keys('k')
+    expect(h.fake.cursors()).toEqual([{ line: 1, column: 3 }])
+  })
+
+  it('treats ArrowUp / ArrowDown like k / j for a selection', () => {
+    const h = createVimHarness(['abcdefghij', 'klmnopqrst', 'uvwxyzabcd'])
+    setRanges(h.fake, range(2, 3, 7))
+    h.keys('<Down>')
+    expect(h.fake.cursors()).toEqual([{ line: 3, column: 7 }])
+
+    setRanges(h.fake, range(2, 3, 7))
+    h.keys('<Up>')
+    expect(h.fake.cursors()).toEqual([{ line: 1, column: 3 }])
+  })
+
+  it('applies a count from the directional edge', () => {
+    const h = createVimHarness(['l1', 'l2', 'l3', 'l4', 'l5', 'l6', 'l7', 'l8'])
+    setRanges(h.fake, drag({ line: 5, column: 2 }, { line: 6, column: 2 }))
+    h.keys('2j')
+    expect(h.fake.cursors()).toEqual([{ line: 8, column: 2 }])
+
+    setRanges(h.fake, drag({ line: 5, column: 2 }, { line: 6, column: 2 }))
+    h.keys('2k')
+    expect(h.fake.cursors()).toEqual([{ line: 3, column: 2 }])
+  })
+
+  it('uses the same edges for gj / gk display rows', () => {
+    const h = createVimHarness(['abcdefghijklm', 'abcdefghij'], { wrapWidth: 5 })
+    setRanges(h.fake, drag({ line: 1, column: 7 }, { line: 1, column: 12 }))
+    h.keys('gj')
+    expect(h.fake.cursors()).toEqual([{ line: 2, column: 2 }])
+
+    setRanges(h.fake, drag({ line: 1, column: 7 }, { line: 1, column: 12 }))
+    h.keys('gk')
+    expect(h.fake.cursors()).toEqual([{ line: 1, column: 2 }])
+  })
+
+  it('folds to the top edge when k cannot move', () => {
+    const h = createVimHarness(['abc', 'def', 'ghi'])
+    setRanges(h.fake, drag({ line: 1, column: 2 }, { line: 2, column: 3 }))
+    h.keys('k')
+    expect(h.fake.cursors()).toEqual([{ line: 1, column: 2 }])
+    expect(h.fake.selection()).toEqual({
+      startLineNumber: 1,
+      startColumn: 2,
+      endLineNumber: 1,
+      endColumn: 2,
+    })
   })
 })
 
