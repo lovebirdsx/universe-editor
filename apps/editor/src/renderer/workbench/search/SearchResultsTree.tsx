@@ -285,12 +285,14 @@ export const SearchResultsTree = forwardRef<SearchResultsTreeHandle, SearchResul
       [focusMemoryKey],
     )
     useEffect(() => {
-      const d = model.onDidChangeSelection(() => {
-        const focusedId = model.focused
-        if (focusedId === null) return
-        const node = nodeByIdRef.current.get(focusedId)
-        if (node) rememberNodeFocus(node)
-      })
+      const d = markAsSingleton(
+        model.onDidChangeSelection(() => {
+          const focusedId = model.focused
+          if (focusedId === null) return
+          const node = nodeByIdRef.current.get(focusedId)
+          if (node) rememberNodeFocus(node)
+        }),
+      )
       return () => d.dispose()
     }, [model, rememberNodeFocus])
 
