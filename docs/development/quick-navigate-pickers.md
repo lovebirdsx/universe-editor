@@ -56,10 +56,22 @@
 - **面板处理顺序**：命中即 `preventDefault`（没有可移除行也吞，避免打出字符）；先走 `onItemRemove && canRemove(item)` → `removeItem`，否则找当前项 `buttons` 里 `role: 'remove'` 的按钮 → `state.onTriggerItemButton`。两者都不存在就是无副作用的 no-op：不 accept、不关闭面板、不触发齿轮。
 - **`role: 'remove'` 是显式语义标记**（platform `IQuickPickItemButton`），不要靠图标 id、tooltip 或按钮顺序猜操作；命令面板只给最近使用行的 × 标它，齿轮不标。
 - **全局按键放行**：Quick Input 可见时，`useGlobalKeybindingHandler` 必须用同一判定把 `Alt+C` 留给面板，否则用户或扩展注册的同键全局命令会先吞掉它；面板外不接管该键。
-- **locked 态不额外放宽**：`Ctrl+Tab` 按住 Ctrl 时仍用 `Ctrl+X`；先按 Enter 解锁、松开 Ctrl 后 `Alt+C` 才可用。视图行 `removable: false`，按了不做事。
+- **locked 态**：`Ctrl+Tab` 按住 Ctrl 时用 `Ctrl+X` / `Ctrl+C`；`Alt+S` 按住 Alt 时用 `Alt+C`（Alt 手势的 C 关闭见下节）。`Ctrl+Tab` 解锁后 `Alt+C` 仍可用；`Alt+S` 解锁后 `Alt+C` 被吞掉但不执行（开启修饰键不再作为移除手势）。视图行 `removable: false`，按了不做事。
+
+## 修饰键 + C：锁定态关闭高亮项
+
+两个 quick-navigate picker 在锁定态支持 `<打开列表的修饰键>+C`：`Ctrl+Tab` 下是 `Ctrl+C`，`Alt+S` 下是 `Alt+C`。语义与行尾 × 相同，复用 `onItemRemove`：
+
+- **判定单一来源**：`removeShortcut.ts` 的 `isQuickNavigateRemoveShortcut(e, modifier)`。Ctrl 变体要求 `ctrlKey` 且无 `Alt`/`Meta`/`Shift`、非 AltGraph；Alt 变体沿用 `isAltRemoveShortcut`。全局 dispatcher 无需新增放行：`Ctrl+C` 已在 `isQuickInputNativeEditingKey` 白名单，`Alt+C` 已由 `isAltRemoveShortcut` 放行。
+- **仅锁定态**：分支位于 `QuickInputPanel` 的 `locked` 块内。Enter 解锁后 `Ctrl+C` 恢复原生复制、裸 `c` 进入过滤；`Alt+S` 的 `Alt+C` 在解锁后被通用 Alt+C 分支吞掉但不执行。
+- **异步移除**：宿主返回 `Promise<boolean>` 时，常见于关闭确认框或跨窗口 IPC，行保持可见直到 settle；`false`/reject 保留行。`removable: false` 的行不响应。
+- **不自动重复**：`e.repeat` 为真时只吞键、不调用 `removeItem`，避免按住 C 连关多行。
+- **松手竞态**：移除 pending 期间松开修饰键不会 accept 高亮行。否则 `Alt+S` 跨窗口关闭还在途中时，用户松手会把同一行（或下一行）reveal 回来，刚关闭的会话可能被重新 resume。
+- **提示行**：`onItemRemove` 存在时在锁定提示后追加 `{modifier}+C to close`（key `quickInput.quickNavigateRemoveHint`）。
+- **`Alt+S` 会话关闭的宿主语义**：关闭标签页并停止运行，不删除历史（见 `agentSessionActions.ts` 的 `runSwitchSession` 与 `RendererSessionsService.closeSession`）；运行中的会话先确认，跨窗口经 `ISessionSwitcherService.closeSession` 路由，失败保留行。
 
 ## 验证
 
-- 手势只有**真实按键** e2e 守得住：`apps/editor/e2e/specs/agents/sessionSwitcherQuickNavigate.spec.ts`。
-- `Alt+C` 的两条真实路径：`search/commandPaletteItemButtons.spec.ts`（鼠标 × / 键盘 Alt+C 参数化）与 `search/quickOpenRecentTargets.spec.ts`（视图行无操作；解锁后关闭非脏编辑器且列表保持打开）。
-- 面板侧由 `packages/workbench-ui/src/__tests__/QuickInput.test.tsx` 的 `quick navigate locked mode` describe 覆盖。
+- 手势只有**真实按键** e2e 守得住：`apps/editor/e2e/specs/agents/sessionSwitcherQuickNavigate.spec.ts`（含 Alt+C 关闭会话）。
+- `Alt+C` 的两条真实路径：`search/commandPaletteItemButtons.spec.ts`（鼠标 × / 键盘 Alt+C 参数化）与 `search/quickOpenRecentTargets.spec.ts`（视图行无操作；解锁后关闭非脏编辑器且列表保持打开）；`Ctrl+C` 锁定态关闭编辑器同在该 spec。
+- 面板侧由 `packages/workbench-ui/src/__tests__/QuickInput.test.tsx` 的 `quick navigate locked mode` 与 `quick-navigate remove-C shortcut` describe 覆盖。

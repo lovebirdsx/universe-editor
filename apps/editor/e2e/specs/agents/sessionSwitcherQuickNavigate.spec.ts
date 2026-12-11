@@ -155,6 +155,61 @@ test.describe('@p0 Alt+S quick-navigate', () => {
     await expect.poll(() => activeEditorUri(page)).toBe(uriByPrompt.get(target))
   })
 
+  // Alt+C 在锁定态关闭高亮会话：关闭标签页并停止运行，但历史保留；面板保持打开。
+  test('Alt+C closes the highlighted session and keeps the switcher open @p0', async ({
+    page,
+    workbench,
+  }) => {
+    await workbench.waitForRestored()
+    await page.evaluate(([id, p]) => window.__E2E__!.installAcpEchoAgent(id, p), [
+      'echo',
+      ECHO_AGENT_PATH,
+    ] as const)
+
+    const prompts = ['SESSION-ALPHA', 'SESSION-BETA'] as const
+    const uriByPrompt = new Map<string, string>()
+    for (const [i, prompt] of prompts.entries()) {
+      uriByPrompt.set(prompt, await newEchoSession(page, i + 1, prompt))
+      await expect
+        .poll(() => page.evaluate(() => window.__E2E__!.getAcpSessionStatus()))
+        .toBe('idle')
+    }
+    const historyBefore = await page.evaluate(() => window.__E2E__!.getAcpHistoryCount())
+
+    await openHoldingAlt(page)
+    await workbench.quickInput.waitForVisible()
+    const labels = await waitForRows(page, prompts)
+    expect(labels).toHaveLength(prompts.length)
+
+    const currentIdx = labels.findIndex((l) => l.includes('SESSION-BETA'))
+    const targetIdx = (currentIdx + 1) % labels.length
+    await expect.poll(() => selectedRowIndex(page)).toBe(targetIdx)
+    const target = prompts.find((p) => labels[targetIdx]!.includes(p))
+    if (target === undefined) throw new Error(`no prompt matched row "${labels[targetIdx]}"`)
+    const targetUri = uriByPrompt.get(target)!
+
+    await page.keyboard.press('c')
+
+    await expect
+      .poll(() => page.evaluate(() => window.__E2E__!.getAcpSessionCount()))
+      .toBe(prompts.length - 1)
+    await expect
+      .poll(() =>
+        page.evaluate((uri) => window.__E2E__!.getActiveGroupEditorUris().includes(uri), targetUri),
+      )
+      .toBe(false)
+    // 行消失、面板仍打开且保持锁定态；历史不清除（关闭 ≠ 删除）。
+    await expect
+      .poll(async () => (await rowLabels(page)).some((l) => l.includes(target)))
+      .toBe(false)
+    await expect(workbench.quickInput.dialog).toBeVisible()
+    await expect(workbench.quickInput.input).toHaveAttribute('readonly', '')
+    expect(await page.evaluate(() => window.__E2E__!.getAcpHistoryCount())).toBe(historyBefore)
+
+    await page.keyboard.press('Escape')
+    await workbench.quickInput.waitForHidden()
+  })
+
   test('Enter hands the field over for filtering instead of switching @p0', async ({
     page,
     workbench,

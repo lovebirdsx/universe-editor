@@ -43,6 +43,7 @@ import {
   PreviousEditorAction,
   QuickOpenRecentEditorAction,
   QuickOpenRecentEditorReverseAction,
+  removeRecentTargetItem,
   SplitEditorDownAction,
   SplitEditorLeftAction,
   SplitEditorRightAction,
@@ -60,6 +61,7 @@ import type {
   IRecentTargetsService,
   RecentTarget,
 } from '../../services/editor/RecentTargetsService.js'
+import { encodeEditorPickId } from '../../services/editor/RecentTargetsService.js'
 
 class TestEditor extends EditorInput {
   constructor(private readonly _name: string) {
@@ -1111,5 +1113,76 @@ describe('quick-open recent targets', () => {
       expect(entry).toBeDefined()
       expect((entry as { when?: unknown }).when).toBeUndefined()
     }
+  })
+
+  function makeDialog(choice: 'primary' | 'secondary' | 'cancel' = 'cancel') {
+    const confirm = vi.fn(async () => ({ confirmed: choice !== 'cancel', choice }))
+    return { confirm } as unknown as IDialogService & { confirm: typeof confirm }
+  }
+
+  function editorItem(svc: EditorGroupsService, editor: TestEditor) {
+    return buildRecentTargetPickItems(
+      makeRecentTargets([{ kind: 'editor', editor, group: svc.activeGroup }]),
+      makeViewDescriptors({}),
+    )[0]!
+  }
+
+  it('refuses to remove view rows even when called directly', () => {
+    const item = buildRecentTargetPickItems(
+      makeRecentTargets([viewTarget('tree')]),
+      makeViewDescriptors({ tree: explorerContainer }),
+    )[0]!
+    const dialog = makeDialog()
+    expect(removeRecentTargetItem(item, new EditorGroupsService(), dialog)).toBe(false)
+    expect(dialog.confirm).not.toHaveBeenCalled()
+  })
+
+  it('treats an already-gone editor row as removed', () => {
+    const svc = new EditorGroupsService()
+    const item = {
+      id: encodeEditorPickId(svc.activeGroup.id, 'file:///ws/gone.ts'),
+      label: 'Gone',
+    }
+    expect(removeRecentTargetItem(item, svc, makeDialog())).toBe(true)
+  })
+
+  it('closes a clean editor without a prompt and reports success', async () => {
+    const svc = new EditorGroupsService()
+    const editor = new TestEditor('clean')
+    svc.activeGroup.openEditor(editor)
+    const dialog = makeDialog()
+
+    await expect(
+      Promise.resolve(removeRecentTargetItem(editorItem(svc, editor), svc, dialog)),
+    ).resolves.toBe(true)
+    expect(svc.activeGroup.editors).not.toContain(editor)
+    expect(dialog.confirm).not.toHaveBeenCalled()
+  })
+
+  it('keeps the row when the dirty-close prompt is cancelled', async () => {
+    const svc = new EditorGroupsService()
+    const editor = new TestEditor('dirty')
+    editor.isDirty = true
+    svc.activeGroup.openEditor(editor)
+    const dialog = makeDialog('cancel')
+
+    await expect(
+      Promise.resolve(removeRecentTargetItem(editorItem(svc, editor), svc, dialog)),
+    ).resolves.toBe(false)
+    expect(svc.activeGroup.editors).toContain(editor)
+    expect(dialog.confirm).toHaveBeenCalledTimes(1)
+  })
+
+  it("closes a dirty editor on Don't Save", async () => {
+    const svc = new EditorGroupsService()
+    const editor = new TestEditor('dirty-discard')
+    editor.isDirty = true
+    svc.activeGroup.openEditor(editor)
+    const dialog = makeDialog('secondary')
+
+    await expect(
+      Promise.resolve(removeRecentTargetItem(editorItem(svc, editor), svc, dialog)),
+    ).resolves.toBe(true)
+    expect(svc.activeGroup.editors).not.toContain(editor)
   })
 })

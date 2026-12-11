@@ -1294,6 +1294,7 @@ export const ZH_CN_MESSAGES: MessageMap = {
   'quickInput.noResults': '没有结果',
   'quickInput.prefixHint': "输入 '{prefix}' 后接命令名称",
   'quickInput.quickNavigateHint': '松开 {modifier} 打开选中项 · 按 Enter 输入过滤',
+  'quickInput.quickNavigateRemoveHint': '{modifier}+C 关闭高亮项',
   'quickInput.removeFromList': '从列表中移除',
 
   // --- Settings ---
@@ -3963,6 +3964,11 @@ export const ZH_CN_MESSAGES: MessageMap = {
   'agent.configureSideTaskModel.noOptions':
     '该 Agent 还没有缓存的配置项——请先与它开一个会话，然后在这里为新建侧边任务配置模型。',
   'agent.configureSideTaskModel.pickAgent': '选择要配置哪个 Agent 的侧边任务模型',
+  'agent.closeSession.confirmMessage': '关闭会话“{title}”？',
+  'agent.closeSession.confirmDetail':
+    'Agent 仍在工作。关闭会话会停止它；会话历史会保留，可从 Sessions 列表恢复。',
+  'agent.closeSession.confirmOk': '关闭',
+  'agent.closeSession.confirmCancel': '取消',
   'agent.switchSession.placeholder': '切换到任意窗口中的会话',
   'agent.switchSession.untitled': '未命名',
 

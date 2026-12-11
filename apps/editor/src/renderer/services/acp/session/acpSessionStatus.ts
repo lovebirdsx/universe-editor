@@ -119,16 +119,21 @@ export function isTurnDisplayStatus(status: AcpSessionDisplayStatus): boolean {
  * one-shot snapshot.
  */
 export function isSessionWorking(session: IAcpSession, r?: IReader): boolean {
-  switch (computeSessionDisplayStatus(session, r)) {
+  return isWorkingSessionStatus(computeSessionDisplayStatus(session, r))
+}
+
+/**
+ * String form of {@link isSessionWorking} for wire summaries whose status is a
+ * serialized `AcpSessionDisplayStatus` (the cross-window session switcher).
+ */
+export function isWorkingSessionStatus(status: string): boolean {
+  switch (status) {
     case 'connecting':
     case 'running':
     case 'ask':
     case 'background':
       return true
-    case 'idle':
-    case 'errored':
-    case 'dormant':
-    case 'closed':
+    default:
       return false
   }
 }

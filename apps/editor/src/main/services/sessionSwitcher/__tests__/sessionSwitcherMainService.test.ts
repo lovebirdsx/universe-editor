@@ -4,6 +4,7 @@
 
 import { describe, it, expect, vi } from 'vitest'
 import {
+  CLOSE_TIMEOUT_MS,
   SessionSwitcherMainService,
   createWindowScopedSessionSwitcher,
   summarizeRunningSessionsForPrompt,
@@ -22,6 +23,7 @@ function rendererStub(
     _serviceBrand: undefined,
     listSessions: () => (sessions instanceof Promise ? sessions : Promise.resolve(sessions)),
     reveal: () => Promise.resolve(),
+    closeSession: () => Promise.resolve(true),
   }
 }
 
@@ -116,6 +118,7 @@ describe('SessionSwitcherMainService', () => {
         _serviceBrand: undefined,
         listSessions: () => Promise.resolve([]),
         reveal,
+        closeSession: () => Promise.resolve(false),
       },
       getWorkspaceName: () => 'projA',
       focus,
@@ -129,6 +132,75 @@ describe('SessionSwitcherMainService', () => {
   it('reveal is a no-op for an unknown window', async () => {
     const svc = new SessionSwitcherMainService()
     await expect(svc.reveal(99, 'x')).resolves.toBeUndefined()
+  })
+
+  it('closeSession routes to the owning window without focusing it', async () => {
+    const svc = new SessionSwitcherMainService()
+    const focus = vi.fn()
+    const closeSession = vi.fn(() => Promise.resolve(true))
+    svc.registerWindow(7, {
+      rendererSessions: { ...rendererStub([]), closeSession },
+      getWorkspaceName: () => 'projA',
+      focus,
+    })
+
+    await expect(svc.closeSession(7, 'sess-1')).resolves.toBe(true)
+    expect(closeSession).toHaveBeenCalledWith('sess-1')
+    expect(focus).not.toHaveBeenCalled()
+  })
+
+  it('closeSession reports false for an unknown window', async () => {
+    const svc = new SessionSwitcherMainService()
+    await expect(svc.closeSession(99, 'x')).resolves.toBe(false)
+  })
+
+  it('closeSession reports false when the renderer rejects', async () => {
+    const svc = new SessionSwitcherMainService()
+    svc.registerWindow(7, {
+      rendererSessions: {
+        ...rendererStub([]),
+        closeSession: () => Promise.reject(new Error('dead')),
+      },
+      getWorkspaceName: () => 'projA',
+      focus: () => {},
+    })
+
+    await expect(svc.closeSession(7, 'x')).resolves.toBe(false)
+  })
+
+  it('closeSession reports false when the renderer times out', async () => {
+    vi.useFakeTimers()
+    try {
+      const svc = new SessionSwitcherMainService()
+      svc.registerWindow(7, {
+        rendererSessions: {
+          ...rendererStub([]),
+          closeSession: () => new Promise<boolean>(() => {}),
+        },
+        getWorkspaceName: () => 'projA',
+        focus: () => {},
+      })
+
+      const pending = svc.closeSession(7, 'x')
+      await vi.advanceTimersByTimeAsync(CLOSE_TIMEOUT_MS)
+      await expect(pending).resolves.toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('scoped facade forwards closeSession to the target window', async () => {
+    const svc = new SessionSwitcherMainService()
+    const closeSession = vi.fn(() => Promise.resolve(false))
+    svc.registerWindow(7, {
+      rendererSessions: { ...rendererStub([]), closeSession },
+      getWorkspaceName: () => 'projA',
+      focus: () => {},
+    })
+
+    const scoped = createWindowScopedSessionSwitcher(svc, 1)
+    await expect(scoped.closeSession(7, 'sess-1')).resolves.toBe(false)
+    expect(closeSession).toHaveBeenCalledWith('sess-1')
   })
 
   it('aggregates counts across windows and rebroadcasts on change', async () => {

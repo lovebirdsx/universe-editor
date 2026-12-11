@@ -44,6 +44,7 @@ import {
 import type { IAcpSession } from '../services/acp/session/acpSessionModel.js'
 import { IAcpAgentRegistry, agentIconId } from '../services/acp/acpAgentRegistry.js'
 import { IAcpChatWidgetService } from '../services/acp/session/acpChatWidgetService.js'
+import { isWorkingSessionStatus } from '../services/acp/session/acpSessionStatus.js'
 import {
   collectSideTaskDescendants,
   directSideTaskChildren,
@@ -782,6 +783,7 @@ export class RefreshAgentSessionsAction extends Action2 {
 interface SessionSwitchPickItem extends IQuickPickItem {
   readonly windowId: number
   readonly sessionId: string
+  readonly status: string
 }
 
 export class SwitchSessionAction extends Action2 {
@@ -846,6 +848,7 @@ async function runSwitchSession(accessor: ServicesAccessor, reverse: boolean): P
   try {
     const switcher = accessor.get(ISessionSwitcherService)
     const quickInput = accessor.get(IQuickInputService)
+    const dialogService = accessor.get(IDialogService)
     const activeSessionId = accessor.get(IAcpSessionService).activeSession.get()?.id
     const sessions = await switcher.getAllSessions()
     if (sessions.length === 0) return
@@ -859,7 +862,14 @@ async function runSwitchSession(accessor: ServicesAccessor, reverse: boolean): P
       statusIconId: s.status,
       windowId: s.windowId,
       sessionId: s.sessionId,
+      status: s.status,
     }))
+    const targetById = new Map(items.map((item) => [item.id, item]))
+    // A close round trip (or its confirm dialog) can outlive the picker's
+    // locked state: if the user releases Alt while it is in flight, the release
+    // must not reveal — and thereby re-resume — the session being closed.
+    const closing = new Map<string, Promise<boolean>>()
+    const closedIds = new Set<string>()
     // The current session only anchors the initial highlight. `initialSelectionIndex` is
     // the single source of it — a quick-navigate picker ignores `activeItemId` outright,
     // so passing one as well would just be a second, dead description of the same thing.
@@ -871,8 +881,46 @@ async function runSwitchSession(accessor: ServicesAccessor, reverse: boolean): P
         triggerKey: 's',
         initialSelectionIndex: computeInitialSelectionIndex(items, currentItemId, reverse),
       },
+      onItemRemove: (item) => {
+        const target = targetById.get(item.id)
+        if (target === undefined) return false
+        const pending = (async (): Promise<boolean> => {
+          try {
+            // Closing a working session cancels its turn and stops background
+            // tasks, same as closing its tab — confirm first.
+            if (isWorkingSessionStatus(target.status)) {
+              const result = await dialogService.confirm({
+                message: localize('agent.closeSession.confirmMessage', 'Close session "{title}"?', {
+                  title: target.label,
+                }),
+                detail: localize(
+                  'agent.closeSession.confirmDetail',
+                  'The agent is still working. Closing the session stops it; its history is kept and can be resumed from the Sessions list.',
+                ),
+                primaryButton: localize('agent.closeSession.confirmOk', 'Close'),
+                cancelButton: localize('agent.closeSession.confirmCancel', 'Cancel'),
+                type: 'warning',
+              })
+              if (!result.confirmed) return false
+            }
+            const closed = await switcher.closeSession(target.windowId, target.sessionId)
+            if (closed) closedIds.add(target.id)
+            return closed
+          } catch {
+            return false
+          } finally {
+            closing.delete(target.id)
+          }
+        })()
+        closing.set(target.id, pending)
+        return pending
+      },
     })
     if (!pick) return
+    if (closedIds.has(pick.id)) return
+    const pendingClose = closing.get(pick.id)
+    // A failed/cancelled close keeps the row, so a release still opens it.
+    if (pendingClose !== undefined && (await pendingClose)) return
     await switcher.reveal(pick.windowId, pick.sessionId)
   } finally {
     switchSessionInFlight = false

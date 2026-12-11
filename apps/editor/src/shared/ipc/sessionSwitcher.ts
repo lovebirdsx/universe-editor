@@ -46,6 +46,13 @@ export interface ISessionSwitcherService {
   getAllSessions(): Promise<readonly SessionSummary[]>
   /** Focus the owning window and open the session in its editor area. */
   reveal(windowId: number, sessionId: string): Promise<void>
+  /**
+   * Close (NOT delete) one session in its owning window: stop the live instance
+   * and close its session editor tabs. The history row stays resumable.
+   * Returns false when the window is gone, the renderer rejects/times out, or
+   * the renderer does not know the id. Never focuses the owning window.
+   */
+  closeSession(windowId: number, sessionId: string): Promise<boolean>
   /** Aggregate running/ask counts across every open window. */
   getSessionCounts(): Promise<SessionStatusCounts>
   /**
@@ -65,6 +72,8 @@ export interface IRendererSessionsService {
   readonly _serviceBrand: undefined
   listSessions(): Promise<readonly RendererSessionSummary[]>
   reveal(sessionId: string): Promise<void>
+  /** Close one of this window's sessions (live or dormant tab). False if unknown. */
+  closeSession(sessionId: string): Promise<boolean>
 }
 
 export const IRendererSessionsService =

@@ -899,13 +899,20 @@ describe('session command menu registration', () => {
   })
 })
 
-function sessionSummary(windowId: number, sessionId: string, title: string): SessionSummary {
-  return { windowId, sessionId, title, status: 'idle', agentId: 'fake', workspaceName: 'ws' }
+function sessionSummary(
+  windowId: number,
+  sessionId: string,
+  title: string,
+  status = 'idle',
+): SessionSummary {
+  return { windowId, sessionId, title, status, agentId: 'fake', workspaceName: 'ws' }
 }
 
 interface SwitchHarness {
   readonly pick: MockInstance
   readonly reveal: MockInstance
+  readonly closeSession: MockInstance
+  readonly confirm: MockInstance
   run(commandId: string): Promise<void>
   dispose(): void
 }
@@ -916,14 +923,24 @@ function makeSwitchHarness(
   pickResult: unknown = undefined,
   /** Overridable so a test can hold the command inside the session fan-out. */
   getAllSessions: () => Promise<readonly SessionSummary[]> = async () => sessions,
+  options: {
+    readonly closeSession?: (windowId: number, sessionId: string) => Promise<boolean>
+    readonly confirmed?: boolean
+  } = {},
 ): SwitchHarness {
   const pick = vi.fn().mockResolvedValue(pickResult)
   const reveal = vi.fn().mockResolvedValue(undefined)
+  const closeSession = vi.fn(options.closeSession ?? (() => Promise.resolve(true)))
+  const confirm = vi.fn(async () => ({
+    confirmed: options.confirmed ?? true,
+    choice: options.confirmed === false ? ('cancel' as const) : ('primary' as const),
+  }))
   const services = new ServiceCollection()
   services.set(ISessionSwitcherService, {
     _serviceBrand: undefined,
     getAllSessions: vi.fn(getAllSessions),
     reveal,
+    closeSession,
   } as unknown as ISessionSwitcherService)
   services.set(IAcpSessionService, {
     _serviceBrand: undefined,
@@ -935,6 +952,11 @@ function makeSwitchHarness(
     _serviceBrand: undefined,
     pick,
   } as unknown as IQuickInputService)
+  services.set(IDialogService, {
+    _serviceBrand: undefined,
+    confirm,
+    prompt: vi.fn(),
+  } as unknown as IDialogService)
   const inst = new InstantiationService(services)
   const disposables: IDisposable[] = [
     registerAction2(SwitchSessionAction),
@@ -943,6 +965,8 @@ function makeSwitchHarness(
   return {
     pick,
     reveal,
+    closeSession,
+    confirm,
     run: async (commandId) => {
       await inst.invokeFunction((accessor) =>
         Promise.resolve(CommandsRegistry.getCommand(commandId)!.handler(accessor)),
@@ -958,6 +982,7 @@ function makeSwitchHarness(
 function pickOptions(pick: MockInstance): {
   activeItemId?: string
   quickNavigate?: { modifier: string; triggerKey?: string; initialSelectionIndex?: number }
+  onItemRemove?: (item: { id: string; label: string }) => boolean | void | Promise<boolean | void>
 } {
   const call = pick.mock.calls[0] as readonly [unknown, Record<string, never>] | undefined
   return (call?.[1] ?? {}) as never
@@ -978,6 +1003,21 @@ describe('SwitchSessionAction', () => {
   ): SwitchHarness => {
     harness = makeSwitchHarness(sessions, activeSessionId, pickResult)
     return harness
+  }
+
+  const makeWith = (
+    sessions: readonly SessionSummary[],
+    activeSessionId: string | undefined,
+    options: Parameters<typeof makeSwitchHarness>[4],
+  ): SwitchHarness => {
+    harness = makeSwitchHarness(sessions, activeSessionId, undefined, async () => sessions, options)
+    return harness
+  }
+
+  const removeRow = (h: SwitchHarness, id: string) => {
+    const remove = pickOptions(h.pick).onItemRemove
+    expect(remove).toBeDefined()
+    return Promise.resolve(remove!({ id, label: id }))
   }
 
   afterEach(() => {
@@ -1061,6 +1101,91 @@ describe('SwitchSessionAction', () => {
     await Promise.all([first, second])
 
     expect(h.pick).toHaveBeenCalledOnce()
+  })
+
+  it('closes an idle session through the picker remove handler without confirming', async () => {
+    const h = make()
+    await h.run(SwitchSessionAction.ID)
+
+    await expect(removeRow(h, '2.c')).resolves.toBe(true)
+
+    expect(h.confirm).not.toHaveBeenCalled()
+    expect(h.closeSession).toHaveBeenCalledWith(2, 'c')
+  })
+
+  it('confirms before closing a working session and keeps it on cancel', async () => {
+    const h = makeWith([sessionSummary(2, 'c', 'Session C', 'running')], 'b', { confirmed: false })
+    await h.run(SwitchSessionAction.ID)
+
+    await expect(removeRow(h, '2.c')).resolves.toBe(false)
+
+    expect(h.confirm).toHaveBeenCalledTimes(1)
+    expect(h.closeSession).not.toHaveBeenCalled()
+  })
+
+  it('closes a working session when the confirmation is accepted', async () => {
+    const h = makeWith([sessionSummary(2, 'c', 'Session C', 'ask')], 'b', { confirmed: true })
+    await h.run(SwitchSessionAction.ID)
+
+    await expect(removeRow(h, '2.c')).resolves.toBe(true)
+
+    expect(h.confirm).toHaveBeenCalledTimes(1)
+    expect(h.closeSession).toHaveBeenCalledWith(2, 'c')
+  })
+
+  it('keeps the row when the cross-window close reports failure', async () => {
+    const h = makeWith(SESSIONS, 'b', { closeSession: () => Promise.resolve(false) })
+    await h.run(SwitchSessionAction.ID)
+
+    await expect(removeRow(h, '2.c')).resolves.toBe(false)
+  })
+
+  it('keeps the row when the cross-window close rejects', async () => {
+    const h = makeWith(SESSIONS, 'b', {
+      closeSession: () => Promise.reject(new Error('dead')),
+    })
+    await h.run(SwitchSessionAction.ID)
+
+    await expect(removeRow(h, '2.c')).resolves.toBe(false)
+  })
+
+  it('does not reveal a session closed before the modifier release', async () => {
+    let resolvePick!: (value: unknown) => void
+    const h = make()
+    h.pick.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolvePick = resolve
+        }),
+    )
+    const running = h.run(SwitchSessionAction.ID)
+    await vi.waitFor(() => expect(h.pick).toHaveBeenCalledOnce())
+
+    await expect(removeRow(h, '2.c')).resolves.toBe(true)
+    resolvePick({ id: '2.c', label: 'Session C', windowId: 2, sessionId: 'c' })
+    await running
+
+    expect(h.closeSession).toHaveBeenCalledWith(2, 'c')
+    expect(h.reveal).not.toHaveBeenCalled()
+  })
+
+  it('still reveals a session whose close was refused', async () => {
+    let resolvePick!: (value: unknown) => void
+    const h = makeWith(SESSIONS, 'b', { closeSession: () => Promise.resolve(false) })
+    h.pick.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolvePick = resolve
+        }),
+    )
+    const running = h.run(SwitchSessionAction.ID)
+    await vi.waitFor(() => expect(h.pick).toHaveBeenCalledOnce())
+
+    await expect(removeRow(h, '2.c')).resolves.toBe(false)
+    resolvePick({ id: '2.c', label: 'Session C', windowId: 2, sessionId: 'c' })
+    await running
+
+    expect(h.reveal).toHaveBeenCalledWith(2, 'c')
   })
 
   it('binds both directions only while no picker is open', async () => {

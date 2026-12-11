@@ -19,6 +19,7 @@ import { IAcpChatWidgetService } from '../acp/session/acpChatWidgetService.js'
 import { revealSessionChat } from '../acp/session/revealSessionChat.js'
 import { computeSessionDisplayStatus } from '../acp/session/acpSessionStatus.js'
 import { resolveLiveSessionTitle } from '../acp/session/acpSessionTitle.js'
+import { closeSessionEditorTabs } from '../acp/session/sessionRemoval.js'
 import { IWindowFocusService } from '../windows/windowFocusService.js'
 
 export class RendererSessionsService implements IRendererSessionsService {
@@ -108,5 +109,42 @@ export class RendererSessionsService implements IRendererSessionsService {
     const entry = this._history.get(sessionId)
     if (entry === undefined) return
     revealSessionChat(target, entry.id, { agentId: entry.agentId })
+  }
+
+  async closeSession(sessionId: string): Promise<boolean> {
+    await this._history.initialize()
+    const live = this._sessions.getById(sessionId)
+    const ids = new Set<string>([sessionId])
+    if (live !== undefined) {
+      ids.add(live.id)
+      const durable = live.sessionIdOnAgent.get()
+      if (durable !== undefined) ids.add(durable)
+    }
+
+    // Resolve the tab ids BEFORE closing: once the live instance is gone the
+    // registry can no longer map a prior durable id onto it, and that tab would
+    // survive the close.
+    let hasTab = false
+    for (const group of this._groups.groups) {
+      for (const editor of group.editors) {
+        if (!(editor instanceof AcpSessionEditorInput)) continue
+        const direct = ids.has(editor.sessionId)
+        const resolvesToLive =
+          live !== undefined && this._sessions.getById(editor.sessionId)?.id === live.id
+        if (!direct && !resolvesToLive) continue
+        hasTab = true
+        ids.add(editor.sessionId)
+      }
+    }
+
+    const known = live !== undefined || hasTab || this._history.get(sessionId) !== undefined
+    if (!known) return false
+
+    // Close, NOT delete: the history row stays resumable. The lifecycle
+    // contribution closes live tabs off `onDidCloseSession`; dormant and
+    // prior-id-keyed tabs have no live instance and need the explicit sweep.
+    if (live !== undefined) await this._sessions.closeSession(live.id)
+    closeSessionEditorTabs(ids, this._groups)
+    return true
   }
 }

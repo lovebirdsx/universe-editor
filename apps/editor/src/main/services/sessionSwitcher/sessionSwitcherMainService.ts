@@ -34,6 +34,8 @@ export interface SessionSwitcherWindowEntry {
 
 /** Max wait for a single window's listSessions before it is skipped. */
 const LIST_TIMEOUT_MS = 1500
+/** Max wait for a window to close a session before reporting failure. */
+export const CLOSE_TIMEOUT_MS = 2000
 
 /**
  * Complete live-session snapshot for the `--agent-sessions` CLI. Unlike
@@ -104,6 +106,22 @@ export class SessionSwitcherMainService implements ISessionSwitcherService {
     }
   }
 
+  async closeSession(windowId: number, sessionId: string): Promise<boolean> {
+    const entry = this._windows.get(windowId)
+    if (!entry) return false
+    try {
+      // Deliberately no focus(): closing must not pull focus away from the
+      // picker gesture the user is in the middle of.
+      return (
+        (await withTimeout(entry.rendererSessions.closeSession(sessionId), CLOSE_TIMEOUT_MS)) ===
+        true
+      )
+    } catch {
+      // Renderer closing / hung / rejected: keep the row so the user can retry.
+      return false
+    }
+  }
+
   /**
    * Record one window's live counts and rebroadcast the aggregate. `windowId`
    * is injected by the window-scoped facade (the wire signature only carries
@@ -162,6 +180,7 @@ export function createWindowScopedSessionSwitcher(
     onDidChangeCounts: switcher.onDidChangeCounts,
     getAllSessions: () => switcher.getAllSessions(),
     reveal: (targetWindowId, sessionId) => switcher.reveal(targetWindowId, sessionId),
+    closeSession: (targetWindowId, sessionId) => switcher.closeSession(targetWindowId, sessionId),
     getSessionCounts: () => switcher.getSessionCounts(),
     reportSessionCounts: (counts) => switcher.reportSessionCounts(counts, windowId),
   }

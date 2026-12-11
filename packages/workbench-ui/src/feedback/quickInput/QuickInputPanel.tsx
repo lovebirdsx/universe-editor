@@ -31,7 +31,7 @@ import type {
 import { localize } from '@universe-editor/platform'
 import { ctrlNavigationDirection, ctrlNavigationKey } from '../../keybinding/ctrlNavigation.js'
 import { fuzzyScore, wordMatchField } from '../../text/fuzzyMatch.js'
-import { isAltRemoveShortcut } from './removeShortcut.js'
+import { isAltRemoveShortcut, isQuickNavigateRemoveShortcut } from './removeShortcut.js'
 import type { QuickPickState } from './quickInputViewModel.js'
 import { QuickInputProgress } from './QuickInputProgress.js'
 import styles from './QuickInput.module.css'
@@ -927,6 +927,10 @@ export function QuickPickPanel({
   useLayoutEffect(() => {
     releaseAcceptRef.current = () => {
       if (!locked) return
+      // A removal (close confirmation / cross-window IPC) is still in flight:
+      // releasing the modifier must not accept the row being closed, nor the
+      // next row (Alt+S would re-reveal a session that is about to close).
+      if (pendingRemoveIdsRef.current.size > 0) return
       const item = sortedFiltered[focusedIdx]
       if (isSelectable(item)) accept([item], { ctrl: false, alt: false })
     }
@@ -998,6 +1002,29 @@ export function QuickPickPanel({
         setFocusedIdx((i) => nextSelectableIndex(sortedFiltered, i, step === 'down' ? 1 : -1))
         return
       }
+      // <opener modifier>+C removes the focused row, the close-gesture counterpart
+      // of <modifier>+X. Locked-only: after Enter hands the field over, Ctrl+C is
+      // a plain copy and a bare `c` must reach the filter.
+      if (
+        quickNavigate !== undefined &&
+        onItemRemove !== undefined &&
+        isQuickNavigateRemoveShortcut(e, quickNavigate.modifier)
+      ) {
+        const item = sortedFiltered[focusedIdx]
+        const removeTarget = isSelectable(item) && canRemove(item) ? item : undefined
+        if (removeTarget === undefined) {
+          // Alt must swallow even without a target: macOS Option+C otherwise
+          // composes "ç" into the read-only field. Ctrl+C falls through to the
+          // native copy shortcut when nothing is removable (e.g. a view row).
+          if (quickNavigate.modifier === 'alt') e.preventDefault()
+          return
+        }
+        e.preventDefault()
+        // Holding C auto-repeats; closing one editor/session per repeat would
+        // cascade through the list after the highlighted row disappears.
+        if (!e.repeat) removeItem(removeTarget)
+        return
+      }
       // Swallow printable characters (Space included): the field is readOnly, so they
       // would go nowhere anyway, and they must not double as the way out of the locked
       // state. Navigation keys, Delete, Ctrl+J/K and Ctrl+X fall through below.
@@ -1009,6 +1036,10 @@ export function QuickPickPanel({
     if (isAltRemoveShortcut(e)) {
       // 无可移除行时也阻止默认输入，避免 Option+C 插入字符。
       e.preventDefault()
+      // The Alt+S picker uses Alt as its opener modifier: once Enter unlocked the
+      // field, C belongs to typing and Alt+C must not close a session. Ctrl+Tab's
+      // unlocked Alt+C stays as-is — that is a different modifier, not this gesture.
+      if (quickNavigate?.modifier === 'alt' && !locked) return
       const item = sortedFiltered[focusedIdx]
       if (!isSelectable(item)) return
       if (onItemRemove && canRemove(item)) {
@@ -1403,6 +1434,16 @@ export function QuickPickPanel({
             'quickInput.quickNavigateHint',
             'Release {modifier} to open · Enter to type a filter',
             { modifier: QUICK_NAVIGATE_MODIFIERS[quickNavigate.modifier].label },
+          )}
+          {onItemRemove !== undefined && (
+            <>
+              {' · '}
+              {localize(
+                'quickInput.quickNavigateRemoveHint',
+                '{modifier}+C to close the highlighted item',
+                { modifier: QUICK_NAVIGATE_MODIFIERS[quickNavigate.modifier].label },
+              )}
+            </>
           )}
         </div>
       )}

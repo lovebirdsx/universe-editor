@@ -69,6 +69,25 @@ async function selectOnlyRow(page: Page, workbench: WorkbenchPO, query: string):
   return rows.first()
 }
 
+/**
+ * Walk the locked highlight with Ctrl+J (Ctrl is already held down) until the
+ * named row is selected. The locked field cannot filter, so the keyboard is the
+ * only way to target a specific row.
+ */
+async function highlightWhileLocked(
+  page: Page,
+  workbench: WorkbenchPO,
+  name: RegExp,
+): Promise<Locator> {
+  const target = workbench.quickInput.dialog.getByRole('option').filter({ hasText: name })
+  await expect(target).toHaveCount(1)
+  for (let i = 0; i < 20; i++) {
+    if ((await target.getAttribute('aria-selected')) === 'true') return target
+    await page.keyboard.press('j')
+  }
+  throw new Error(`never highlighted a row matching ${name}`)
+}
+
 test.describe('@p0 quick open recent targets', () => {
   // Every test drives focus into Quick Input right after startup; the one-shot
   // bootstrap focus restore would otherwise steal it back mid-test.
@@ -262,6 +281,36 @@ test.describe('@p0 quick open recent targets', () => {
 
     await page.keyboard.press('Escape')
     await workbench.quickInput.waitForHidden()
+  })
+
+  // Ctrl+C 锁定态关闭高亮编辑器（与 Ctrl+X 同一移除入口），面板保持打开；
+  // Ctrl 仍按住，不能把这次按键当成「接受高亮行」。
+  test('Ctrl+C closes the highlighted non-dirty editor while locked', async ({
+    page,
+    workbench,
+  }) => {
+    await workbench.runCommand('workbench.action.openGlobalKeybindings')
+    await expect.poll(() => workbench.getContextKey<boolean>('inKeybindings')).toBe(true)
+    await expect
+      .poll(() => page.evaluate(() => window.__E2E__!.getActiveGroupEditorCount()))
+      .toBe(1)
+
+    await openSwitcherHoldingCtrl(page, workbench)
+    await highlightWhileLocked(page, workbench, /Keyboard Shortcuts/)
+
+    await page.keyboard.press('c')
+
+    // 编辑器真的被关掉：组内没有编辑器了，Keyboard Shortcuts 的上下文键也退回。
+    await expect
+      .poll(() => page.evaluate(() => window.__E2E__!.getActiveGroupEditorCount()))
+      .toBe(0)
+    await expect.poll(() => workbench.getContextKey<boolean>('inKeybindings')).toBe(false)
+    // 面板保持打开、仍处于锁定态，也没有把高亮行当作接受目标。
+    await expect(workbench.quickInput.dialog).toBeVisible()
+    await expect(workbench.quickInput.input).toHaveAttribute('readonly', '')
+    await expect(workbench.quickInput.input).toBeFocused()
+
+    await dismissSwitcher(page, workbench)
   })
 
   test('selecting an editor row still activates that editor', async ({ page, workbench }) => {

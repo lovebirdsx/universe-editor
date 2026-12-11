@@ -534,6 +534,23 @@ function resolveRecentPick(
   return { kind: 'editor', group, editor }
 }
 
+export function removeRecentTargetItem(
+  item: IQuickPickItem,
+  groups: IEditorGroupsService,
+  dialogService: IDialogService,
+): boolean | Promise<boolean> {
+  // Views have nothing to close; the panel already hides their ✕ via
+  // `removable: false`, this guards programmatic callers.
+  if (decodeViewPickId(item.id) !== undefined) return false
+  const target = resolveRecentPick(groups, item.id)
+  // A stale row is gone already: hiding it is an idempotent success.
+  if (target?.kind !== 'editor') return true
+  // Return the confirmation promise so the panel keeps the row visible while a
+  // dirty editor's Save/Don't Save/Cancel dialog is open, and when the user
+  // cancels the close.
+  return closeEditorWithConfirm(target.editor, target.group, dialogService)
+}
+
 async function runQuickOpenRecentEditor(
   accessor: ServicesAccessor,
   reverse: boolean,
@@ -564,14 +581,7 @@ async function runQuickOpenRecentEditor(
   const picked = await quickInput.pick(items, {
     placeholder: localize('quickOpenRecentEditor.placeholder', 'Recently Used Editors and Views'),
     quickNavigate: { modifier: 'ctrl', initialSelectionIndex },
-    onItemRemove: (item) => {
-      // Views have nothing to close; the panel already hides their ✕ via
-      // `removable: false`, this guards programmatic callers.
-      if (decodeViewPickId(item.id) !== undefined) return
-      const target = resolveRecentPick(groups, item.id)
-      if (target?.kind === 'editor')
-        void closeEditorWithConfirm(target.editor, target.group, dialogService)
-    },
+    onItemRemove: (item) => removeRecentTargetItem(item, groups, dialogService),
   })
   if (!picked) return
 

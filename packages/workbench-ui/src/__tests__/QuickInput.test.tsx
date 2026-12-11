@@ -1283,6 +1283,198 @@ describe('QuickPickPanel Alt+C remove shortcut', () => {
   })
 })
 
+describe('QuickPickPanel quick-navigate remove-C shortcut', () => {
+  type CtrlCEventInit = KeyboardEventInit & { modifierAltGraph?: boolean }
+  const fireC = (input: HTMLElement, init: CtrlCEventInit = {}) => {
+    const event = new KeyboardEvent('keydown', {
+      bubbles: true,
+      cancelable: true,
+      key: 'c',
+      ctrlKey: true,
+      ...init,
+    })
+    const getModifierState = event.getModifierState.bind(event)
+    vi.spyOn(event, 'getModifierState').mockImplementation((modifier: string) =>
+      modifier === 'AltGraph' ? (init.modifierAltGraph ?? false) : getModifierState(modifier),
+    )
+    fireEvent(input, event)
+    return event
+  }
+
+  const ctrlNavigateState = (extra: Partial<QuickPickState> = {}): QuickPickState =>
+    makeState({
+      prefix: undefined,
+      quickNavigate: { modifier: 'ctrl', initialSelectionIndex: 0 },
+      ...extra,
+    })
+
+  it('removes the highlighted row while the Ctrl gesture is locked', () => {
+    const onItemRemove = vi.fn()
+    const onAccept = vi.fn()
+    const onClose = vi.fn()
+    render(
+      <QuickPickPanel state={ctrlNavigateState({ onItemRemove, onAccept })} onClose={onClose} />,
+    )
+    const input = screen.getByTestId('quick-input-field')
+    fireEvent.keyDown(input, { key: 'ArrowDown' })
+
+    const event = fireC(input)
+
+    expect(event.defaultPrevented).toBe(true)
+    expect(onItemRemove).toHaveBeenCalledWith(items[1])
+    expect(screen.queryByText('Go to Line')).toBeNull()
+    expect(screen.getByText('Format Document')).toBeTruthy()
+    expect(onAccept).not.toHaveBeenCalled()
+    expect(onClose).not.toHaveBeenCalled()
+  })
+
+  it('leaves Ctrl+C alone after Enter unlocks the field', () => {
+    const onItemRemove = vi.fn()
+    render(<QuickPickPanel state={ctrlNavigateState({ onItemRemove })} onClose={() => undefined} />)
+    const input = screen.getByTestId('quick-input-field')
+    fireEvent.keyDown(input, { key: 'Enter' })
+
+    const event = fireC(input)
+
+    expect(onItemRemove).not.toHaveBeenCalled()
+    expect(event.defaultPrevented).toBe(false)
+  })
+
+  it('lets Ctrl+C through on a removable:false row', () => {
+    const onItemRemove = vi.fn()
+    render(
+      <QuickPickPanel
+        state={ctrlNavigateState({
+          items: [
+            { id: 'view.row', label: 'View Row', removable: false },
+            { id: 'editor.row', label: 'Editor Row' },
+          ],
+          onItemRemove,
+        })}
+        onClose={() => undefined}
+      />,
+    )
+
+    const event = fireC(screen.getByTestId('quick-input-field'))
+
+    expect(onItemRemove).not.toHaveBeenCalled()
+    expect(event.defaultPrevented).toBe(false)
+  })
+
+  it.each<[string, CtrlCEventInit, boolean]>([
+    // A bare printable key is swallowed by the locked field on purpose.
+    ['plain c', { ctrlKey: false }, true],
+    ['Ctrl+Alt+C', { altKey: true }, false],
+    ['Ctrl+Shift+C', { shiftKey: true }, false],
+    ['Ctrl+Meta+C', { metaKey: true }, false],
+  ])('%s does not trigger row removal', (_name, init, prevented) => {
+    const onItemRemove = vi.fn()
+    render(<QuickPickPanel state={ctrlNavigateState({ onItemRemove })} onClose={() => undefined} />)
+    const event = fireC(screen.getByTestId('quick-input-field'), init)
+    expect(onItemRemove).not.toHaveBeenCalled()
+    expect(event.defaultPrevented).toBe(prevented)
+  })
+
+  it('does not remove when AltGraph is active', () => {
+    const onItemRemove = vi.fn()
+    render(<QuickPickPanel state={ctrlNavigateState({ onItemRemove })} onClose={() => undefined} />)
+    const event = fireC(screen.getByTestId('quick-input-field'), { modifierAltGraph: true })
+    expect(onItemRemove).not.toHaveBeenCalled()
+    expect(event.defaultPrevented).toBe(false)
+  })
+
+  it('ignores the auto-repeat of a held C', () => {
+    const onItemRemove = vi.fn()
+    render(<QuickPickPanel state={ctrlNavigateState({ onItemRemove })} onClose={() => undefined} />)
+    const event = fireC(screen.getByTestId('quick-input-field'), { repeat: true })
+    expect(event.defaultPrevented).toBe(true)
+    expect(onItemRemove).not.toHaveBeenCalled()
+  })
+
+  it('ignores Ctrl+C during an IME composition', () => {
+    const onItemRemove = vi.fn()
+    render(<QuickPickPanel state={ctrlNavigateState({ onItemRemove })} onClose={() => undefined} />)
+    const event = fireC(screen.getByTestId('quick-input-field'), { isComposing: true })
+    expect(onItemRemove).not.toHaveBeenCalled()
+    expect(event.defaultPrevented).toBe(false)
+  })
+
+  it('keeps Alt+C locked-only for the Alt gesture', () => {
+    const onItemRemove = vi.fn()
+    render(
+      <QuickPickPanel
+        state={makeState({
+          prefix: undefined,
+          quickNavigate: { modifier: 'alt', initialSelectionIndex: 0 },
+          onItemRemove,
+        })}
+        onClose={() => undefined}
+      />,
+    )
+    const input = screen.getByTestId('quick-input-field')
+    fireEvent.keyDown(input, { key: 'Enter' })
+
+    const event = new KeyboardEvent('keydown', {
+      bubbles: true,
+      cancelable: true,
+      key: 'c',
+      altKey: true,
+    })
+    const getModifierState = event.getModifierState.bind(event)
+    vi.spyOn(event, 'getModifierState').mockImplementation((modifier: string) =>
+      modifier === 'AltGraph' ? false : getModifierState(modifier),
+    )
+    fireEvent(input, event)
+
+    expect(onItemRemove).not.toHaveBeenCalled()
+    expect(event.defaultPrevented).toBe(true)
+  })
+
+  it('does not accept the highlighted row when the modifier is released mid-removal', async () => {
+    let resolveRemoval!: (removed: boolean) => void
+    const onItemRemove = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveRemoval = resolve
+        }),
+    )
+    const onAccept = vi.fn()
+    render(
+      <QuickPickPanel
+        state={ctrlNavigateState({ onItemRemove, onAccept })}
+        onClose={() => undefined}
+      />,
+    )
+    const input = screen.getByTestId('quick-input-field')
+
+    await act(async () => {
+      fireC(input)
+    })
+    fireEvent.keyUp(document, { key: 'Control' })
+    expect(onAccept).not.toHaveBeenCalled()
+
+    await act(async () => {
+      resolveRemoval(false)
+      await Promise.resolve()
+    })
+    expect(screen.getByText('Format Document')).toBeTruthy()
+  })
+
+  it('advertises the remove shortcut in the locked hint only when rows are removable', () => {
+    const { unmount } = render(
+      <QuickPickPanel
+        state={ctrlNavigateState({ onItemRemove: vi.fn() })}
+        onClose={() => undefined}
+      />,
+    )
+    expect(screen.getByTestId('quick-input-hint').textContent).toContain('Ctrl+C to close')
+    unmount()
+
+    render(<QuickPickPanel state={ctrlNavigateState()} onClose={() => undefined} />)
+    expect(screen.getByTestId('quick-input-hint').textContent).not.toContain('Ctrl+C to close')
+  })
+})
+
 describe('QuickPickPanel focus after removal', () => {
   const rows = [
     { id: 'cmd.a', label: 'Alpha' },

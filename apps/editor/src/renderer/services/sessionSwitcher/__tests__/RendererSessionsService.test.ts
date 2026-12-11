@@ -61,9 +61,12 @@ class FakeSessionService {
   resumeSession(): Promise<IAcpSession> {
     throw new Error('not implemented')
   }
-  closeSession(): Promise<void> {
-    throw new Error('not implemented')
-  }
+  closeSession = vi.fn(async (sessionId: string): Promise<void> => {
+    const session = this.getById(sessionId)
+    if (!session) return
+    this._sessions.delete(session.id)
+    this.sessions.set([...this._sessions.values()], undefined)
+  })
   getById(sessionId: string): IAcpSession | undefined {
     const direct = this._sessions.get(sessionId)
     if (direct) return direct
@@ -462,6 +465,73 @@ describe('RendererSessionsService', () => {
       const list = await h.svc.listSessions()
 
       expect(list).toEqual([])
+    })
+  })
+
+  describe('closeSession', () => {
+    it('closes a live session by local id and removes its tab', async () => {
+      const h = makeHarness()
+      h.sessions.add(makeSession('s1', { status: 'running' }))
+      openSessionTab(h, h.groups.activeGroup, 's1')
+
+      await expect(h.svc.closeSession('s1')).resolves.toBe(true)
+
+      expect(h.sessions.closeSession).toHaveBeenCalledWith('s1')
+      expect(h.sessions.getById('s1')).toBeUndefined()
+      expect(sessionTabs(h.groups)).toHaveLength(0)
+    })
+
+    it('resolves a durable id to the live instance', async () => {
+      const h = makeHarness()
+      h.sessions.add(makeSession('local-1', { durableId: 'durable-1', status: 'running' }))
+      openSessionTab(h, h.groups.activeGroup, 'local-1')
+
+      await expect(h.svc.closeSession('durable-1')).resolves.toBe(true)
+
+      expect(h.sessions.closeSession).toHaveBeenCalledWith('local-1')
+      expect(sessionTabs(h.groups)).toHaveLength(0)
+    })
+
+    it('closes a dormant tab without touching its history row', async () => {
+      const h = makeHarness([makeHistoryEntry('durable-1')])
+      openSessionTab(h, h.groups.activeGroup, 'durable-1')
+
+      await expect(h.svc.closeSession('durable-1')).resolves.toBe(true)
+
+      expect(h.sessions.closeSession).not.toHaveBeenCalled()
+      expect(sessionTabs(h.groups)).toHaveLength(0)
+      expect(h.history.get('durable-1')).toBeDefined()
+    })
+
+    it('closes every tab of the same session across groups', async () => {
+      const h = makeHarness()
+      h.sessions.add(makeSession('s1'))
+      const left = h.groups.activeGroup
+      const right = h.groups.addGroup(left, GroupDirection.Right)
+      openSessionTab(h, left, 's2')
+      openSessionTab(h, right, 's1')
+      openSessionTab(h, left, 's1', false)
+
+      await expect(h.svc.closeSession('s1')).resolves.toBe(true)
+
+      expect(sessionTabs(h.groups).map((tab) => tab.sessionId)).toEqual(['s2'])
+    })
+
+    it('treats a history row with no tab as an idempotent success', async () => {
+      const h = makeHarness([makeHistoryEntry('gone')])
+
+      await expect(h.svc.closeSession('gone')).resolves.toBe(true)
+
+      expect(h.sessions.closeSession).not.toHaveBeenCalled()
+      expect(sessionTabs(h.groups)).toHaveLength(0)
+    })
+
+    it('returns false for an unknown id without closing anything', async () => {
+      const h = makeHarness()
+
+      await expect(h.svc.closeSession('missing')).resolves.toBe(false)
+
+      expect(h.sessions.closeSession).not.toHaveBeenCalled()
     })
   })
 })
