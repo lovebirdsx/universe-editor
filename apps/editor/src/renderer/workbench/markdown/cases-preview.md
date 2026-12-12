@@ -1,6 +1,6 @@
 # cases-preview.md
 
-本文从 `workbench/markdown/CLAUDE.md` 拆出，范围是**线②预览渲染**的增强复盘：vimium 式 link hints 键盘导航、本地图片渲染的 markdown 侧接线（`universe-app` scheme 机制本身在 `docs/development/app-protocol.md`）、LaTeX 数学公式。改 `MarkdownView.tsx` / `linkHints/useMarkdownLinkHints.ts` / `resourceUri.ts` / `MathNode.tsx` 前通读。
+本文从 `workbench/markdown/CLAUDE.md` 拆出，范围是**线②预览渲染**的增强复盘：vimium 式 link hints 键盘导航、本地图片渲染的 markdown 侧接线（`universe-app` scheme 机制本身在 `docs/development/app-protocol.md`）、LaTeX 数学公式、内联代码符号跳转。改 `MarkdownView.tsx` / `linkHints/useMarkdownLinkHints.ts` / `resourceUri.ts` / `MathNode.tsx` / `useMarkdownSymbolLink.ts` 前通读。
 
 ## link hints（`f` 键跟随链接）
 
@@ -45,3 +45,15 @@
 - **为什么不回到 scored 搜索**：scored 依赖磁盘全量清单；巨型工作区的清单几百 MB 且会陈旧，链接点击在 5s 内等不到重建，会把已存在的文件报成“不存在”（c9ca84ec 修的正是这个，但旧方案仍留了 scored 兜底）。实时枚举不读清单。
 - **性能基线（664 万文件的工作区）**：全工作区 `rg --files` 75s，`Source/Client` 65s；焦点目录 429ms、全部焦点目录 1.6s。所以焦点模式的 `scanPaths` 是这条链路可用的前提。无焦点模式的巨型工作区会诚实超时 → “无法确认”，不要改回依赖清单。
 - **路径后缀过滤必须精确**：`isLinkSuffixMatch` 只认 `rel === pattern` 或以 `/pattern` 结尾；scored 的子序列匹配曾让 `package-lock.json` 命中 `package.json` 的查询，导致多命中弹 Go to File。
+
+## 内联代码符号跳转（跨语言工作区符号）
+
+反引号里是标识符形态（`Foo`、`Foo.bar`、`Foo::bar`、`foo()`）时，预览把它渲染成 `a[href]` 并交给工作区符号解析；源码编辑器里的 Monaco definition provider 共用同一份核心。核心在 `services/languageFeatures/symbolReference.ts`，预览接线是 `MarkdownView.tsx` 的 `InlineCode` + `SymbolLinkContext` + `useMarkdownSymbolLink.ts`，源码侧是 `contributions/MarkdownInlineCodeSymbolContribution.ts`。
+
+- **识别**（`symbolReference.ts`）：先去尾部 `()`，要求整体匹配 `^[A-Za-z_$][\w$]*(?:(?:\.|::|#)[A-Za-z_$][\w$]*)*$`，并先用 `looksLikeFilePath` 排除裸文件名（`package.json`、`foo.ts`）。预览分支里目录路径还会被 `matchFullFilePath` 先拦到文件链接；只认单行、大小写敏感的精确匹配。
+- **查询**：`getWorkspaceSymbolProviders()` 全量并行；单 provider 5s 超时、异常降级为空、遵守父 token。查询串只用限定名最后一段（`Foo.bar` 查 `bar`），拿到结果后 `matchSymbolEntries` 再校验 exact name 与 container 后缀（Markdown 标题符号带 `# ` 前缀，比较前剥掉）。去重键 `uri|line|col|containerName|name`——只按位置去重会把不同容器下的同名符号误删。10s 缓存只存非空结果 + in-flight 去重：Monaco 的 Ctrl+hover 会反复调用 definition provider，空结果可能只是扩展还没激活，不能钉死。缓存 key 用完整限定名，否则 `Foo.bar` / `Baz.bar` 会互相污染。
+- **预览**：唯一命中 → `openSymbolLocation`（复用已打开 tab，侧组/辅助窗口手势齐全）；多个 → `quickAccess.show('#<name>')` 预填“转到工作区中的符号”；零命中 → `markdown.symbolNotFound` 警告。`insideLink` / `linkHandler`（宿主自己管链接，如 Release Notes）/ 非标识符形态保持普通 `<code>`。`symbolLinks` 是 opt-in prop，只有 `MarkdownPreviewEditor` 与 `DocEditor` 打开——ACP 聊天等共享渲染器行为不变。链接提示零改动：`a[href]` 自动进入 `f` 扫描。
+- **源码编辑器**：`AfterRestore` + Monaco ready 后注册 markdown definition provider。`findInlineCodeSpanAt` 做 fence 感知的同行反引号定位（run 等长配对，位置必须落在内容内，不含定界符）；多结果交给 Monaco 原生 peek，零结果交给 Monaco 原生提示。Monaco 与 platform 的 `CancellationToken` 结构不兼容，provider 内用 `CancellationTokenSource` 桥接。
+- **打开逻辑抽取**（`services/editor/openSymbolLocation.ts`）：从 `WorkspaceSymbolQuickAccessProvider.openSymbol` 搬出，picker 与预览共用，`#` 选择器的复用 tab / 锁定组 / 侧组 / 新窗口行为只维护一份。
+- **已知限制**：围栏代码块、跨行内联代码（源码侧；预览经 parser 已成单行文本不受影响）、已有链接文字里的反引号不激活。provider 懒注册——语言扩展未激活/项目未加载时查不到，与 `Ctrl+T` 一致。
+- **测试**：`services/languageFeatures/__tests__/symbolReference.test.ts` / `markdownInlineCodeSpan.test.ts`、`workbench/markdown/__tests__/MarkdownView.symbolLinks.test.tsx` / `useMarkdownSymbolLink.test.tsx`；e2e `apps/editor/e2e/specs/preview/markdownSymbolNavigation.spec.ts`（真实 tsserver，覆盖预览点击、Ctrl+点击、`f` 提示、源码 F12）。

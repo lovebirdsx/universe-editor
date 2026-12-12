@@ -141,6 +141,7 @@ export function MarkdownPreviewEditor({ input }: { input: IEditorInput }) {
         className={styles['previewBody'] ?? ''}
         baseUri={URI.joinPath(sourceUri, '..')}
         previewLinks
+        symbolLinks
         frontmatter={renderFrontmatter ? 'table' : 'hidden'}
         math={mathEnabled}
       />

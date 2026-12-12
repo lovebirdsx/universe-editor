@@ -1,0 +1,206 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Universe Editor Authors. All rights reserved.
+ *  Symbol-reference parsing / matching / provider aggregation.
+ *--------------------------------------------------------------------------------------------*/
+
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { CancellationToken, CancellationTokenSource, URI } from '@universe-editor/platform'
+import type { ILanguageFeaturesService } from '../LanguageFeaturesService.js'
+import type { WorkspaceSymbolEntry } from '../typescript/lspMonacoConvert.js'
+
+vi.mock('../../../workbench/editor/monaco/MonacoLoader.js', () => ({
+  MonacoLoader: { ensureInitialized: () => Promise.resolve({}) },
+}))
+vi.mock('../typescript/lspMonacoConvert.js', () => ({
+  workspaceSymbolsToEntries: (symbols: readonly WorkspaceSymbolEntry[] | null) => symbols ?? [],
+}))
+
+const {
+  _resetSymbolReferenceCacheForTests,
+  isSymbolReference,
+  matchSymbolEntries,
+  parseSymbolReference,
+  resolveSymbolReference,
+  SYMBOL_PROVIDER_TIMEOUT_MS,
+} = await import('../symbolReference.js')
+
+function entry(
+  name: string,
+  containerName = '',
+  uri = 'file:///ws/a.ts',
+  line = 1,
+): WorkspaceSymbolEntry {
+  return {
+    name,
+    containerName,
+    kind: 11,
+    uri: URI.parse(uri),
+    range: { startLineNumber: line, startColumn: 1, endLineNumber: line, endColumn: 1 },
+  } as unknown as WorkspaceSymbolEntry
+}
+
+function languageFeatures(
+  providers: readonly {
+    provideWorkspaceSymbols: (query: string, token: CancellationToken) => Promise<unknown>
+  }[],
+): ILanguageFeaturesService {
+  return { getWorkspaceSymbolProviders: () => providers } as unknown as ILanguageFeaturesService
+}
+
+afterEach(() => {
+  _resetSymbolReferenceCacheForTests()
+  vi.useRealTimers()
+})
+
+describe('parseSymbolReference / isSymbolReference', () => {
+  it.each([
+    ['Foo', 'Foo', []],
+    ['foo_bar', 'foo_bar', []],
+    ['$value', '$value', []],
+    ['Foo.bar', 'bar', ['Foo']],
+    ['Foo::bar', 'bar', ['Foo']],
+    ['Foo#bar', 'bar', ['Foo']],
+    ['foo()', 'foo', []],
+    ['Foo.bar()', 'bar', ['Foo']],
+  ])('parses %s', (text, name, container) => {
+    expect(parseSymbolReference(text)).toEqual({ name, container, full: text.replace(/\(\)$/, '') })
+    expect(isSymbolReference(text)).toBe(true)
+  })
+
+  it.each([
+    '',
+    'pnpm build',
+    'foo-bar',
+    'package.json',
+    'src/foo.ts',
+    'foo.ts',
+    'https://example.com',
+    '[label](target.md)',
+    '# Heading',
+    'Foo<Bar>',
+    'a'.repeat(201),
+  ])('rejects %s', (text) => {
+    expect(isSymbolReference(text)).toBe(false)
+    expect(parseSymbolReference(text)).toBeUndefined()
+  })
+})
+
+describe('matchSymbolEntries', () => {
+  it('matches an unqualified name and drops unrelated symbols', () => {
+    const entries = [entry('foo'), entry('bar')]
+    expect(matchSymbolEntries(entries, 'foo').map((e) => e.name)).toEqual(['foo'])
+  })
+
+  it('matches qualified names through the container suffix', () => {
+    const entries = [
+      entry('bar', 'Foo'),
+      entry('bar', 'Other'),
+      entry('bar', 'App.Foo'),
+      entry('baz', 'Foo'),
+    ]
+    expect(matchSymbolEntries(entries, 'Foo.bar').map((e) => e.containerName)).toEqual([
+      'Foo',
+      'App.Foo',
+    ])
+    expect(matchSymbolEntries(entries, 'App.Foo::bar').map((e) => e.containerName)).toEqual([
+      'App.Foo',
+    ])
+  })
+
+  it('matches a symbol whose reported name is already qualified', () => {
+    expect(matchSymbolEntries([entry('Foo.bar')], 'Foo.bar')).toHaveLength(1)
+  })
+
+  it('matches markdown heading symbols without their # prefix', () => {
+    const entries = [entry('# Alpha', '', 'file:///ws/readme.md')]
+    expect(matchSymbolEntries(entries, 'Alpha')).toHaveLength(1)
+    expect(matchSymbolEntries(entries, 'alpha')).toHaveLength(0)
+  })
+
+  it('dedupes identical results from two providers', () => {
+    const shared = entry('foo')
+    expect(matchSymbolEntries([shared, { ...shared }], 'foo')).toHaveLength(1)
+  })
+})
+
+describe('resolveSymbolReference', () => {
+  it('queries only the last name segment and returns exact matches', async () => {
+    const calls: string[] = []
+    const features = languageFeatures([
+      {
+        provideWorkspaceSymbols: async (query) => {
+          calls.push(query)
+          return [entry('bar', 'Foo'), entry('bar', 'Other')]
+        },
+      },
+    ])
+    const result = await resolveSymbolReference(features, 'Foo.bar')
+    expect(calls).toEqual(['bar'])
+    expect(result.map((e) => e.containerName)).toEqual(['Foo'])
+  })
+
+  it('caches a positive result for repeated lookups', async () => {
+    let calls = 0
+    const features = languageFeatures([
+      {
+        provideWorkspaceSymbols: async () => {
+          calls++
+          return [entry('foo')]
+        },
+      },
+    ])
+    await resolveSymbolReference(features, 'foo')
+    await resolveSymbolReference(features, 'foo')
+    expect(calls).toBe(1)
+  })
+
+  it('does not cache an empty result', async () => {
+    let calls = 0
+    const features = languageFeatures([
+      {
+        provideWorkspaceSymbols: async () => {
+          calls++
+          return []
+        },
+      },
+    ])
+    await resolveSymbolReference(features, 'missing')
+    await resolveSymbolReference(features, 'missing')
+    expect(calls).toBe(2)
+  })
+
+  it('degrades a throwing provider to an empty result', async () => {
+    const features = languageFeatures([
+      { provideWorkspaceSymbols: async () => Promise.reject(new Error('boom')) },
+      { provideWorkspaceSymbols: async () => [entry('foo')] },
+    ])
+    await expect(resolveSymbolReference(features, 'foo')).resolves.toHaveLength(1)
+  })
+
+  it('times out a provider that never settles', async () => {
+    vi.useFakeTimers()
+    const features = languageFeatures([
+      { provideWorkspaceSymbols: () => new Promise<never>(() => {}) },
+    ])
+    const pending = resolveSymbolReference(features, 'foo')
+    await vi.advanceTimersByTimeAsync(SYMBOL_PROVIDER_TIMEOUT_MS)
+    await expect(pending).resolves.toEqual([])
+  })
+
+  it('does not query when the parent token is already cancelled', async () => {
+    let calls = 0
+    const features = languageFeatures([
+      {
+        provideWorkspaceSymbols: async () => {
+          calls++
+          return [entry('foo')]
+        },
+      },
+    ])
+    const source = new CancellationTokenSource()
+    source.cancel()
+    await expect(resolveSymbolReference(features, 'foo', source.token)).resolves.toEqual([])
+    expect(calls).toBe(0)
+    source.dispose()
+  })
+})

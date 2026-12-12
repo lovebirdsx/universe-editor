@@ -1853,33 +1853,41 @@ export function installE2EProbeIfEnabled(services: E2EProbeServices): IDisposabl
       const monacoNs = await MonacoLoader.ensureInitialized()
       const model = monacoNs.editor.getModel(monacoNs.Uri.parse(uri))
       if (!model) return []
-      const provider = services.languageFeaturesService.getDefinitionProviders('markdown')[0]
-      if (!provider) return []
-      const result = await provider.provideDefinition(
-        model,
-        new monacoNs.Position(lineNumber, column),
-        NONE_TOKEN,
-      )
-      if (!result) return []
-      const links = Array.isArray(result) ? result : [result]
-      return links.map((l) => l.uri.toString())
+      // Monaco asks every registered provider and merges; the probe must too —
+      // markdown now has the link provider plus the inline-code symbol provider.
+      const providers = services.languageFeaturesService.getDefinitionProviders('markdown')
+      const uris = new Set<string>()
+      for (const provider of providers) {
+        const result = await provider.provideDefinition(
+          model,
+          new monacoNs.Position(lineNumber, column),
+          NONE_TOKEN,
+        )
+        if (!result) continue
+        const links = Array.isArray(result) ? result : [result]
+        for (const link of links) uris.add(link.uri.toString())
+      }
+      return [...uris]
     },
     getDefinition: async (uri, lineNumber, column) => {
       const monacoNs = await MonacoLoader.ensureInitialized()
       const model = monacoNs.editor.getModel(monacoNs.Uri.parse(uri))
       if (!model) return []
-      const provider = services.languageFeaturesService.getDefinitionProviders(
+      const providers = services.languageFeaturesService.getDefinitionProviders(
         model.getLanguageId(),
-      )[0]
-      if (!provider) return []
-      const result = await provider.provideDefinition(
-        model,
-        new monacoNs.Position(lineNumber, column),
-        NONE_TOKEN,
       )
-      if (!result) return []
-      const links = Array.isArray(result) ? result : [result]
-      return links.map((l) => l.uri.toString())
+      const uris = new Set<string>()
+      for (const provider of providers) {
+        const result = await provider.provideDefinition(
+          model,
+          new monacoNs.Position(lineNumber, column),
+          NONE_TOKEN,
+        )
+        if (!result) continue
+        const links = Array.isArray(result) ? result : [result]
+        for (const link of links) uris.add(link.uri.toString())
+      }
+      return [...uris]
     },
     getHover: async (uri, lineNumber, column) => {
       const monacoNs = await MonacoLoader.ensureInitialized()

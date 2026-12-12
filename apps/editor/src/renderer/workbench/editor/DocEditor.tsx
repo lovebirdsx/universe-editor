@@ -142,6 +142,7 @@ export function DocEditor({ input }: { input: IEditorInput }) {
           text={content}
           className={styles['previewBody'] ?? ''}
           previewLinks={true}
+          symbolLinks
           {...(docInput.initialAnchor !== undefined
             ? { initialAnchor: docInput.initialAnchor }
             : {})}

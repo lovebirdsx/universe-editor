@@ -30,17 +30,13 @@ import {
   type IQuickItemHighlight,
   type IQuickPick,
   type IQuickPickItem,
-  type EditorInput,
 } from '@universe-editor/platform'
 import { FileEditorInput } from '../../editor/FileEditorInput.js'
-import { openInLockAwareGroup } from '../../editor/openInLockAwareGroup.js'
 import { FileEditorRegistry } from '../../editor/FileEditorRegistry.js'
-import { revealSelectionInInput } from '../../editor/revealEditorPosition.js'
-import { canCloneEditorInputForSplit } from '../../editor/cloneEditorInput.js'
-import { ensureSideGroup } from '../../editor/openToSide.js'
+import { openSymbolLocation } from '../../editor/openSymbolLocation.js'
 import { IWindowFocusService } from '../../windows/windowFocusService.js'
 import { IAuxiliaryEditorWindowService } from '../../windows/auxiliaryEditorWindowService.js'
-import { resolveOpenTarget, type OpenTarget } from '../../editor/openTarget.js'
+import { resolveOpenTarget } from '../../editor/openTarget.js'
 import { ILanguageFeaturesService } from '../../languageFeatures/LanguageFeaturesService.js'
 import {
   workspaceSymbolsToEntries,
@@ -320,71 +316,6 @@ export class WorkspaceSymbolQuickAccessProvider implements IQuickAccessProvider 
       debounce = setTimeout(refresh, WORKSPACE_SYMBOL_DEBOUNCE_MS)
     }
 
-    const openSymbol = async (
-      symbol: UnifiedWorkspaceSymbol,
-      target: OpenTarget,
-    ): Promise<void> => {
-      const uri = symbol.uri
-      const revealSymbol = (input: EditorInput): void => {
-        void revealSelectionInInput(input, {
-          startLineNumber: symbol.lineNumber,
-          startColumn: symbol.column,
-        })
-      }
-      if (target === 'newWindow') {
-        const opened = await this._openSymbolInNewWindow(uri)
-        if (opened) {
-          revealSymbol(opened)
-          return
-        }
-        // Fall back to the in-window open when the auxiliary window failed.
-      }
-      if (target === 'side') {
-        const side = ensureSideGroup(this._groups)
-        const existing = side.editors.find(
-          (editor): editor is FileEditorInput =>
-            editor instanceof FileEditorInput && this._uriIdentity.isEqual(editor.resource, uri),
-        )
-        if (existing) {
-          side.setActive(existing)
-          this._windowFocus.focusGroup(side)
-          revealSymbol(existing)
-          return
-        }
-        const input = this._instantiation.createInstance(FileEditorInput, uri)
-        // ensureSideGroup activated the side group; the lock-aware helper keeps
-        // a locked group from swallowing the open. When routed elsewhere it may
-        // dedupe to a tab that already owns this file and dispose `input`.
-        const opened = openInLockAwareGroup(this._groups, input, {
-          activate: true,
-          pinned: true,
-        })
-        revealSymbol(opened)
-        return
-      }
-      let input: FileEditorInput | undefined
-      for (const group of this._groups.groups) {
-        for (const editor of group.editors) {
-          if (
-            editor instanceof FileEditorInput &&
-            this._uriIdentity.isEqual(editor.resource, uri)
-          ) {
-            this._groups.activateGroup(group)
-            group.setActive(editor)
-            this._windowFocus.focusGroup(group)
-            input = editor
-            break
-          }
-        }
-        if (input) break
-      }
-      if (!input) {
-        input = this._instantiation.createInstance(FileEditorInput, uri)
-        openInLockAwareGroup(this._groups, input, { activate: true, pinned: true })
-      }
-      revealSymbol(input)
-    }
-
     disposables.add(
       picker.onDidChangeValue((value) => {
         if (disposed) return
@@ -397,7 +328,19 @@ export class WorkspaceSymbolQuickAccessProvider implements IQuickAccessProvider 
         const symbol = items[0] ? byId.get(items[0].id) : undefined
         const target = resolveOpenTarget(picker.keyMods)
         picker.hide()
-        if (symbol) void openSymbol(symbol, target)
+        if (symbol) {
+          void openSymbolLocation(
+            {
+              groups: this._groups,
+              instantiation: this._instantiation,
+              uriIdentity: this._uriIdentity,
+              windowFocus: this._windowFocus,
+              auxWindows: this._auxWindows,
+            },
+            { uri: symbol.uri, lineNumber: symbol.lineNumber, column: symbol.column },
+            target,
+          )
+        }
       }),
     )
     disposables.add(
@@ -422,43 +365,5 @@ export class WorkspaceSymbolQuickAccessProvider implements IQuickAccessProvider 
       if (currentValue.trim()) scheduleRefresh()
       else showCachedResults()
     })
-  }
-
-  /** Open the symbol's file in an auxiliary editor window. Reuses the open tab's
-   *  input as a copy when it can be cloned; otherwise opens a fresh input.
-   *  Returns undefined when the window could not take the editor. */
-  private async _openSymbolInNewWindow(uri: URI): Promise<EditorInput | undefined> {
-    for (const group of this._groups.groups) {
-      for (const editor of group.editors) {
-        if (editor instanceof FileEditorInput && this._uriIdentity.isEqual(editor.resource, uri)) {
-          try {
-            const result = await this._auxWindows.openEditorInNewWindow(editor, {
-              mode: canCloneEditorInputForSplit(editor) ? 'copy' : 'move',
-              source: group,
-              preferOtherDisplayMaximized: true,
-              reuseExisting: true,
-            })
-            if (result.ok) return result.editor
-          } catch {
-            // fall through to the caller's in-window fallback
-          }
-          return undefined
-        }
-      }
-    }
-    const input = this._instantiation.createInstance(FileEditorInput, uri)
-    try {
-      const result = await this._auxWindows.openEditorInNewWindow(input, {
-        mode: 'open',
-        pinned: true,
-        preferOtherDisplayMaximized: true,
-        reuseExisting: true,
-      })
-      if (result.ok) return result.editor
-    } catch {
-      // fall through to cleanup + caller fallback
-    }
-    if (!input.isDisposed) input.dispose()
-    return undefined
   }
 }

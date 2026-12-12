@@ -12,6 +12,7 @@ import { BugRecordingContribution } from '../bugRecordingContribution.js'
 import { BugRecordingOrphanContribution } from '../BugRecordingOrphanContribution.js'
 import { JsonSchemaContextContribution } from '../JsonSchemaContextContribution.js'
 import { JsonLanguageFeaturesContribution } from '../JsonLanguageFeaturesContribution.js'
+import { MarkdownInlineCodeSymbolContribution } from '../MarkdownInlineCodeSymbolContribution.js'
 import { InlineCompletionContribution } from '../InlineCompletionContribution.js'
 import { AiFixCodeActionContribution } from '../AiFixCodeActionContribution.js'
 import { AiStatusBarContribution } from '../AiStatusBarContribution.js'
@@ -145,6 +146,15 @@ ContributionsRegistry.registerContribution(
 ContributionsRegistry.registerContribution(
   'workbench.contrib.jsonLanguageFeatures',
   JsonLanguageFeaturesContribution,
+  WorkbenchPhase.AfterRestore,
+)
+
+// Markdown inline-code symbols: F12 / Ctrl+Click on `` `Foo` `` resolves through
+// every workspace symbol provider. Same phase as the JSON language feature so
+// Monaco and ILanguageFeaturesService are live.
+ContributionsRegistry.registerContribution(
+  'workbench.contrib.markdownInlineCodeSymbols',
+  MarkdownInlineCodeSymbolContribution,
   WorkbenchPhase.AfterRestore,
 )
 

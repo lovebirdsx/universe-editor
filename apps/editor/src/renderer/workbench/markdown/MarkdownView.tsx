@@ -51,6 +51,8 @@ import { EMPTY_MATH_MACROS, sanitizeMathMacros } from './mathOptions.js'
 import { MarkdownStreamingContext } from './markdownStreamingContext.js'
 import { useOptionalService } from '../useService.js'
 import { useMarkdownFileLink, type OpenMarkdownLinkOptions } from './useMarkdownFileLink.js'
+import { useMarkdownSymbolLink, type OpenMarkdownSymbol } from './useMarkdownSymbolLink.js'
+import { isSymbolReference } from '../../services/languageFeatures/symbolReference.js'
 import {
   isOpenTargetEnter,
   resolveOpenTarget,
@@ -74,6 +76,13 @@ interface MarkdownViewProps {
    * for ACP chat and other static consumers.
    */
   readonly previewLinks?: boolean
+  /**
+   * Treat identifier-shaped inline code (`Foo`, `Foo.bar()`, `snake_case`) as
+   * workspace symbol references: render it as a link, then navigate to the
+   * symbol's definition on click / F12. Enabled by the markdown preview
+   * readers; ACP chat and release notes keep plain code spans.
+   */
+  readonly symbolLinks?: boolean
   /**
    * When true the text is the live tail of a streaming agent message that grows
    * one chunk at a time; parse it incrementally (sealed-prefix cache) instead of
@@ -138,6 +147,7 @@ export function MarkdownView({
   testId,
   baseUri,
   previewLinks,
+  symbolLinks,
   streaming,
   initialAnchor,
   renderImage,
@@ -179,6 +189,7 @@ export function MarkdownView({
     return () => unregisterHeapView(id)
   }, [heapGauges])
   const openFileLink = useMarkdownFileLink(baseUri, previewLinks ?? false)
+  const openSymbolLink = useMarkdownSymbolLink()
   const resourceAccess = useOptionalService(IResourceAccessService)
   const workspaceFolder = useOptionalService(IWorkspaceService)?.current?.folder
   // Grant the universe-app protocol read access to the document's directory
@@ -218,30 +229,32 @@ export function MarkdownView({
         <AnchorScrollContext.Provider value={scrollToAnchor}>
           <BaseUriContext.Provider value={baseUri}>
             <InlineCodeMarkdownLinkContext.Provider value={previewLinks ?? false}>
-              <ImageRenderContext.Provider value={renderImage ?? defaultRenderImage}>
-                <FrontmatterModeContext.Provider value={frontmatter}>
-                  <LinkHandlerContext.Provider value={linkHandler}>
-                    <div
-                      ref={rootRef}
-                      className={
-                        className ? `${styles['markdown']} ${className}` : styles['markdown']
-                      }
-                      {...(testId !== undefined ? { 'data-testid': testId } : {})}
-                    >
-                      {streaming ? (
-                        <>
-                          <SealedNodes nodes={sealedNodes} />
-                          <MarkdownStreamingContext.Provider value={true}>
-                            <TailNodes nodes={nodes} from={sealedNodes.length} />
-                          </MarkdownStreamingContext.Provider>
-                        </>
-                      ) : (
-                        nodes.map((node, i) => <MemoBlock key={i} node={node} />)
-                      )}
-                    </div>
-                  </LinkHandlerContext.Provider>
-                </FrontmatterModeContext.Provider>
-              </ImageRenderContext.Provider>
+              <SymbolLinkContext.Provider value={symbolLinks ? openSymbolLink : undefined}>
+                <ImageRenderContext.Provider value={renderImage ?? defaultRenderImage}>
+                  <FrontmatterModeContext.Provider value={frontmatter}>
+                    <LinkHandlerContext.Provider value={linkHandler}>
+                      <div
+                        ref={rootRef}
+                        className={
+                          className ? `${styles['markdown']} ${className}` : styles['markdown']
+                        }
+                        {...(testId !== undefined ? { 'data-testid': testId } : {})}
+                      >
+                        {streaming ? (
+                          <>
+                            <SealedNodes nodes={sealedNodes} />
+                            <MarkdownStreamingContext.Provider value={true}>
+                              <TailNodes nodes={nodes} from={sealedNodes.length} />
+                            </MarkdownStreamingContext.Provider>
+                          </>
+                        ) : (
+                          nodes.map((node, i) => <MemoBlock key={i} node={node} />)
+                        )}
+                      </div>
+                    </LinkHandlerContext.Provider>
+                  </FrontmatterModeContext.Provider>
+                </ImageRenderContext.Provider>
+              </SymbolLinkContext.Provider>
             </InlineCodeMarkdownLinkContext.Provider>
           </BaseUriContext.Provider>
         </AnchorScrollContext.Provider>
@@ -379,6 +392,10 @@ const BaseUriContext = createContext<URI | undefined>(undefined)
 const AnchorScrollContext = createContext<(id: string) => void>(() => {})
 
 const InlineCodeMarkdownLinkContext = createContext(false)
+
+// Workspace-symbol navigation for identifier-shaped inline code. Undefined in
+// consumers that keep inline code as plain text (ACP chat, release notes).
+const SymbolLinkContext = createContext<OpenMarkdownSymbol | undefined>(undefined)
 
 /**
  * Consumer-owned link activation (release notes). While set, a non-http(s),
@@ -657,6 +674,7 @@ function InlineImage({ src, alt }: { src: string; alt: string }) {
 // `<code>` so prose and snippets are unaffected.
 function InlineCode({ text }: { text: string }) {
   const openFileLink = useContext(FileLinkContext)
+  const openSymbolLink = useContext(SymbolLinkContext)
   const insideLink = useContext(InsideLinkContext)
   const renderMarkdownLink = useContext(InlineCodeMarkdownLinkContext)
   // A host that owns link resolution (LinkHandlerContext) must not get file links
@@ -668,6 +686,31 @@ function InlineCode({ text }: { text: string }) {
 
   const match = matchFullFilePath(text)
   if (!match || insideLink || handlerOwnsLinks) {
+    // Identifier-shaped code spans are workspace symbol references. File-name
+    // shaped spans (`package.json`, `foo.ts`) are excluded by isSymbolReference
+    // so they keep rendering as plain code instead of becoming dead links.
+    if (openSymbolLink && !insideLink && !handlerOwnsLinks && isSymbolReference(text)) {
+      const onClick = (e: React.MouseEvent<HTMLAnchorElement>): void => {
+        e.preventDefault()
+        openSymbolLink(text, { target: resolveOpenTarget(e) })
+      }
+      const onKeyDown = (e: React.KeyboardEvent<HTMLAnchorElement>): void => {
+        if (!isOpenTargetEnter(e)) return
+        e.preventDefault()
+        openSymbolLink(text, { target: resolveOpenTarget(e) })
+      }
+      return (
+        <a
+          href={text}
+          onClick={onClick}
+          onKeyDown={onKeyDown}
+          className={`${styles['inlineCode']} ${styles['mdLink']}`}
+          data-testid="md-symbol"
+        >
+          {text}
+        </a>
+      )
+    }
     return <code className={styles['inlineCode']}>{text}</code>
   }
   const onClick = (e: React.MouseEvent<HTMLAnchorElement>): void => {

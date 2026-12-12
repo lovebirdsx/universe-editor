@@ -4457,6 +4457,7 @@ export const ZH_CN_MESSAGES: MessageMap = {
   'markdown.updateLinks.neverAskAgain': '始终如此（不再询问）',
   'markdown.linkFileNotFound': '文件不存在：{path}',
   'markdown.linkSearchUnavailable': '无法确认文件是否存在：{path}，请重试',
+  'markdown.symbolNotFound': '未找到符号：{name}',
   'markdown.mermaid.diagram': 'Mermaid 图表',
   'markdown.mermaid.zoomIn': '放大',
   'markdown.mermaid.zoomOut': '缩小',
