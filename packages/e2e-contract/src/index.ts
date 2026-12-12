@@ -752,6 +752,25 @@ export interface E2ETerminalLink {
 }
 
 /**
+ * Terminal Vim Normal state, read from the terminal's Normal-mode controller.
+ * `cursor` is the virtual cursor on the physical buffer (1-based line, 1-based
+ * string column); `visual` mirrors an active Visual selection. `normal` is
+ * false while the shell owns the keyboard, so a spec can assert mode
+ * transitions as well as cursor movement.
+ */
+export interface E2ETerminalVimState {
+  readonly surfaceKey: string
+  readonly normal: boolean
+  readonly mode: 'normal' | 'visual' | 'visual-line' | 'visual-block'
+  readonly cursor: { readonly line: number; readonly column: number }
+  readonly visual: {
+    readonly mode: 'visual' | 'visual-line' | 'visual-block'
+    readonly anchor: { readonly line: number; readonly column: number }
+    readonly cursor: { readonly line: number; readonly column: number }
+  } | null
+}
+
+/**
  * Snapshot of a Monaco editor's find widget (the Ctrl+F overlay), read from its
  * find controller rather than from rendered DOM.
  */
@@ -1674,6 +1693,11 @@ export interface E2EProbe {
    * scrollbar is virtual, so `scrollTop` on `.xterm-viewport` stays 0.
    */
   terminalViewportY(id: string): number
+  /**
+   * Terminal Vim Normal state (virtual cursor + Visual range) for a terminal id,
+   * or null when no Normal-mode controller is registered for it.
+   */
+  terminalVimState(id: string): E2ETerminalVimState | null
   /** How often a terminal got a fresh pty after its remote connection was lost (id unchanged). */
   terminalRestartCount(id: string): number
   /**

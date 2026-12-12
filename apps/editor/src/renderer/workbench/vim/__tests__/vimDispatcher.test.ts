@@ -83,6 +83,8 @@ function createVim(overrides: Partial<FakeVim> = {}): FakeVim {
     },
     setEditorSubMode: () => undefined,
     getEditorSubMode: () => 'normal',
+    setSurfaceSubMode: () => undefined,
+    getSurfaceSubMode: () => 'normal',
     getWhichKeyEnabled: () => fake.whichKeyEnabled,
     whichKey: undefined,
     onDidChangeWhichKey: (() => ({ dispose: () => undefined })) as never,
@@ -518,21 +520,30 @@ describe('VimDispatcher', () => {
     expect(handleStroke).toHaveBeenCalledTimes(1)
   })
 
-  it('lets a terminal keep its shell input until Normal Mode', () => {
+  it('lets a terminal keep its shell input until Normal Mode, then hands it to the core', () => {
     const container = element()
     const textarea = doc.createElement('textarea')
     container.appendChild(textarea)
     textarea.focus()
-    registerVimSurface(surface('terminal', container, { defaultMode: 'insert' }), doc)
+    const handleStroke = vi.fn(() => true)
+    registerVimSurface(
+      surface('terminal', container, {
+        defaultMode: 'insert',
+        actions: { handleStroke },
+      }),
+      doc,
+    )
     const vim = createVim({ getEffectiveKeymap: () => [KEYMAP[4]!] })
     const { dispatcher, commands } = createDispatcher({ vim })
 
     expect(dispatcher.handleKeyDown(doc, press('j'))).toBe(false)
+    expect(handleStroke).not.toHaveBeenCalled()
     vim.setMode('terminal:1', 'terminal-normal')
     expect(dispatcher.handleKeyDown(doc, press('j'))).toBe(true)
-    expect(commands).toHaveBeenCalledWith('terminal.scrollLineDown', {
-      count: 1,
-    })
+    // Bare terminal keys belong to the surface Vim core, not to app keymap
+    // chords (`yj` must reach the operator, not a `j` mapping).
+    expect(handleStroke).toHaveBeenCalledTimes(1)
+    expect(commands).not.toHaveBeenCalled()
   })
 
   it('swallows unmapped printables on a terminal in Normal mode', () => {
@@ -540,13 +551,83 @@ describe('VimDispatcher', () => {
     const textarea = doc.createElement('textarea')
     container.appendChild(textarea)
     textarea.focus()
-    registerVimSurface(surface('terminal', container, { defaultMode: 'insert' }), doc)
+    // Like the real terminal surface, its Vim core consumes every stroke it sees.
+    registerVimSurface(
+      surface('terminal', container, {
+        defaultMode: 'insert',
+        actions: { handleStroke: () => true },
+      }),
+      doc,
+    )
     const vim = createVim({ getEffectiveKeymap: () => [] })
     vim.setMode('terminal:1', 'terminal-normal')
     const { dispatcher, commands } = createDispatcher({ vim })
 
     expect(dispatcher.handleKeyDown(doc, press('x'))).toBe(true)
     expect(commands).not.toHaveBeenCalled()
+  })
+
+  it('lets the terminal host decide whether Esc enters Normal', () => {
+    const container = element()
+    const textarea = doc.createElement('textarea')
+    container.appendChild(textarea)
+    textarea.focus()
+    const enterNormalOnEscape = vi.fn(() => true)
+    registerVimSurface(
+      surface('terminal', container, {
+        defaultMode: 'insert',
+        actions: { enterNormalOnEscape },
+      }),
+      doc,
+    )
+    const { dispatcher } = createDispatcher()
+
+    expect(dispatcher.handleKeyDown(doc, press('Escape'))).toBe(true)
+    expect(enterNormalOnEscape).toHaveBeenCalledTimes(1)
+  })
+
+  it('passes Esc through when the terminal host declines Normal mode', () => {
+    const container = element()
+    const textarea = doc.createElement('textarea')
+    container.appendChild(textarea)
+    textarea.focus()
+    const enterNormalOnEscape = vi.fn(() => false)
+    registerVimSurface(
+      surface('terminal', container, {
+        defaultMode: 'insert',
+        actions: { enterNormalOnEscape },
+      }),
+      doc,
+    )
+    const { dispatcher } = createDispatcher()
+
+    expect(dispatcher.handleKeyDown(doc, press('Escape'))).toBe(false)
+    expect(enterNormalOnEscape).toHaveBeenCalledTimes(1)
+  })
+
+  it('runs the shared leader sequences on a terminal in Normal mode', () => {
+    const container = element()
+    const textarea = doc.createElement('textarea')
+    container.appendChild(textarea)
+    textarea.focus()
+    registerVimSurface(
+      surface('terminal', container, {
+        defaultMode: 'insert',
+        actions: { handleStroke: () => false },
+      }),
+      doc,
+    )
+    const vim = createVim({
+      getEffectiveKeymap: () => [
+        { id: 'leaderExplorer', keys: ['space', 'e'], command: 'workbench.view.explorer' },
+      ],
+    })
+    vim.setMode('terminal:1', 'terminal-normal')
+    const { dispatcher, commands } = createDispatcher({ vim })
+
+    expect(dispatcher.handleKeyDown(doc, press(' '))).toBe(true)
+    expect(dispatcher.handleKeyDown(doc, press('e'))).toBe(true)
+    expect(commands).toHaveBeenCalledWith('workbench.view.explorer', { count: 1 })
   })
 
   it('swallows an unmapped printable key on list surfaces', () => {

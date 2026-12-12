@@ -22,6 +22,12 @@ import {
 import { ITerminalManagerService } from '../../../../services/terminal/TerminalManagerService.js'
 import { ITerminalXtermService } from '../../../../services/terminal/TerminalXtermService.js'
 import { ServicesContext } from '../../../useService.js'
+import { FakeTerminal } from './fakeTerminal.js'
+
+/** The xterm terminal surface pieces TerminalInstance subscribes to on mount. */
+function makeTerm() {
+  return new FakeTerminal()
+}
 
 class FakeResizeObserver {
   observe(): void {}
@@ -46,9 +52,15 @@ function makeHolder(tracked: Tracked) {
     origRemove()
   }
   return {
-    term: {},
+    term: makeTerm(),
     wrapper,
     onDidChangeSelection: onDidChangeSelection.event,
+    onDidChangeSearchResults: new Emitter<{
+      resultIndex: number
+      resultCount: number
+    }>().event,
+    find: () => null,
+    clearSearch() {},
     setLinkHandlers() {},
     reattachTo(host: HTMLElement) {
       host.appendChild(wrapper)
@@ -203,9 +215,15 @@ describe('TerminalInstance onFocusRequestById', () => {
     let focusCalls = 0
 
     const holder = {
-      term: {},
+      term: makeTerm(),
       wrapper: document.createElement('div'),
       onDidChangeSelection: new Emitter<void>().event,
+      onDidChangeSearchResults: new Emitter<{
+        resultIndex: number
+        resultCount: number
+      }>().event,
+      find: () => null,
+      clearSearch() {},
       setLinkHandlers() {},
       reattachTo(host: HTMLElement) {
         host.appendChild(this.wrapper)

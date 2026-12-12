@@ -140,6 +140,13 @@ export interface IVimSurfaceActions {
    */
   readonly handleStroke?: (event: KeyboardEvent) => boolean
   /**
+   * Terminal surfaces only. Esc / Ctrl+[ pressed while the shell owns the
+   * keyboard: the host decides whether it enters Normal mode (and consumes the
+   * stroke) or lets the shell see it. The alternate screen and the configured
+   * policy live in the terminal controller.
+   */
+  readonly enterNormalOnEscape?: (event: KeyboardEvent) => boolean
+  /**
    * Editor surfaces only. True while the editor core waits for a literal
    * character (`r`, `f`/`t`, `"` register name…): the next key — even the leader
    * — is that character and must reach `handleStroke`, not start a leader sequence.

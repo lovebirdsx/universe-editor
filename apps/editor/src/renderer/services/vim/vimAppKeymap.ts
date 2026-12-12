@@ -4,10 +4,11 @@
  *  Application half of the built-in Vim keymap. `@universe-editor/workbench-ui`
  *  ships the generic navigation table (`list.*` / `surface.*`); everything that
  *  names a workbench command or a context key lives here: leader chords, the
- *  editor's leader aliases, terminal Normal mode, the compare-editor hunk keys
- *  and the chat timeline. Views that only need an extra key of their own
- *  (settings `/`, graph search) declare it on their surface instead — see
- *  `IVimSurfaceRegistration.keymap`.
+ *  editor's leader aliases, the compare-editor hunk keys and the chat timeline.
+ *  Terminal Normal mode has no entries of its own — the terminal controller
+ *  drives the editor's Vim core directly. Views that only need an extra key of
+ *  their own (settings `/`, graph search) declare it on their surface instead —
+ *  see `IVimSurfaceRegistration.keymap`.
  *
  *  Same token rules as the default table: `<leader>` is replaced by the
  *  configured leader, printable keys keep their case.
@@ -17,10 +18,7 @@ import type { IVimKeymapEntry } from '@universe-editor/workbench-ui'
 
 type Row = readonly [id: string, keys: readonly string[], command: string]
 
-function surfaceRows(
-  surface: 'terminal' | 'editor',
-  rows: readonly Row[],
-): readonly IVimKeymapEntry[] {
+function surfaceRows(surface: 'editor', rows: readonly Row[]): readonly IVimKeymapEntry[] {
   return rows.map(([id, keys, command]) => ({ id, keys, command, surfaces: [surface] }))
 }
 
@@ -79,29 +77,10 @@ const EDITOR_ENTRIES = surfaceRows('editor', [
   ['editor.gotoParentFold', ['<leader>', 'z'], 'editor.gotoParentFold'],
 ])
 
-// Motion reuses the generic `list.*` commands: the terminal registers a surface
-// whose `actions` drive its Normal-mode controller. Only what has no generic
-// counterpart keeps a terminal-specific command (Ctrl+F/B full pages, the
-// linewise selection and the mode switches).
-const TERMINAL_ENTRIES = surfaceRows('terminal', [
-  ['terminal.scrollLineDown', ['j'], 'list.focusDown'],
-  ['terminal.scrollLineUp', ['k'], 'list.focusUp'],
-  ['terminal.scrollViewportDown', ['ctrl+e'], 'list.scrollViewportDown'],
-  ['terminal.scrollViewportUp', ['ctrl+y'], 'list.scrollViewportUp'],
-  ['terminal.scrollHalfPageDown', ['ctrl+d'], 'list.pageDown'],
-  ['terminal.scrollHalfPageUp', ['ctrl+u'], 'list.pageUp'],
-  ['terminal.scrollPageDown', ['ctrl+f'], 'workbench.action.terminal.normalScrollPageDown'],
-  ['terminal.scrollPageUp', ['ctrl+b'], 'workbench.action.terminal.normalScrollPageUp'],
-  ['terminal.scrollToTop', ['g', 'g'], 'list.focusFirst'],
-  ['terminal.scrollToBottom', ['G'], 'list.focusLast'],
-  ['terminal.contextMenu', ['m'], 'list.contextMenu'],
-  ['terminal.startSelection', ['v'], 'workbench.action.terminal.normalStartSelection'],
-  ['terminal.copySelection', ['y'], 'workbench.action.terminal.normalCopySelection'],
-  ['terminal.exitNormal.i', ['i'], 'workbench.action.terminal.exitNormalMode'],
-  ['terminal.exitNormal.escape', ['escape'], 'surface.escape'],
-  ['terminal.exitNormal.a', ['a'], 'workbench.action.terminal.exitNormalMode'],
-  ['terminal.exitNormal.q', ['q'], 'workbench.action.terminal.exitNormalMode'],
-])
+// Terminal Normal mode has no app-level bare keys: the terminal controller owns
+// the editor's Vim core (counts, motions, operators, Visual), so `j`, `gg`,
+// `y`, `v`, `i` … reach `handleStroke`. Only the shared navigation chords and
+// the leader table above apply there.
 
 // Chat timeline: only while the chat owns DOM focus, so the same letters stay
 // inert on other lists (and the prompt input still types them).
@@ -207,7 +186,6 @@ export const VIM_APP_KEYMAP: readonly IVimKeymapEntry[] = [
   ...COMPARE_ENTRIES,
   ...CHANGE_CHORD_ENTRIES,
   ...CHAT_ENTRIES,
-  ...TERMINAL_ENTRIES,
   ...LEADER_ENTRIES,
   ...EDITOR_ENTRIES,
 ]

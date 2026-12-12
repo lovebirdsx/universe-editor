@@ -175,7 +175,7 @@
 - 命令面板执行「切换 Vim 模式」（命令 id `workbench.action.toggleVimMode`）；
 - 点击状态栏右侧的模式图标（悬停显示当前模式，点击即切换开关）。
 
-任一窗口有 Vim surface 持有焦点时，状态栏显示当前模式文字：`NORMAL` / `INSERT` / `VISUAL` / `V-LINE` / `V-BLOCK`，终端 Normal 显示 `TERMINAL`。Caps Lock 开启且当前不是 Insert 模式时，模式文字旁还会显示 `CAPS`：普通模式命令不受 Caps Lock 影响，要输入大写命令用 `Shift`（例如 CapsLock 下 `Shift+J` 仍是合并行）；Insert 模式仍按系统大小写输入。紧挨着有一个反馈条目：显示已输入但尚未完成的按键（如 `"a2d`、`g`、`3gg`、`<Space>w`），以及按下没有映射的键时短暂出现的 `Unsupported: <键>`。不需要这些可把 `vim.showStatusBar` 设为 `false`。关闭 `vim.enabled` 会立即恢复所有界面的普通键位。
+任一窗口有 Vim surface 持有焦点时，状态栏显示当前模式文字：`NORMAL` / `INSERT` / `VISUAL` / `V-LINE` / `V-BLOCK`，终端 Normal 显示 `NORMAL`（Visual 子模式显示 `VISUAL` / `V-LINE`）。Caps Lock 开启且当前不是 Insert 模式时，模式文字旁还会显示 `CAPS`：普通模式命令不受 Caps Lock 影响，要输入大写命令用 `Shift`（例如 CapsLock 下 `Shift+J` 仍是合并行）；Insert 模式仍按系统大小写输入。紧挨着有一个反馈条目：显示已输入但尚未完成的按键（如 `"a2d`、`g`、`3gg`、`<Space>w`），以及按下没有映射的键时短暂出现的 `Unsupported: <键>`。不需要这些可把 `vim.showStatusBar` 设为 `false`。关闭 `vim.enabled` 会立即恢复所有界面的普通键位。
 
 可以按界面单独关闭：`vim.surfaces.lists`（树 / 列表 / Markdown 预览与文档中心）、`vim.surfaces.menus`（菜单）、`vim.surfaces.overlays`（浮层 / 选择器 / 通知中心）、`vim.surfaces.tabs`（编辑器标签栏）、`vim.surfaces.activityBar`（ActivityBar 与视图容器标题）、`vim.surfaces.terminalNormalMode`（终端 Normal Mode）、`vim.surfaces.editor`（编辑器文本、Chat 输入框、Output 面板与空白编辑区）、`vim.surfaces.fallback`（工作台兜底：图片预览等没有专属界面的焦点位置仍可用 leader 与 `Ctrl+O` / `Ctrl+I` 前进后退，局部键位不受影响）。
 
@@ -444,20 +444,28 @@ Panel / 辅助侧边栏的**标签式**容器标题聚焦时：`h` / `l` 切换�
 
 ### 终端 Normal Mode
 
-终端的默认模式是 Insert（所有按键直接送给 shell）。聚焦终端时按 `Ctrl+Shift+\`（`workbench.action.terminal.enterNormalMode`）进入 Normal Mode；进入时会按 `vim.autoSwitchInputMethod` 把输入法切到英文。Normal Mode 下：
+终端的默认模式是 Insert（所有按键直接送给 shell）。在 shell 提示符下按 `Esc`（或 `Ctrl+[`）进入 Normal Mode；vim / less / tmux 等全屏程序占用 alternate screen 时，`Esc` 会原样透传给它们。`Ctrl+Shift+\`（`workbench.action.terminal.enterNormalMode`）始终可以显式进入。进入时会按 `vim.autoSwitchInputMethod` 把输入法切到英文。Normal Mode 下：
 
 | 操作 | 键位 |
 | --- | --- |
-| 上 / 下滚动一行 | `k` / `j` |
-| 视口下 / 上滚一行（不移动光标） | `Ctrl+E` / `Ctrl+Y` |
+| 移动光标 | `h` / `j` / `k` / `l`、`w` / `b` / `e`、`0` / `^` / `$`、`gg` / `G`、`H` / `M` / `L`、`f` / `t` / `;` / `,`；可带 count（如 `3j`） |
+| 视口滚动（不移动光标） | `Ctrl+E` / `Ctrl+Y` |
 | 半页 / 整页 | `Ctrl+U` / `Ctrl+D`、`Ctrl+B` / `Ctrl+F` |
-| 滚动到顶部 / 底部 / 第 N 行 | `gg` / `G` / `NG`（或 `Ngg`，N 为 buffer 行号） |
-| 开始按行选择 | `v`（之后 `j` / `k` 扩展选择） |
+| 当前行置顶 / 居中 / 置底 | `zt` / `zz` / `zb` |
+| 跳到第 N 行 | `NG`（或 `Ngg`） |
+| 字符级 / 行级选择 | `v` / `V`（`o` 换端、`gv` 重选） |
+| 复制 | `y`（`yy`、`yw`、`y$`、`yiw`、`yap`、选择中 `y`）；复制后留在 Normal |
+| 搜索 | `/` 向下、`?` 向上、`n` / `N` 继续、`*` / `#` 搜索光标下单词 |
 | 打开右键菜单 | `m`（终端左上角的 Copy / Paste 菜单，方向键选择、`Enter` 执行、`Esc` 关闭） |
-| 复制选中并退出 Normal | `y` |
-| 退出 Normal 回到 shell | `i`、`a`、`q` 或 `Esc`（有选区时先清除选区并保持 Normal，再按一次才退出） |
+| 退出 Normal 回到 shell | `i`、`a`、`q` |
 
-把终端在面板与编辑器区之间移动（拖动 / 「移到编辑器区」）不会打断 Normal Mode：模式保持，焦点仍在时继续使用英文输入法。`vim.surfaces.terminalNormalMode` 设为 `false` 可整体关闭终端 Normal Mode。Insert 模式下终端保持原有的 Ctrl 组合与 shell 行为。
+Normal Mode 是只读的：写命令（`d`、`c`、`p`、`x` 等）会提示不支持，不会发给 shell；未映射的控制组合与功能键（如 `Ctrl+C`）仍照常发给 shell。鼠标单击终端内容会把光标定位到点击处；拖动仍走终端原生选择，按 `y` 复制选中文本。
+
+搜索框在终端右上角打开，输入时实时预览并定位（从光标位置向后 / 向前开始），`Enter` 接受并关闭、`Esc` 取消并回到原光标。关闭搜索框会清除匹配高亮与内部选区，之后仍可用 `n` / `N` 继续；`*` / `#` 搜索光标下的**整词**（与编辑器一致）。搜索框失焦（点击终端或其它界面）会自动取消搜索。
+
+存在 Visual 选区或鼠标选区时，第一次按 `Esc`、`i`、`a`、`q` 只清除选区并留在 Normal，再按一次才回到 shell。
+
+`vim.terminal.escapeToNormal` 控制 `Esc` 的进入策略：`auto`（默认：普通 buffer 进入、alternate screen 透传）、`always`（总是进入）、`double`（连续按两次，中间按下其它键则不成立）、`off`（只能用 `Ctrl+Shift+\`）。`vim.surfaces.terminalNormalMode` 设为 `false` 可整体关闭终端 Normal Mode。Insert 模式下终端保持原有的 Ctrl 组合与 shell 行为。把终端在面板与编辑器区之间移动（拖动 / 「移到编辑器区」）不会打断 Normal Mode：模式保持，焦点仍在时继续使用英文输入法。
 
 ### 优先级：用户键位、保留集与自定义映射
 
@@ -508,6 +516,7 @@ Panel / 辅助侧边栏的**标签式**容器标题聚焦时：`h` / `l` 切换�
 | `vim.surfaces.tabs` | `true` | 编辑器标签栏 |
 | `vim.surfaces.activityBar` | `true` | ActivityBar 与视图容器标题 |
 | `vim.surfaces.terminalNormalMode` | `true` | 终端 Normal Mode |
+| `vim.terminal.escapeToNormal` | `auto` | 终端里 `Esc` / `Ctrl+[` 进入 Normal 的策略：`auto`（普通 buffer 进入，vim / less / tmux 的 alternate screen 透传）、`always`、`double`（连按两次）、`off`（只用 `Ctrl+Shift+\`） |
 | `vim.surfaces.editor` | `true` | 编辑器文本、Chat 输入框、Output 面板与空白编辑区；关闭后编辑器按普通 Monaco 工作，leader 序列也不再生效 |
 | `vim.surfaces.fallback` | `true` | 工作台兜底：没有专属 Vim 界面的焦点位置（图片预览、纯 React 编辑器、侧栏 / 面板空白等）仍可用 leader；只认 leader，局部键位与数字透传，原生控件上让行 |
 | `vim.prompt.defaultMode` | `normal` | 新打开的 Chat 输入框起始模式：`normal`（按 `i` 开始输入）或 `insert`（打开即可打字）；仅在 Vim 启用且 `vim.surfaces.editor` 开启时生效 |

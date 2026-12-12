@@ -75,6 +75,7 @@ import type { ITerminalService } from '../../shared/ipc/terminalService.js'
 import type { IRemoteStatusService } from '../../shared/ipc/remoteStatusService.js'
 import type { ITerminalManagerService } from '../services/terminal/TerminalManagerService.js'
 import type { ITerminalXtermService } from '../services/terminal/TerminalXtermService.js'
+import { getTerminalNormalModeController } from '../services/terminal/terminalNormalModeRegistry.js'
 import type { ILanguageFeaturesService } from '../services/languageFeatures/LanguageFeaturesService.js'
 import type { IOutlineService } from '../services/languageFeatures/OutlineService.js'
 import type { ITimerService } from '../services/performance/TimerService.js'
@@ -143,6 +144,7 @@ import {
   type E2EReferencePeekState,
   type E2EScmDecoration,
   type E2ETerminalLink,
+  type E2ETerminalVimState,
   type E2ETimelineItem,
   type E2ETreeItem,
   type E2ETriggerAutomationRow,
@@ -1554,6 +1556,30 @@ export function installE2EProbeIfEnabled(services: E2EProbeServices): IDisposabl
     terminalReadBuffer: (id: string): string => terminalBuffers.get(id) ?? '',
     terminalViewportY: (id: string): number =>
       services.terminalXtermService.get(id)?.term.buffer.active.viewportY ?? -1,
+    terminalVimState: (id: string): E2ETerminalVimState | null => {
+      const controller = getTerminalNormalModeController(`terminal:${id}`)
+      if (controller === undefined) return null
+      const cursor = controller.getCursor()
+      const visual = controller.getVisual()
+      const point = (position: { line: number; column: number }) => ({
+        line: position.line,
+        column: position.column,
+      })
+      return {
+        surfaceKey: controller.surfaceKey,
+        normal: controller.isNormalMode(),
+        mode: controller.getMode() as E2ETerminalVimState['mode'],
+        cursor: point(cursor),
+        visual:
+          visual === null
+            ? null
+            : {
+                mode: visual.mode,
+                anchor: point(visual.anchor),
+                cursor: point(visual.cursor),
+              },
+      }
+    },
     terminalRestartCount: (id: string): number => terminalRestarts.get(id) ?? 0,
     terminalProvideLinks: (id: string, row: number): Promise<readonly E2ETerminalLink[]> => {
       const holder = services.terminalXtermService.get(id)

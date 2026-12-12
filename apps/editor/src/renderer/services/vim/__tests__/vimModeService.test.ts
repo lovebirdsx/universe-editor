@@ -237,7 +237,7 @@ describe('VimModeService', () => {
     expect(status.records[0]?.entry).toMatchObject({ text: 'NORMAL' })
   })
 
-  it('distinguishes terminal Normal from editor Normal', () => {
+  it('shows terminal Normal like editor Normal, with its own tooltip', () => {
     const { service, status } = create()
     service.activateSurface({
       surfaceKey: 'terminal:1',
@@ -246,7 +246,27 @@ describe('VimModeService', () => {
       defaultMode: 'insert',
     })
     service.setMode('terminal:1', 'terminal-normal')
-    expect(status.records[0]?.entry).toMatchObject({ text: 'TERMINAL' })
+    expect(status.records[0]?.entry).toMatchObject({ text: 'NORMAL' })
+    expect(status.records[0]?.entry['tooltip']).toContain('terminal')
+  })
+
+  it('shows the terminal Visual sub-mode in the status bar', () => {
+    const { service, status, context } = create()
+    service.activateSurface({
+      surfaceKey: 'terminal:1',
+      kind: 'terminal',
+      id: 't',
+      defaultMode: 'insert',
+    })
+    service.setMode('terminal:1', 'terminal-normal')
+    service.setSurfaceSubMode('visual', 'terminal:1')
+
+    expect(status.records[0]?.entry).toMatchObject({ text: 'VISUAL' })
+    expect(context.get('vimVisualMode')).toBe(true)
+
+    service.setSurfaceSubMode('normal', 'terminal:1')
+    expect(status.records[0]?.entry).toMatchObject({ text: 'NORMAL' })
+    expect(context.get('vimVisualMode')).toBe(false)
   })
 
   it('shows pending keys in a second entry, preferring the editor core', () => {

@@ -139,6 +139,13 @@ export interface IVimModeService {
    */
   setEditorSubMode(mode: VimEditorMode, surfaceKey?: string): void
   getEditorSubMode(surfaceKey: string): VimEditorMode
+  /**
+   * Record a Visual sub-mode without touching the coarse mode. Surfaces whose
+   * coarse mode is not `normal` (the terminal's `terminal-normal`) use this so
+   * the status bar and `vimVisualMode` can still distinguish Visual.
+   */
+  setSurfaceSubMode(mode: VimEditorMode, surfaceKey?: string): void
+  getSurfaceSubMode(surfaceKey: string): VimEditorMode
 
   getWhichKeyEnabled(): boolean
   readonly whichKey: IVimWhichKeyState | undefined
@@ -440,6 +447,24 @@ export class VimModeService extends Disposable implements IVimModeService {
   }
 
   getEditorSubMode(surfaceKey: string): VimEditorMode {
+    return this.getSurfaceSubMode(surfaceKey)
+  }
+
+  setSurfaceSubMode(mode: VimEditorMode, surfaceKey?: string): void {
+    const key = surfaceKey ?? this._activeSurface?.surfaceKey
+    if (key === undefined) return
+    const visual = mode !== 'normal' && mode !== 'insert'
+    const before = this._subModeBySurface.get(key)
+    if (visual) {
+      this._subModeBySurface.set(key, mode)
+      console.debug(`[vim] sub-mode ${key} -> ${mode}`)
+    } else {
+      this._subModeBySurface.delete(key)
+    }
+    if (before !== (visual ? mode : undefined)) this.refreshIfActive(key)
+  }
+
+  getSurfaceSubMode(surfaceKey: string): VimEditorMode {
     const sub = this._subModeBySurface.get(surfaceKey)
     if (sub !== undefined) return sub
     return this._modeBySurface.get(surfaceKey) === 'insert' ? 'insert' : 'normal'
@@ -702,7 +727,10 @@ export class VimModeService extends Disposable implements IVimModeService {
     // Visual flavours are normal-class: the global paging safety net and
     // `vimNormalMode` keybindings must keep treating them as Normal.
     this._vimNormalMode.set(mode === 'normal')
-    this._vimVisualMode.set(surface.kind === 'editor' && this.isVisual(surface.surfaceKey))
+    this._vimVisualMode.set(
+      (surface.kind === 'editor' || surface.kind === 'terminal') &&
+        this.isVisual(surface.surfaceKey),
+    )
     this._vimSurface.set(surface.kind)
     this._vimSurfaceId.set(surface.id)
     this._vimTerminalNormalMode.set(mode === 'terminal-normal')
@@ -715,7 +743,11 @@ export class VimModeService extends Disposable implements IVimModeService {
   }
 
   private modeLabel(surface: IVimActiveSurface, mode: VimSurfaceMode): string {
-    if (mode === 'terminal-normal') return 'TERMINAL'
+    if (mode === 'terminal-normal') {
+      return this.isVisual(surface.surfaceKey)
+        ? EDITOR_MODE_LABELS[this.getSurfaceSubMode(surface.surfaceKey)]
+        : 'NORMAL'
+    }
     if (surface.kind === 'editor') {
       return EDITOR_MODE_LABELS[this.getEditorSubMode(surface.surfaceKey)]
     }
@@ -724,7 +756,12 @@ export class VimModeService extends Disposable implements IVimModeService {
 
   private modeTooltip(surface: IVimActiveSurface, mode: VimSurfaceMode): string {
     if (mode === 'terminal-normal') {
-      return localize('vim.status.terminalNormal', 'Vim: Terminal Normal (click to toggle)')
+      if (this.isVisual(surface.surfaceKey)) {
+        return this.getSurfaceSubMode(surface.surfaceKey) === 'visual-line'
+          ? localize('vim.status.visualLine', 'Vim: Visual Line (click to toggle)')
+          : localize('vim.status.visual', 'Vim: Visual (click to toggle)')
+      }
+      return localize('vim.status.terminalNormal', 'Vim: Normal (terminal, click to toggle)')
     }
     if (surface.kind === 'editor') {
       switch (this.getEditorSubMode(surface.surfaceKey)) {

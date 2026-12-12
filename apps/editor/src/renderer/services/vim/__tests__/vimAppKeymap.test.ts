@@ -117,16 +117,29 @@ describe('VIM_APP_KEYMAP', () => {
     expect(commandFor('menu', ['alt+j'])).toBeUndefined()
   })
 
-  it('terminal motion reuses the generic list commands', () => {
-    expect(commandFor('terminal', ['j'])).toBe('list.focusDown')
-    expect(commandFor('terminal', ['k'])).toBe('list.focusUp')
-    expect(commandFor('terminal', ['ctrl+e'])).toBe('list.scrollViewportDown')
-    expect(commandFor('terminal', ['ctrl+y'])).toBe('list.scrollViewportUp')
-    expect(commandFor('terminal', ['g', 'g'])).toBe('list.focusFirst')
-    expect(commandFor('terminal', ['G'])).toBe('list.focusLast')
-    expect(commandFor('terminal', ['m'])).toBe('list.contextMenu')
-    expect(commandFor('terminal', ['v'])).toBe('workbench.action.terminal.normalStartSelection')
-    expect(commandFor('terminal', ['escape'])).toBe('surface.escape')
+  it('terminal Normal mode leaves bare keys to its own Vim core', () => {
+    for (const keys of [
+      ['j'],
+      ['k'],
+      ['ctrl+e'],
+      ['ctrl+y'],
+      ['ctrl+d'],
+      ['ctrl+f'],
+      ['g', 'g'],
+      ['G'],
+      ['m'],
+      ['v'],
+      ['y'],
+      ['escape'],
+      ['i'],
+      ['a'],
+      ['q'],
+    ]) {
+      expect(commandFor('terminal', keys), keys.join(' ')).toBeUndefined()
+    }
+    // The workbench-wide navigation chords still apply there.
+    expect(commandFor('terminal', ['ctrl+o'])).toBe('workbench.action.goBack')
+    expect(commandFor('terminal', ['ctrl+i'])).toBe('workbench.action.goForward')
   })
 
   it('editor leader aliases stay on the editor surface', () => {
@@ -156,23 +169,11 @@ describe('VIM_APP_KEYMAP', () => {
     }
   })
 
-  it('terminal table: scrolling, selection and every way out of Normal mode', () => {
-    expect(commandFor('terminal', ['ctrl+d'])).toBe('list.pageDown')
-    expect(commandFor('terminal', ['ctrl+u'])).toBe('list.pageUp')
-    expect(commandFor('terminal', ['ctrl+f'])).toBe(
-      'workbench.action.terminal.normalScrollPageDown',
-    )
-    expect(commandFor('terminal', ['ctrl+b'])).toBe('workbench.action.terminal.normalScrollPageUp')
-    expect(commandFor('terminal', ['y'])).toBe('workbench.action.terminal.normalCopySelection')
-    for (const key of ['i', 'a', 'q']) {
-      expect(commandFor('terminal', [key]), key).toBe('workbench.action.terminal.exitNormalMode')
-    }
-    // terminal-only keys must not leak onto lists
-    for (const key of ['ctrl+f', 'y', 'q']) {
-      expect(commandFor('list', [key])?.startsWith('workbench.action.terminal.') ?? false).toBe(
-        false,
-      )
-    }
+  it('keeps leader chords working on terminal surfaces', () => {
+    // The leader table has no `surfaces` restriction: it runs wherever the
+    // dispatcher routes a leader stroke, terminals included.
+    expect(commandFor('terminal', ['<leader>', 'e'])).toBe('workbench.view.explorer')
+    expect(commandFor('terminal', ['<leader>', 't'])).toBe('workbench.action.terminal.focus')
   })
 
   it('window chords split right/down and close the whole group', () => {

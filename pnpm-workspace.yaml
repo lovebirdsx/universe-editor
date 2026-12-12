@@ -183,6 +183,7 @@ catalog:
   '@lydell/node-pty': 1.2.0-beta.12
   '@xterm/xterm': ^6.0.0
   '@xterm/addon-fit': ^0.11.0
+  '@xterm/addon-search': ^0.16.0
   '@xterm/addon-web-links': ^0.12.0
 
   # Process Explorer(Windows 进程树采集,对齐 VSCode ps.ts)

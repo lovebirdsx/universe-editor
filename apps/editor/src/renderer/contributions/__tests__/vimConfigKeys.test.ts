@@ -26,6 +26,7 @@ const EDITOR_CORE_ONLY_KEYS = [
   'vim.flash.crossSplit',
   'vim.flash.labelChars',
   'vim.flash.maxTargets',
+  'vim.terminal.escapeToNormal',
 ]
 
 describe('vim.* configuration keys', () => {

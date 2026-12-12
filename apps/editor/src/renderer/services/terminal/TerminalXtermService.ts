@@ -12,6 +12,7 @@
 
 import { Terminal, type ILink, type ILinkProvider, type ITheme } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
+import { SearchAddon } from '@xterm/addon-search'
 import { WebLinksAddon } from '@xterm/addon-web-links'
 import '@xterm/xterm/css/xterm.css'
 import {
@@ -54,10 +55,23 @@ export interface ITerminalLinkHandlers {
   getHome: () => string | undefined
 }
 
+/** Where a search match starts: 1-based buffer line, 0-based cell column. */
+export interface ITerminalSearchMatch {
+  readonly line: number
+  readonly cell: number
+}
+
+export interface ITerminalSearchResults {
+  readonly resultIndex: number
+  readonly resultCount: number
+}
+
 export interface ITerminalXtermHolder {
   readonly term: Terminal
   readonly wrapper: HTMLElement
   readonly onDidChangeSelection: Event<void>
+  /** Fires while the search addon highlights matches (only when `find` ran). */
+  readonly onDidChangeSearchResults: Event<ITerminalSearchResults>
   /**
    * Ask the registered file-link provider what links it reports for a buffer
    * row. Diagnostic only: the ranges are what xterm draws the underline from,
@@ -85,6 +99,22 @@ export interface ITerminalXtermHolder {
   hasSelection(): boolean
   copy(): Promise<void>
   paste(): Promise<void>
+  /**
+   * Find `text` in the scrollback, starting at `origin` (or the current
+   * selection when omitted). Moves xterm's selection to the match and returns
+   * its start (1-based line / 0-based cell); null when there is no match.
+   * `count` skips ahead by repeating the search, like Vim's `3/foo`. `wholeWord`
+   * matches Vim's `\<...\>` semantics for `*` / `#`.
+   */
+  find(
+    text: string,
+    direction: 'forward' | 'backward',
+    origin?: { readonly line: number; readonly cell: number },
+    count?: number,
+    options?: { readonly wholeWord?: boolean },
+  ): ITerminalSearchMatch | null
+  /** Drop search decorations and the selection they leave behind. */
+  clearSearch(): void
 }
 
 export interface ITerminalXtermService {
@@ -167,14 +197,27 @@ const noopHandlers: ITerminalLinkHandlers = {
   getHome: () => undefined,
 }
 
+// xterm's search decorations require #RRGGBB; the neutral greys keep the
+// terminal palette readable instead of painting every hit in a loud color.
+const SEARCH_DECORATIONS = {
+  matchBackground: '#515c6a',
+  matchOverviewRuler: '#ea5c00',
+  activeMatchBackground: '#74879f',
+  activeMatchColorOverviewRuler: '#74879f',
+} as const
+
 class TerminalXtermHolder extends Disposable implements ITerminalXtermHolder {
   readonly term: Terminal
   readonly wrapper: HTMLElement
 
   private readonly _linkProvider: ILinkProvider
   private readonly _fit: FitAddon
+  private readonly _search: SearchAddon
   private readonly _onDidChangeSelection = this._register(new Emitter<void>())
   readonly onDidChangeSelection: Event<void> = this._onDidChangeSelection.event
+  private readonly _onDidChangeSearchResults = this._register(new Emitter<ITerminalSearchResults>())
+  readonly onDidChangeSearchResults: Event<ITerminalSearchResults> =
+    this._onDidChangeSearchResults.event
 
   private _handlers: ITerminalLinkHandlers = noopHandlers
   private _hasSelection = false
@@ -224,12 +267,20 @@ class TerminalXtermHolder extends Disposable implements ITerminalXtermHolder {
       cursorBlink: true,
       scrollback: this._config.get<number>('terminal.integrated.scrollback') ?? DEFAULT_SCROLLBACK,
       theme: buildTerminalTheme(this._themeService),
+      // The Vim overlay draws the virtual cursor and Visual selection with
+      // registerDecoration, which xterm gates behind the proposed API.
+      allowProposedApi: true,
       // Shallow-copied: xterm mutates its options object, and the source lives
       // inside an observable shared with the rest of the workbench.
       ...(windowsPty ? { windowsPty: { ...windowsPty } } : {}),
     })
     this._fit = new FitAddon()
     this.term.loadAddon(this._fit)
+    this._search = this._register(new SearchAddon())
+    this.term.loadAddon(this._search)
+    this._register(
+      this._search.onDidChangeResults((event) => this._onDidChangeSearchResults.fire(event)),
+    )
     // Route http(s) links through IOpenerService so they reach the OS browser:
     // the default WebLinksAddon handler calls `window.open()` with no URL, which
     // Electron's setWindowOpenHandler denies (empty url) — links never opened.
@@ -383,6 +434,58 @@ class TerminalXtermHolder extends Disposable implements ITerminalXtermHolder {
 
   async paste(): Promise<void> {
     await pasteClipboardIntoTerminal(this.term)
+  }
+
+  find(
+    text: string,
+    direction: 'forward' | 'backward',
+    origin?: { readonly line: number; readonly cell: number },
+    count = 1,
+    options?: { readonly wholeWord?: boolean },
+  ): ITerminalSearchMatch | null {
+    // Process exit can release the holder before the view unmounts; touching a
+    // disposed terminal's buffer has the same hazard as saveScroll.
+    if (this._store.isDisposed) return null
+    if (text.length === 0) {
+      this.clearSearch()
+      return null
+    }
+    // The search addon only treats a *real* selection as its origin: a
+    // zero-length select() is not a selection, and getSelectionPosition() then
+    // returns undefined, silently restarting at the buffer top. Seed one cell
+    // so the start edge is `origin`, and drop the cached term so the addon
+    // starts from that edge instead of the previous match's end.
+    if (origin !== undefined) {
+      const buffer = this.term.buffer.active
+      const row = Math.max(0, Math.min(buffer.length - 1, origin.line - 1))
+      const cell = Math.max(0, Math.min(this.term.cols - 1, origin.cell))
+      this.term.select(cell, row, 1)
+    } else {
+      this.term.clearSelection()
+    }
+    this._search.clearDecorations()
+    const searchOptions = {
+      decorations: SEARCH_DECORATIONS,
+      ...(options?.wholeWord === true ? { wholeWord: true } : {}),
+    }
+    let found = false
+    for (let i = 0; i < Math.max(1, Math.floor(count)); i++) {
+      found =
+        direction === 'forward'
+          ? this._search.findNext(text, searchOptions)
+          : this._search.findPrevious(text, searchOptions)
+      if (!found) break
+    }
+    if (!found) return null
+    const selection = this.term.getSelectionPosition()
+    if (selection === undefined) return null
+    return { line: selection.start.y + 1, cell: selection.start.x }
+  }
+
+  clearSearch(): void {
+    if (this._store.isDisposed) return
+    this._search.clearDecorations()
+    this.term.clearSelection()
   }
 }
 

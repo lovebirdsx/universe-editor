@@ -1,12 +1,12 @@
 /*---------------------------------------------------------------------------------------------
  *  Copyright (c) Universe Editor Authors. All rights reserved.
  *
- *  Terminal Normal Mode commands that have no generic counterpart: the mode
- *  switches, full-page scroll, and the linewise selection. Plain motion (j/k,
- *  Ctrl+D/U/E/Y, gg/G) goes through the `list.*` commands and the terminal
- *  surface's `actions` (see `createTerminalSurfaceActions`). Handlers forward to
- *  the controller of the terminal that owns DOM focus; adding a class to
- *  TERMINAL_NORMAL_ACTIONS is enough to register it.
+ *  Terminal Normal Mode commands. The controller itself drives the editor's Vim
+ *  core, so the bare keys (motions, operators, counts, `/`) do not go through
+ *  commands; these entries are the explicit mode switches (the `ctrl+shift+\`
+ *  entry point) and palette-accessible versions of the same actions. Handlers
+ *  forward to the controller of the terminal that owns DOM focus; adding a class
+ *  to TERMINAL_NORMAL_ACTIONS is enough to register it.
  *--------------------------------------------------------------------------------------------*/
 
 import {
@@ -110,9 +110,7 @@ export class TerminalNormalCopySelectionAction extends Action2 {
     // Snapshot before the await: the focus registry is only read here.
     const controller = focused()
     if (controller === undefined) return
-    void controller.copySelection().then((copied) => {
-      if (copied) controller.exitNormalMode()
-    })
+    void controller.copySelection()
   }
 }
 

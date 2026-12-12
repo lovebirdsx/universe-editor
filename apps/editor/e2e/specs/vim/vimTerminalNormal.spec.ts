@@ -1,10 +1,10 @@
 /*---------------------------------------------------------------------------------------------
  *  Vim Terminal Normal Mode (@p1).
  *
- *  Proves the whole loop against a real pty: entering Normal from the shell,
- *  scrolling the xterm scrollback (j/k, gg/G), linewise `v` selection with `y`
- *  copying into the OS clipboard and returning to Insert, and Esc/i handing the
- *  keyboard back to the shell so typed input reaches the pty again.
+ *  Proves the whole loop against a real pty: Esc enters Normal from the shell,
+ *  the virtual cursor moves over the scrollback (j/k/w/gg/G), `V` selects whole
+ *  lines and `y` copies them into the OS clipboard while staying in Normal, `/`
+ *  searches the buffer, and i / Ctrl+Shift+\ switch between the two modes.
  *
  *  Cold-start fixture: the terminal pty (and the xterm holder that owns the
  *  scrollback) lives for the main-process terminal instance, which window reload
@@ -28,8 +28,19 @@ async function viewportY(page: Page, id: string): Promise<number> {
   return page.evaluate((terminalId) => window.__E2E__!.terminalViewportY(terminalId), id)
 }
 
+/** Virtual Vim cursor / Visual state, read from the terminal controller. */
+async function vimState(page: Page, id: string) {
+  return page.evaluate((terminalId) => window.__E2E__!.terminalVimState(terminalId), id)
+}
+
+async function cursorLine(page: Page, id: string): Promise<number> {
+  return (await vimState(page, id))?.cursor.line ?? -1
+}
+
 test.describe('@p1 vim terminal normal mode', () => {
-  test('scrolls, selects, copies and returns input to the shell', async ({
+  // @serial: the yank step writes and reads the OS clipboard, which parallel
+  // workers would clobber.
+  test('Esc, cursor motions, Visual yank, search and return to the shell @serial', async ({
     page,
     electronApp,
     workbench,
@@ -68,27 +79,60 @@ test.describe('@p1 vim terminal normal mode', () => {
 
     const terminalHost = page.locator(`[data-terminal-id="${id}"]`)
 
-    await test.step('Ctrl+Shift+\\ enters Normal mode', async () => {
-      await page.keyboard.press('Control+Shift+Backslash')
+    await test.step('Esc on the shell prompt enters Normal mode', async () => {
+      await page.keyboard.press('Escape')
       await expect.poll(() => workbench.getContextKey<boolean>('vimTerminalNormalMode')).toBe(true)
       await expect(terminalHost).toHaveAttribute('data-vim-normal', 'true')
+
+      const state = await vimState(page, id)
+      expect(state).not.toBeNull()
+      expect(state!.normal).toBe(true)
+      expect(state!.cursor.line).toBeGreaterThan(0)
     })
 
-    await test.step('k scrolls the viewport up, G/gg jump to the edges', async () => {
-      // Start from a known bottom position.
+    await test.step('j/k/w/gg/G move the virtual cursor over the scrollback', async () => {
       await page.keyboard.press('G')
       await expect.poll(() => viewportY(page, id)).toBeGreaterThan(0)
-      const atBottom = await viewportY(page, id)
+      await expect.poll(() => cursorLine(page, id)).toBeGreaterThan(100)
 
+      const atBottom = await cursorLine(page, id)
       await page.keyboard.press('k')
-      await expect.poll(() => viewportY(page, id)).toBeLessThan(atBottom)
+      await expect.poll(() => cursorLine(page, id)).toBe(atBottom - 1)
 
       await page.keyboard.press('g')
       await page.keyboard.press('g')
+      await expect.poll(() => cursorLine(page, id)).toBe(1)
       await expect.poll(() => viewportY(page, id)).toBe(0)
 
-      await page.keyboard.press('G')
-      await expect.poll(() => viewportY(page, id)).toBeGreaterThan(0)
+      await page.keyboard.press('w')
+      await expect
+        .poll(async () => (await vimState(page, id))?.cursor.column ?? 0)
+        .toBeGreaterThan(1)
+    })
+
+    await test.step('/ searches the scrollback and stays in Normal', async () => {
+      await page.keyboard.press('/')
+      const search = page.getByTestId('terminal-search')
+      await expect(search).toBeVisible()
+
+      await page.keyboard.type(OUTPUT_MARKER)
+      await page.keyboard.press('Enter')
+      await expect(search).toHaveCount(0)
+      await expect.poll(() => workbench.getContextKey<boolean>('vimTerminalNormalMode')).toBe(true)
+
+      // `n` must advance past the match the search landed on (a zero-length
+      // search origin would silently restart at the buffer top and stay put).
+      const firstMatch = await vimState(page, id)
+      expect(firstMatch!.cursor.line).toBeGreaterThan(0)
+      const firstKey = `${firstMatch!.cursor.line}:${firstMatch!.cursor.column}`
+      await page.keyboard.press('n')
+      await expect
+        .poll(async () => {
+          const state = await vimState(page, id)
+          return state === null ? '' : `${state.cursor.line}:${state.cursor.column}`
+        })
+        .not.toBe(firstKey)
+      await expect.poll(() => workbench.getContextKey<boolean>('vimTerminalNormalMode')).toBe(true)
     })
 
     await test.step('m opens the terminal Copy / Paste menu and keeps Normal mode', async () => {
@@ -103,16 +147,23 @@ test.describe('@p1 vim terminal normal mode', () => {
       await expect(terminalHost).toHaveAttribute('data-vim-normal', 'true')
     })
 
-    await test.step('v + k + y copies the linewise selection and exits Normal', async () => {
+    await test.step('V + k + y yanks whole lines and stays in Normal', async () => {
       await electronApp.evaluate(
         ({ clipboard }, sentinel) => clipboard.writeText(sentinel),
         CLIPBOARD_SENTINEL,
       )
 
-      // Anchor on the prompt line at the bottom, then extend a few lines up.
-      await page.keyboard.press('v')
+      // Pin the cursor to the last line so `V` + two `k`s has room to select
+      // exactly three rows (the last output lines).
+      await page.keyboard.press('G')
+      await expect.poll(() => cursorLine(page, id)).toBeGreaterThan(2)
+      await page.keyboard.press('V')
       await page.keyboard.press('k')
       await page.keyboard.press('k')
+
+      const visual = await vimState(page, id)
+      expect(visual!.visual?.mode).toBe('visual-line')
+
       await page.keyboard.press('y')
 
       await expect
@@ -120,19 +171,25 @@ test.describe('@p1 vim terminal normal mode', () => {
           timeout: 5000,
         })
         .not.toBe(CLIPBOARD_SENTINEL)
-      expect(
-        (await electronApp.evaluate(({ clipboard }) => clipboard.readText())).length,
-      ).toBeGreaterThan(0)
+      const yanked = await electronApp.evaluate(({ clipboard }) => clipboard.readText())
+      // Linewise yanks end with a newline: 3 selected rows -> 3 lines + tail.
+      const lines = yanked.split('\n')
+      expect(lines).toHaveLength(4)
+      expect(lines[3]).toBe('')
+      expect(yanked).toContain(OUTPUT_MARKER)
 
-      await expect.poll(() => workbench.getContextKey<boolean>('vimTerminalNormalMode')).toBe(false)
-      await expect.poll(() => workbench.getContextKey<string>('vimMode')).toBe('insert')
-      await expect(terminalHost).not.toHaveAttribute('data-vim-normal', 'true')
+      // yank keeps the terminal in Normal (the cursor drops the selection).
+      await expect.poll(() => workbench.getContextKey<boolean>('vimTerminalNormalMode')).toBe(true)
+      expect((await vimState(page, id))!.visual).toBeNull()
+    })
+
+    await test.step('Normal-mode Esc clears state without leaving Normal', async () => {
+      await page.keyboard.press('Escape')
+      await expect.poll(() => workbench.getContextKey<boolean>('vimTerminalNormalMode')).toBe(true)
+      await expect(terminalHost).toHaveAttribute('data-vim-normal', 'true')
     })
 
     await test.step('i leaves Normal and typed input reaches the shell', async () => {
-      await page.keyboard.press('Control+Shift+Backslash')
-      await expect.poll(() => workbench.getContextKey<boolean>('vimTerminalNormalMode')).toBe(true)
-
       await page.keyboard.press('i')
       await expect.poll(() => workbench.getContextKey<boolean>('vimTerminalNormalMode')).toBe(false)
 
@@ -144,6 +201,13 @@ test.describe('@p1 vim terminal normal mode', () => {
           { timeout: 10_000 },
         )
         .toContain(INSERT_MARKER)
+    })
+
+    await test.step('Ctrl+Shift+\\ is still an explicit way into Normal', async () => {
+      await page.keyboard.press('Control+Shift+Backslash')
+      await expect.poll(() => workbench.getContextKey<boolean>('vimTerminalNormalMode')).toBe(true)
+      await page.keyboard.press('i')
+      await expect.poll(() => workbench.getContextKey<boolean>('vimTerminalNormalMode')).toBe(false)
     })
   })
 })

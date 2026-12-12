@@ -47,9 +47,11 @@ Vim 模式是**工作台级**能力，不在 Monaco 内注册原生命令，也�
 | `actions/vimActions.ts` | `workbench.action.toggleVimMode`（归「Vim」分类）、`workbench.action.vim.showActiveKeymap`、`workbench.action.vim.showKeymapCheatSheet`（无默认快捷键，`<leader>?` 走 Vim 键位表） |
 | `actions/vimSurfaceActions.ts` | `list.*` / `surface.*` 通用命令，转发到活跃 surface 的 `actions`；`first/last` 把 `hasCount` 折成 `count`（无计数传 0） |
 | `actions/focusSurfaceActions.ts` | 聚焦侧栏 / 底栏 / 辅助侧栏 / ActivityBar / 标签栏 / 容器标题 |
-| `actions/terminalNormalActions.ts` | 终端 Normal 的进入 / 退出 / `Ctrl+F/B` 整页 / 选择 / 复制命令（其余滚动复用 `list.*`） |
-| `workbench/panel/terminal/terminalNormalMode.ts` | 终端 Normal 状态机 + `createTerminalSurfaceActions`（把控制器适配成 `IVimSurfaceActions`） |
-| `services/terminal/terminalNormalModeRegistry.ts` | 当前持有焦点的终端 controller 注册表 |
+| `actions/terminalNormalActions.ts` | 终端 Normal 的进入 / 退出 / 整页 / 选择 / 复制命令（命令面板与显式入口；裸键由终端内核处理） |
+| `workbench/panel/terminal/terminalNormalMode.ts` | 终端 Normal 控制器（复用编辑器 Vim 内核）+ `createTerminalSurfaceActions` |
+| `workbench/panel/terminal/terminalTextModel.ts` / `terminalVimOverlay.ts` | xterm buffer → `VimTextModel` 投影（含宽字符 cell 映射）/ 光标与 Visual 的 marker + decoration 渲染 |
+| `workbench/panel/terminal/TerminalSearchWidget.tsx` | 终端 `/` `?` 搜索框（`@xterm/addon-search`，IME 组合守卫） |
+| `services/terminal/terminalNormalModeRegistry.ts` | 终端 controller 注册表（按焦点 / surfaceKey 查找，供命令与 e2e 探针） |
 | `workbench/editor/useMarkdownKeyboardNav.ts` | Markdown 预览 / 文档中心注册 `reader` surface，`createReaderVimActions` 复用 `markdownNavKeys` 的命令 |
 
 ### 编辑器 Vim 内核（`workbench/editor/vim/`）
@@ -449,14 +451,19 @@ KeybindingsRegistry.hasBindingAtOrAbove(
 
 ## 终端 Normal Mode
 
-终端 surface 每个实例注册 `kind: 'terminal'`、`defaultMode: 'insert'`，`actions` 来自 `createTerminalSurfaceActions(controller)`；实际行为由 `TerminalNormalModeController` 实现，controller 注册到 `terminalNormalModeRegistry`，命令按「当前 DOM 焦点所在的终端」找到它。
+终端不是列表：它有真实文本，所以终端 Normal 复用**编辑器 Vim 纯内核**（`reduceVimKey`、`VIM_MOTIONS`、`VIM_TEXT_OBJECTS`、`visualOperatorRange`、registers），与 `workbench/agents/cardVim/` 同构。
 
-- **键位走通用 `list.*`**：`vimAppKeymap.ts` 的 `TERMINAL_ENTRIES` 把 `j/k`、`Ctrl+E/Y`、`Ctrl+D/U`、`gg/G`、`m` 映射到 `list.focusDown/Up`、`list.scrollViewportDown/Up`、`list.pageDown/Up`、`list.focusFirst/Last`、`list.contextMenu`（所以 count 语义与列表一致）；只有 `Ctrl+F/B`（整页）、`v`、`y`、`i/a/q` 保留终端专用命令，`Esc` 走 `surface.escape` → `exitNormalMode`。
-- 进入：`workbench.action.terminal.enterNormalMode`，默认 `ctrl+shift+\`，`when: 'terminalFocus'`。
-- 状态：模式写进 `IVimModeService`（`terminal-normal`）；组件同步 `data-vim-normal`。
-- 操作：`j/k` 行滚动、`Ctrl+E/Y` 纯视口行滚动（不移动光标）、`Ctrl+D/U` 半页、`Ctrl+F/B` 整页、`gg/G` 边界（`NG` / `Ngg` 跳到第 N 行 buffer 行）、`m` 打开 Copy / Paste 菜单（保持 Normal）、`v` 开始按行选择（`j/k` 扩展）、`y` 复制并退出。
-- 退出：`i` / `a` / `q` / `Esc`。有选区时先清除选区并保持 Normal（`i/a/q/Esc` 都走同一个 `exitNormalMode`），再按一次才回到 shell；`dispose()` 只是 **detach**（面板 ↔ 编辑器区 reparent 或卸载）：释放输入法、清选区状态，但**保留已记住的 Normal 模式**（xterm holder 与模式都比视图活得久），重新挂载后若焦点仍在则继续持有英文。模式记忆只在终端进程真正被移除时 `forgetSurface`。
-- 输入法：Normal **且持有焦点**时按 `vim.autoSwitchInputMethod` 切英文，owner 是 controller 实例（见下节）；宿主通过 `handleFocusIn/Out` 与窗口 `blur` / `focus` 报告焦点，失焦即归还。
+- **文本模型**：`terminalTextModel.ts` 把 `term.buffer.active` 投影成只读 `VimTextModel`。行 = xterm 物理 buffer 行（wrapped 拆开），列 = 行内字符串索引；`cellForColumn` / `columnForCell` 负责字符串索引 ↔ cell 列（宽字符占 2 cell、spacer 归前一字符），鼠标点击与 overlay 都走这套映射。
+- **controller**：`TerminalNormalModeController`（`terminalNormalMode.ts`）持有 `VimState` + 虚拟光标 + Visual 选区，注册到 `terminalNormalModeRegistry`；命令按「当前 DOM 焦点所在的终端」找到它。
+- **dispatcher 路由**：`vimDispatcher` 对 `kind: 'terminal'` 的 Normal 与编辑器同等对待——leader、进行中的序列、`Ctrl+O/I` 等修饰键和弦走共享序列引擎，其余裸键交给 `surface.actions.handleStroke`（即内核）。`vimAppKeymap.ts` **不再有终端裸键条目**（旧的 `TERMINAL_ENTRIES` 已删除），否则 `yj` 之类会被 `j` 的映射截胡。
+- **白名单**：motion（`h/j/k/l/w/b/e/0/^/$/gg/G/f/t/;/,`、`H/M/L`、`{}`）、`Ctrl+E/Y` 纯视口滚动、`Ctrl+D/U/F/B` 翻页、`zt/zz/zb`、`y` + motion/text object、Visual `v`/`V`/`o`/`gv`/`y`、`/ ? n N * #`、`m`、`i/a/q`（退出）；写命令（`d/c/p/u/x/J/r/.`、surround 等）一律 `reportUnsupportedKey`，不碰 shell。
+- **进入**：`Esc` / `Ctrl+[` 智能进入——普通 buffer 进入 Normal，alternate screen（vim/less/tmux）Esc 原样透传；策略由 `vim.terminal.escapeToNormal`（`auto` | `always` | `double` | `off`，默认 `auto`）控制。`workbench.action.terminal.enterNormalMode`（`ctrl+shift+\`，`when: 'terminalFocus'`）始终可用。
+- **光标与选区**：`terminalVimOverlay.ts` 用 xterm `registerMarker` + `registerDecoration` 画块状光标、当前行弱高亮和 Visual 选区（跨行逐行装饰）；marker 偏移按 `line - (baseY + cursorY)` 换算。`registerDecoration` 是 xterm 的 proposed API，`TerminalXtermService` 构造 Terminal 时必须开 `allowProposedApi`。主题、`term.onResize`（reflow 改变列数与换行）与配置开关都会触发 `refresh()` 重画并 clamp 光标。已知边界：scrollback 满后顶部行被回收且用户未跟随输出时，虚拟光标按行号保留，可能相对内容偏移一行；跟随输出（光标在末行且视口贴底）不受影响。
+- **yank**：`y`（`yy`、`yw`、`y$`、`yiw`、`yap`、Visual `y`）写 Vim register，并**始终**写系统剪贴板（终端没有其它粘贴面，不受 `vim.useSystemClipboard` 影响）；结束后留在 Normal。鼠标选区下 `y` 直接复制选区；带 count 时走 operator-pending，不触发该快捷路径。
+- **搜索**：`@xterm/addon-search` + `TerminalSearchWidget`（终端右上角浮层，真实 `<input>`）。`/ ?` 打开、实时预览、`Enter` 接受、`Esc` 取消回原位；`n/N` 从虚拟光标之后继续，`* #` 用与编辑器内核一致的 keyword 类（`findVimWordAtCursor`）搜**整词**（addon 的 `wholeWord`）。addon 只认真实选区，零长度 `select()` 会让它从头搜索，`find()` 因此种 1-cell 选区并先 `clearDecorations()` 清缓存，保证每次从传入 origin 起步。关闭搜索框会 `clearSearch()`（装饰 + 缓存 + 原生选区），否则输出写入时 addon 会重新选中旧匹配、污染 Normal 的鼠标选区语义。搜索框聚焦时 `isVimTextInputFocused` 让 dispatcher 让行，`syncInputMethod` 跳过英文锁（`isSearchFocused()`）；输入框失焦即取消搜索，避免 `isSearchFocused` 仍为真而按键已落进 xterm。
+- **状态栏**：`terminal-normal` 显示 `NORMAL`（不再是 `TERMINAL`），Visual 子模式显示 `VISUAL` / `V-LINE`；`vimVisualMode` 对终端同样为真。`vimModeService.setSurfaceSubMode` 只写子模式，不动粗粒度 `terminal-normal`。
+- **退出**：`i` / `a` / `q` 回 shell；存在 Visual 或鼠标选区时第一次只清选区并保持 Normal。`dispose()` 只是 detach（面板 ↔ 编辑器区 reparent）：释放输入法、清选区并把子模式归位 normal，但保留已记住的 Normal 模式，重新挂载后焦点仍在则继续持有英文；模式记忆只在终端进程移除时 `forgetSurface`。
+- **Esc double 策略**：`TerminalInstance` 订阅 `term.onKey`，把非 Esc 按键传给 `noteInsertKey()` 重置计时——`double` 只认**连续**两次 Esc（中间打到 shell 的键会打断配对）。
 
 ## 输入法
 

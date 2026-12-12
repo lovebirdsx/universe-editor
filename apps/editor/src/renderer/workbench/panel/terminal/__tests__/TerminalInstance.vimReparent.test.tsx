@@ -21,6 +21,7 @@ import { releaseInputMethod, requestInputMethod } from '../../../editor/vim/vimI
 import { EditorGroupContext } from '../../../editor/EditorGroupContext.js'
 import { ServicesContext } from '../../../useService.js'
 import { TerminalInstance } from '../TerminalInstance.js'
+import { FakeTerminal } from './fakeTerminal.js'
 
 vi.mock('../../../editor/vim/vimInputMethod.js', () => ({
   requestInputMethod: vi.fn(),
@@ -38,9 +39,15 @@ function setup() {
   const wrapper = document.createElement('div')
   wrapper.appendChild(textarea)
   const holder = {
-    term: {},
+    term: new FakeTerminal(),
     wrapper,
     onDidChangeSelection: new Emitter<void>().event,
+    onDidChangeSearchResults: new Emitter<{
+      resultIndex: number
+      resultCount: number
+    }>().event,
+    find: () => null,
+    clearSearch() {},
     setLinkHandlers() {},
     reattachTo(host: HTMLElement) {
       host.appendChild(wrapper)
@@ -70,6 +77,8 @@ function setup() {
     forgetSurface: vi.fn((key: string) => {
       modes.delete(key)
     }),
+    setSurfaceSubMode: vi.fn(),
+    getSurfaceSubMode: () => undefined,
   }
   const removeEmitter = new Emitter<{ id: string }>()
   const manager = {
@@ -152,6 +161,8 @@ describe('TerminalInstance Normal mode across reparent', () => {
 
     expect(modes.get('terminal:t1')).toBe('terminal-normal')
     expect(vim.setMode).not.toHaveBeenCalled()
+    // The Visual sub-mode must not survive the detach (the coarse mode does).
+    expect(vim.setSurfaceSubMode).toHaveBeenCalledWith('normal', 'terminal:t1')
     expect(releaseInputMethod).toHaveBeenCalledWith(expect.any(Object), inputMethod)
   })
 

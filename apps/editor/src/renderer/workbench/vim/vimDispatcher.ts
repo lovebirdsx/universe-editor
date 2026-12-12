@@ -353,8 +353,14 @@ export class VimDispatcher {
 
     // Terminal shells are an editable text surface until Normal Mode is asked
     // for; the xterm textarea is a TEXTAREA, so this branch must come before
-    // the generic editable guard.
-    if (kind === 'terminal' && mode !== 'terminal-normal') return false
+    // the generic editable guard. Esc / Ctrl+[ are the one exception: the
+    // terminal controller decides whether it enters Normal (normal screen) or
+    // hands the stroke to the shell (alternate screen / configured off).
+    if (kind === 'terminal' && mode !== 'terminal-normal') {
+      if (token !== 'escape' && token !== 'ctrl+[') return false
+      if (hasRendererDialog(doc)) return false
+      return surface.actions.enterNormalOnEscape?.(event) === true
+    }
 
     if (mode === 'insert') {
       // Only editors reach Insert in practice (terminals were handled above).
@@ -408,9 +414,9 @@ export class VimDispatcher {
 
     if (debug?.enabled) debug.append(formatVimSurface(trace))
 
-    if (kind === 'editor') {
-      // The leader and an in-flight sequence belong to the shared engine even
-      // on editors; every other Normal-mode stroke is the editor's Vim core.
+    if (kind === 'editor' || kind === 'terminal') {
+      // The leader and an in-flight sequence belong to the shared engine on both
+      // editors and the terminal; every other Normal-mode stroke is their Vim core.
       if (this.dispatchEditorSequence(doc, active, token, surfaceKey, trace, debug)) return true
       const handled = this.editorStroke(active, event)
       // The core owns `g`/`z`/operators/text objects: refresh or drop its overlay.
@@ -450,7 +456,7 @@ export class VimDispatcher {
     // the leader is that character and must not open a leader sequence.
     if (actions.isAwaitingCharArg?.() === true) return false
     const entries = entriesWithActiveWhen(
-      vim.getEffectiveKeymap('editor', active.keymap),
+      vim.getEffectiveKeymap(active.surface.kind, active.keymap),
       this._options.contextKeyService,
     )
     let coreCount = 0
@@ -488,7 +494,7 @@ export class VimDispatcher {
     // dismiss a visible hover before the stroke takes effect (show-hover commands
     // hide the old one first and then show the new one, as Monaco would), and let
     // the core drop any flash labels it was only overlaying.
-    if (active.surface.kind === 'editor') {
+    if (active.surface.kind === 'editor' || active.surface.kind === 'terminal') {
       active.surface.actions.dismissHover?.()
       active.surface.actions.releaseForEngine?.()
     }

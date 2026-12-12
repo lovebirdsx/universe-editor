@@ -1642,6 +1642,12 @@ export const ZH_CN_MESSAGES: MessageMap = {
   'settings.vim.surfaces.tabs.description': '在编辑器标签栏上启用 Vim 按键。',
   'settings.vim.surfaces.activityBar.description': '在活动栏与视图容器标题上启用 Vim 按键。',
   'settings.vim.surfaces.terminalNormalMode.description': '启用终端 Normal 模式 surface。',
+  'settings.vim.terminal.escapeToNormal.auto': '自动',
+  'settings.vim.terminal.escapeToNormal.always': '总是',
+  'settings.vim.terminal.escapeToNormal.double': '双击 Esc',
+  'settings.vim.terminal.escapeToNormal.off': '关闭',
+  'settings.vim.terminal.escapeToNormal.description':
+    '终端中按 Esc（或 Ctrl+[）何时进入 Vim Normal 模式。"auto" 在 shell 提示符下进入，全屏程序使用 alternate screen（vim、less、tmux）时原样透传；"always" 总是进入 Normal；"double" 需要快速按两次 Esc；"off" 仅通过 Ctrl+Shift+\\ 快捷键进入。',
   'settings.vim.surfaces.editor.description':
     '在文本编辑器、Chat 输入框、输出面板与空白编辑区（未打开编辑器时的欢迎页）中启用 Vim 按键。关闭后即使 vim.enabled 为 true，编辑器也保持普通 Monaco 行为，leader 序列在编辑器中同样不生效。',
   'settings.vim.surfaces.fallback.description':
@@ -2436,6 +2442,9 @@ export const ZH_CN_MESSAGES: MessageMap = {
   'terminal.profiles.default': '（默认）',
   'terminal.profiles.empty': '未检测到可用的 shell profile',
   'terminal.profiles.loading': '正在检测 shell…',
+  'terminal.search.ariaLabel': '搜索终端',
+  'terminal.search.noMatch': '无匹配',
+  'terminal.search.noPrevious': '没有上一条搜索',
   'terminal.selectInstance': '选择终端实例',
   'terminal.selectShell': '选择 Shell',
 

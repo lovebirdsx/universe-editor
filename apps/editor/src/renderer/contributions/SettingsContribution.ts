@@ -591,6 +591,21 @@ export class SettingsContribution extends Disposable implements IWorkbenchContri
               'Enable the terminal Normal Mode surface.',
             ),
           },
+          'vim.terminal.escapeToNormal': {
+            type: 'string',
+            default: 'auto',
+            enum: ['auto', 'always', 'double', 'off'],
+            enumItemLabels: {
+              auto: localize('settings.vim.terminal.escapeToNormal.auto', 'Auto'),
+              always: localize('settings.vim.terminal.escapeToNormal.always', 'Always'),
+              double: localize('settings.vim.terminal.escapeToNormal.double', 'Double Esc'),
+              off: localize('settings.vim.terminal.escapeToNormal.off', 'Off'),
+            },
+            description: localize(
+              'settings.vim.terminal.escapeToNormal.description',
+              'When Esc (or Ctrl+[) in a terminal enters Vim Normal mode. "auto" enters for the shell prompt and passes Esc through while a full-screen program uses the alternate screen (vim, less, tmux). "always" always enters Normal. "double" requires two quick Esc presses. "off" only enters through the Ctrl+Shift+\\ shortcut.',
+            ),
+          },
           'vim.surfaces.editor': {
             type: 'boolean',
             default: true,

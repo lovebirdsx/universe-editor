@@ -98,6 +98,7 @@
     "@vscode/codicons": "catalog:",
     "@types/qrcode": "catalog:",
     "@xterm/addon-fit": "catalog:",
+    "@xterm/addon-search": "catalog:",
     "@xterm/addon-web-links": "catalog:",
     "@xterm/xterm": "catalog:",
     "allotment": "catalog:",

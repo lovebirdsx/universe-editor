@@ -18,6 +18,7 @@ import {
   TerminalNormalModeController,
   type TerminalNormalModeTarget,
 } from '../terminalNormalMode.js'
+import { FakeTerminal } from './fakeTerminal.js'
 
 afterEach(() => {
   resetVimInputMethodForTests()
@@ -28,17 +29,7 @@ const settle = async (): Promise<void> => {
 }
 
 function makeTerminal(): TerminalNormalModeTarget {
-  return {
-    rows: 10,
-    buffer: { active: { cursorY: 0, viewportY: 0, baseY: 0, length: 10 } },
-    scrollLines() {},
-    scrollToLine() {},
-    selectLines() {},
-    getSelection: () => '',
-    hasSelection: () => false,
-    clearSelection() {},
-    focus() {},
-  }
+  return new FakeTerminal({ rows: 10, cursorY: 0 })
 }
 
 function setup() {
@@ -50,6 +41,7 @@ function setup() {
     setMode: (key: string, mode: VimSurfaceMode) => {
       modes.set(key, mode)
     },
+    reportUnsupportedKey: vi.fn(),
   }
   const inputMethod = {
     _serviceBrand: undefined,
