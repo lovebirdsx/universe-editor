@@ -112,6 +112,20 @@ function transformOf(testId: string): string {
   return screen.getByTestId(testId).style.transform
 }
 
+function box(left: number, top: number, right: number, bottom: number): DOMRect {
+  return {
+    x: left,
+    y: top,
+    top,
+    left,
+    right,
+    bottom,
+    width: right - left,
+    height: bottom - top,
+    toJSON: () => ({}),
+  } as DOMRect
+}
+
 describe('MermaidBlock interactions', () => {
   it('renders the svg inside a zoomable viewport with controls', async () => {
     renderMock.mockResolvedValue('<svg viewBox="0 0 100 50"><rect width="100" height="50"/></svg>')
@@ -255,6 +269,39 @@ describe('MermaidBlock expanded overlay', () => {
     expect(transformOf('mermaid-overlay-content')).toBe('translate(0px, 0px) scale(1)')
 
     fireEvent.keyDown(overlay, { key: 'q' })
+    await waitFor(() => expect(screen.queryByTestId('mermaid-overlay')).toBeNull())
+  })
+
+  it('shows link hints inside the expanded overlay', async () => {
+    renderMock.mockResolvedValue('<svg><text>src/foo.ts:2</text></svg>')
+    const openFileLink = vi.fn()
+    renderBlock({ openFileLink })
+    await screen.findByTestId('mermaid-diagram')
+
+    fireEvent.click(screen.getByTestId('mermaid-expand'))
+    const overlay = await screen.findByTestId('mermaid-overlay')
+    screen.getByTestId('mermaid-overlay-stage').getBoundingClientRect = () => box(0, 0, 1000, 800)
+    const anchor = overlay.querySelector('[data-testid="mermaid-filepath-link"]') as HTMLElement
+    expect(anchor).toBeTruthy()
+    anchor.getBoundingClientRect = () => box(100, 100, 240, 120)
+
+    fireEvent.keyDown(overlay, { key: 'f' })
+    const hint = await screen.findByTestId('md-link-hint')
+    expect(hint.getAttribute('data-link-label')).toBeTruthy()
+
+    // Escape dismisses the hints; the second Escape is what closes the viewer.
+    fireEvent.keyDown(overlay, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByTestId('md-link-hint')).toBeNull())
+    expect(screen.getByTestId('mermaid-overlay')).toBeTruthy()
+
+    fireEvent.keyDown(overlay, { key: 'f' })
+    const label = (await screen.findByTestId('md-link-hint')).getAttribute('data-link-label')!
+    fireEvent.keyDown(overlay, { key: label })
+    await waitFor(() =>
+      expect(openFileLink).toHaveBeenCalledWith('src/foo.ts', 2, undefined, undefined, {
+        target: 'default',
+      }),
+    )
     await waitFor(() => expect(screen.queryByTestId('mermaid-overlay')).toBeNull())
   })
 

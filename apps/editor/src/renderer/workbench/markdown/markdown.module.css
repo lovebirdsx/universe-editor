@@ -268,13 +268,17 @@
 }
 
 /* Paths and backtick-labelled symbols inside the SVG are wrapped in anchors by
-   mermaidLinks.ts. The anchor's inline style carries cursor + decoration-line
-   so Mermaid's `.nodeLabel` rules cannot strip the affordance; this class adds
-   the theme colours. SVG text paints with `fill`, so the hover colour only
-   affects HTML (foreignObject) labels. */
+   mermaidLinks.ts. Reuse the normal markdown link treatment (colour, no
+   underline until hover). Mermaid embeds its own <style> in the SVG after our
+   stylesheet, so SVG text needs !important to take the link colour; SVG paints
+   text with fill, which the class' colour alone cannot override. */
 .mermaidRef {
-  text-decoration-color: var(--vscode-textLink-foreground, #3794ff);
-  text-underline-offset: 2px;
+  composes: mdLink;
+}
+
+.mermaidRef text,
+.mermaidRef tspan {
+  fill: var(--vscode-badge-progressBackground, #4fa6e2) !important;
 }
 
 .mermaidRef:focus-visible {

@@ -150,12 +150,18 @@ function activate(el: HTMLElement, target: OpenTarget): void {
   )
 }
 
-/** Keys arriving inside a renderer modal (e.g. the expanded Mermaid viewer)
- *  belong to that dialog; the reader must stop owning the keyboard. */
-function isInsideRendererDialog(target: EventTarget | null): boolean {
+/** Keys arriving inside a foreign renderer modal belong to that dialog; the
+ *  reader must stop owning the keyboard. A dialog that contains this hook's
+ *  root is its own (the expanded Mermaid viewer handles its own hints). */
+function isInsideForeignRendererDialog(
+  target: EventTarget | null,
+  root: HTMLElement | null,
+): boolean {
   let el: Element | null = isElementLike(target) ? target : null
   while (el) {
-    if (el.getAttribute?.('data-renderer-dialog') !== null) return true
+    if (el.getAttribute?.('data-renderer-dialog') !== null) {
+      return root === null || !el.contains(root)
+    }
     const parent = el.parentElement
     el = isElementLike(parent) ? parent : null
   }
@@ -250,8 +256,9 @@ export function useMarkdownLinkHints<T extends HTMLElement>(
       // IME composition owns the keystroke; never treat a composed letter as a
       // hint (matches the Vim dispatcher's own composing guard).
       if (e.isComposing) return
-      // A modal opened on top (expanded Mermaid viewer) owns the keyboard.
-      if (isInsideRendererDialog(e.target)) {
+      // A foreign modal opened on top (expanded Mermaid viewer) owns the
+      // keyboard; this hook's own modal keeps its hints alive.
+      if (isInsideForeignRendererDialog(e.target, rootRef.current)) {
         hide()
         return
       }
@@ -311,11 +318,15 @@ export function useMarkdownLinkHints<T extends HTMLElement>(
     const view = doc.defaultView ?? window
     view.addEventListener('keydown', onKeyDown, true)
     root?.addEventListener('scroll', dismiss, { passive: true })
+    // Zooming the expanded Mermaid viewer transforms the content instead of
+    // scrolling, so wheel must invalidate the viewport snapshots too.
+    root?.addEventListener('wheel', dismiss, { passive: true })
     view.addEventListener('resize', dismiss)
     view.addEventListener('blur', dismiss)
     return () => {
       view.removeEventListener('keydown', onKeyDown, true)
       root?.removeEventListener('scroll', dismiss)
+      root?.removeEventListener('wheel', dismiss)
       view.removeEventListener('resize', dismiss)
       view.removeEventListener('blur', dismiss)
     }

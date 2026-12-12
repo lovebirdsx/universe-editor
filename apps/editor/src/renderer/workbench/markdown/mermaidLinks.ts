@@ -49,7 +49,9 @@ const WRAPPABLE_TAGS = new Set([
   'small',
 ])
 const MAX_SYMBOL_CANDIDATES = 256
-const LINK_STYLE = 'cursor:pointer;text-decoration-line:underline;text-decoration-style:solid'
+// The shared `.mdLink` class supplies colour and hover underline; keep only the
+// cursor inline to override the viewport's grab cursor.
+const LINK_STYLE = 'cursor:pointer'
 
 /**
  * Extract symbol candidates from Mermaid source. Only whole-label markdown strings are

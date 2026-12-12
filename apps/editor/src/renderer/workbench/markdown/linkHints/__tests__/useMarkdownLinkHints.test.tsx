@@ -43,6 +43,18 @@ function press(win: Window, doc: Document, key: string): void {
   })
 }
 
+function pressOn(win: Window, target: EventTarget, key: string): void {
+  act(() => {
+    target.dispatchEvent(
+      new win.KeyboardEvent('keydown', {
+        key,
+        bubbles: true,
+        cancelable: true,
+      }) as unknown as Event,
+    )
+  })
+}
+
 describe('collectHintTargets', () => {
   it('collects a foreign-realm anchor by shape', () => {
     const anchor = {
@@ -269,6 +281,70 @@ describe('useMarkdownLinkHints — open targets', () => {
     press(win, doc, 'a')
     expect(clicks).toHaveLength(3)
     expect(clicks[2]).toMatchObject({ ctrlKey: false, metaKey: false, altKey: false })
+  })
+})
+
+describe('useMarkdownLinkHints — renderer dialogs', () => {
+  it('keeps owning the keyboard inside its own renderer dialog', () => {
+    const win = new Window()
+    const doc = win.document as unknown as Document
+    const rootRef: { current: HTMLDivElement | null } = { current: null }
+    const { result } = renderHook(() => useMarkdownLinkHints(rootRef), { container: doc.body })
+
+    // Mount the DOM after renderHook: React's root clears its container on the
+    // first render, which would detach elements appended to doc.body earlier.
+    const dialog = doc.createElement('div')
+    dialog.setAttribute('data-renderer-dialog', '')
+    const root = doc.createElement('div')
+    root.getBoundingClientRect = () => rect(0, 0, 1000, 1000)
+    dialog.appendChild(root)
+    doc.body.appendChild(dialog)
+
+    const clicks: string[] = []
+    const anchor = doc.createElement('a')
+    anchor.setAttribute('href', 'https://example.com/a')
+    anchor.getBoundingClientRect = () => rect(10, 10, 100, 20)
+    anchor.addEventListener('click', () => clicks.push('a'))
+    root.appendChild(anchor)
+    rootRef.current = root
+
+    act(() => result.current.show('default'))
+    expect(result.current.markers).toHaveLength(1)
+
+    pressOn(win, anchor, generateHintLabels(1, DEFAULT_HINT_CHARS)[0]!)
+    expect(result.current.active).toBe(false)
+    expect(clicks).toEqual(['a'])
+  })
+
+  it('yields to a different renderer dialog that opens on top', () => {
+    const win = new Window()
+    const doc = win.document as unknown as Document
+    const rootRef: { current: HTMLDivElement | null } = { current: null }
+    const { result } = renderHook(() => useMarkdownLinkHints(rootRef), { container: doc.body })
+
+    const root = doc.createElement('div')
+    root.getBoundingClientRect = () => rect(0, 0, 1000, 1000)
+    doc.body.appendChild(root)
+
+    const clicks: string[] = []
+    const anchor = doc.createElement('a')
+    anchor.setAttribute('href', 'https://example.com/a')
+    anchor.getBoundingClientRect = () => rect(10, 10, 100, 20)
+    anchor.addEventListener('click', () => clicks.push('a'))
+    root.appendChild(anchor)
+    rootRef.current = root
+
+    act(() => result.current.show('default'))
+
+    const dialog = doc.createElement('div')
+    dialog.setAttribute('data-renderer-dialog', '')
+    const foreign = doc.createElement('button')
+    dialog.appendChild(foreign)
+    doc.body.appendChild(dialog)
+
+    pressOn(win, foreign, generateHintLabels(1, DEFAULT_HINT_CHARS)[0]!)
+    expect(clicks).toEqual([])
+    expect(result.current.active).toBe(false)
   })
 })
 

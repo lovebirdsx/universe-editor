@@ -6,7 +6,11 @@
  *  windows keep their own focus trap, listeners and stacking context.
  *--------------------------------------------------------------------------------------------*/
 
-import { useRef, type MouseEvent as ReactMouseEvent } from 'react'
+import {
+  useRef,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
+} from 'react'
 import { createPortal } from 'react-dom'
 import { localize } from '@universe-editor/platform'
 import {
@@ -16,6 +20,8 @@ import {
   useZoomPan,
   useZoomViewKeyboard,
 } from '@universe-editor/workbench-ui'
+import { LinkHintsOverlay } from './linkHints/LinkHintsOverlay.js'
+import { useMarkdownLinkHints } from './linkHints/useMarkdownLinkHints.js'
 import { MermaidControls } from './MermaidControls.js'
 import { useMermaidDocLinks, type MermaidLinkActions } from './useMermaidDocLinks.js'
 import { useMermaidSvgContent } from './useMermaidSvgContent.js'
@@ -72,6 +78,15 @@ function MermaidOverlayBody({
     actions: links,
     onActivated: onClose,
   })
+  const linkHints = useMarkdownLinkHints(stageRef, svg)
+  const onLinkHintKey = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
+    if (event.key.toLowerCase() !== 'f') return
+    if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
+    if (event.repeat || event.nativeEvent.isComposing || linkHints.active) return
+    event.preventDefault()
+    event.stopPropagation()
+    linkHints.show('default')
+  }
   useZoomViewKeyboard({
     targetRef: panelRef,
     viewportRef: stageRef,
@@ -102,6 +117,7 @@ function MermaidOverlayBody({
         data-renderer-dialog=""
         data-testid="mermaid-overlay"
         tabIndex={-1}
+        onKeyDown={onLinkHintKey}
         onPointerDownCapture={() => panelRef.current?.focus({ preventScroll: true })}
         onContextMenu={closeOnContextMenu}
       >
@@ -121,6 +137,7 @@ function MermaidOverlayBody({
             }}
           />
         </div>
+        <LinkHintsOverlay linkHints={linkHints} />
         <MermaidControls variant="overlay" zoom={zoom} onClose={onClose} />
       </div>
     </FocusScopeOverlay>
