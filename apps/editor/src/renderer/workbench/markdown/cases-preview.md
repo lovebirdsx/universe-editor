@@ -60,7 +60,7 @@
 
 ## Mermaid 图内的引用链接
 
-`mermaidLinks.ts` 在 SVG 提交后做一次 DOM 后处理：从源码反引号提取符号候选（Mermaid 把整段反引号当 markdown string 定界符，渲染后反引号消失），再把整段标签文本与候选匹配、包成符号 anchor；裸文件路径走共享 `findFilePaths` 分段替换。HTML label 用 `document.createElement('a')`，SVG 用 `createElementNS(SVG_NS, 'a'/'tspan')`；anchor 带 `href="#"` + `data-*`，现有 `f` 链接提示自动收集。点击 / 修饰键 Enter 由 content 容器事件委托解析：文件走 `useMarkdownFileLink`，符号走共享 `useMarkdownSymbolLink`（与内联反引号符号共用 `symbolReference.ts`、`openSymbolLocation.ts` 与唯一 / 多命中 / 未找到交互）。
+`mermaidLinks.ts` 在 SVG 提交后做一次 DOM 后处理：从源码反引号提取符号候选（Mermaid 把整段反引号当 markdown string 定界符，渲染后反引号消失），再把整段标签文本与候选匹配、包成符号 anchor；文件路径走共享 `findFilePaths` 分段替换，并开启 `allowBareFileLocation` / `allowBareFileName`：带位置后缀的裸文件名（`Foo.ts:12`、`Foo.ts:12-34`）在任意位置可识别，无位置时仅识别“整个文本节点就是文件名”（`package.json`）。两个 opt-in 只给 Mermaid；正文 / 代码块 / 终端的默认语法仍要求目录分隔符。HTML label 用 `document.createElement('a')`，SVG 用 `createElementNS(SVG_NS, 'a'/'tspan')`；anchor 带 `href="#"` + `data-*`，现有 `f` 链接提示自动收集。点击 / 修饰键 Enter 由 content 容器事件委托解析：文件走 `useMarkdownFileLink`，符号走共享 `useMarkdownSymbolLink`（与内联反引号符号共用 `symbolReference.ts`、`openSymbolLocation.ts` 与唯一 / 多命中 / 未找到交互）。
 
 - **SVG 不能继续用 `dangerouslySetInnerHTML`**：React 每次渲染都会因 `{ __html }` 对象身份变化重写 innerHTML，清掉手工插入的 anchor。必须由 `useMermaidSvgContent` 在 layout effect 里先提交 SVG，`useMermaidDocLinks` 的 effect 再 linkify——hook 声明顺序即执行顺序。
 - **符号能力随 `symbolLinks` 走 `SymbolLinkContext`**（预览 / 文档中心开启，ACP 聊天与 Release Notes 保持纯文本）；文件路径仍按 `FileLinkContext` 在各面可用。

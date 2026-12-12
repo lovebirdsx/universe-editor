@@ -213,12 +213,21 @@ const RELAXED_PATH_AT_RE = new RegExp(
 )
 // Must-hit location suffix, used by the space scanner at the end of a word.
 const LOC_AT_RE = new RegExp(LOC_BODY, 'uy')
+// A bare filename with a known extension (no directory separator). It is only
+// accepted when the caller opts in via FindFilePathsOptions: prose mentions of
+// `package.json` / `index.ts` are common, so the default grammar keeps the
+// directory-separator rule.
+const BARE_FILE = `${CJK_REL_SEG}+${EXT}`
+const BARE_FILE_ONLY_RE = new RegExp(`^${BARE_FILE}$`, 'u')
 // Candidate discovery for findFilePaths: REL_NO_EXT is a superset of REL, so a
-// single global pass sees both strict and space-extendable starts.
-const SCAN_RE = new RegExp(
-  `(${WIN_ABS_DIR}|${UNIX_ABS_DIR}|${WIN_ABS}|${UNIX_ABS}|${REL_NO_EXT})${LOC}`,
-  'gu',
-)
+// single global pass sees both strict and space-extendable starts. The bare
+// variant is only used when the caller opts into location-bearing bare names;
+// keeping it out of the default grammar avoids the extra backtracking cost for
+// every plain-text scan. BARE_FILE is last so a real directory path wins at the
+// same index.
+const SCAN_PREFIX = `(${WIN_ABS_DIR}|${UNIX_ABS_DIR}|${WIN_ABS}|${UNIX_ABS}|${REL_NO_EXT}`
+const SCAN_RE = new RegExp(`${SCAN_PREFIX})${LOC}`, 'gu')
+const SCAN_BARE_RE = new RegExp(`${SCAN_PREFIX}|${BARE_FILE})${LOC}`, 'gu')
 
 // Preceding-char guard: a CJK letter/number just before the match means we're
 // mid-word (`我的读/写` must not start a path at `读`). ASCII word chars are
@@ -239,6 +248,26 @@ export interface FilePathMatch {
 export interface FilePathScanMatch extends FilePathMatch {
   readonly index: number
   readonly end: number
+}
+
+/**
+ * Opt-in relaxations for {@link findFilePaths}. The default grammar requires a
+ * directory separator on relative paths to keep prose words like `package.json`
+ * plain; structured surfaces can allow the two bare-filename forms below.
+ */
+export interface FindFilePathsOptions {
+  /**
+   * Recognize a bare filename that carries a location (`Foo.ts:12`,
+   * `Foo.ts:12:5`, `Foo.ts:12-34`) anywhere in the text. A bare filename
+   * without a location stays unrecognized.
+   */
+  readonly allowBareFileLocation?: boolean
+  /**
+   * Recognize a bare filename without a location when the entire trimmed text
+   * is exactly that filename (`Foo.ts`). Use this for structured contexts such
+   * as one Mermaid label line; a name inside a sentence stays plain.
+   */
+  readonly allowBareFileName?: boolean
 }
 
 export interface FilePathTarget {
@@ -400,35 +429,59 @@ export function splitFilePathTarget(href: string): FilePathTarget {
 
 /**
  * Find every bare file path in {@link text}, left to right. Used by the code
- * block post-processor and the terminal link provider so both get the same
- * space-aware grammar (and the same mid-word / URL-tail guards) as rendered
- * prose. Matches never overlap: after an accepted match the scan jumps past it.
+ * block post-processor, the terminal link provider, and the Mermaid linkifier so
+ * all get the same space-aware grammar (and the same mid-word / URL-tail guards)
+ * as rendered prose. Matches never overlap: after an accepted match the scan
+ * jumps past it.
+ *
+ * Bare filenames are disabled by default; pass {@link FindFilePathsOptions} to
+ * allow the location-bearing or whole-text forms.
  */
-export function findFilePaths(text: string): readonly FilePathScanMatch[] {
+export function findFilePaths(
+  text: string,
+  options?: FindFilePathsOptions,
+): readonly FilePathScanMatch[] {
   const out: FilePathScanMatch[] = []
-  SCAN_RE.lastIndex = 0
+  const scan = options?.allowBareFileLocation === true ? SCAN_BARE_RE : SCAN_RE
+  scan.lastIndex = 0
   let m: RegExpExecArray | null
-  while ((m = SCAN_RE.exec(text)) !== null) {
+  while ((m = scan.exec(text)) !== null) {
     const start = m.index
     const candidateLength = m[0].length
     if (candidateLength === 0) {
-      SCAN_RE.lastIndex = start + 1
+      scan.lastIndex = start + 1
       continue
     }
     if (!passesStartGuards(text, start)) {
-      SCAN_RE.lastIndex = start + candidateLength
+      scan.lastIndex = start + candidateLength
       continue
     }
-    const match = buildMatch(text, start, false, m)
+    const match = buildMatch(text, start, false, m, options)
     if (match) {
       out.push({ ...match, index: start, end: start + match.full.length })
-      SCAN_RE.lastIndex = start + match.full.length
+      scan.lastIndex = start + match.full.length
     } else {
       // Rejected candidates are extension-less relative prefixes (`and/or`,
-      // `2024/01/02`). Skipping the whole candidate keeps the scan linear; any
-      // valid path inside it would itself end in a known extension and would
-      // therefore have been accepted as the longer match.
-      SCAN_RE.lastIndex = start + candidateLength
+      // `2024/01/02`) or bare filenames the caller did not opt into. Skipping
+      // the whole candidate keeps the scan linear; any valid path inside it
+      // would itself end in a known extension and would therefore have been
+      // accepted as the longer match.
+      scan.lastIndex = start + candidateLength
+    }
+  }
+  if (out.length === 0 && options?.allowBareFileName === true) {
+    const trimmedStart = text.length - text.trimStart().length
+    const trimmed = text.trim()
+    if (BARE_FILE_ONLY_RE.test(trimmed)) {
+      out.push({
+        full: trimmed,
+        path: trimmed,
+        line: undefined,
+        col: undefined,
+        endLine: undefined,
+        index: trimmedStart,
+        end: trimmedStart + trimmed.length,
+      })
     }
   }
   return out
@@ -480,6 +533,7 @@ function buildMatch(
   start: number,
   atPrefixed: boolean,
   m: RegExpExecArray,
+  options?: FindFilePathsOptions,
 ): FilePathMatch | null {
   const basePath = m[1] ?? ''
   if (basePath.length === 0) return null
@@ -493,6 +547,15 @@ function buildMatch(
     line: baseLocation.line,
     col: baseLocation.col,
     endLine: baseLocation.endLine,
+  }
+  const bare = !isRootedPath(basePath) && !basePath.includes('/') && !basePath.includes('\\')
+  if (bare) {
+    // A bare filename is only a path when it carries a location the caller
+    // opted into. Without a location it stays plain; the whole-text form is
+    // handled after the scan in findFilePaths.
+    return baseLocation.line !== undefined && options?.allowBareFileLocation === true
+      ? strict
+      : null
   }
   if (fullEnd > baseEnd) return strict // already carries a location suffix
   if (endsWithKnownExtension(basePath)) return strict

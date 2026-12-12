@@ -515,6 +515,58 @@ describe('findFilePaths', () => {
     expect(findFilePaths('</etc/app/config>')).toEqual([])
   })
 
+  it('keeps bare filenames plain by default', () => {
+    expect(findFilePaths('see Foo.ts:12 now')).toEqual([])
+    expect(findFilePaths('Foo.ts')).toEqual([])
+  })
+
+  it('recognizes a bare filename with a location when opted in', () => {
+    expect(findFilePaths('see Foo.ts:12 now', { allowBareFileLocation: true })).toEqual([
+      expect.objectContaining({ full: 'Foo.ts:12', path: 'Foo.ts', line: 12, index: 4 }),
+    ])
+    expect(
+      findFilePaths('Foo.ts:12:5 and Foo.ts:12-34', { allowBareFileLocation: true }).map((m) => ({
+        full: m.full,
+        line: m.line,
+        col: m.col,
+        endLine: m.endLine,
+      })),
+    ).toEqual([
+      { full: 'Foo.ts:12:5', line: 12, col: 5, endLine: undefined },
+      { full: 'Foo.ts:12-34', line: 12, col: undefined, endLine: 34 },
+    ])
+  })
+
+  it('does not recognize a location-bearing bare name without the location opt-in', () => {
+    expect(findFilePaths('Foo.ts:12', { allowBareFileName: true })).toEqual([])
+  })
+
+  it('recognizes a whole-text bare filename when opted in', () => {
+    expect(findFilePaths('  Foo.ts\n', { allowBareFileName: true })).toEqual([
+      expect.objectContaining({ full: 'Foo.ts', path: 'Foo.ts', index: 2, end: 8 }),
+    ])
+    expect(findFilePaths('see Foo.ts now', { allowBareFileName: true })).toEqual([])
+    expect(findFilePaths('Foo.ts:12', { allowBareFileName: true })).toEqual([])
+  })
+
+  it('does not duplicate a directory path when bare recognition is on', () => {
+    const matches = findFilePaths('src/Foo.ts:12', {
+      allowBareFileLocation: true,
+      allowBareFileName: true,
+    })
+    expect(matches).toHaveLength(1)
+    expect(matches[0]).toMatchObject({ full: 'src/Foo.ts:12', path: 'src/Foo.ts', line: 12 })
+  })
+
+  it('does not link a bare filename at a URL tail', () => {
+    expect(
+      findFilePaths('https://host/Foo.ts:12', {
+        allowBareFileLocation: true,
+        allowBareFileName: true,
+      }),
+    ).toEqual([])
+  })
+
   it('finds the path inside angle brackets without consuming them', () => {
     const path = String.raw`C:\Program Files\a.md`
     expect(findFilePaths(`<${path}>`).map((m) => m.full)).toEqual([path])

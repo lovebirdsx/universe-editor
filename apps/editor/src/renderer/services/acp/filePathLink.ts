@@ -14,4 +14,5 @@ export {
   type FilePathMatch,
   type FilePathScanMatch,
   type FilePathTarget,
+  type FindFilePathsOptions,
 } from '@universe-editor/acp-view-model'

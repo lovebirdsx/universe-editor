@@ -213,7 +213,13 @@ function linkifyFilePaths(root: HTMLElement, options: MermaidLinkifyOptions): vo
 
 function replacePathTextNode(textNode: Text, options: MermaidLinkifyOptions): void {
   const text = textNode.data
-  const matches = findFilePaths(text)
+  // Mermaid labels are structured references, so allow the two bare-filename
+  // forms the shared scanner keeps off by default: a name with a line/range
+  // anywhere in the label, or a name that is the whole label text node.
+  const matches = findFilePaths(text, {
+    allowBareFileLocation: true,
+    allowBareFileName: true,
+  })
   if (matches.length === 0) return
   const parent = textNode.parentElement
   if (parent === null) return

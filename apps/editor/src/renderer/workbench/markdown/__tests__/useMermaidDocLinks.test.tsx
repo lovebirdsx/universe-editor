@@ -84,6 +84,38 @@ describe('useMermaidDocLinks', () => {
     expect(onActivated).toHaveBeenCalledTimes(1)
   })
 
+  it('opens a bare filename with a line range on click', () => {
+    const actions = makeActions()
+    const root = renderHarness({
+      actions,
+      svg: '<svg><text>ShowTimelineConfigOperation.ts:324-362</text></svg>',
+    })
+    fireEvent.click(anchor(root, 'file'))
+    expect(actions.openFile).toHaveBeenCalledWith(
+      'ShowTimelineConfigOperation.ts',
+      324,
+      undefined,
+      362,
+      { target: 'default' },
+    )
+  })
+
+  it('opens a whole-label bare filename on click', () => {
+    const actions = makeActions()
+    const root = renderHarness({
+      actions,
+      svg: '<svg><text>ShowTimelineConfigOperation.ts</text></svg>',
+    })
+    fireEvent.click(anchor(root, 'file'))
+    expect(actions.openFile).toHaveBeenCalledWith(
+      'ShowTimelineConfigOperation.ts',
+      undefined,
+      undefined,
+      undefined,
+      { target: 'default' },
+    )
+  })
+
   it('routes Ctrl/Cmd and Alt clicks to side and new-window targets', () => {
     const actions = makeActions()
     const root = renderHarness({ actions, svg: FILE_SVG })

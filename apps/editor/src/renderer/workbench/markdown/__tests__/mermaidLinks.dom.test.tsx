@@ -110,6 +110,40 @@ describe('linkifyMermaidContent file paths', () => {
     expect(anchor?.getAttribute('data-testid')).toBe('mermaid-filepath-link')
   })
 
+  it('links a bare filename with a line range and keeps its text', () => {
+    const root = container('<p>ShowTimelineConfigOperation.ts:324-362</p>')
+    linkify(root)
+    const anchor = root.querySelector('a[data-mermaid-link="file"]')
+    expect(anchor?.getAttribute('data-path')).toBe('ShowTimelineConfigOperation.ts')
+    expect(anchor?.getAttribute('data-line')).toBe('324')
+    expect(anchor?.getAttribute('data-endline')).toBe('362')
+    expect(root.textContent).toBe('ShowTimelineConfigOperation.ts:324-362')
+  })
+
+  it('links a bare filename that is the whole text node', () => {
+    const root = container('<p>ShowTimelineConfigOperation.ts</p>')
+    linkify(root)
+    const anchor = root.querySelector('a[data-mermaid-link="file"]')
+    expect(anchor?.getAttribute('data-path')).toBe('ShowTimelineConfigOperation.ts')
+    expect(anchor?.textContent).toBe('ShowTimelineConfigOperation.ts')
+    expect(root.querySelectorAll('a')).toHaveLength(1)
+  })
+
+  it('leaves a bare filename inside a sentence alone', () => {
+    const root = container('<p>调用 ShowTimelineConfigOperation.ts 完成</p>')
+    linkify(root)
+    expect(root.querySelector('a')).toBeNull()
+  })
+
+  it('links a bare filename with a line inside a sentence', () => {
+    const root = container('<p>调用 ShowTimelineConfigOperation.ts:324 完成</p>')
+    linkify(root)
+    const anchor = root.querySelector('a[data-mermaid-link="file"]')
+    expect(anchor?.getAttribute('data-path')).toBe('ShowTimelineConfigOperation.ts')
+    expect(anchor?.getAttribute('data-line')).toBe('324')
+    expect(root.textContent).toBe('调用 ShowTimelineConfigOperation.ts:324 完成')
+  })
+
   it('leaves labels without a path untouched', () => {
     const root = container('<p>EditorService</p>')
     linkify(root)

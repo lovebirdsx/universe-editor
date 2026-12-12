@@ -21,6 +21,10 @@ function writeWorkspace(): { readonly markdown: string; readonly source: string 
   mkdirSync(join(dir, 'src'), { recursive: true })
   const source = join(dir, 'src', 'foo.ts')
   writeFileSync(source, 'export const foo = 1\nexport const bar = 2\n')
+  // A bare filename resolves as a same-directory candidate, so it needs no
+  // workspace-wide search (the shared fixture opens a file, not a folder).
+  const bare = join(dir, 'bar.ts')
+  writeFileSync(bare, 'export const one = 1\nexport const two = 2\n')
   const markdown = join(dir, 'diagram.md')
   writeFileSync(
     markdown,
@@ -30,6 +34,7 @@ function writeWorkspace(): { readonly markdown: string; readonly source: string 
       '```mermaid',
       'graph TD',
       '  A[Start] --> B["src/foo.ts:2"]',
+      '  B --> C["bar.ts:1"]',
       '```',
       '',
     ].join('\n'),
@@ -50,7 +55,7 @@ async function openPreview(
   await expect
     .poll(() => page.evaluate(() => window.__E2E__!.getActiveEditorTypeId()), { timeout: 5000 })
     .toBe('markdown.preview')
-  await expect(page.locator(FILE_LINK)).toHaveCount(1, { timeout: 12_000 })
+  await expect(page.locator(FILE_LINK)).toHaveCount(2, { timeout: 12_000 })
 }
 
 async function focusPreview(page: Page): Promise<void> {
@@ -112,6 +117,17 @@ async function expectFooOpenedAtLine2(page: Page): Promise<void> {
     .toBe(2)
 }
 
+async function expectBareFileOpenedAtLine1(page: Page): Promise<void> {
+  await expect
+    .poll(() => page.evaluate(() => window.__E2E__!.getActiveEditorUri()), { timeout: 10_000 })
+    .toContain('/bar.ts')
+  await expect
+    .poll(() => page.evaluate(() => window.__E2E__!.getActiveEditorSelection()?.startLineNumber), {
+      timeout: 10_000,
+    })
+    .toBe(1)
+}
+
 test.describe('mermaid reference links', () => {
   test('opens a path at its line and follows it via f / Shift+F @p1', async ({
     page,
@@ -121,8 +137,13 @@ test.describe('mermaid reference links', () => {
     const { markdown } = writeWorkspace()
 
     await openPreview(page, workbench, markdown)
-    await page.locator(FILE_LINK).click()
+    await page.locator(`${FILE_LINK}[data-path="src/foo.ts"]`).click()
     await expectFooOpenedAtLine2(page)
+
+    // A bare filename resolves as a same-directory candidate and keeps the line.
+    await openPreview(page, workbench, markdown)
+    await page.locator(`${FILE_LINK}[data-path="bar.ts"]`).click()
+    await expectBareFileOpenedAtLine1(page)
 
     // `f` hints include the reference anchor alongside the diagram controls.
     await openPreview(page, workbench, markdown)
