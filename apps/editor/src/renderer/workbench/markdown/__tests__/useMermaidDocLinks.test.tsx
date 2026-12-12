@@ -6,6 +6,7 @@
 import { useRef } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import type { OpenTarget } from '../../../services/editor/openTarget.js'
 import { useMermaidDocLinks, type MermaidLinkActions } from '../useMermaidDocLinks.js'
 import { useMermaidSvgContent } from '../useMermaidSvgContent.js'
 
@@ -27,7 +28,7 @@ function Harness({
   readonly actions: MermaidLinkActions | undefined
   readonly svg: string
   readonly symbolLabels: ReadonlySet<string>
-  readonly onActivated: (() => void) | undefined
+  readonly onActivated: ((target: OpenTarget) => void) | undefined
 }) {
   const contentRef = useRef<HTMLDivElement>(null)
   useMermaidSvgContent(contentRef, svg)
@@ -58,7 +59,7 @@ function renderHarness({
   readonly actions: MermaidLinkActions | undefined
   readonly svg: string
   readonly symbolLabels?: ReadonlySet<string>
-  readonly onActivated?: () => void
+  readonly onActivated?: (target: OpenTarget) => void
 }) {
   render(
     <Harness actions={actions} svg={svg} symbolLabels={symbolLabels} onActivated={onActivated} />,
@@ -82,6 +83,7 @@ describe('useMermaidDocLinks', () => {
       target: 'default',
     })
     expect(onActivated).toHaveBeenCalledTimes(1)
+    expect(onActivated).toHaveBeenCalledWith('default')
   })
 
   it('opens a bare filename with a line range on click', () => {
@@ -118,7 +120,8 @@ describe('useMermaidDocLinks', () => {
 
   it('routes Ctrl/Cmd and Alt clicks to side and new-window targets', () => {
     const actions = makeActions()
-    const root = renderHarness({ actions, svg: FILE_SVG })
+    const onActivated = vi.fn()
+    const root = renderHarness({ actions, svg: FILE_SVG, onActivated })
     fireEvent.click(anchor(root, 'file'), { ctrlKey: true })
     fireEvent.click(anchor(root, 'file'), { altKey: true })
     expect(actions.openFile).toHaveBeenNthCalledWith(1, 'src/foo.ts', 42, undefined, undefined, {
@@ -127,6 +130,8 @@ describe('useMermaidDocLinks', () => {
     expect(actions.openFile).toHaveBeenNthCalledWith(2, 'src/foo.ts', 42, undefined, undefined, {
       target: 'newWindow',
     })
+    expect(onActivated).toHaveBeenNthCalledWith(1, 'side')
+    expect(onActivated).toHaveBeenNthCalledWith(2, 'newWindow')
   })
 
   it('opens a symbol on click', () => {

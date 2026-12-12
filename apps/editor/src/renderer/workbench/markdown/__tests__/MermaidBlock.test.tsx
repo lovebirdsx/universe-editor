@@ -305,6 +305,50 @@ describe('MermaidBlock expanded overlay', () => {
     await waitFor(() => expect(screen.queryByTestId('mermaid-overlay')).toBeNull())
   })
 
+  it.each([
+    {
+      name: 'Shift+F (to the side)',
+      key: 'F',
+      modifiers: { shiftKey: true },
+      target: 'side',
+      closes: true,
+    },
+    {
+      name: 'Alt+F (new window)',
+      key: 'f',
+      modifiers: { altKey: true },
+      target: 'newWindow',
+      closes: false,
+    },
+  ])('opens expanded-overlay hints via $name', async ({ key, modifiers, target, closes }) => {
+    renderMock.mockResolvedValue('<svg><text>src/foo.ts:2</text></svg>')
+    const openFileLink = vi.fn()
+    renderBlock({ openFileLink })
+    await screen.findByTestId('mermaid-diagram')
+
+    fireEvent.click(screen.getByTestId('mermaid-expand'))
+    const overlay = await screen.findByTestId('mermaid-overlay')
+    screen.getByTestId('mermaid-overlay-stage').getBoundingClientRect = () => box(0, 0, 1000, 800)
+    const anchor = overlay.querySelector('[data-testid="mermaid-filepath-link"]') as HTMLElement
+    anchor.getBoundingClientRect = () => box(100, 100, 240, 120)
+
+    fireEvent.keyDown(overlay, { key, ...modifiers })
+    const label = (await screen.findByTestId('md-link-hint')).getAttribute('data-link-label')!
+    fireEvent.keyDown(overlay, { key: label })
+    await waitFor(() =>
+      expect(openFileLink).toHaveBeenCalledWith('src/foo.ts', 2, undefined, undefined, { target }),
+    )
+    await waitFor(() => expect(screen.queryByTestId('md-link-hint')).toBeNull())
+    if (closes) {
+      await waitFor(() => expect(screen.queryByTestId('mermaid-overlay')).toBeNull())
+      return
+    }
+    // A new window leaves this one untouched: keep the viewer, pan/zoom and all.
+    expect(screen.getByTestId('mermaid-overlay')).toBeTruthy()
+    fireEvent.keyDown(overlay, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByTestId('mermaid-overlay')).toBeNull())
+  })
+
   it('routes diagram references through the shared markdown link actions', async () => {
     renderMock.mockResolvedValue(
       '<svg><text>src/foo.ts:2</text><text><tspan>EditorService</tspan></text></svg>',

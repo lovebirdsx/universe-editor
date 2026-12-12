@@ -257,13 +257,16 @@ test.describe('mermaid reference links', () => {
     await expect(page.locator(OVERLAY)).toBeVisible()
     await page.locator(OVERLAY_STAGE).click({ position: { x: 8, y: 8 } })
 
-    await page.keyboard.press('f')
-    await expect(page.locator(`${OVERLAY} ${LINK_HINT}`)).toHaveCount(1)
+    // All three trigger keys work like the inline preview: f / Shift+F / Alt+F.
+    for (const key of ['f', 'Shift+F', 'Alt+F']) {
+      await page.keyboard.press(key)
+      await expect(page.locator(`${OVERLAY} ${LINK_HINT}`)).toHaveCount(1)
 
-    // Escape first dismisses the hints; the viewer stays open.
-    await page.keyboard.press('Escape')
-    await expect(page.locator(`${OVERLAY} ${LINK_HINT}`)).toHaveCount(0)
-    await expect(page.locator(OVERLAY)).toBeVisible()
+      // Escape first dismisses the hints; the viewer stays open.
+      await page.keyboard.press('Escape')
+      await expect(page.locator(`${OVERLAY} ${LINK_HINT}`)).toHaveCount(0)
+      await expect(page.locator(OVERLAY)).toBeVisible()
+    }
 
     await page.keyboard.press('f')
     const hint = page.locator(`${OVERLAY} ${LINK_HINT}`).first()

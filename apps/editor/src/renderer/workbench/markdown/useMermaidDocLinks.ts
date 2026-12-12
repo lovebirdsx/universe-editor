@@ -55,8 +55,12 @@ export interface UseMermaidDocLinksOptions {
   readonly linkClass: string
   /** Undefined keeps the rendered SVG inert (host owns link resolution). */
   readonly actions: MermaidLinkActions | undefined
-  /** Called after a reference activates (the expanded overlay closes itself). */
-  readonly onActivated?: (() => void) | undefined
+  /**
+   * Called after a reference activates, with the gesture's open target. The
+   * expanded overlay closes for in-place/side opens but stays open when the
+   * target goes to another window.
+   */
+  readonly onActivated?: ((target: OpenTarget) => void) | undefined
 }
 
 export function useMermaidDocLinks({
@@ -89,8 +93,9 @@ export function useMermaidDocLinks({
     if (target === null) return false
     event.preventDefault()
     event.stopPropagation()
-    activateTarget(target, resolveOpenTarget(event), actionsRef.current)
-    onActivatedRef.current?.()
+    const openTarget = resolveOpenTarget(event)
+    activateTarget(target, openTarget, actionsRef.current)
+    onActivatedRef.current?.(openTarget)
     return true
   }, [])
 
