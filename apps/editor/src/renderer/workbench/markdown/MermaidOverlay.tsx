@@ -20,6 +20,7 @@ import {
   useZoomPan,
   useZoomViewKeyboard,
 } from '@universe-editor/workbench-ui'
+import type { OpenTarget } from '../../services/editor/openTarget.js'
 import { LinkHintsOverlay } from './linkHints/LinkHintsOverlay.js'
 import { useMarkdownLinkHints } from './linkHints/useMarkdownLinkHints.js'
 import { MermaidControls } from './MermaidControls.js'
@@ -81,11 +82,12 @@ function MermaidOverlayBody({
   const linkHints = useMarkdownLinkHints(stageRef, svg)
   const onLinkHintKey = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
     if (event.key.toLowerCase() !== 'f') return
-    if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
     if (event.repeat || event.nativeEvent.isComposing || linkHints.active) return
+    if (event.ctrlKey || event.metaKey || (event.altKey && event.shiftKey)) return
+    const target: OpenTarget = event.altKey ? 'newWindow' : event.shiftKey ? 'side' : 'default'
     event.preventDefault()
     event.stopPropagation()
-    linkHints.show('default')
+    linkHints.show(target)
   }
   useZoomViewKeyboard({
     targetRef: panelRef,
