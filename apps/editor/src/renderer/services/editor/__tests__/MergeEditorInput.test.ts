@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest'
+import { afterEach, describe, it, expect, vi } from 'vitest'
 import {
   URI,
   type ICommandService,
@@ -6,6 +6,11 @@ import {
   type IWorkspaceService,
 } from '@universe-editor/platform'
 import { MergeEditorInput, type MergeEditorContents } from '../MergeEditorInput.js'
+import { MergeEditorRegistry } from '../MergeEditorRegistry.js'
+
+afterEach(() => {
+  MergeEditorRegistry._resetForTests()
+})
 
 function contents(path: string): MergeEditorContents {
   return {
@@ -118,5 +123,25 @@ describe('MergeEditorInput', () => {
     await input.save()
 
     expect(executed).toEqual([['noop.finish']])
+  })
+
+  it('focuses the result editor of its own group, and declines otherwise', () => {
+    const input = new MergeEditorInput(
+      contents('/ws/a.ts'),
+      {} as IFileService,
+      {} as ICommandService,
+      makeWorkspace(URI.file('/ws')),
+    )
+    const editor = { focus: vi.fn() }
+    MergeEditorRegistry.register(input, editor as never, 7)
+
+    expect(input.focus(7)).toBe(true)
+    expect(editor.focus).toHaveBeenCalledTimes(1)
+    // The same merge input mounted in another group must not receive it.
+    expect(input.focus(8)).toBe(false)
+    expect(editor.focus).toHaveBeenCalledTimes(1)
+
+    MergeEditorRegistry.unregister(input, editor as never)
+    expect(input.focus(7)).toBe(false)
   })
 })

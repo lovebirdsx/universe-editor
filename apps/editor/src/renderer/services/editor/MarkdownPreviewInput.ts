@@ -81,7 +81,7 @@ export class MarkdownPreviewInput extends EditorInput {
    * like the ACP session and terminal editors do via their own focus() hooks.
    */
   override focus(groupId?: number): boolean {
-    const controller = MarkdownPreviewRegistry.get(this._sourceUri, groupId)
+    const controller = MarkdownPreviewRegistry.getForFocus(this._sourceUri, groupId)
     if (!controller) return false
     controller.focus()
     return true

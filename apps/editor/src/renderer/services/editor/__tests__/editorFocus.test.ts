@@ -531,7 +531,7 @@ describe('focusEditorInput — markdown preview', () => {
     const sourceUri = URI.file('/repo/doc.md')
     const input = new MarkdownPreviewInput(sourceUri)
     const { controller, calls } = makeController()
-    MarkdownPreviewRegistry.register(sourceUri, controller)
+    MarkdownPreviewRegistry.register(sourceUri, controller, { groupId: 5 })
 
     const handled = focusEditorInput(input, cks, 5)
 

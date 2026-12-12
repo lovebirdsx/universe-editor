@@ -5,6 +5,7 @@
 
 import { EditorInput, URI } from '@universe-editor/platform'
 import { gitGraphViewState } from '../gitGraph/gitGraphViewState.js'
+import { requestGraphRowsFocus } from './graphRowsFocus.js'
 
 const GIT_GRAPH_URI = URI.from({ scheme: 'universe', path: '/gitGraph' })
 
@@ -29,13 +30,10 @@ export class GitGraphEditorInput extends EditorInput {
 
   /** Route focus into the graph's row list (not the editor-group body) so
    *  arrow-key navigation works as soon as the tab opens — the graph is a
-   *  plain React tree with no Monaco registration. */
+   *  plain React tree with no Monaco registration. While the list is loading
+   *  the request is remembered for the mounted component; returning false lets
+   *  focusEditorInput fall back to the group body in the meantime. */
   override focus(groupId?: number): boolean {
-    const focusRows =
-      (groupId !== undefined ? gitGraphViewState.focusRowsByGroup.get(groupId) : undefined) ??
-      gitGraphViewState.focusRows
-    if (!focusRows) return false
-    focusRows()
-    return true
+    return requestGraphRowsFocus(this, gitGraphViewState, groupId)
   }
 }

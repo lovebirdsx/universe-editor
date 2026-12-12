@@ -873,7 +873,11 @@ function ChangesReviewView({ input }: { readonly input: ChangesReviewEditorInput
     saveReviewViewState(input.id, viewState, group?.id)
   }, [input.id, group?.id, viewState])
 
-  useEffect(() => {
+  // Layout effect: EditorGroupView's activation focus also runs in a layout
+  // effect. Child layout effects run first, so the registry is populated before
+  // the first ChangesReviewEditorInput.focus() on open; a passive registration
+  // missed that call and dropped focus to the group body.
+  useLayoutEffect(() => {
     const el = rootRef.current
     if (!el) return
     const reg = ChangesReviewViewRegistry.register(

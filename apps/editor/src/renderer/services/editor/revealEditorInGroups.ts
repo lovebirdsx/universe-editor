@@ -58,5 +58,10 @@ export function revealEditorInGroups(
   groups.activateGroup(found.group)
   found.group.setActive(found.editor)
   windowFocus?.focusGroup(found.group)
+  // This is an explicit reveal, so the editor must take focus in its group.
+  // focusGroup records a cross-window activation as "preserve focus", which
+  // makes EditorGroupView skip the activation focus effect entirely; clearing
+  // it here mirrors activateGroupAndFocus (see auxiliary-editor-windows.md).
+  found.group.preserveFocusOnActivation?.(false)
   return true
 }

@@ -130,6 +130,22 @@ class MarkdownPreviewRegistryImpl {
   }
 
   /**
+   * Resolve the controller that should receive an activation focus request.
+   * Unlike `get`, an explicit group never falls back: focusing the same source
+   * in another group/window would move focus away from the group being
+   * activated (and, across windows, leave the requested window unfocused).
+   */
+  getForFocus(sourceUri: URI, groupId?: number): IMarkdownPreviewController | undefined {
+    if (groupId === undefined) return this.get(sourceUri)
+    const list = this._map.get(sourceUri.toString())
+    if (!list) return undefined
+    for (let i = list.length - 1; i >= 0; i--) {
+      if (list[i]?.groupId === groupId) return list[i]?.controller
+    }
+    return undefined
+  }
+
+  /**
    * Scroll the preview for `sourceUri` to a heading/anchor fragment. A live
    * (mounted) preview scrolls right away; otherwise the anchor is stashed as a
    * one-shot in MarkdownPreviewViewStateCache, where the scroll-restore effect

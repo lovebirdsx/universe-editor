@@ -155,4 +155,16 @@ describe('MarkdownPreviewRegistry — group/document resolution', () => {
 
     expect(MarkdownPreviewRegistry.get(source)).toBe(second)
   })
+
+  it('never resolves a focus request to another group’s controller', () => {
+    const source = URI.file('/workspace/doc.md')
+    const main = makeController(() => undefined)
+    MarkdownPreviewRegistry.register(source, main, { groupId: 1 })
+
+    // `get` keeps its fallback for outline / reveal callers…
+    expect(MarkdownPreviewRegistry.get(source, 2)).toBe(main)
+    // …but focus must not move to another group or window.
+    expect(MarkdownPreviewRegistry.getForFocus(source, 2)).toBeUndefined()
+    expect(MarkdownPreviewRegistry.getForFocus(source, 1)).toBe(main)
+  })
 })

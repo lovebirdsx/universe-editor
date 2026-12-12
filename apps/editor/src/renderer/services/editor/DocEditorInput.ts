@@ -60,7 +60,7 @@ export class DocEditorInput extends EditorInput {
    * shared useMarkdownReaderNav registers the controller keyed on `resource`.
    */
   override focus(groupId?: number): boolean {
-    const controller = MarkdownPreviewRegistry.get(this.resource, groupId)
+    const controller = MarkdownPreviewRegistry.getForFocus(this.resource, groupId)
     if (!controller) return false
     controller.focus()
     return true

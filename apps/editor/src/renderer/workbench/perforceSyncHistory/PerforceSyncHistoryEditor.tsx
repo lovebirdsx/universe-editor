@@ -185,7 +185,12 @@ export function PerforceSyncHistoryEditor(_props: { input: IEditorInput }) {
     // there is no container to focus, and a `focusRows` that returns true while
     // focusing nothing would swallow the editor input's own fallback.
     if (unavailable) return
-    const focusRows = () => listRef.current?.focus()
+    const focusRows = () => {
+      const list = listRef.current
+      if (!list) return false
+      list.focus()
+      return list.contains(list.ownerDocument.activeElement)
+    }
     state.focusRows = focusRows
     if (group) state.focusRowsByGroup.set(group.id, focusRows)
     return () => {

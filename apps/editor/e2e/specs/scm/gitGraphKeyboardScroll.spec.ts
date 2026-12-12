@@ -269,4 +269,85 @@ test.describe('@p1 git graph keyboard scroll', () => {
       await closeApp(app)
     }
   })
+
+  test('the commit list keeps focus across a refresh, and leaves toolbar focus alone @regression', async () => {
+    test.setTimeout(120_000)
+
+    const userDataDir = makeUserDataDir()
+    const { repoDir } = makeManyCommitsRepo(COMMITS)
+    const app = await launchCoreGitApp({ userDataDir, extraArgs: [repoDir] })
+
+    try {
+      const page = await app.firstWindow()
+      await page.waitForLoadState('domcontentloaded')
+      await page.waitForFunction(() =>
+        Boolean((window as unknown as Record<string, unknown>)['__E2E__']),
+      )
+      await evaluateWhenRestored(page)
+
+      await expect
+        .poll(() => page.evaluate(() => window.__E2E__!.getScmSourceControlCount()), {
+          timeout: 60_000,
+          message: 'git extension should register a source control',
+        })
+        .toBeGreaterThan(0)
+
+      await page.evaluate(() => window.__E2E__!.runCommand('git-graph.view'))
+      const editor = page.locator('[data-testid="gitGraph-editor"]')
+      await expect(editor).toBeVisible()
+      const body = editor.locator('[data-testid="gitGraph-scrollBody"]')
+      await expect(body).toBeFocused({ timeout: 30_000 })
+
+      // Mark the loaded listbox; the marker disappearing means the reload
+      // unmounted it (even if it came back too fast for a visibility gap).
+      const markList = () =>
+        page.evaluate(() => {
+          document
+            .querySelector('[data-testid="gitGraph-scrollBody"]')
+            ?.setAttribute('data-e2e-reload', 'before')
+        })
+      const readMarker = () =>
+        page.evaluate(
+          () =>
+            document
+              .querySelector('[data-testid="gitGraph-scrollBody"]')
+              ?.getAttribute('data-e2e-reload') ?? null,
+        )
+      const waitForNewList = () =>
+        expect
+          .poll(readMarker, { timeout: 30_000, message: 'refresh should replace the commit list' })
+          .toBeNull()
+
+      // A background SCM-driven reload can replace the list right after we mark
+      // it; only attribute the next replacement to our input once the marker has
+      // stayed put for a moment.
+      const markStableList = async () => {
+        for (let attempt = 0; attempt < 5; attempt++) {
+          await markList()
+          await page.waitForTimeout(500)
+          if ((await readMarker()) === 'before') return
+        }
+        throw new Error('git graph list kept reloading; cannot attribute the next reload')
+      }
+
+      await markStableList()
+      await page.keyboard.press('Control+Shift+R')
+      await waitForNewList()
+      // The reload unmounted the focused list; the deferred focus request must
+      // bring focus back to the new list instead of dropping it to the body.
+      await expect(body).toBeFocused({ timeout: 30_000 })
+
+      // Clicking the toolbar refresh button focuses it. A reload started from
+      // there must not steal focus back into the list.
+      const refresh = editor.getByRole('button', { name: 'Refresh' })
+      await refresh.focus()
+      await expect(refresh).toBeFocused()
+      await markStableList()
+      await refresh.click()
+      await waitForNewList()
+      await expect(refresh).toBeFocused()
+    } finally {
+      await closeApp(app)
+    }
+  })
 })

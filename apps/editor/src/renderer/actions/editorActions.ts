@@ -907,6 +907,9 @@ export class FocusActiveEditorGroupAction extends Action2 {
     // the main Explorer (Ctrl+Shift+E round trip): bring that window forward too.
     // This also switches the active workbench document before the body lookup.
     accessor.get(IWindowFocusService).focusGroup(group)
+    // Focus is being moved here explicitly; a cross-window focusGroup otherwise
+    // leaves preserveFocus=true and the next activation would skip its focus.
+    group.preserveFocusOnActivation?.(false)
     const activeEditor = group.activeEditor
     if (activeEditor) {
       focusEditorInput(activeEditor, contextKeyService, group.id)

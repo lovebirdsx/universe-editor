@@ -65,6 +65,9 @@ function focusExistingPreview(
   groups.activateGroup(found.group)
   found.group.setActive(found.editor)
   windowFocus?.focusGroup(found.group)
+  // Explicit reveal: clear the cross-window preserve flag so the activation
+  // focus effect is not skipped (same invariant as activateGroupAndFocus).
+  found.group.preserveFocusOnActivation?.(false)
   // The caller built `preview` speculatively; dropping it on the floor would
   // leak it (and the source it may hold) as a parentless disposable. A toggle-
   // built instance has not called adoptSource yet, so disposing it cannot
@@ -104,6 +107,7 @@ export function openPreviewInGroup(
   // in a background group, invisible.
   if (group !== groups.openTargetGroup) groups.activateGroup(group)
   opts?.windowFocus?.focusGroup(group)
+  group.preserveFocusOnActivation?.(false)
 }
 
 /**
@@ -175,4 +179,5 @@ export function togglePreviewInGroup(
   // a non-active split, and without this the toggle would happen off-screen.
   if (group !== groups.openTargetGroup) groups.activateGroup(group)
   windowFocus?.focusGroup(group)
+  group.preserveFocusOnActivation?.(false)
 }

@@ -59,6 +59,9 @@ export function revealSessionEditorTab(
     groups.activateGroup(found.group)
     found.group.setActive(found.editor)
     windowFocus?.focusGroup(found.group)
+    // Explicit reveal: clear the cross-window preserve flag so the activation
+    // focus effect is not skipped (same invariant as activateGroupAndFocus).
+    found.group.preserveFocusOnActivation?.(false)
     return
   }
   if (!live) return
@@ -69,4 +72,5 @@ export function revealSessionEditorTab(
   )
   if (target !== groups.openTargetGroup) groups.activateGroup(target)
   windowFocus?.focusGroup(target)
+  target.preserveFocusOnActivation?.(false)
 }

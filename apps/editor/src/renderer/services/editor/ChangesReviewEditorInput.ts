@@ -53,7 +53,9 @@ class ChangesReviewViewRegistryImpl {
   }
 
   focus(inputId: string, groupId?: number): boolean {
-    const registration = this._resolve(inputId, groupId, true)
+    // A request for one group must never be satisfied by the same review open
+    // in another window/split; without a group id, best-effort is intended.
+    const registration = this._resolve(inputId, groupId, groupId === undefined)
     if (!registration) return false
     registration.controller.focus()
     return true

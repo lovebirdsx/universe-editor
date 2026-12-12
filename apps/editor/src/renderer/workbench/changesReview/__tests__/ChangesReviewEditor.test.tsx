@@ -1,3 +1,4 @@
+import { useLayoutEffect, type ReactNode } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import {
@@ -105,6 +106,7 @@ function mountReview(
     executeCommand?: ReturnType<typeof vi.fn>
     workspaceRoot?: string
     groupId?: number
+    wrap?: (node: ReactNode) => ReactNode
   },
 ) {
   const opened: IEditorInput[] = []
@@ -139,10 +141,11 @@ function mountReview(
   }
   const input = new ChangesReviewEditorInput(target)
   const group = opts?.groupId !== undefined ? ({ id: opts.groupId } as IEditorGroup) : null
+  const editor = <ChangesReviewEditor input={input} />
   const renderResult = render(
     <ServicesContext.Provider value={new InstantiationService(services)}>
       <EditorGroupContext.Provider value={group}>
-        <ChangesReviewEditor input={input} />
+        {opts?.wrap ? opts.wrap(editor) : editor}
       </EditorGroupContext.Provider>
     </ServicesContext.Provider>,
   )
@@ -370,5 +373,28 @@ describe('ChangesReviewEditor', () => {
       { executeCommand: vi.fn(async () => null) },
     )
     expect(await screen.findByText('Failed to read Swarm version file list.')).toBeTruthy()
+  })
+
+  it('registers its focus controller during layout, before the parent activation pass', () => {
+    const target = { kind: 'session' as const, sessionId: 'layout-focus' }
+    const probe = new ChangesReviewEditorInput(target)
+    let handled: boolean | null = null
+
+    // Child layout effects run before the parent's, so a layout registration is
+    // visible here; a passive registration would still be missing.
+    function LayoutParent({ children }: { children: ReactNode }) {
+      useLayoutEffect(() => {
+        handled = ChangesReviewViewRegistry.focus(probe.id, 7)
+      }, [])
+      return <>{children}</>
+    }
+
+    mountReview(target, {
+      groupId: 7,
+      changes: [],
+      wrap: (node) => <LayoutParent>{node}</LayoutParent>,
+    })
+
+    expect(handled).toBe(true)
   })
 })

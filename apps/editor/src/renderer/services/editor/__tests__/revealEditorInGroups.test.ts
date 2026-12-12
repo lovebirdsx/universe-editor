@@ -33,7 +33,12 @@ class TestInput extends EditorInput {
 class SingletonInput extends TestInput {}
 
 function makeGroup(editors: EditorInput[], activeEditor?: EditorInput) {
-  return { editors, activeEditor, setActive: vi.fn() }
+  return {
+    editors,
+    activeEditor,
+    setActive: vi.fn(),
+    preserveFocusOnActivation: vi.fn(),
+  }
 }
 
 function asGroups(...groups: ReturnType<typeof makeGroup>[]): readonly IEditorGroup[] {
@@ -85,6 +90,30 @@ describe('revealEditorInGroups', () => {
     expect(revealEditorInGroups(groups, (e) => e instanceof SingletonInput)).toBe(false)
     expect(groups.activateGroup).not.toHaveBeenCalled()
     expect(activeGroup.setActive).not.toHaveBeenCalled()
+  })
+
+  it('clears the cross-window preserve flag after focusing the revealed group', () => {
+    const target = new SingletonInput(URI.file('/singleton'))
+    const activeGroup = makeGroup([new TestInput(URI.file('/a.txt'))])
+    const otherGroup = makeGroup([target])
+    const groups = makeGroups([activeGroup, otherGroup], 0)
+    const order: string[] = []
+    const windowFocus = {
+      _serviceBrand: undefined,
+      focusGroup: vi.fn(() => order.push('focusGroup')),
+    }
+    otherGroup.preserveFocusOnActivation.mockImplementation((preserve: boolean) =>
+      order.push(`preserve:${preserve}`),
+    )
+
+    expect(
+      revealEditorInGroups(groups, (e) => e instanceof SingletonInput, windowFocus as never),
+    ).toBe(true)
+
+    // focusGroup sets preserveFocus=true; clearing it must come afterwards,
+    // otherwise EditorGroupView skips the activation focus effect.
+    expect(order).toEqual(['focusGroup', 'preserve:false'])
+    expect(activeGroup.preserveFocusOnActivation).not.toHaveBeenCalled()
   })
 })
 

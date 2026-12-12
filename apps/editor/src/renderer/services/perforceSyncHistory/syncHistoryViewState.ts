@@ -32,11 +32,12 @@ export const SYNC_HISTORY_POKE_DEBOUNCE_MS = 250
 export interface PerforceSyncHistoryViewState {
   /** Callback registered by the mounted editor to focus the row list, used by
    *  `PerforceSyncHistoryEditorInput.focus()` so opening or activating the tab
-   *  lands keyboard focus on the runs (arrow keys work without a prior click). */
-  focusRows: (() => void) | null
+   *  lands keyboard focus on the runs (arrow keys work without a prior click).
+   *  Returns whether the listbox is actually mounted and focused. */
+  focusRows: (() => boolean) | null
   /** Same callback per owning group: the same tab can be restored into more
    *  than one window, and focus must land in the group that asked for it. */
-  focusRowsByGroup: Map<number, () => void>
+  focusRowsByGroup: Map<number, () => boolean>
   /** Callback registered by the mounted editor to reload the page (toolbar Refresh). */
   refresh: (() => void) | null
   /** The loaded page, newest first. Empty until the first load settles. */

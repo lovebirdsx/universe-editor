@@ -22,6 +22,7 @@ import {
 } from '@universe-editor/platform'
 import { basenameOfResource } from '../../workbench/files/resourceInfo.js'
 import { DidSaveNotification } from '../extensions/DidSaveNotification.js'
+import { MergeEditorRegistry } from './MergeEditorRegistry.js'
 
 export interface MergeEditorContents {
   /** Absolute working-tree path of the conflicted file. */
@@ -83,6 +84,16 @@ export class MergeEditorInput extends EditorInput {
 
   override getName(): string {
     return `${basenameOfResource(URI.file(this._contents.path))} (Merge)`
+  }
+
+  /** The result pane is a Monaco editor registered only after the async editor
+   *  resolves; report "not handled" until then so focus can fall back to the
+   *  group body. The group id keeps the request in the window that owns it. */
+  override focus(groupId?: number): boolean {
+    const editor = MergeEditorRegistry.get(this, groupId)
+    if (!editor) return false
+    editor.focus()
+    return true
   }
 
   get contents(): MergeEditorContents {

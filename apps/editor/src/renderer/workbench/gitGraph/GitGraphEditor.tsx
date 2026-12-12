@@ -105,6 +105,7 @@ import {
 } from './GitGraphContextMenu.js'
 import { useGraphKeyboardNav } from './useGraphKeyboardNav.js'
 import { useGraphListFocus } from './useGraphListFocus.js'
+import { useGraphRowsFocus } from './useGraphRowsFocus.js'
 import { useFullCommitMessages } from './useFullCommitMessages.js'
 import { usePersistedGraphSelection } from './usePersistedGraphSelection.js'
 import { useGitGraphAutoRefresh, useGitGraphEditorVisible } from './useGitGraphAutoRefresh.js'
@@ -553,6 +554,12 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
 
   const scrollRef = useRef<HTMLDivElement>(null)
   const searchInputRef = useRef<HTMLInputElement>(null)
+  const { retainBeforeReload } = useGraphRowsFocus({
+    input,
+    group,
+    target: gitGraphViewState,
+    scrollRef,
+  })
   // Guards against revalidate clobbering the intermediate pages pulled in by
   // revealCommit (auto-refresh fires independently of the reveal loop).
   const revealingRef = useRef(false)
@@ -611,33 +618,6 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
     }
   }, [])
 
-  // Layout effect on purpose: EditorGroupView's activation focus runs in a
-  // layout effect as well, so a passive registration would miss the first
-  // GitGraphEditorInput.focus() call on open.
-  const focusRequestedRef = useRef(false)
-  useLayoutEffect(() => {
-    const focusRows = () => {
-      // The first open arrives while the loading state is still up and the
-      // listbox isn't in the DOM yet — defer to the effect below.
-      focusRequestedRef.current = true
-      scrollRef.current?.focus()
-    }
-    gitGraphViewState.focusRows = focusRows
-    if (group) gitGraphViewState.focusRowsByGroup.set(group.id, focusRows)
-    return () => {
-      if (group && gitGraphViewState.focusRowsByGroup.get(group.id) === focusRows) {
-        gitGraphViewState.focusRowsByGroup.delete(group.id)
-      }
-      if (gitGraphViewState.focusRows === focusRows) gitGraphViewState.focusRows = null
-    }
-  }, [group])
-
-  useLayoutEffect(() => {
-    if (!focusRequestedRef.current || !scrollRef.current) return
-    focusRequestedRef.current = false
-    scrollRef.current.focus()
-  })
-
   useEffect(() => {
     gitGraphViewState.toggleRemoteBranches = () =>
       setSettings((s) => ({ ...s, includeRemotes: !s.includeRemotes }))
@@ -691,6 +671,9 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
     let cancelled = false
     const seq = ++fetchSeqRef.current
     pendingScrollRef.current = null
+    // setLoading(true) unmounts the list; keep the focus intent so the list
+    // reclaims it when this load finishes.
+    retainBeforeReload()
     setLoading(true)
     setError(null)
     void commands
@@ -718,7 +701,7 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
     return () => {
       cancelled = true
     }
-  }, [commands])
+  }, [commands, retainBeforeReload])
 
   const scrollPendingReveal = useCallback(() => {
     const hash = pendingScrollRef.current

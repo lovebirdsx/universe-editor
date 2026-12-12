@@ -105,6 +105,7 @@ import {
 } from './PerforceGraphSyncDialog.js'
 import { useGraphKeyboardNav } from '../gitGraph/useGraphKeyboardNav.js'
 import { useGraphListFocus } from '../gitGraph/useGraphListFocus.js'
+import { useGraphRowsFocus } from '../gitGraph/useGraphRowsFocus.js'
 import { usePersistedGraphSelection } from '../gitGraph/usePersistedGraphSelection.js'
 import { SendContextToAgentChatAction } from '../../actions/agentContextActions.js'
 import { formatChangelistText } from '../../services/acp/chatContextFormat.js'
@@ -436,6 +437,7 @@ export function PerforceGraphEditor({ input }: { input: IEditorInput }) {
   const listScopeOf = useCallback((): P4GraphListScope => listed, [listed])
 
   const scrollRef = useRef<HTMLDivElement>(null)
+  const { retainBeforeReload } = useGraphRowsFocus({ input, group, target: view, scrollRef })
   const searchInputRef = useRef<HTMLInputElement>(null)
   // Guards against revalidate clobbering the intermediate pages pulled in by
   // revealCommit.
@@ -487,33 +489,6 @@ export function PerforceGraphEditor({ input }: { input: IEditorInput }) {
       view.focusSearch = null
     }
   }, [view])
-
-  // Layout effect on purpose: EditorGroupView's activation focus runs in a
-  // layout effect as well, so a passive registration would miss the first
-  // PerforceGraphEditorInput.focus() call on open.
-  const focusRequestedRef = useRef(false)
-  useLayoutEffect(() => {
-    const focusRows = () => {
-      // The first open arrives while the loading state is still up and the
-      // listbox isn't in the DOM yet — defer to the effect below.
-      focusRequestedRef.current = true
-      scrollRef.current?.focus()
-    }
-    view.focusRows = focusRows
-    if (group) view.focusRowsByGroup.set(group.id, focusRows)
-    return () => {
-      if (group && view.focusRowsByGroup.get(group.id) === focusRows) {
-        view.focusRowsByGroup.delete(group.id)
-      }
-      if (view.focusRows === focusRows) view.focusRows = null
-    }
-  }, [view, group])
-
-  useLayoutEffect(() => {
-    if (!focusRequestedRef.current || !scrollRef.current) return
-    focusRequestedRef.current = false
-    scrollRef.current.focus()
-  })
 
   // Mirror state into the module-level store so it survives unmount.
   useEffect(() => {
@@ -795,6 +770,9 @@ export function PerforceGraphEditor({ input }: { input: IEditorInput }) {
     // A different scope has not been asked about, whatever the last one answered.
     setQueriedEmpty(false)
     pendingScrollRef.current = null
+    // setLoading(true) unmounts the list; keep the focus intent so the list
+    // reclaims it when this load finishes.
+    retainBeforeReload()
     setLoading(true)
     setError(null)
     const opts = queryRef.current
@@ -822,7 +800,7 @@ export function PerforceGraphEditor({ input }: { input: IEditorInput }) {
     return () => {
       cancelled = true
     }
-  }, [commands, loadErrorFor, refreshSyncPoint, cancelSyncQueryClock])
+  }, [commands, loadErrorFor, refreshSyncPoint, cancelSyncQueryClock, retainBeforeReload])
 
   useEffect(() => {
     view.refresh = () => load()

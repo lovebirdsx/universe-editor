@@ -72,6 +72,7 @@ const rendererDomTests = [
   'src/renderer/services/terminal/__tests__/TerminalXtermService.test.ts',
   'src/renderer/services/themes/__tests__/workbenchThemeService.test.ts',
   'src/renderer/workbench/editor/__tests__/MonacoModelRegistry.test.ts',
+  'src/renderer/workbench/editor/__tests__/mergeEditorFocus.test.ts',
   'src/renderer/services/output/__tests__/OutputModelService.test.ts',
   'src/renderer/services/search/__tests__/saveReplacedFile.test.ts',
   'src/renderer/services/search/__tests__/openEditorSearch.test.ts',

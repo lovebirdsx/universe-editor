@@ -74,9 +74,12 @@ class ImageEditorFocusRegistryImpl {
     groupId: number | undefined,
   ): ImageEditorFocusRegistration | undefined {
     if (groupId !== undefined) {
+      // A request that names its group must never land in another group or
+      // window: leave it pending until that group's preview registers.
       for (let i = list.length - 1; i >= 0; i--) {
         if (list[i]?.groupId === groupId) return list[i]
       }
+      return undefined
     }
     const activeDocument = currentWorkbenchDocumentOrUndefined()
     for (let i = list.length - 1; i >= 0; i--) {

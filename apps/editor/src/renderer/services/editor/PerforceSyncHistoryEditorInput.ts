@@ -38,14 +38,13 @@ export class PerforceSyncHistoryEditorInput extends EditorInput {
 
   /** Route focus into the run list (not the editor-group body) so arrow-key
    *  navigation works as soon as the tab opens — the page is a plain React tree
-   *  with no Monaco registration. */
+   *  with no Monaco registration. Strictly per group: the same tab can be
+   *  mounted in another window, which must not receive this request. */
   override focus(groupId?: number): boolean {
     const focusRows =
-      (groupId !== undefined
+      groupId !== undefined
         ? perforceSyncHistoryViewState.focusRowsByGroup.get(groupId)
-        : undefined) ?? perforceSyncHistoryViewState.focusRows
-    if (!focusRows) return false
-    focusRows()
-    return true
+        : perforceSyncHistoryViewState.focusRows
+    return focusRows?.() ?? false
   }
 }

@@ -33,11 +33,12 @@ export interface PerforceGraphViewState {
   focusSearch: (() => void) | null
   /** Callback registered by the mounted editor to focus the row list, used by
    *  PerforceGraphEditorInput.focus() so opening/activating the tab lands
-   *  keyboard focus on the changes (arrow keys work without a prior click). */
-  focusRows: (() => void) | null
+   *  keyboard focus on the changes (arrow keys work without a prior click).
+   *  Returns whether the listbox is actually mounted and focused. */
+  focusRows: (() => boolean) | null
   /** Same callback per owning group: the same graph can be restored into more
    *  than one window, and focus must land in the group that asked for it. */
-  focusRowsByGroup: Map<number, () => void>
+  focusRowsByGroup: Map<number, () => boolean>
   /** Callback registered by the mounted editor to reload the graph (toolbar refresh). */
   refresh: (() => void) | null
   /** Callback registered by the mounted editor to select + scroll to a change,

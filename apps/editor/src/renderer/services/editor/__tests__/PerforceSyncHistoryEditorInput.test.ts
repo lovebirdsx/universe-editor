@@ -38,9 +38,18 @@ describe('PerforceSyncHistoryEditorInput', () => {
     // is the honest answer, so the input reports "not handled".
     expect(input.focus()).toBe(false)
 
-    const focusRows = vi.fn()
+    const focusRows = vi.fn(() => true)
     perforceSyncHistoryViewState.focusRows = focusRows
     expect(input.focus()).toBe(true)
     expect(focusRows).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not fall back to another group’s mounted list', () => {
+    const other = vi.fn(() => true)
+    perforceSyncHistoryViewState.focusRowsByGroup.set(8, other)
+    perforceSyncHistoryViewState.focusRows = other
+
+    expect(new PerforceSyncHistoryEditorInput().focus(7)).toBe(false)
+    expect(other).not.toHaveBeenCalled()
   })
 })

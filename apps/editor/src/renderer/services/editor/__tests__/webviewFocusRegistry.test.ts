@@ -38,6 +38,19 @@ describe('WebviewFocusRegistry', () => {
     expect(auxFocus).toHaveBeenCalledTimes(1)
   })
 
+  it('does not fall back to another group’s iframe when the requested group is missing', () => {
+    const mainFocus = vi.fn()
+    const auxFocus = vi.fn()
+    WebviewFocusRegistry.register('pdf.preview', RESOURCE, { focus: mainFocus }, { groupId: 1 })
+
+    expect(WebviewFocusRegistry.requestFocus('pdf.preview', RESOURCE, 2)).toBe(true)
+    expect(mainFocus).not.toHaveBeenCalled()
+
+    WebviewFocusRegistry.register('pdf.preview', RESOURCE, { focus: auxFocus }, { groupId: 2 })
+    expect(auxFocus).toHaveBeenCalledTimes(1)
+    expect(mainFocus).not.toHaveBeenCalled()
+  })
+
   it('prefers the active workbench document when no group is requested', () => {
     const mainFocus = vi.fn()
     const auxFocus = vi.fn()

@@ -28,6 +28,7 @@ import { MergeEditorRegistry } from '../../services/editor/MergeEditorRegistry.j
 import { InlineConflictController } from '../scm/mergeConflict/inlineConflictController.js'
 import { syncEditorFocusContext } from '../../services/editor/editorFocus.js'
 import { EditorGroupContext } from './EditorGroupContext.js'
+import { canFocusResultEditor } from './mergeEditorFocus.js'
 import styles from './MergeEditor.module.css'
 
 function fontSize(config: IConfigurationService): number {
@@ -139,9 +140,13 @@ export function MergeEditor({ input }: { input: IEditorInput }) {
 
     MergeEditorRegistry.register(mergeInput, resultEditor, group?.id)
 
-    const activeGroup = groupsService.activeGroup
-    if (activeGroup.activeEditor === mergeInput && !activeGroup.lastActivationPreservedFocus) {
-      resultEditor.focus()
+    // The editor was created asynchronously, after the group's activation focus
+    // pass already ran. Focus it here only when this group still owns it and
+    // focus has not moved elsewhere in the meantime (a split/auxiliary window
+    // must not be judged by the global active group).
+    if (group?.activeEditor === mergeInput && !group.lastActivationPreservedFocus) {
+      const resultRoot = resultRef.current
+      if (resultRoot && canFocusResultEditor(resultRoot, group.id)) resultEditor.focus()
     }
 
     return () => {
@@ -165,7 +170,7 @@ export function MergeEditor({ input }: { input: IEditorInput }) {
   const complete = () => {
     void (async () => {
       const saved = await mergeInput.save?.()
-      if (saved) groupsService.activeGroup.closeEditor(mergeInput)
+      if (saved) (group ?? groupsService.activeGroup).closeEditor(mergeInput)
     })()
   }
 

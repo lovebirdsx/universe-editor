@@ -311,7 +311,11 @@ describe('ChangesReviewEditorInput & registry', () => {
     expect(c1.navigate).toHaveBeenCalledWith('next')
     expect(c2.navigate).not.toHaveBeenCalled()
     expect(ChangesReviewViewRegistry.navigate('rev', 'next', 99)).toBe(false)
-    expect(ChangesReviewViewRegistry.focus('rev', 99)).toBe(true)
+    // A group-scoped focus request must not be satisfied by a sibling group.
+    expect(ChangesReviewViewRegistry.focus('rev', 99)).toBe(false)
+    expect(c2.focus).not.toHaveBeenCalled()
+    // Without a group id the best-effort fallback still applies.
+    expect(ChangesReviewViewRegistry.focus('rev')).toBe(true)
     expect(c2.focus).toHaveBeenCalledTimes(1)
     d1.dispose()
     d2.dispose()
