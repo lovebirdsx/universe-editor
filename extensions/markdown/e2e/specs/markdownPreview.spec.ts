@@ -277,10 +277,13 @@ test.describe('@p1 markdown preview', () => {
         const descriptionCell = normal.rows[2]!.cells[2]!
         const paragraph = root.querySelector('p:last-child')!
         return {
-          types: Array.from(normal.querySelectorAll('code')).map((code) => ({
-            text: code.textContent,
-            lines: code.getClientRects().length,
-          })),
+          // Identifier-shaped spans render as symbol links (md-symbol), not <code>.
+          types: Array.from(normal.querySelectorAll('code, [data-testid="md-symbol"]')).map(
+            (code) => ({
+              text: code.textContent,
+              lines: code.getClientRects().length,
+            }),
+          ),
           descriptionHeight: descriptionCell.getBoundingClientRect().height,
           lineHeight: parseFloat(getComputedStyle(descriptionCell).lineHeight),
           pathLines: normal.querySelector('[data-testid="md-filepath"]')!.getClientRects().length,
