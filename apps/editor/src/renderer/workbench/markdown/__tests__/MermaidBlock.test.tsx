@@ -16,6 +16,8 @@ import {
 import type { IConfigurationService as IConfigurationServiceType } from '@universe-editor/platform'
 import type { IThemeService as IThemeServiceType } from '@universe-editor/platform'
 import { MermaidBlock } from '../MermaidBlock.js'
+import type { OpenMarkdownSymbol } from '../useMarkdownSymbolLink.js'
+import type { MarkdownFileLinkHandler } from '../useMarkdownFileLink.js'
 import { MERMAID_MAX_HEIGHT_SETTING } from '../mermaidOptions.js'
 import { MarkdownStreamingContext } from '../markdownStreamingContext.js'
 import { ServicesContext } from '../../useService.js'
@@ -57,10 +59,14 @@ function renderBlock({
   code = 'graph TD; A-->B',
   maxHeight,
   streaming = false,
+  openFileLink,
+  openSymbolLink,
 }: {
   readonly code?: string
   readonly maxHeight?: unknown
   readonly streaming?: boolean
+  readonly openFileLink?: MarkdownFileLinkHandler
+  readonly openSymbolLink?: OpenMarkdownSymbol
 } = {}) {
   const services = new ServiceCollection()
   services.set(IThemeService, makeThemeService())
@@ -71,7 +77,11 @@ function renderBlock({
   const tree = (isStreaming: boolean) => (
     <ServicesContext.Provider value={inst}>
       <MarkdownStreamingContext.Provider value={isStreaming}>
-        <MermaidBlock code={code} />
+        <MermaidBlock
+          code={code}
+          {...(openFileLink !== undefined ? { openFileLink } : {})}
+          {...(openSymbolLink !== undefined ? { openSymbolLink } : {})}
+        />
       </MarkdownStreamingContext.Provider>
     </ServicesContext.Provider>
   )
@@ -246,6 +256,37 @@ describe('MermaidBlock expanded overlay', () => {
 
     fireEvent.keyDown(overlay, { key: 'q' })
     await waitFor(() => expect(screen.queryByTestId('mermaid-overlay')).toBeNull())
+  })
+
+  it('routes diagram references through the shared markdown link actions', async () => {
+    renderMock.mockResolvedValue(
+      '<svg><text>src/foo.ts:2</text><text><tspan>EditorService</tspan></text></svg>',
+    )
+    const openFileLink = vi.fn()
+    const openSymbolLink = vi.fn()
+    renderBlock({ code: 'graph TD\n  A["`EditorService`"]', openFileLink, openSymbolLink })
+    await screen.findByTestId('mermaid-diagram')
+
+    fireEvent.click(screen.getByTestId('mermaid-symbol-link'))
+    expect(openSymbolLink).toHaveBeenCalledWith('EditorService', { target: 'default' })
+    fireEvent.click(screen.getByTestId('mermaid-filepath-link'))
+    expect(openFileLink).toHaveBeenCalledWith('src/foo.ts', 2, undefined, undefined, {
+      target: 'default',
+    })
+
+    fireEvent.click(screen.getByTestId('mermaid-symbol-link'), { ctrlKey: true })
+    expect(openSymbolLink).toHaveBeenLastCalledWith('EditorService', { target: 'side' })
+  })
+
+  it('keeps symbol labels plain when the shared symbol action is unavailable', async () => {
+    renderMock.mockResolvedValue(
+      '<svg><text>src/foo.ts:2</text><text><tspan>EditorService</tspan></text></svg>',
+    )
+    renderBlock({ openFileLink: vi.fn() })
+    await screen.findByTestId('mermaid-diagram')
+
+    expect(screen.queryByTestId('mermaid-symbol-link')).toBeNull()
+    expect(screen.getByTestId('mermaid-filepath-link')).toBeTruthy()
   })
 
   it('closes the overlay when the block falls back to streaming', async () => {

@@ -50,10 +50,19 @@
 
 反引号里是标识符形态（`Foo`、`Foo.bar`、`Foo::bar`、`foo()`）时，预览把它渲染成 `a[href]` 并交给工作区符号解析；源码编辑器里的 Monaco definition provider 共用同一份核心。核心在 `services/languageFeatures/symbolReference.ts`，预览接线是 `MarkdownView.tsx` 的 `InlineCode` + `SymbolLinkContext` + `useMarkdownSymbolLink.ts`，源码侧是 `contributions/MarkdownInlineCodeSymbolContribution.ts`。
 
-- **识别**（`symbolReference.ts`）：先去尾部 `()`，要求整体匹配 `^[A-Za-z_$][\w$]*(?:(?:\.|::|#)[A-Za-z_$][\w$]*)*$`，并先用 `looksLikeFilePath` 排除裸文件名（`package.json`、`foo.ts`）。预览分支里目录路径还会被 `matchFullFilePath` 先拦到文件链接；只认单行、大小写敏感的精确匹配。
+- **识别**（`symbolReference.ts`）：先去尾部 `()`，要求整体匹配 Unicode 标识符形态（`\p{ID_Start}`/`\p{ID_Continue}`，中文符号名也可用，`__init__` 不会被当成强调剥壳），并先用 `looksLikeFilePath` 排除裸文件名（`package.json`、`foo.ts`）。预览分支里目录路径还会被 `matchFullFilePath` 先拦到文件链接；只认单行、大小写敏感的精确匹配。
 - **查询**：`getWorkspaceSymbolProviders()` 全量并行；单 provider 5s 超时、异常降级为空、遵守父 token。查询串只用限定名最后一段（`Foo.bar` 查 `bar`），拿到结果后 `matchSymbolEntries` 再校验 exact name 与 container 后缀（Markdown 标题符号带 `# ` 前缀，比较前剥掉）。去重键 `uri|line|col|containerName|name`——只按位置去重会把不同容器下的同名符号误删。10s 缓存只存非空结果 + in-flight 去重：Monaco 的 Ctrl+hover 会反复调用 definition provider，空结果可能只是扩展还没激活，不能钉死。缓存 key 用完整限定名，否则 `Foo.bar` / `Baz.bar` 会互相污染。
 - **预览**：唯一命中 → `openSymbolLocation`（复用已打开 tab，侧组/辅助窗口手势齐全）；多个 → `quickAccess.show('#<name>')` 预填“转到工作区中的符号”；零命中 → `markdown.symbolNotFound` 警告。`insideLink` / `linkHandler`（宿主自己管链接，如 Release Notes）/ 非标识符形态保持普通 `<code>`。`symbolLinks` 是 opt-in prop，只有 `MarkdownPreviewEditor` 与 `DocEditor` 打开——ACP 聊天等共享渲染器行为不变。链接提示零改动：`a[href]` 自动进入 `f` 扫描。
 - **源码编辑器**：`AfterRestore` + Monaco ready 后注册 markdown definition provider。`findInlineCodeSpanAt` 做 fence 感知的同行反引号定位（run 等长配对，位置必须落在内容内，不含定界符）；多结果交给 Monaco 原生 peek，零结果交给 Monaco 原生提示。Monaco 与 platform 的 `CancellationToken` 结构不兼容，provider 内用 `CancellationTokenSource` 桥接。
 - **打开逻辑抽取**（`services/editor/openSymbolLocation.ts`）：从 `WorkspaceSymbolQuickAccessProvider.openSymbol` 搬出，picker 与预览共用，`#` 选择器的复用 tab / 锁定组 / 侧组 / 新窗口行为只维护一份。
 - **已知限制**：围栏代码块、跨行内联代码（源码侧；预览经 parser 已成单行文本不受影响）、已有链接文字里的反引号不激活。provider 懒注册——语言扩展未激活/项目未加载时查不到，与 `Ctrl+T` 一致。
 - **测试**：`services/languageFeatures/__tests__/symbolReference.test.ts` / `markdownInlineCodeSpan.test.ts`、`workbench/markdown/__tests__/MarkdownView.symbolLinks.test.tsx` / `useMarkdownSymbolLink.test.tsx`；e2e `apps/editor/e2e/specs/preview/markdownSymbolNavigation.spec.ts`（真实 tsserver，覆盖预览点击、Ctrl+点击、`f` 提示、源码 F12）。
+
+## Mermaid 图内的引用链接
+
+`mermaidLinks.ts` 在 SVG 提交后做一次 DOM 后处理：从源码反引号提取符号候选（Mermaid 把整段反引号当 markdown string 定界符，渲染后反引号消失），再把整段标签文本与候选匹配、包成符号 anchor；裸文件路径走共享 `findFilePaths` 分段替换。HTML label 用 `document.createElement('a')`，SVG 用 `createElementNS(SVG_NS, 'a'/'tspan')`；anchor 带 `href="#"` + `data-*`，现有 `f` 链接提示自动收集。点击 / 修饰键 Enter 由 content 容器事件委托解析：文件走 `useMarkdownFileLink`，符号走共享 `useMarkdownSymbolLink`（与内联反引号符号共用 `symbolReference.ts`、`openSymbolLocation.ts` 与唯一 / 多命中 / 未找到交互）。
+
+- **SVG 不能继续用 `dangerouslySetInnerHTML`**：React 每次渲染都会因 `{ __html }` 对象身份变化重写 innerHTML，清掉手工插入的 anchor。必须由 `useMermaidSvgContent` 在 layout effect 里先提交 SVG，`useMermaidDocLinks` 的 effect 再 linkify——hook 声明顺序即执行顺序。
+- **符号能力随 `symbolLinks` 走 `SymbolLinkContext`**（预览 / 文档中心开启，ACP 聊天与 Release Notes 保持纯文本）；文件路径仍按 `FileLinkContext` 在各面可用。
+- **只识别整段标签的反引号符号**，且候选与 DOM 文本用同一套归一化（`parseSymbolReference`）；`**Foo**` 这类真实强调会剥壳匹配，`__init__` 保持原样。
+- **测试**：`__tests__/mermaidLabels.test.ts`（提取）、`mermaidLinks.dom.test.tsx`（HTML/SVG 包装与安全区）、`useMermaidDocLinks.test.tsx`（点击 / 修饰键 / 重渲染保活）、`MermaidBlock.test.tsx`（动作接线）；e2e `specs/preview/mermaidRefLinks.spec.ts`（路径 + `f` / `Shift+F`）与 `mermaidSymbolLinks.spec.ts`（真实 tsserver + 展开浮层）。

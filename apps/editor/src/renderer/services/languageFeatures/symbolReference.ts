@@ -27,7 +27,8 @@ const CACHE_TTL_MS = 10_000
 const HEADING_PREFIX = /^#{1,6}\s+/
 const SEPARATOR = /\.|::|#/
 const CONTAINER_SEPARATOR = /\.|::|#|\//
-const PLAIN_REFERENCE = /^[A-Za-z_$][\w$]*(?:(?:\.|::|#)[A-Za-z_$][\w$]*)*$/
+const PLAIN_REFERENCE =
+  /^[\p{ID_Start}_$][\p{ID_Continue}$]*(?:(?:\.|::|#)[\p{ID_Start}_$][\p{ID_Continue}$]*)*$/u
 
 interface CacheEntry {
   readonly expiresAt: number

@@ -11,14 +11,32 @@ import { useZoomPan } from '@universe-editor/workbench-ui'
 import { MermaidControls } from './MermaidControls.js'
 import { MermaidOverlay } from './MermaidOverlay.js'
 import { useMermaidMaxHeight } from './mermaidOptions.js'
+import { useMermaidDocLinks, type MermaidLinkActions } from './useMermaidDocLinks.js'
+import { useMermaidSvgContent } from './useMermaidSvgContent.js'
 import styles from './markdown.module.css'
 
-export function MermaidDiagram({ svg }: { readonly svg: string }) {
+export function MermaidDiagram({
+  svg,
+  symbolLabels,
+  links,
+}: {
+  readonly svg: string
+  readonly symbolLabels: ReadonlySet<string>
+  readonly links: MermaidLinkActions | undefined
+}) {
   const maxHeight = useMermaidMaxHeight()
   const viewportRef = useRef<HTMLDivElement | null>(null)
   const contentRef = useRef<HTMLDivElement | null>(null)
   const zoom = useZoomPan({ viewportRef, contentRef, wheelZoom: 'modifier' })
   const [expanded, setExpanded] = useState(false)
+  useMermaidSvgContent(contentRef, svg)
+  const docLinks = useMermaidDocLinks({
+    contentRef,
+    svg,
+    symbolLabels,
+    linkClass: styles['mermaidRef'] ?? '',
+    actions: links,
+  })
 
   return (
     <div className={styles['mermaidBlock']} data-testid="mermaid-diagram" data-hint-group="">
@@ -35,14 +53,22 @@ export function MermaidDiagram({ svg }: { readonly svg: string }) {
           ref={contentRef}
           className={styles['mermaidContent']}
           data-testid="mermaid-content"
+          onClick={docLinks.onClick}
+          onKeyDown={docLinks.onKeyDown}
           style={{
             transform: `translate(${zoom.transform.x}px, ${zoom.transform.y}px) scale(${zoom.transform.scale})`,
           }}
-          dangerouslySetInnerHTML={{ __html: svg }}
         />
       </div>
       <MermaidControls variant="inline" zoom={zoom} onExpand={() => setExpanded(true)} />
-      {expanded ? <MermaidOverlay svg={svg} onClose={() => setExpanded(false)} /> : null}
+      {expanded ? (
+        <MermaidOverlay
+          svg={svg}
+          symbolLabels={symbolLabels}
+          links={links}
+          onClose={() => setExpanded(false)}
+        />
+      ) : null}
     </div>
   )
 }

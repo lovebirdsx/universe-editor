@@ -50,7 +50,7 @@ import { MathBlockNode, MathInlineNode, MathOptionsContext } from './MathNode.js
 import { EMPTY_MATH_MACROS, sanitizeMathMacros } from './mathOptions.js'
 import { MarkdownStreamingContext } from './markdownStreamingContext.js'
 import { useOptionalService } from '../useService.js'
-import { useMarkdownFileLink, type OpenMarkdownLinkOptions } from './useMarkdownFileLink.js'
+import { useMarkdownFileLink, type MarkdownFileLinkHandler } from './useMarkdownFileLink.js'
 import { useMarkdownSymbolLink, type OpenMarkdownSymbol } from './useMarkdownSymbolLink.js'
 import { isSymbolReference } from '../../services/languageFeatures/symbolReference.js'
 import {
@@ -364,15 +364,7 @@ function useMarkdownNodes(
 
 // Also consumed by MessageContent's plaintext variant: bare file paths in user
 // prompts render as links driven by the same openFileLink pipeline.
-export const FileLinkContext = createContext<
-  (
-    path: string,
-    line?: number,
-    col?: number,
-    endLine?: number,
-    opts?: OpenMarkdownLinkOptions,
-  ) => void
->(() => {})
+export const FileLinkContext = createContext<MarkdownFileLinkHandler>(() => {})
 
 const defaultRenderImage = (src: string, alt: string): ReactNode => (
   <img src={src} alt={alt} className={styles['mdImage']} />
@@ -393,9 +385,9 @@ const AnchorScrollContext = createContext<(id: string) => void>(() => {})
 
 const InlineCodeMarkdownLinkContext = createContext(false)
 
-// Workspace-symbol navigation for identifier-shaped inline code. Undefined in
-// consumers that keep inline code as plain text (ACP chat, release notes).
-const SymbolLinkContext = createContext<OpenMarkdownSymbol | undefined>(undefined)
+// Workspace-symbol navigation for identifier-shaped inline code and Mermaid
+// labels. Undefined in consumers that keep them plain (ACP chat, release notes).
+export const SymbolLinkContext = createContext<OpenMarkdownSymbol | undefined>(undefined)
 
 /**
  * Consumer-owned link activation (release notes). While set, a non-http(s),
@@ -440,7 +432,7 @@ function Block({ node }: { node: MdNode }): ReactNode {
     }
     case 'code_fence': {
       const lang = node.lang?.toLowerCase()
-      if (lang === 'mermaid') return <MermaidBlock code={node.code} />
+      if (lang === 'mermaid') return <MermaidFenceBlock node={node} />
       if (lang === 'math' && mathOptions.enabled) {
         return (
           <MathBlockNode
@@ -561,6 +553,26 @@ function CodeFenceBlock({ node }: { node: Extract<MdNode, { type: 'code_fence' }
       lang={node.lang}
       {...(handlerOwnsLinks ? {} : { onOpenFilePath: openFileLink })}
       {...(node.line !== undefined ? { line: node.line } : {})}
+    />
+  )
+}
+
+/**
+ * A mermaid fence gets the same file-link opener as other markdown content, so
+ * paths and symbol labels inside the diagram open like links. The `MermaidBlock`
+ * is fed through context here (rather than importing FileLinkContext itself) to
+ * keep the markdown renderer free of a circular import.
+ */
+function MermaidFenceBlock({ node }: { node: Extract<MdNode, { type: 'code_fence' }> }): ReactNode {
+  const openFileLink = useContext(FileLinkContext)
+  const openSymbolLink = useContext(SymbolLinkContext)
+  const handlerOwnsLinks = useContext(LinkHandlerContext) !== undefined
+  return (
+    <MermaidBlock
+      code={node.code}
+      openFileLink={openFileLink}
+      {...(openSymbolLink !== undefined ? { openSymbolLink } : {})}
+      linksEnabled={!handlerOwnsLinks}
     />
   )
 }

@@ -17,29 +17,45 @@ import {
   useZoomViewKeyboard,
 } from '@universe-editor/workbench-ui'
 import { MermaidControls } from './MermaidControls.js'
+import { useMermaidDocLinks, type MermaidLinkActions } from './useMermaidDocLinks.js'
+import { useMermaidSvgContent } from './useMermaidSvgContent.js'
 import styles from './markdown.module.css'
 
 export function MermaidOverlay({
   svg,
+  symbolLabels,
+  links,
   onClose,
 }: {
   readonly svg: string
+  readonly symbolLabels: ReadonlySet<string>
+  readonly links: MermaidLinkActions | undefined
   readonly onClose: () => void
 }) {
   const ownerDocument = useOwnerDocument()
   if (!ownerDocument) return null
   return createPortal(
-    <MermaidOverlayBody svg={svg} onClose={onClose} targetDocument={ownerDocument} />,
+    <MermaidOverlayBody
+      svg={svg}
+      symbolLabels={symbolLabels}
+      links={links}
+      onClose={onClose}
+      targetDocument={ownerDocument}
+    />,
     ownerDocument.body,
   )
 }
 
 function MermaidOverlayBody({
   svg,
+  symbolLabels,
+  links,
   onClose,
   targetDocument,
 }: {
   readonly svg: string
+  readonly symbolLabels: ReadonlySet<string>
+  readonly links: MermaidLinkActions | undefined
   readonly onClose: () => void
   readonly targetDocument: Document
 }) {
@@ -47,6 +63,15 @@ function MermaidOverlayBody({
   const panelRef = useRef<HTMLDivElement | null>(null)
   const contentRef = useRef<HTMLDivElement | null>(null)
   const zoom = useZoomPan({ viewportRef: stageRef, contentRef, wheelZoom: 'always' })
+  useMermaidSvgContent(contentRef, svg)
+  const docLinks = useMermaidDocLinks({
+    contentRef,
+    svg,
+    symbolLabels,
+    linkClass: styles['mermaidRef'] ?? '',
+    actions: links,
+    onActivated: onClose,
+  })
   useZoomViewKeyboard({
     targetRef: panelRef,
     viewportRef: stageRef,
@@ -89,10 +114,11 @@ function MermaidOverlayBody({
             ref={contentRef}
             className={styles['mermaidOverlayContent']}
             data-testid="mermaid-overlay-content"
+            onClick={docLinks.onClick}
+            onKeyDown={docLinks.onKeyDown}
             style={{
               transform: `translate(${zoom.transform.x}px, ${zoom.transform.y}px) scale(${zoom.transform.scale})`,
             }}
-            dangerouslySetInnerHTML={{ __html: svg }}
           />
         </div>
         <MermaidControls variant="overlay" zoom={zoom} onClose={onClose} />

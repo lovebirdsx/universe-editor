@@ -4465,6 +4465,7 @@ export const ZH_CN_MESSAGES: MessageMap = {
   'markdown.mermaid.fitScreen': '适应屏幕',
   'markdown.mermaid.expand': '展开查看',
   'markdown.mermaid.close': '关闭',
+  'markdown.mermaid.symbolLink': '打开符号 {symbol}',
   'markdownPreview.help.title': '键盘快捷键',
   'markdownPreview.help.linkHintsCurrent': '链接提示（在当前页打开）',
   'markdownPreview.help.linkHintsSide': '链接提示（在侧边打开）',

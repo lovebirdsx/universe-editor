@@ -62,6 +62,7 @@ describe('parseSymbolReference / isSymbolReference', () => {
     ['Foo#bar', 'bar', ['Foo']],
     ['foo()', 'foo', []],
     ['Foo.bar()', 'bar', ['Foo']],
+    ['价格计算', '价格计算', []],
   ])('parses %s', (text, name, container) => {
     expect(parseSymbolReference(text)).toEqual({ name, container, full: text.replace(/\(\)$/, '') })
     expect(isSymbolReference(text)).toBe(true)

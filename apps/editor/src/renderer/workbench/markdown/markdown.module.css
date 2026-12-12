@@ -267,6 +267,21 @@
   height: auto;
 }
 
+/* Paths and backtick-labelled symbols inside the SVG are wrapped in anchors by
+   mermaidLinks.ts. The anchor's inline style carries cursor + decoration-line
+   so Mermaid's `.nodeLabel` rules cannot strip the affordance; this class adds
+   the theme colours. SVG text paints with `fill`, so the hover colour only
+   affects HTML (foreignObject) labels. */
+.mermaidRef {
+  text-decoration-color: var(--vscode-textLink-foreground, #3794ff);
+  text-underline-offset: 2px;
+}
+
+.mermaidRef:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder, #0078d4);
+  outline-offset: 2px;
+}
+
 /* Controls stay out of the way until the diagram is hovered or focused; the
    viewport itself is tabbable so :focus-within reveals and allows tabbing on. */
 .mermaidControls {

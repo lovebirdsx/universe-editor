@@ -115,6 +115,15 @@ export interface OpenMarkdownLinkOptions {
   readonly openFolderInCurrentWindow?: boolean
 }
 
+/** Open a path found in rendered markdown; shared by markdown and Mermaid links. */
+export type MarkdownFileLinkHandler = (
+  rawPath: string,
+  line?: number,
+  col?: number,
+  endLine?: number,
+  opts?: OpenMarkdownLinkOptions,
+) => void
+
 function isMarkdownResource(uri: URI): boolean {
   const p = uri.path.toLowerCase()
   return p.endsWith('.md') || p.endsWith('.markdown') || p.endsWith('.mdx')
@@ -169,13 +178,7 @@ async function findRecentSuffixMatches(
 export function useMarkdownFileLink(
   baseUri: URI | undefined,
   previewLinks = false,
-): (
-  rawPath: string,
-  line?: number,
-  col?: number,
-  endLine?: number,
-  opts?: OpenMarkdownLinkOptions,
-) => void {
+): MarkdownFileLinkHandler {
   const fileService = useOptionalService(IFileService)
   const fileSearchService = useOptionalService(IFileSearchService)
   const workspaceService = useOptionalService(IWorkspaceService)
