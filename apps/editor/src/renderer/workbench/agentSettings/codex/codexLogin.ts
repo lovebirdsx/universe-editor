@@ -11,13 +11,15 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { useCallback } from 'react'
-import { INotificationService, Severity, localize } from '@universe-editor/platform'
+import { ILayoutService, INotificationService, Severity, localize } from '@universe-editor/platform'
 import { ITerminalManagerService } from '../../../services/terminal/TerminalManagerService.js'
+import { focusTerminalPanel } from '../../../services/terminal/terminalPanelFocus.js'
 import { useService } from '../../useService.js'
 
 export function runCodexLogin(): () => Promise<void> {
   const terminals = useService(ITerminalManagerService)
   const notification = useService(INotificationService)
+  const layout = useService(ILayoutService)
 
   return useCallback(async () => {
     const id = await terminals.newTerminal({ target: 'panel' })
@@ -29,8 +31,8 @@ export function runCodexLogin(): () => Promise<void> {
       return
     }
     terminals.setActiveTerminal(id)
-    terminals.focus()
+    focusTerminalPanel(layout)
     // Give the shell a beat to print its prompt before injecting the command.
     setTimeout(() => terminals.input(id, 'codex login\r'), 600)
-  }, [terminals, notification])
+  }, [terminals, notification, layout])
 }

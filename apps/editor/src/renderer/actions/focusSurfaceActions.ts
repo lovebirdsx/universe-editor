@@ -18,6 +18,7 @@ import {
   type ServicesAccessor,
 } from '@universe-editor/platform'
 import { isPartFocusedInActiveDocument } from '../services/focus/partFocus.js'
+import { IWindowFocusService } from '../services/windows/windowFocusService.js'
 import { focusActiveEditorTabs, holdEditorTabsFocus } from '../workbench/editor/editorTabsFocus.js'
 import { focusViewContainerTabsArea } from '../workbench/paneComposite/viewContainerTabsFocus.js'
 
@@ -125,6 +126,9 @@ export class FocusEditorTabsAction extends Action2 {
       console.debug('[vim] focusEditorTabs: active group has no tab strip')
       return
     }
+    // The group's strip may live in an auxiliary window; DOM focus alone leaves
+    // the keyboard in whichever window the command came from.
+    accessor.get(IWindowFocusService).focusGroup(group)
     // The strip now owns DOM focus; suppress editor focus until focus actually
     // leaves it (including the two-frame model swap of the active editor).
     holdEditorTabsFocus(group)
@@ -139,18 +143,25 @@ export class FocusViewContainerTabsAction extends Action2 {
 
   override run(accessor: ServicesAccessor): void {
     const layoutService = accessor.get(ILayoutService)
+    // Container tab strips only exist in the main window; moving focus there
+    // from an auxiliary window must also request native focus.
+    const focusTabs = (location: ViewContainerLocation): boolean => {
+      if (!focusViewContainerTabsArea(location)) return false
+      accessor.get(IWindowFocusService).focusMainWindow()
+      return true
+    }
     // Prefer the container part the user is already in, then the first visible
     // tabs header (the SideBar's label header has no tabs to focus). Unit-test
     // doubles may not implement `getPart`, so only ask when it exists.
     if (typeof layoutService.getPart === 'function') {
       for (const [partId, location] of FOCUSABLE_CONTAINER_PARTS) {
         if (!isPartFocusedInActiveDocument(layoutService, partId)) continue
-        if (focusViewContainerTabsArea(location)) return
+        if (focusTabs(location)) return
       }
     }
     for (const [partId, location] of FOCUSABLE_CONTAINER_PARTS) {
       if (!layoutService.getVisible(partId)) continue
-      if (focusViewContainerTabsArea(location)) return
+      if (focusTabs(location)) return
     }
     console.debug('[vim] focusViewContainerTabs: no visible container tab strip')
   }

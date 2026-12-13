@@ -23,6 +23,7 @@ import {
 import { FileEditorInput } from '../services/editor/FileEditorInput.js'
 import { TerminalEditorInput } from '../services/editor/TerminalEditorInput.js'
 import { ITerminalManagerService } from '../services/terminal/TerminalManagerService.js'
+import { focusTerminalPanel } from '../services/terminal/terminalPanelFocus.js'
 
 const TERMINAL_CONTAINER_ID = 'workbench.view.terminal'
 
@@ -97,8 +98,7 @@ export class ToggleTerminalAction extends Action2 {
       layout.toggleVisible(PartId.Panel)
       return
     }
-    if (!visible) layout.toggleVisible(PartId.Panel)
-    views.openViewContainer(TERMINAL_CONTAINER_ID)
+    focusTerminalPanel(layout)
   }
 }
 
@@ -117,11 +117,9 @@ export class NewTerminalAction extends Action2 {
 
   override async run(accessor: ServicesAccessor): Promise<void> {
     const layout = accessor.get(ILayoutService)
-    const views = accessor.get(IViewsService)
     const manager = accessor.get(ITerminalManagerService)
-    if (!layout.getVisible(PartId.Panel)) layout.toggleVisible(PartId.Panel)
-    views.openViewContainer(TERMINAL_CONTAINER_ID)
     await manager.newTerminal({ target: 'panel' })
+    focusTerminalPanel(layout)
   }
 }
 
@@ -140,12 +138,9 @@ export class SplitTerminalAction extends Action2 {
 
   override async run(accessor: ServicesAccessor): Promise<void> {
     const layout = accessor.get(ILayoutService)
-    const views = accessor.get(IViewsService)
     const manager = accessor.get(ITerminalManagerService)
-    if (!layout.getVisible(PartId.Panel)) layout.toggleVisible(PartId.Panel)
-    views.openViewContainer(TERMINAL_CONTAINER_ID)
     await manager.splitTerminal({ target: 'panel' })
-    manager.focus()
+    focusTerminalPanel(layout)
   }
 }
 
@@ -164,14 +159,11 @@ export class FocusTerminalPanelAction extends Action2 {
 
   override async run(accessor: ServicesAccessor): Promise<void> {
     const layout = accessor.get(ILayoutService)
-    const views = accessor.get(IViewsService)
     const manager = accessor.get(ITerminalManagerService)
-    if (!layout.getVisible(PartId.Panel)) layout.setVisible(PartId.Panel, true)
-    views.openViewContainer(TERMINAL_CONTAINER_ID)
     if (manager.panelTerminals.get().length === 0) {
       await manager.newTerminal({ target: 'panel' })
     }
-    manager.focus()
+    focusTerminalPanel(layout)
   }
 }
 

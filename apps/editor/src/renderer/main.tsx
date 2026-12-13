@@ -27,7 +27,6 @@ import {
   IViewDescriptorService,
   IOutputService,
   ILayoutService,
-  PartId,
   IWindowsService,
   IIpcService,
   IConfigurationService,
@@ -142,6 +141,7 @@ import { ViewsService } from './services/views/ViewsService.js'
 import { ViewDescriptorService } from './services/views/ViewDescriptorService.js'
 import { OutputService } from './services/output/OutputService.js'
 import { IOutputModelService, OutputModelService } from './services/output/OutputModelService.js'
+import { revealOutputPanel } from './services/output/revealOutputPanel.js'
 import { IUserKeybindingsService } from './services/keybindings/UserKeybindingsService.js'
 import { IUserSettingsSyncService } from './services/configuration/UserSettingsSync.js'
 import {
@@ -1347,9 +1347,7 @@ async function bootstrapWorkbench(): Promise<void> {
             {
               label: localize('common.details', 'Details'),
               run: () => {
-                viewsService.openViewContainer('workbench.view.output')
-                layoutService.setVisible(PartId.Panel, true)
-                layoutService.getPart(PartId.Panel)?.focus()
+                revealOutputPanel(layoutService, viewsService, 'command')
                 outputService.setActiveChannel('Disposable Leaks')
               },
             },

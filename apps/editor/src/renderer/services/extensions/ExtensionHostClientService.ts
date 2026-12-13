@@ -42,7 +42,6 @@ import {
   IViewsService,
   IWorkspaceService,
   IWorkspaceTrustManagementService,
-  PartId,
   REMOTE_SCHEME,
   Severity,
   localize,
@@ -68,6 +67,7 @@ import {
   type ExtHostStartSpec,
 } from '../../../shared/ipc/extensionHostService.js'
 import { IExtensionManagementService } from '../../../shared/ipc/extensionManagementService.js'
+import { revealOutputPanel } from '../output/revealOutputPanel.js'
 import { IRemoteStatusService } from '../../../shared/ipc/remoteStatusService.js'
 import { ILanguageFeaturesService } from '../languageFeatures/LanguageFeaturesService.js'
 import { IAcpPathPolicy } from '../acp/acpPathPolicy.js'
@@ -529,9 +529,7 @@ export class ExtensionHostClientService extends Disposable implements IExtension
         {
           label: localize('extHost.unhandledRejection.showLog', 'Show Log'),
           run: () => {
-            this._views.openViewContainer('workbench.view.output')
-            this._layout.setVisible(PartId.Panel, true)
-            this._layout.getPart(PartId.Panel)?.focus()
+            revealOutputPanel(this._layout, this._views, 'command')
             this._output.setActiveChannel('Extension Host')
           },
         },

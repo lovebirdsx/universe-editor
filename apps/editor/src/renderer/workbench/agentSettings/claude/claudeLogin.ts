@@ -25,8 +25,6 @@ import {
   IConfigurationService,
   ILayoutService,
   INotificationService,
-  IViewsService,
-  PartId,
   Severity,
   localize,
 } from '@universe-editor/platform'
@@ -35,13 +33,12 @@ import {
   type ClaudeBinarySource,
 } from '../../../../shared/ipc/claudeBinaryService.js'
 import { ITerminalManagerService } from '../../../services/terminal/TerminalManagerService.js'
+import { focusTerminalPanel } from '../../../services/terminal/terminalPanelFocus.js'
 import { binaryVersionPolicy } from '../../../services/acp/binaryVersionPolicy.js'
 import { useService } from '../../useService.js'
 import { useRemoteAuthority } from '../../useRemoteAuthority.js'
 
 export type ClaudeLoginKind = 'claudeai' | 'console'
-
-const TERMINAL_CONTAINER_ID = 'workbench.view.terminal'
 
 export function runClaudeLogin(): (kind: ClaudeLoginKind) => Promise<void> {
   const binary = useService(IClaudeBinaryService)
@@ -49,7 +46,6 @@ export function runClaudeLogin(): (kind: ClaudeLoginKind) => Promise<void> {
   const notification = useService(INotificationService)
   const config = useService(IConfigurationService)
   const layout = useService(ILayoutService)
-  const views = useService(IViewsService)
   const authority = useRemoteAuthority()
 
   return useCallback(
@@ -59,8 +55,6 @@ export function runClaudeLogin(): (kind: ClaudeLoginKind) => Promise<void> {
       // Remote workspace: the terminal already opens on the remote host, so run
       // the claude CLI from its PATH (the local binary path is meaningless there).
       if (authority !== undefined) {
-        if (!layout.getVisible(PartId.Panel)) layout.setVisible(PartId.Panel, true)
-        views.openViewContainer(TERMINAL_CONTAINER_ID)
         const id = await terminals.newTerminal({ target: 'panel' })
         if (!id) {
           notification.notify({
@@ -70,7 +64,7 @@ export function runClaudeLogin(): (kind: ClaudeLoginKind) => Promise<void> {
           return
         }
         terminals.setActiveTerminal(id)
-        terminals.focus()
+        focusTerminalPanel(layout)
         // Give the remote shell a beat to print its prompt before injecting.
         setTimeout(() => terminals.input(id, `claude auth login ${flag}\r`), 600)
         return
@@ -98,10 +92,6 @@ export function runClaudeLogin(): (kind: ClaudeLoginKind) => Promise<void> {
         return
       }
 
-      // Reveal the panel and switch to the Terminal container before spawning;
-      // newTerminal alone creates the terminal but does not surface the panel.
-      if (!layout.getVisible(PartId.Panel)) layout.setVisible(PartId.Panel, true)
-      views.openViewContainer(TERMINAL_CONTAINER_ID)
       // Spawn the binary as the terminal process itself, so the integrated PTY
       // runs claude.exe directly with argv — no shell, no quoting pitfalls.
       const id = await terminals.newTerminal({
@@ -118,8 +108,8 @@ export function runClaudeLogin(): (kind: ClaudeLoginKind) => Promise<void> {
         return
       }
       terminals.setActiveTerminal(id)
-      terminals.focus()
+      focusTerminalPanel(layout)
     },
-    [binary, terminals, notification, config, layout, views, authority],
+    [binary, terminals, notification, config, layout, authority],
   )
 }

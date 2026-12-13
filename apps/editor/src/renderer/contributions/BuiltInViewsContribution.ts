@@ -29,6 +29,7 @@ import { OutputView } from '../workbench/panel/output/OutputView.js'
 import { OutputViewToolbar } from '../workbench/panel/output/OutputViewToolbar.js'
 import { TerminalView } from '../workbench/panel/terminal/TerminalView.js'
 import { TerminalViewToolbar } from '../workbench/panel/terminal/TerminalViewToolbar.js'
+import { TERMINAL_VIEW_ID } from '../services/terminal/terminalPanelFocus.js'
 import { AiDebugView } from '../workbench/aiDebug/AiDebugView.js'
 import { RemoteTargetsView } from '../workbench/remote/RemoteTargetsView.js'
 import { RemoteTargetsViewToolbar } from '../workbench/remote/RemoteTargetsViewToolbar.js'
@@ -179,7 +180,7 @@ export class BuiltInViewsContribution extends Disposable implements IWorkbenchCo
     this._register(
       registerViewWithComponent(
         {
-          id: 'workbench.view.terminal.main',
+          id: TERMINAL_VIEW_ID,
           name: localize('view.terminal', 'Terminal'),
           containerId: 'workbench.view.terminal',
           icon: 'terminal',

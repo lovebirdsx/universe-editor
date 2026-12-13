@@ -1680,6 +1680,60 @@ test.describe('@p0 auxiliary editor windows', () => {
       await expect.poll(() => workbench.getActiveEditorUri()).toContain('switch-back-bg.txt')
     })
 
+    test('Alt+Backquote in an auxiliary window focuses the main-window terminal @regression', async ({
+      electronApp,
+      workbench,
+      page,
+    }) => {
+      await workbench.waitForRestored()
+      await workbench.waitForBootstrapFocusSettled()
+      const file = seedFile('focus-terminal-aux.txt', 'aux editor\n')
+      await page.evaluate((p) => window.__E2E__!.openFileUri(p), file)
+      await expect(workbench.editor.monacoEditor).toBeVisible()
+
+      const child = await waitForAuxWindow(
+        electronApp,
+        workbench,
+        'workbench.action.moveEditorToNewWindow',
+      )
+      const aux = (await auxWindows(page))[0]!
+      await expect
+        .poll(async () => (await auxWindows(page))[0]?.groups.flatMap((g) => g.editorUris) ?? [])
+        .toContainEqual(expect.stringContaining('focus-terminal-aux.txt'))
+
+      // Keyboard focus is in the auxiliary window; the terminal panel lives only
+      // in the main window and is still hidden.
+      await page.evaluate((t) => window.__E2E__!.focusAuxiliaryWindow(t), aux.token)
+      await expect.poll(async () => (await auxWindows(page))[0]?.active ?? false).toBe(true)
+      await child.locator('[data-testid="part-editorArea"] .monaco-editor').first().click()
+      await expect.poll(() => workbench.getActiveGroupId()).toBe(String(aux.groups[0]!.id))
+      await expect.poll(() => workbench.getContextKey<boolean>('terminalFocus')).toBe(false)
+
+      const terminalId = await page.evaluate(() => window.__E2E__!.terminalCreateInWorkspace())
+      if (terminalId === null) throw new Error('terminal was not created')
+
+      // Playwright enables focus emulation (hasFocus() is true on every driven
+      // page); clear the main document's so the focus guard issues the request.
+      await markDocumentUnfocused(page)
+      await installFocusProbe(electronApp)
+      await clearFocusRequests(electronApp)
+
+      await child.keyboard.press('Alt+Backquote')
+
+      // The old path only moved DOM focus, so no request ever reached the main
+      // window and keyboard input stayed behind in the auxiliary window.
+      await expect
+        .poll(async () => (await focusRequests(electronApp)).some((request) => !request.auxiliary))
+        .toBe(true)
+      await workbench.panel.waitForVisible()
+      await workbench.panel.waitForActiveTab('workbench.view.terminal')
+      await page
+        .locator(`[data-terminal-id="${terminalId}"] .xterm-rows`)
+        .waitFor({ state: 'attached' })
+      await expect.poll(() => workbench.getFocusedTerminalId()).toBe(terminalId)
+      await expect.poll(() => workbench.getContextKey<boolean>('terminalFocus')).toBe(true)
+    })
+
     test('Ctrl+Shift+E in an auxiliary window reveals Explorer instead of hiding it', async ({
       electronApp,
       workbench,

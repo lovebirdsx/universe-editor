@@ -3,6 +3,7 @@ import { Allotment } from 'allotment'
 import 'allotment/dist/style.css'
 import { ILayoutService, IWorkspaceService, PartId, localize } from '@universe-editor/platform'
 import { ITerminalManagerService } from '../../../services/terminal/TerminalManagerService.js'
+import { TERMINAL_VIEW_ID } from '../../../services/terminal/terminalPanelFocus.js'
 import { ITerminalXtermService } from '../../../services/terminal/TerminalXtermService.js'
 import { useService, useObservable } from '../../useService.js'
 import { useViewFocusable } from '../../useViewFocusable.js'
@@ -38,7 +39,7 @@ export function TerminalView() {
   // mirrors what TerminalInstance's `focused` prop derives, so the element handed
   // out always belongs to the group that is on screen.
   useViewFocusable(
-    'workbench.view.terminal.main',
+    TERMINAL_VIEW_ID,
     useCallback(() => {
       const groupId = manager.activeGroupId.get()
       const active = manager.activeTerminalId.get()

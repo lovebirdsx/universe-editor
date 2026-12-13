@@ -14,6 +14,7 @@ import {
 import { useOptionalService, useService } from '../../useService.js'
 import { useEditorGroup } from '../../editor/EditorGroupContext.js'
 import { isEditorActivationPreservingFocus } from '../../editor/editorTabsFocus.js'
+import { isDocumentFocused } from '../../domUtils.js'
 import { IVimModeService } from '../../../services/vim/vimModeService.js'
 import { IVimInputMethodService } from '../../../../shared/ipc/vimInputMethodService.js'
 import { registerTerminalNormalModeController } from '../../../services/terminal/terminalNormalModeRegistry.js'
@@ -535,11 +536,15 @@ export function TerminalInstance({
     // A container-tab keyboard switch (Vim viewContainerTabs h/l) or an editor
     // tab-strip move keeps focus on the strip; the terminal must not steal it.
     // Mouse clicks focus the view through focusView, so they still land here.
+    // Skip while the owning document has no native focus: a background reveal
+    // from an auxiliary window must not turn the main window's terminal into
+    // the global `terminalFocus` owner (which would also block Alt+`).
     const stripFocused =
       isEditorActivationPreservingFocus(group) ||
       holder.wrapper.ownerDocument.activeElement?.closest('[data-testid^="view-container-tab-"]') !=
         null
-    if (isFocused && !stripFocused) holder.focus()
+    if (isFocused && !stripFocused && isDocumentFocused(holder.wrapper.ownerDocument))
+      holder.focus()
     // activationId re-runs this pass when Enter/Escape re-activates the editor
     // without changing `active`.
   }, [active, isFocused, group, activationId])

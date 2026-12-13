@@ -26,6 +26,15 @@ import {
   FocusSideBarAction,
   FocusViewContainerTabsAction,
 } from '../focusSurfaceActions.js'
+import { FakeWindowFocusService } from '../../services/windows/testing/fakeWindowFocusService.js'
+import { IWindowFocusService } from '../../services/windows/windowFocusService.js'
+import { focusActiveEditorTabs } from '../../workbench/editor/editorTabsFocus.js'
+import { registerViewContainerTabsFocus } from '../../workbench/paneComposite/viewContainerTabsFocus.js'
+
+vi.mock('../../workbench/editor/editorTabsFocus.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../workbench/editor/editorTabsFocus.js')>()
+  return { ...actual, focusActiveEditorTabs: vi.fn(() => false) }
+})
 
 const disposables: IDisposable[] = []
 afterEach(() => {
@@ -42,6 +51,7 @@ interface Harness {
     getActiveViewContainerId: ReturnType<typeof vi.fn>
     openViewContainer: ReturnType<typeof vi.fn>
   }
+  readonly windowFocus: FakeWindowFocusService
   run(action: { ID: string }): Promise<void>
 }
 
@@ -61,8 +71,10 @@ function harness(
     openViewContainer: vi.fn(),
   }
   const services = new ServiceCollection()
+  const windowFocus = new FakeWindowFocusService()
   services.set(ILayoutService, { _serviceBrand: undefined, ...layout } as never)
   services.set(IViewsService, { _serviceBrand: undefined, ...views } as never)
+  services.set(IWindowFocusService, windowFocus as never)
   services.set(IEditorGroupsService, {
     _serviceBrand: undefined,
     activeGroup: { id: 0, preserveFocusOnActivation: vi.fn() },
@@ -71,6 +83,7 @@ function harness(
   return {
     layout,
     views,
+    windowFocus,
     async run(action) {
       const registration = registerAction2(action as never)
       try {
@@ -137,5 +150,32 @@ describe('focus surface commands', () => {
     await run(FocusEditorTabsAction)
     await run(FocusViewContainerTabsAction)
     expect(layout.focusPart).not.toHaveBeenCalled()
+  })
+
+  it('requests the group window after focusing the editor tab strip', async () => {
+    const { windowFocus, run } = harness()
+    vi.mocked(focusActiveEditorTabs).mockReturnValueOnce(true)
+    await run(FocusEditorTabsAction)
+    expect(windowFocus.focusedGroups).toHaveLength(1)
+    expect(windowFocus.focusedGroups[0]).toMatchObject({ id: 0 })
+  })
+
+  it('requests the main window after focusing a view container tab strip', async () => {
+    const { windowFocus, run } = harness()
+    const registration = registerViewContainerTabsFocus(ViewContainerLocation.SideBar, () => true)
+    try {
+      await run(FocusViewContainerTabsAction)
+    } finally {
+      registration.dispose()
+    }
+    expect(windowFocus.focusMainWindowCalls).toBe(1)
+  })
+
+  it('does not request window focus when no tab strip accepted focus', async () => {
+    const { windowFocus, run } = harness()
+    await run(FocusEditorTabsAction)
+    await run(FocusViewContainerTabsAction)
+    expect(windowFocus.focusedGroups).toHaveLength(0)
+    expect(windowFocus.focusMainWindowCalls).toBe(0)
   })
 })
