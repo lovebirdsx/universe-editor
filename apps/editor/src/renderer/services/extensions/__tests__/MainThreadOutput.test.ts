@@ -5,13 +5,13 @@
 
 import { describe, expect, it, vi } from 'vitest'
 import {
-  PartId,
   type ILayoutService,
   type IOutputChannel,
   type IOutputService,
   type IViewsService,
 } from '@universe-editor/platform'
 import { MainThreadOutput } from '../MainThreadOutput.js'
+import { OUTPUT_VIEW_ID } from '../../output/revealOutputPanel.js'
 
 function fakeOutputService(): {
   service: IOutputService
@@ -59,11 +59,11 @@ function fakeLayoutService(): {
 
 function fakeViewsService(): {
   service: IViewsService
-  openViewContainer: ReturnType<typeof vi.fn>
+  openViewContainerForView: ReturnType<typeof vi.fn>
 } {
-  const openViewContainer = vi.fn()
-  const service = { openViewContainer } as unknown as IViewsService
-  return { service, openViewContainer }
+  const openViewContainerForView = vi.fn(() => 'workbench.view.output')
+  const service = { openViewContainerForView } as unknown as IViewsService
+  return { service, openViewContainerForView }
 }
 
 describe('MainThreadOutput', () => {
@@ -79,11 +79,9 @@ describe('MainThreadOutput', () => {
     expect(output.setActiveChannel).toHaveBeenCalledWith('Git')
     // The bug: previously only setActiveChannel ran, so the panel never opened
     // when it was hidden. show() must also reveal the panel.
-    expect(views.openViewContainer).toHaveBeenCalled()
-    expect(layout.setVisible).toHaveBeenCalledWith(PartId.Panel, true)
-    expect(layout.focusView).toHaveBeenCalledWith('workbench.view.output.main', {
-      source: 'restore',
-    })
+    expect(views.openViewContainerForView).toHaveBeenCalledWith(OUTPUT_VIEW_ID)
+    expect(layout.focusView).toHaveBeenCalledWith(OUTPUT_VIEW_ID, { source: 'restore' })
+    expect(layout.setVisible).not.toHaveBeenCalled()
   })
 
   it('$showOutputChannel on an unknown handle does nothing', async () => {
@@ -95,7 +93,7 @@ describe('MainThreadOutput', () => {
     await mt.$showOutputChannel(42)
 
     expect(output.setActiveChannel).not.toHaveBeenCalled()
-    expect(views.openViewContainer).not.toHaveBeenCalled()
+    expect(views.openViewContainerForView).not.toHaveBeenCalled()
     expect(layout.setVisible).not.toHaveBeenCalled()
   })
 

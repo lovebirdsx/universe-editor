@@ -9,6 +9,7 @@ import {
   IContextKeyService,
   IEditorGroupsService,
   ILayoutService,
+  IViewDescriptorService,
   IViewsService,
   IWorkspaceService,
   MenuId,
@@ -33,6 +34,27 @@ import {
 } from '../services/layout/layoutConstraints.js'
 import { IViewPaneResizeRegistry } from '../services/views/viewPaneResizeRegistry.js'
 import { isPartFocusedInActiveDocument } from '../services/focus/partFocus.js'
+import { partIdForViewContainerLocation } from '../services/layout/viewContainerLocation.js'
+
+interface ViewRuntimeHost {
+  readonly containerId: string
+  readonly location: ViewContainerLocation
+  readonly partId: PartId
+}
+
+/** The container / location / part a view currently lives in. The view may
+ *  have been dragged out of its static home, so resolve through the runtime
+ *  mapping and only fall back to `fallbackContainerId` when it is unregistered. */
+function resolveViewRuntimeHost(
+  viewDescriptors: IViewDescriptorService,
+  viewId: string,
+  fallbackContainerId: string,
+): ViewRuntimeHost {
+  const containerId = viewDescriptors.getViewContainerByViewId(viewId)?.id ?? fallbackContainerId
+  const location =
+    viewDescriptors.getViewContainerLocation(containerId) ?? ViewContainerLocation.SideBar
+  return { containerId, location, partId: partIdForViewContainerLocation(location) }
+}
 
 export class ShowExplorerAction extends Action2 {
   static readonly ID = 'workbench.view.explorer'
@@ -49,14 +71,22 @@ export class ShowExplorerAction extends Action2 {
   override async run(accessor: ServicesAccessor): Promise<void> {
     const layoutService = accessor.get(ILayoutService)
     const viewsService = accessor.get(IViewsService)
-    const sidebarVisible = layoutService.getVisible(PartId.SideBar)
-    const activeId = viewsService.getActiveViewContainerId(ViewContainerLocation.SideBar)
+    const viewDescriptors = accessor.get(IViewDescriptorService)
+    // The Explorer view can be dragged out of the static Explorer container, so
+    // the toggle must compare against and hide the part that hosts it now.
+    const host = resolveViewRuntimeHost(
+      viewDescriptors,
+      'workbench.view.explorer.tree',
+      'workbench.view.explorer',
+    )
+    const partVisible = layoutService.getVisible(host.partId)
+    const activeId = viewsService.getActiveViewContainerId(host.location)
     if (
-      sidebarVisible &&
-      activeId === 'workbench.view.explorer' &&
-      isPartFocusedInActiveDocument(layoutService, PartId.SideBar)
+      partVisible &&
+      activeId === host.containerId &&
+      isPartFocusedInActiveDocument(layoutService, host.partId)
     ) {
-      layoutService.setVisible(PartId.SideBar, false)
+      layoutService.setVisible(host.partId, false)
       return
     }
     await layoutService.focusView('workbench.view.explorer.tree', { source: 'command' })
@@ -210,14 +240,22 @@ export class ShowScmAction extends Action2 {
   override async run(accessor: ServicesAccessor): Promise<void> {
     const layoutService = accessor.get(ILayoutService)
     const viewsService = accessor.get(IViewsService)
-    const sidebarVisible = layoutService.getVisible(PartId.SideBar)
-    const activeId = viewsService.getActiveViewContainerId(ViewContainerLocation.SideBar)
+    const viewDescriptors = accessor.get(IViewDescriptorService)
+    // The SCM view can be dragged out of the static SCM container, so resolve
+    // the runtime host before deciding whether this invocation toggles it off.
+    const host = resolveViewRuntimeHost(
+      viewDescriptors,
+      'workbench.view.scm.main',
+      'workbench.view.scm',
+    )
+    const partVisible = layoutService.getVisible(host.partId)
+    const activeId = viewsService.getActiveViewContainerId(host.location)
     if (
-      sidebarVisible &&
-      activeId === 'workbench.view.scm' &&
-      isPartFocusedInActiveDocument(layoutService, PartId.SideBar)
+      partVisible &&
+      activeId === host.containerId &&
+      isPartFocusedInActiveDocument(layoutService, host.partId)
     ) {
-      layoutService.setVisible(PartId.SideBar, false)
+      layoutService.setVisible(host.partId, false)
       return
     }
     // Reveal the active file's row (if any) before focusing, so opening from an
@@ -257,14 +295,22 @@ export class ShowExtensionsViewAction extends Action2 {
   override async run(accessor: ServicesAccessor): Promise<void> {
     const layoutService = accessor.get(ILayoutService)
     const viewsService = accessor.get(IViewsService)
-    const sidebarVisible = layoutService.getVisible(PartId.SideBar)
-    const activeId = viewsService.getActiveViewContainerId(ViewContainerLocation.SideBar)
+    const viewDescriptors = accessor.get(IViewDescriptorService)
+    // Resolve the runtime host: the Extensions view may have been moved out of
+    // its static container.
+    const host = resolveViewRuntimeHost(
+      viewDescriptors,
+      'workbench.view.extensions.main',
+      'workbench.view.extensions',
+    )
+    const partVisible = layoutService.getVisible(host.partId)
+    const activeId = viewsService.getActiveViewContainerId(host.location)
     if (
-      sidebarVisible &&
-      activeId === 'workbench.view.extensions' &&
-      isPartFocusedInActiveDocument(layoutService, PartId.SideBar)
+      partVisible &&
+      activeId === host.containerId &&
+      isPartFocusedInActiveDocument(layoutService, host.partId)
     ) {
-      layoutService.setVisible(PartId.SideBar, false)
+      layoutService.setVisible(host.partId, false)
       return
     }
     await layoutService.focusView('workbench.view.extensions.main', { source: 'command' })

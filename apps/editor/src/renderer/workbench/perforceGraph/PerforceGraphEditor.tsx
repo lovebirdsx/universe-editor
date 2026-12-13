@@ -89,6 +89,7 @@ import { PerforceGraphEditorInput } from '../../services/editor/PerforceGraphEdi
 import { scmViewState } from '../scm/scmViewState.js'
 import {
   FocusCommitChangesAction,
+  SCM_MAIN_VIEW_ID,
   ShowCommitChangesAction,
 } from '../../actions/commitChangesActions.js'
 import { createCommitChangesFollower } from '../scm/commitChanges/graphFollow.js'
@@ -1241,8 +1242,8 @@ export function PerforceGraphEditor({ input }: { input: IEditorInput }) {
       if (next.length === 0) return
       const id = next[0]!
       if (id === PENDING_ID) {
-        viewsService.openViewContainer('workbench.view.scm')
-        viewDescriptorService.setViewCollapsed('workbench.view.scm.main', false)
+        viewsService.openViewContainerForView(SCM_MAIN_VIEW_ID)
+        viewDescriptorService.setViewCollapsed(SCM_MAIN_VIEW_ID, false)
         return
       }
       void (async () => {

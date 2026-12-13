@@ -47,14 +47,14 @@ function payload(overrides?: Partial<ShowCommitChangesPayload>): ShowCommitChang
 
 describe('ShowCommitChangesAction', () => {
   const disposables: IDisposable[] = []
-  let openViewContainer: ReturnType<typeof vi.fn>
+  let openViewContainerForView: ReturnType<typeof vi.fn>
   let setViewCollapsed: ReturnType<typeof vi.fn>
   let focusView: ReturnType<typeof vi.fn>
   let warn: ReturnType<typeof vi.fn>
 
   function setup(): void {
     disposables.push(registerAction2(ShowCommitChangesAction))
-    openViewContainer = vi.fn()
+    openViewContainerForView = vi.fn(() => 'workbench.view.scm')
     setViewCollapsed = vi.fn()
     focusView = vi.fn()
     warn = vi.fn()
@@ -64,7 +64,7 @@ describe('ShowCommitChangesAction', () => {
     const services = new ServiceCollection()
     services.set(IViewsService, {
       _serviceBrand: undefined,
-      openViewContainer,
+      openViewContainerForView,
     } as unknown as IViewsService)
     services.set(IViewDescriptorService, {
       _serviceBrand: undefined,
@@ -90,15 +90,27 @@ describe('ShowCommitChangesAction', () => {
     vi.clearAllMocks()
   })
 
-  it('a valid payload updates the store, opens the SCM container and expands the view', async () => {
+  it('a valid payload updates the store, opens the view runtime container and expands the view', async () => {
     setup()
 
     await run(payload())
 
     expect(commitChangesViewState.payload.get()?.commitRef).toBe('a1b2c3d')
     expect(commitChangesViewState.tick.get()).toBe(1)
-    expect(openViewContainer).toHaveBeenCalledWith('workbench.view.scm')
+    // The view may have been dragged out of the static SCM container, so the
+    // action must resolve its runtime host instead of hardcoding `workbench.view.scm`.
+    expect(openViewContainerForView).toHaveBeenCalledWith(COMMIT_CHANGES_VIEW_ID)
     expect(setViewCollapsed).toHaveBeenCalledWith(COMMIT_CHANGES_VIEW_ID, false)
+  })
+
+  it('keeps showing the same view when it lives in a generated container', async () => {
+    setup()
+    openViewContainerForView.mockReturnValue('workbench.view.generated.sidebar.1')
+
+    await run(payload())
+
+    expect(openViewContainerForView).toHaveBeenCalledWith(COMMIT_CHANGES_VIEW_ID)
+    expect(commitChangesViewState.payload.get()?.commitRef).toBe('a1b2c3d')
   })
 
   it('a silent payload updates the store without revealing the container or expanding the view', async () => {
@@ -108,7 +120,7 @@ describe('ShowCommitChangesAction', () => {
 
     expect(commitChangesViewState.payload.get()?.commitRef).toBe('a1b2c3d')
     expect(commitChangesViewState.tick.get()).toBe(1)
-    expect(openViewContainer).not.toHaveBeenCalled()
+    expect(openViewContainerForView).not.toHaveBeenCalled()
     expect(setViewCollapsed).not.toHaveBeenCalled()
   })
 
@@ -176,7 +188,7 @@ describe('ShowCommitChangesAction', () => {
     await run(bad)
 
     expect(commitChangesViewState.payload.get()).toBeNull()
-    expect(openViewContainer).not.toHaveBeenCalled()
+    expect(openViewContainerForView).not.toHaveBeenCalled()
     expect(setViewCollapsed).not.toHaveBeenCalled()
     expect(warn).toHaveBeenCalledTimes(1)
   })
@@ -184,27 +196,15 @@ describe('ShowCommitChangesAction', () => {
 
 describe('FocusCommitChangesAction', () => {
   const disposables: IDisposable[] = []
-  let openViewContainer: ReturnType<typeof vi.fn>
-  let setViewCollapsed: ReturnType<typeof vi.fn>
   let focusView: ReturnType<typeof vi.fn>
 
   function setup(): void {
     disposables.push(registerAction2(FocusCommitChangesAction))
-    openViewContainer = vi.fn()
-    setViewCollapsed = vi.fn()
     focusView = vi.fn(async () => true)
   }
 
   async function run(): Promise<void> {
     const services = new ServiceCollection()
-    services.set(IViewsService, {
-      _serviceBrand: undefined,
-      openViewContainer,
-    } as unknown as IViewsService)
-    services.set(IViewDescriptorService, {
-      _serviceBrand: undefined,
-      setViewCollapsed,
-    } as unknown as IViewDescriptorService)
     services.set(ILayoutService, {
       _serviceBrand: undefined,
       focusView,
@@ -220,13 +220,11 @@ describe('FocusCommitChangesAction', () => {
     vi.clearAllMocks()
   })
 
-  it('opens the SCM container, expands the view and focuses it', async () => {
+  it('focuses the view through focusView, which resolves its runtime container', async () => {
     setup()
 
     await run()
 
-    expect(openViewContainer).toHaveBeenCalledWith('workbench.view.scm')
-    expect(setViewCollapsed).toHaveBeenCalledWith(COMMIT_CHANGES_VIEW_ID, false)
     expect(focusView).toHaveBeenCalledWith(COMMIT_CHANGES_VIEW_ID, { source: 'command' })
   })
 })

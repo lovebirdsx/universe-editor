@@ -125,6 +125,7 @@ function renderEditor(
     }
   })
   const openViewContainer = vi.fn()
+  const openViewContainerForView = vi.fn(() => 'workbench.view.scm')
   const setViewCollapsed = vi.fn()
   const notify = vi.fn()
   const pick = vi.fn(
@@ -159,6 +160,7 @@ function renderEditor(
   services.set(IViewsService, {
     _serviceBrand: undefined,
     openViewContainer,
+    openViewContainerForView,
   } as unknown as IViewsService)
   services.set(IViewDescriptorService, {
     _serviceBrand: undefined,

@@ -285,4 +285,73 @@ test.describe('@p1 git graph reveal', () => {
       await closeApp(app)
     }
   })
+
+  test('arrow selection keeps a moved Commit Changes view mounted @regression', async () => {
+    test.setTimeout(120_000)
+
+    const userDataDir = makeUserDataDir()
+    const { repoDir, firstHash, secondHash } = makeRepo()
+
+    // Launch with the repo pinned as the workspace (positional arg → openWindowForFolder):
+    // a post-boot openWorkspace would re-pin the workspace + flip trust, restarting the
+    // extension host twice and re-activating git — pure startup waste.
+    const app = await launchCoreGitApp({ userDataDir, extraArgs: [repoDir] })
+
+    try {
+      const page = await app.firstWindow()
+      await page.waitForLoadState('domcontentloaded')
+      await page.waitForFunction(() =>
+        Boolean((window as unknown as Record<string, unknown>)['__E2E__']),
+      )
+      await evaluateWhenRestored(page)
+
+      await expect
+        .poll(() => page.evaluate(() => window.__E2E__!.getScmSourceControlCount()), {
+          timeout: 60_000,
+          message: 'git extension should register a source control',
+        })
+        .toBeGreaterThan(0)
+
+      // The Activity Bar hosts SideBar-location containers; dragging the view onto
+      // it creates a generated container and moves Commit Changes there.
+      await page.evaluate(() =>
+        window.__E2E__!.moveViewToLocation('workbench.view.scm.commitChanges', 0),
+      )
+      const host = await page.evaluate(() =>
+        window.__E2E__!.getViewContainerByViewId('workbench.view.scm.commitChanges'),
+      )
+      expect(host).toBeTruthy()
+      expect(host).not.toBe('workbench.view.scm')
+
+      await page.evaluate(() => window.__E2E__!.runCommand('git-graph.view'))
+
+      const editor = page.locator('[data-testid="gitGraph-editor"]')
+      await expect(editor).toBeVisible()
+      const body = editor.locator('[data-testid="gitGraph-scrollBody"]')
+      await expect(body).toBeFocused({ timeout: 30_000 })
+      await expect(editor.locator(`[data-hash="${secondHash}"]`)).toHaveClass(/rowSelected/, {
+        timeout: 30_000,
+      })
+
+      // Arrow selection bridges the commit into Commit Changes without stealing
+      // focus from the graph. Opening the static SCM home instead (the old bug)
+      // switched the SideBar away from the generated host and unmounted the view.
+      await page.keyboard.press('ArrowDown')
+      await expect(editor.locator(`[data-hash="${firstHash}"]`)).toHaveClass(/rowSelected/)
+      await expect
+        .poll(() => page.evaluate(() => window.__E2E__!.getActiveViewContainerId(0)), {
+          timeout: 30_000,
+          message: 'SideBar should stay on the container that hosts Commit Changes',
+        })
+        .toBe(host)
+      // Verify the view followed the selection rather than just staying mounted.
+      await expect(page.locator('[data-testid="commitChanges-title"]')).toContainText(
+        firstHash.slice(0, 7),
+        { timeout: 30_000 },
+      )
+      await expect(body).toBeFocused()
+    } finally {
+      await closeApp(app)
+    }
+  })
 })

@@ -17,17 +17,18 @@ import {
   ILayoutService,
   ILoggerService,
   INotificationService,
+  IViewDescriptorService,
   IViewsService,
   IWorkspaceService,
   MenuId,
   REMOTE_SCHEME,
   Severity,
   URI,
+  ViewContainerLocation,
   localize,
   localize2,
   localRevealFsPath,
   normalizeRemoteAuthority,
-  PartId,
   type IEditorInput,
   type ServicesAccessor,
 } from '@universe-editor/platform'
@@ -42,7 +43,10 @@ import { openInLockAwareGroup } from '../services/editor/openInLockAwareGroup.js
 import { confirmOpenFile } from '../services/editor/largeFileGuard.js'
 import { IExplorerTreeService } from '../services/explorer/ExplorerTreeService.js'
 import { parentOf } from '../services/explorer/explorerTreeUtils.js'
+import { partIdForViewContainerLocation } from '../services/layout/viewContainerLocation.js'
 import { reviveUri, type ITargetArg } from './fileActionsCommon.js'
+
+const TIMELINE_VIEW_ID = 'workbench.view.timeline.main'
 
 export class OpenFileAction extends Action2 {
   static readonly ID = 'workbench.action.files.openFile'
@@ -267,9 +271,19 @@ export class OpenTimelineAction extends Action2 {
     if (!resource) return
     const layout = accessor.get(ILayoutService)
     const views = accessor.get(IViewsService)
+    const viewDescriptors = accessor.get(IViewDescriptorService)
     const timeline = accessor.get(ITimelineService)
-    if (!layout.getVisible(PartId.SideBar)) layout.setVisible(PartId.SideBar, true)
-    views.openViewContainer('workbench.view.explorer')
+    // The Timeline view is registered under the Explorer container by default,
+    // but the user may have dragged it into its own container / part.
+    const containerId = views.openViewContainerForView(TIMELINE_VIEW_ID)
+    if (containerId === undefined) views.openViewContainer('workbench.view.explorer')
+    const location =
+      viewDescriptors.getViewContainerLocation(containerId ?? 'workbench.view.explorer') ??
+      ViewContainerLocation.SideBar
+    layout.setVisible(partIdForViewContainerLocation(location), true)
+    if (viewDescriptors.getViewState(TIMELINE_VIEW_ID).collapsed === true) {
+      viewDescriptors.setViewCollapsed(TIMELINE_VIEW_ID, false)
+    }
     timeline.pinUri(resource)
   }
 }

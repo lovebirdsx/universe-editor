@@ -23,6 +23,10 @@ import { commitChangesViewState } from '../workbench/scm/commitChanges/viewState
  *  the view component so neither side imports the other's React tree. */
 export const COMMIT_CHANGES_VIEW_ID = 'workbench.view.scm.commitChanges'
 
+/** View id of the Source Control (working changes) view; the graph's
+ *  uncommitted/pending rows reveal it. */
+export const SCM_MAIN_VIEW_ID = 'workbench.view.scm.main'
+
 export class ShowCommitChangesAction extends Action2 {
   static readonly ID = '_workbench.showCommitChanges'
 
@@ -53,7 +57,10 @@ export class ShowCommitChangesAction extends Action2 {
     // Silent updates (graph selection follow) refresh the content only — the
     // sidebar must not pop open or expand the view on the user's behalf.
     if (payload.silent === true) return
-    viewsService.openViewContainer('workbench.view.scm')
+    // Resolve through the runtime mapping: the user may have dragged the view
+    // into its own Activity Bar container. Opening the static SCM home would
+    // switch the sidebar away from it and unmount the freshly-updated view.
+    viewsService.openViewContainerForView(COMMIT_CHANGES_VIEW_ID)
     viewDescriptorService.setViewCollapsed(COMMIT_CHANGES_VIEW_ID, false)
   }
 }
@@ -78,11 +85,8 @@ export class FocusCommitChangesAction extends Action2 {
   override async run(accessor: ServicesAccessor): Promise<void> {
     // Snapshot every service synchronously — the accessor dies past the first await.
     const layoutService = accessor.get(ILayoutService)
-    const viewsService = accessor.get(IViewsService)
-    const viewDescriptorService = accessor.get(IViewDescriptorService)
-
-    viewsService.openViewContainer('workbench.view.scm')
-    viewDescriptorService.setViewCollapsed(COMMIT_CHANGES_VIEW_ID, false)
+    // focusView resolves the runtime container, expands the view and makes its
+    // hosting part visible; pre-opening the static SCM home would only flash it.
     await layoutService.focusView(COMMIT_CHANGES_VIEW_ID, { source: 'command' })
   }
 }

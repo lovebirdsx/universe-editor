@@ -93,6 +93,7 @@ import {
 import { scmViewState } from '../scm/scmViewState.js'
 import {
   FocusCommitChangesAction,
+  SCM_MAIN_VIEW_ID,
   ShowCommitChangesAction,
 } from '../../actions/commitChangesActions.js'
 import { createCommitChangesFollower } from '../scm/commitChanges/graphFollow.js'
@@ -1173,8 +1174,8 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
       const seq = ++graphSyncSeqRef.current
       if (next.length === 0) return
       if (next[0] === UNCOMMITTED_HASH) {
-        viewsService.openViewContainer('workbench.view.scm')
-        viewDescriptorService.setViewCollapsed('workbench.view.scm.main', false)
+        viewsService.openViewContainerForView(SCM_MAIN_VIEW_ID)
+        viewDescriptorService.setViewCollapsed(SCM_MAIN_VIEW_ID, false)
         return
       }
       void (async () => {

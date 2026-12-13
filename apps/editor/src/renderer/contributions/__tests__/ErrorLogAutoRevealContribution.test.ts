@@ -4,11 +4,13 @@ import {
   ILayoutService,
   InstantiationService,
   IOutputService,
+  IViewDescriptorService,
   IViewsService,
   IWindowsService,
   LogLevel,
   PartId,
   ServiceCollection,
+  ViewContainerLocation,
   type IStorageService,
 } from '@universe-editor/platform'
 import {
@@ -17,6 +19,7 @@ import {
   type LogFileDescriptor,
 } from '../../../shared/ipc/services.js'
 import { OutputService } from '../../services/output/OutputService.js'
+import { OUTPUT_VIEW_ID } from '../../services/output/revealOutputPanel.js'
 import { ErrorLogAutoRevealContribution } from '../ErrorLogAutoRevealContribution.js'
 
 interface FakeLogFilesService {
@@ -82,7 +85,7 @@ function makeLayoutService() {
   const focus = vi.fn()
   return {
     _serviceBrand: undefined,
-    getVisible: vi.fn(() => false),
+    getVisible: vi.fn((_part: PartId) => false),
     setVisible: vi.fn(),
     getPart: vi.fn(() => ({ focus })),
     focus,
@@ -96,7 +99,15 @@ function makeViewsService() {
   return {
     _serviceBrand: undefined,
     openViewContainer: vi.fn(),
+    openViewContainerForView: vi.fn(() => 'workbench.view.output'),
   }
+}
+
+function makeViewDescriptorService(location = ViewContainerLocation.Panel) {
+  return {
+    _serviceBrand: undefined,
+    getViewLocationById: vi.fn(() => location),
+  } as never
 }
 
 const MY_ID = 1
@@ -150,12 +161,14 @@ function instantiate(
   layout: ReturnType<typeof makeLayoutService>,
   views: ReturnType<typeof makeViewsService>,
   windows: FakeWindowsService = makeWindowsService(),
+  viewDescriptors: ReturnType<typeof makeViewDescriptorService> = makeViewDescriptorService(),
 ): ErrorLogAutoRevealContribution {
   const services = new ServiceCollection()
   services.set(ILogFilesService, logFiles as never)
   services.set(IOutputService, output)
   services.set(ILayoutService, layout as never)
   services.set(IViewsService, views as never)
+  services.set(IViewDescriptorService, viewDescriptors)
   services.set(IWindowsService, windows as never)
   const inst = new InstantiationService(services)
   return inst.createInstance(ErrorLogAutoRevealContribution)
@@ -203,7 +216,7 @@ describe('ErrorLogAutoRevealContribution', () => {
     expect(logFiles.readLogFile).not.toHaveBeenCalled()
     expect(output.activeChannelName.get()).toBeUndefined()
     expect(layout.setVisible).not.toHaveBeenCalled()
-    expect(views.openViewContainer).not.toHaveBeenCalled()
+    expect(views.openViewContainerForView).not.toHaveBeenCalled()
     contribution.dispose()
   })
 
@@ -217,11 +230,9 @@ describe('ErrorLogAutoRevealContribution', () => {
     expect(logFiles.readLogFile).toHaveBeenCalledWith(rendererDescriptor.id, 1024 * 1024)
     expect(output.activeChannelName.get()).toBe('Renderer')
     expect(output.activeChannel?.getText()).toBe('[10:00:00] [error] boom\n')
-    expect(views.openViewContainer).toHaveBeenCalledWith('workbench.view.output')
-    expect(layout.setVisible).toHaveBeenCalledWith(PartId.Panel, true)
-    expect(layout.focusView).toHaveBeenCalledWith('workbench.view.output.main', {
-      source: 'restore',
-    })
+    expect(views.openViewContainerForView).toHaveBeenCalledWith(OUTPUT_VIEW_ID)
+    expect(layout.focusView).toHaveBeenCalledWith(OUTPUT_VIEW_ID, { source: 'restore' })
+    expect(layout.setVisible).not.toHaveBeenCalled()
     contribution.dispose()
   })
 
@@ -254,7 +265,7 @@ describe('ErrorLogAutoRevealContribution', () => {
     expect(logFiles.readLogFile).not.toHaveBeenCalled()
     expect(output.activeChannelName.get()).toBe('Manual')
     expect(layout.setVisible).not.toHaveBeenCalled()
-    expect(views.openViewContainer).not.toHaveBeenCalled()
+    expect(views.openViewContainerForView).not.toHaveBeenCalled()
     contribution.dispose()
   })
 
@@ -269,7 +280,7 @@ describe('ErrorLogAutoRevealContribution', () => {
     expect(logFiles.readLogFile).not.toHaveBeenCalled()
     expect(output.activeChannelName.get()).toBeUndefined()
     expect(layout.setVisible).not.toHaveBeenCalled()
-    expect(views.openViewContainer).not.toHaveBeenCalled()
+    expect(views.openViewContainerForView).not.toHaveBeenCalled()
     expect(layout.focusView).not.toHaveBeenCalled()
 
     // 门控返回 false 不置位 _hasRevealed：面板关掉后来 error 仍正常揭示，
@@ -280,7 +291,31 @@ describe('ErrorLogAutoRevealContribution', () => {
 
     expect(logFiles.readLogFile).toHaveBeenCalledWith(mainDescriptor.id, 1024 * 1024)
     expect(output.activeChannelName.get()).toBe('Main')
-    expect(layout.setVisible).toHaveBeenCalledWith(PartId.Panel, true)
+    expect(layout.focusView).toHaveBeenCalledWith(OUTPUT_VIEW_ID, { source: 'restore' })
+    expect(layout.setVisible).not.toHaveBeenCalled()
+    contribution.dispose()
+  })
+
+  it('reveals when the Output view lives outside a visible panel', async () => {
+    // The panel is visible (e.g. showing Terminal) but Output was moved to the
+    // Secondary Side Bar, which is hidden — the error must still reveal it.
+    layout.getVisible.mockImplementation((part: PartId) => part === PartId.Panel)
+    const contribution = instantiate(
+      output,
+      logFiles,
+      layout,
+      views,
+      makeWindowsService(),
+      makeViewDescriptorService(ViewContainerLocation.SecondarySideBar),
+    )
+    await flush()
+
+    fireAppend(logFiles, 'renderer', '[10:00:00] [error] boom\n', LogLevel.Error)
+    await flush()
+
+    expect(logFiles.readLogFile).toHaveBeenCalledWith(rendererDescriptor.id, 1024 * 1024)
+    expect(output.activeChannelName.get()).toBe('Renderer')
+    expect(layout.focusView).toHaveBeenCalledWith(OUTPUT_VIEW_ID, { source: 'restore' })
     contribution.dispose()
   })
 
@@ -294,7 +329,8 @@ describe('ErrorLogAutoRevealContribution', () => {
 
     expect(output.activeChannelName.get()).toBe('Renderer')
     expect(output.activeChannel?.getText()).toBe('[10:00:00] [error] fallback\n')
-    expect(layout.setVisible).toHaveBeenCalledWith(PartId.Panel, true)
+    expect(layout.focusView).toHaveBeenCalledWith(OUTPUT_VIEW_ID, { source: 'restore' })
+    expect(layout.setVisible).not.toHaveBeenCalled()
     contribution.dispose()
   })
 
@@ -322,7 +358,7 @@ describe('ErrorLogAutoRevealContribution', () => {
 
     expect(logFiles.readLogFile).not.toHaveBeenCalled()
     expect(out.activeChannelName.get()).toBe('All')
-    expect(views.openViewContainer).not.toHaveBeenCalled()
+    expect(views.openViewContainerForView).not.toHaveBeenCalled()
     expect(layout.setVisible).not.toHaveBeenCalled()
 
     // Once the restore target is created the pending state clears and it activates.
@@ -342,15 +378,16 @@ describe('ErrorLogAutoRevealContribution', () => {
 
     expect(logFiles.readLogFile).not.toHaveBeenCalled()
     expect(layout.setVisible).not.toHaveBeenCalled()
-    expect(views.openViewContainer).not.toHaveBeenCalled()
+    expect(views.openViewContainerForView).not.toHaveBeenCalled()
 
     windows.fireFocused(MY_ID)
     await flush()
 
     expect(logFiles.readLogFile).toHaveBeenCalledWith(rendererDescriptor.id, 1024 * 1024)
     expect(output.activeChannelName.get()).toBe('Renderer')
-    expect(views.openViewContainer).toHaveBeenCalledWith('workbench.view.output')
-    expect(layout.setVisible).toHaveBeenCalledWith(PartId.Panel, true)
+    expect(views.openViewContainerForView).toHaveBeenCalledWith(OUTPUT_VIEW_ID)
+    expect(layout.focusView).toHaveBeenCalledWith(OUTPUT_VIEW_ID, { source: 'restore' })
+    expect(layout.setVisible).not.toHaveBeenCalled()
     contribution.dispose()
   })
 
@@ -415,7 +452,8 @@ describe('ErrorLogAutoRevealContribution', () => {
 
     expect(logFiles.readLogFile).toHaveBeenCalledWith(rendererDescriptor.id, 1024 * 1024)
     expect(output.activeChannelName.get()).toBe('Renderer')
-    expect(layout.setVisible).toHaveBeenCalledWith(PartId.Panel, true)
+    expect(layout.focusView).toHaveBeenCalledWith(OUTPUT_VIEW_ID, { source: 'restore' })
+    expect(layout.setVisible).not.toHaveBeenCalled()
     contribution.dispose()
   })
 
@@ -442,7 +480,8 @@ describe('ErrorLogAutoRevealContribution', () => {
 
     // The retry re-queries (state now MY_ID) and reveals.
     expect(logFiles.readLogFile).toHaveBeenCalledWith(rendererDescriptor.id, 1024 * 1024)
-    expect(layout.setVisible).toHaveBeenCalledWith(PartId.Panel, true)
+    expect(layout.focusView).toHaveBeenCalledWith(OUTPUT_VIEW_ID, { source: 'restore' })
+    expect(layout.setVisible).not.toHaveBeenCalled()
     contribution.dispose()
   })
 })

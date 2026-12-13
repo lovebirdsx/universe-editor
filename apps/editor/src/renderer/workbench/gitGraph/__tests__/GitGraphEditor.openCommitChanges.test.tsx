@@ -114,6 +114,7 @@ function renderEditor(
     }
   })
   const openViewContainer = vi.fn()
+  const openViewContainerForView = vi.fn(() => 'workbench.view.scm')
   const setViewCollapsed = vi.fn()
   const services = new ServiceCollection()
   services.set(ICommandService, {
@@ -144,6 +145,7 @@ function renderEditor(
   services.set(IViewsService, {
     _serviceBrand: undefined,
     openViewContainer,
+    openViewContainerForView,
   } as unknown as IViewsService)
   services.set(IViewDescriptorService, {
     _serviceBrand: undefined,
@@ -154,7 +156,7 @@ function renderEditor(
       <GitGraphEditor input={{} as never} />
     </ServicesContext.Provider>,
   )
-  return { executeCommand, openViewContainer, setViewCollapsed, ...utils }
+  return { executeCommand, openViewContainer, openViewContainerForView, setViewCollapsed, ...utils }
 }
 
 async function flush(): Promise<void> {
@@ -265,13 +267,21 @@ describe('GitGraphEditor commit click → Commit Changes view', () => {
   })
 
   it('clicking the uncommitted node reveals the SCM main view', async () => {
-    const { container, executeCommand, openViewContainer, setViewCollapsed } = renderEditor(true)
+    const {
+      container,
+      executeCommand,
+      openViewContainer,
+      openViewContainerForView,
+      setViewCollapsed,
+    } = renderEditor(true)
     await flush()
 
     fireEvent.click(container.querySelector('[data-hash="*"]')!)
     await flush()
 
-    expect(openViewContainer).toHaveBeenCalledWith('workbench.view.scm')
+    // Resolved through the runtime mapping so a moved view keeps rendering.
+    expect(openViewContainerForView).toHaveBeenCalledWith('workbench.view.scm.main')
+    expect(openViewContainer).not.toHaveBeenCalled()
     expect(setViewCollapsed).toHaveBeenCalledWith('workbench.view.scm.main', false)
     // Only the open-time default selection bridged; the uncommitted node never does.
     expect(bridgeCalls(executeCommand)).toHaveLength(1)

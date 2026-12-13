@@ -14,11 +14,12 @@ import {
   IOutputService,
   IQuickInputService,
   IUriIdentityService,
+  IViewDescriptorService,
   IViewsService,
   LogLevel,
   MenuId,
-  PartId,
   URI,
+  ViewContainerLocation,
   localize,
   localize2,
   type IQuickPickItem,
@@ -36,6 +37,7 @@ import {
   type OpenTargetServices,
 } from '../services/editor/openWithTarget.js'
 import { OUTPUT_VIEW_ID, revealOutputPanel } from '../services/output/revealOutputPanel.js'
+import { partIdForViewContainerLocation } from '../services/layout/viewContainerLocation.js'
 import { IWindowFocusService } from '../services/windows/windowFocusService.js'
 import { sortOutputChannelNames } from '../services/output/outputChannelSort.js'
 import { IOutputModelService } from '../services/output/OutputModelService.js'
@@ -417,15 +419,23 @@ export class ToggleOutputAction extends Action2 {
 
   override run(accessor: ServicesAccessor): void {
     const layout = accessor.get(ILayoutService)
-    if (layout.getVisible(PartId.Panel)) {
-      layout.setVisible(PartId.Panel, false)
-    } else {
-      layout.setVisible(PartId.Panel, true)
-      // Focus the Output view itself (its registered focusable is the Monaco
-      // editor), not just the panel container — otherwise arrow keys / text
-      // selection stay dead until the user clicks into the log.
-      void layout.focusView(OUTPUT_VIEW_ID, { source: 'command' })
+    const views = accessor.get(IViewsService)
+    const viewDescriptors = accessor.get(IViewDescriptorService)
+    // The Output view can be dragged out of the static Output container / Panel.
+    const containerId = viewDescriptors.getViewContainerByViewId(OUTPUT_VIEW_ID)?.id
+    const location =
+      viewDescriptors.getViewLocationById(OUTPUT_VIEW_ID) ?? ViewContainerLocation.Panel
+    const partId = partIdForViewContainerLocation(location)
+    const activeId = views.getActiveViewContainerId(location)
+    if (layout.getVisible(partId) && containerId !== undefined && activeId === containerId) {
+      layout.setVisible(partId, false)
+      return
     }
+    // Focus the Output view itself (its registered focusable is the Monaco
+    // editor), not just the part — otherwise arrow keys / text selection stay
+    // dead until the user clicks into the log. focusView also makes the hosting
+    // part visible and switches it to the runtime container.
+    void layout.focusView(OUTPUT_VIEW_ID, { source: 'command' })
   }
 }
 

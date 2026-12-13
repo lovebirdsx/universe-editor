@@ -18,6 +18,7 @@ import {
   ServiceCollection,
   URI,
   UriIdentityService,
+  ViewContainerLocation,
   observableValue,
   registerAction2,
   type IDisposable,
@@ -63,17 +64,27 @@ function makeLayoutService(visible: boolean, focused: boolean) {
 
 function makeViewsService(activeId: string | undefined) {
   const openViewContainer = vi.fn()
+  const openViewContainerForView = vi.fn(() => SESSION_CHANGES_CONTAINER_ID)
   const mock = {
     _serviceBrand: undefined,
     openViewContainer,
+    openViewContainerForView,
     getActiveViewContainerId: vi.fn().mockReturnValue(activeId),
   } as never
-  return { mock, openViewContainer }
+  return { mock, openViewContainer, openViewContainerForView }
 }
 
-function makeViewDescriptorService() {
+function makeViewDescriptorService(
+  containerId = SESSION_CHANGES_CONTAINER_ID,
+  location = ViewContainerLocation.SideBar,
+) {
   const setViewCollapsed = vi.fn()
-  const mock = { _serviceBrand: undefined, setViewCollapsed } as never
+  const mock = {
+    _serviceBrand: undefined,
+    setViewCollapsed,
+    getViewContainerByViewId: vi.fn(() => ({ id: containerId })),
+    getViewContainerLocation: vi.fn(() => location),
+  } as never
   return { mock, setViewCollapsed }
 }
 
@@ -81,8 +92,8 @@ function runCommand(
   id: string,
   layout: ReturnType<typeof makeLayoutService>,
   views: ReturnType<typeof makeViewsService>,
+  descriptors = makeViewDescriptorService(),
 ) {
-  const descriptors = makeViewDescriptorService()
   const services = new ServiceCollection()
   services.set(ILayoutService, layout.mock)
   services.set(IViewsService, views.mock)
@@ -100,7 +111,8 @@ function expectShowPath(
   views: ReturnType<typeof makeViewsService>,
   descriptors: ReturnType<typeof makeViewDescriptorService>,
 ) {
-  expect(views.openViewContainer).toHaveBeenCalledWith(SESSION_CHANGES_CONTAINER_ID)
+  expect(views.openViewContainerForView).toHaveBeenCalledWith(SESSION_CHANGES_VIEW_ID)
+  expect(views.openViewContainer).not.toHaveBeenCalled()
   expect(descriptors.setViewCollapsed).toHaveBeenCalledWith(SESSION_CHANGES_VIEW_ID, false)
   expect(layout.focusView).toHaveBeenCalledWith(SESSION_CHANGES_VIEW_ID, { source: 'command' })
   expect(layout.setVisible).not.toHaveBeenCalled()
@@ -161,6 +173,23 @@ describe('ShowAcpSessionChangesAction', () => {
     expect(layout.setVisible).toHaveBeenCalledWith(PartId.SideBar, false)
     expect(layout.focusView).not.toHaveBeenCalled()
     expect(descriptors.setViewCollapsed).not.toHaveBeenCalled()
+  })
+
+  it('run() hides the part that actually hosts the view after it was moved', async () => {
+    const movedContainer = 'workbench.view.generated.secondarySidebar.1'
+    const layout = makeLayoutService(true, true)
+    const views = makeViewsService(movedContainer)
+    disposables.push(registerAction2(ShowAcpSessionChangesAction))
+    const descriptors = makeViewDescriptorService(
+      movedContainer,
+      ViewContainerLocation.SecondarySideBar,
+    )
+    const { invoke } = runCommand(ShowAcpSessionChangesAction.ID, layout, views, descriptors)
+
+    await invoke()
+
+    expect(layout.setVisible).toHaveBeenCalledWith(PartId.SecondarySideBar, false)
+    expect(layout.focusView).not.toHaveBeenCalled()
   })
 })
 

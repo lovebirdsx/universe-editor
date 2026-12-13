@@ -11,6 +11,13 @@ export interface IViewsService {
 
   /** Make a view container visible in the SideBar / Panel. */
   openViewContainer(containerId: string): void
+  /**
+   * Open the container that currently hosts `viewId`, resolving the runtime
+   * view→container mapping (the user may have dragged the view out of its
+   * static home). Returns the opened container id, or undefined when the view
+   * is unknown. Does not focus, expand or change part visibility.
+   */
+  openViewContainerForView(viewId: string): string | undefined
   closeViewContainer(containerId: string): void
   getActiveViewContainerId(location: number): string | undefined
 

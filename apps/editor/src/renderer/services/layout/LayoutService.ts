@@ -33,6 +33,10 @@ import { IViewContainerMemoryService } from '../focus/ViewContainerMemoryService
 import { activateGroupAndFocus } from '../editor/activateGroupAndFocus.js'
 import { focusEditorInput } from '../editor/editorFocus.js'
 import { IWindowFocusService } from '../windows/windowFocusService.js'
+import {
+  partIdForViewContainerLocation,
+  viewContainerLocationForPartId,
+} from './viewContainerLocation.js'
 
 const STORAGE_KEY = 'workbench.layout'
 const SAVE_DEBOUNCE_MS = 200
@@ -416,16 +420,7 @@ export class LayoutService extends Disposable implements ILayoutService {
   }
 
   private static _locationForPartId(id: PartId): ViewContainerLocation | undefined {
-    switch (id) {
-      case PartId.SideBar:
-        return ViewContainerLocation.SideBar
-      case PartId.SecondarySideBar:
-        return ViewContainerLocation.SecondarySideBar
-      case PartId.Panel:
-        return ViewContainerLocation.Panel
-      default:
-        return undefined
-    }
+    return viewContainerLocationForPartId(id)
   }
 
   async focusView(viewId: string, opts: IFocusPartOptions = {}): Promise<boolean> {
@@ -493,13 +488,6 @@ export class LayoutService extends Disposable implements ILayoutService {
   }
 
   private static _partIdForLocation(loc: ViewContainerLocation): PartId {
-    switch (loc) {
-      case ViewContainerLocation.SideBar:
-        return PartId.SideBar
-      case ViewContainerLocation.SecondarySideBar:
-        return PartId.SecondarySideBar
-      case ViewContainerLocation.Panel:
-        return PartId.Panel
-    }
+    return partIdForViewContainerLocation(loc)
   }
 }

@@ -198,19 +198,22 @@ function makeStorageService(): IStorageService {
 
 function makeViewServices(services: ServiceCollection): {
   openViewContainer: ReturnType<typeof vi.fn>
+  openViewContainerForView: ReturnType<typeof vi.fn>
   setViewCollapsed: ReturnType<typeof vi.fn>
 } {
   const openViewContainer = vi.fn()
+  const openViewContainerForView = vi.fn(() => 'workbench.view.scm')
   const setViewCollapsed = vi.fn()
   services.set(IViewsService, {
     _serviceBrand: undefined,
     openViewContainer,
+    openViewContainerForView,
   } as unknown as IViewsService)
   services.set(IViewDescriptorService, {
     _serviceBrand: undefined,
     setViewCollapsed,
   } as unknown as IViewDescriptorService)
-  return { openViewContainer, setViewCollapsed }
+  return { openViewContainer, openViewContainerForView, setViewCollapsed }
 }
 
 /** Mount the editor on an already-built command service — for the suites that
@@ -457,7 +460,8 @@ describe('PerforceGraphEditor', () => {
     } as unknown as ICommandService)
     services.set(IScmService, makeScmService())
     services.set(IStorageService, makeStorageService())
-    const { openViewContainer, setViewCollapsed } = makeViewServices(services)
+    const { openViewContainer, openViewContainerForView, setViewCollapsed } =
+      makeViewServices(services)
     const { container } = render(
       <ServicesContext.Provider value={new InstantiationService(services)}>
         <PerforceGraphEditor input={{} as never} />
@@ -468,7 +472,9 @@ describe('PerforceGraphEditor', () => {
     fireEvent.click(container.querySelector('[data-id="*"]')!)
     await flush()
 
-    expect(openViewContainer).toHaveBeenCalledWith('workbench.view.scm')
+    // Resolved through the runtime mapping so a moved view keeps rendering.
+    expect(openViewContainerForView).toHaveBeenCalledWith('workbench.view.scm.main')
+    expect(openViewContainer).not.toHaveBeenCalled()
     expect(setViewCollapsed).toHaveBeenCalledWith('workbench.view.scm.main', false)
   })
 

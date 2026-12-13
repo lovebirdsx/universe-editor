@@ -22,6 +22,16 @@
 
 `Tree` 的 `onFocus(source)` 现在区分焦点来源：`mousedown` 聚焦为 `'pointer'`，Tab/程序化聚焦（含 `workbench.view.scm.commitChanges.focus`）为 `'keyboard'`。树在 focus 时播种键盘游标必须走 `seedTreeFocusCursor`（`packages/workbench-ui/src/tree/focusSeed.ts`）：pointer 来源传 `{ reveal: false }`。若裸调 `model.setSelection(...)`，默认 `reveal: true` 会在 mouseup 前把首行滚入视口，虚拟列表随即移走/卸载鼠标下的行，click 落空——症状就是“首次点击滚回顶部且不打开 diff”，之后因树已持有焦点而正常。受影响面：ChangesTree（Commit/Session/Swarm Changes）、Explorer、Outline、Timeline、Remote Targets、Extension Tree View、Swarm Reviews；守护单测 `Tree.test.tsx` + 各视图的 scrollTop 回归。
 
+### 坑 6：视图拖到 Activity Bar 后，图谱方向键选中把 SideBar 切回 SCM
+
+**症状**：Commit Changes 拖到 Activity Bar（即 SideBar 区的新生成容器）后，Git Graph 里用方向键切换提交时视图内容不跟着变、界面切到 SCM；按 Enter 正常；视图留在普通侧栏也正常。
+
+**根因**：本仓库没有 `ViewContainerLocation.ActivityBar`——Activity Bar 只是 SideBar 容器的图标条，拖到上面 = `moveViewToLocation(..., SideBar)` 生成 `workbench.view.generated.sidebar.N`。方向键链路 `useGraphKeyboardNav.moveTo` → `GitGraphEditor.selectFromKeyboard` → `applySelection` → 非 silent `_workbench.showCommitChanges`；`ShowCommitChangesAction` 当时硬编码 `openViewContainer('workbench.view.scm')`，把活动容器切回静态 SCM 容器。`PaneCompositePart` 只渲染活动容器，Commit Changes 随即被卸载。Enter 链路走 `LayoutService.focusView`，它早已按 `IViewDescriptorService.getViewContainerByViewId` 解析运行时容器，所以正常。
+
+**修法与不变量**：`IViewsService` 新增 `openViewContainerForView(viewId)`（`ViewsService` 用已注入的 `IViewDescriptorService` 解析运行时归属）；所有「程序化露出某个 view」的调用点一律用它，`openViewContainer(containerId)` 只接**运行时容器 id**。同批修复了 git/perforce 的 uncommitted/pending 分支、Open Timeline、Output reveal、ErrorLog 自动揭示的可见性判断、Session Changes show/toggle、Explorer/SCM/Extensions/Terminal/Output 的 toggle 判断、Explorer 打开工作区 reveal、`FocusStackService` 聚焦记忆 key（必须按运行时容器记，否则 `_lastFocusedViewForPart` 查错槽）。这些 toggle 还要按**实际承载 part**（运行时 location）显隐，不能写死 `PartId.SideBar` / `Panel`。
+
+守护：`views/__tests__/ViewsService.test.ts`（运行时映射 / 未知 view）、各 action 单测的「视图移动后」用例、e2e `specs/scm/gitGraphReveal.spec.ts` 的 `@regression` 用例（move 到生成容器 → 方向键 → active 容器不变、标题跟随、焦点留在 graph）。
+
 ### 关键参考路径
 
 - `apps/editor/src/renderer/workbench/scm/commitChanges/CommitChangesView.tsx` —— 薄 wrapper（describeFile 注入）

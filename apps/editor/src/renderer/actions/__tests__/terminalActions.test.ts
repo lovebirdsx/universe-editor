@@ -11,9 +11,11 @@ import {
   CommandsRegistry,
   ILayoutService,
   InstantiationService,
+  IViewDescriptorService,
   IViewsService,
   PartId,
   ServiceCollection,
+  ViewContainerLocation,
   registerAction2,
   type IDisposable,
 } from '@universe-editor/platform'
@@ -51,6 +53,8 @@ function harness(
     hasTerminal?: boolean
     panelVisible?: boolean
     activeContainer?: string
+    terminalContainer?: string
+    terminalLocation?: ViewContainerLocation
   } = {},
 ): Harness {
   const hasTerminal = options.hasTerminal ?? true
@@ -63,6 +67,12 @@ function harness(
   const views = {
     getActiveViewContainerId: vi.fn().mockReturnValue(options.activeContainer),
   }
+  const viewDescriptors = {
+    getViewContainerByViewId: vi.fn(() => ({
+      id: options.terminalContainer ?? 'workbench.view.terminal',
+    })),
+    getViewLocationById: vi.fn(() => options.terminalLocation ?? ViewContainerLocation.Panel),
+  }
   const manager = {
     panelTerminals: {
       get: () => (hasTerminal ? [{ id: 't-existing' }] : []),
@@ -74,6 +84,7 @@ function harness(
   const services = new ServiceCollection()
   services.set(ILayoutService, { _serviceBrand: undefined, ...layout } as never)
   services.set(IViewsService, { _serviceBrand: undefined, ...views } as never)
+  services.set(IViewDescriptorService, { _serviceBrand: undefined, ...viewDescriptors } as never)
   services.set(ITerminalManagerService, { _serviceBrand: undefined, ...manager } as never)
   const instantiation = new InstantiationService(services)
   return {
@@ -138,7 +149,20 @@ describe('terminal focus commands', () => {
       activeContainer: 'workbench.view.terminal',
     })
     await run(ToggleTerminalAction)
-    expect(layout.toggleVisible).toHaveBeenCalledWith(PartId.Panel)
+    expect(layout.setVisible).toHaveBeenCalledWith(PartId.Panel, false)
+    expect(layout.focusView).not.toHaveBeenCalled()
+  })
+
+  it('hides the part that actually hosts the terminal after it was moved', async () => {
+    const movedContainer = 'workbench.view.generated.secondarySidebar.1'
+    const { layout, run } = harness({
+      panelVisible: true,
+      activeContainer: movedContainer,
+      terminalContainer: movedContainer,
+      terminalLocation: ViewContainerLocation.SecondarySideBar,
+    })
+    await run(ToggleTerminalAction)
+    expect(layout.setVisible).toHaveBeenCalledWith(PartId.SecondarySideBar, false)
     expect(layout.focusView).not.toHaveBeenCalled()
   })
 

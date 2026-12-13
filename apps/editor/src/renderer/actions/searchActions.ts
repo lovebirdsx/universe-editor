@@ -11,7 +11,6 @@ import {
   IViewsService,
   IWorkspaceService,
   PartId,
-  ViewContainerLocation,
   localize2,
   type ServicesAccessor,
 } from '@universe-editor/platform'
@@ -24,23 +23,13 @@ import { searchSession } from '../workbench/search/searchSession.js'
 import { searchViewState } from '../workbench/search/searchViewState.js'
 import { EXPLORER_FOCUS_WHEN, resolvePrimaryTarget } from './fileActionsCommon.js'
 import { isPartFocusedInActiveDocument } from '../services/focus/partFocus.js'
+import { partIdForViewContainerLocation } from '../services/layout/viewContainerLocation.js'
 
 const SEED_TEXT_MAX_LENGTH = 200
 const SEARCH_VIEW_ID = 'workbench.view.search.results'
 
 interface ISearchViewHost {
   readonly partId: PartId
-}
-
-function partIdForLocation(location: ViewContainerLocation): PartId {
-  switch (location) {
-    case ViewContainerLocation.SideBar:
-      return PartId.SideBar
-    case ViewContainerLocation.SecondarySideBar:
-      return PartId.SecondarySideBar
-    case ViewContainerLocation.Panel:
-      return PartId.Panel
-  }
 }
 
 /**
@@ -56,7 +45,7 @@ function resolveSearchViewHost(
   const containerId = viewDescriptors.getViewContainerByViewId(SEARCH_VIEW_ID)?.id
   const location = viewDescriptors.getViewLocationById(SEARCH_VIEW_ID)
   if (containerId === undefined || location === undefined) return undefined
-  const partId = partIdForLocation(location)
+  const partId = partIdForViewContainerLocation(location)
   if (!layoutService.getVisible(partId)) return undefined
   if (viewsService.getActiveViewContainerId(location) !== containerId) return undefined
   return { partId }

@@ -130,7 +130,13 @@ describe('focus → MRU link (SearchView scenario)', () => {
     tracker = new RendererFocusTrackerService(document)
     const fakeLayout = { getVisible: () => true } as never
     const fakeMemory = { setLastFocusedView: () => {} } as never
-    stack = new FocusStackService(tracker, fakeLayout, fakeMemory)
+    const fakeDescriptors = {
+      getViewContainerByViewId: (viewId: string) => {
+        const view = ViewRegistry.getView(viewId)
+        return view ? { id: view.containerId } : undefined
+      },
+    } as never
+    stack = new FocusStackService(tracker, fakeLayout, fakeMemory, fakeDescriptors)
   })
 
   afterEach(() => {
@@ -163,6 +169,38 @@ describe('focus → MRU link (SearchView scenario)', () => {
       await vi.advanceTimersByTimeAsync(0)
       expect(stack.getTop()?.partId).toBe(PartId.SideBar)
       expect(stack.getTop()?.viewId).toBe(SEARCH_VIEW_ID)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('remembers the view under its runtime container id', async () => {
+    vi.useFakeTimers()
+    try {
+      const movedContainer = 'workbench.view.generated.sidebar.1'
+      const setLastFocusedView = vi.fn()
+      const runtimeStack = new FocusStackService(
+        tracker,
+        { getVisible: () => true } as never,
+        { setLastFocusedView } as never,
+        {
+          getViewContainerByViewId: (id: string) =>
+            id === SEARCH_VIEW_ID ? { id: movedContainer } : undefined,
+        } as never,
+      )
+      try {
+        const { input } = buildViewDom(document, SEARCH_VIEW_ID, {
+          withSearchTestId: true,
+          withInput: true,
+        })
+        input!.dispatchEvent(new FocusEvent('focusin', { bubbles: true, composed: true }))
+        await vi.advanceTimersByTimeAsync(0)
+        // Keyed by the runtime host, not the static registration home — that is
+        // the slot LayoutService._lastFocusedViewForPart reads after a move.
+        expect(setLastFocusedView).toHaveBeenCalledWith(movedContainer, SEARCH_VIEW_ID)
+      } finally {
+        runtimeStack.dispose()
+      }
     } finally {
       vi.useRealTimers()
     }

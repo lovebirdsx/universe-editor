@@ -7,6 +7,7 @@ import {
   ILayoutService,
   IOutputService,
   IQuickInputService,
+  IViewDescriptorService,
   IViewsService,
   InstantiationService,
   LogLevel,
@@ -15,6 +16,7 @@ import {
   NullLogger,
   PartId,
   ServiceCollection,
+  ViewContainerLocation,
   registerAction2,
   type IDisposable,
   type IQuickPickItem,
@@ -26,6 +28,7 @@ import {
   IOutputModelService,
 } from '../../services/output/OutputModelService.js'
 import { OutputService } from '../../services/output/OutputService.js'
+import { OUTPUT_VIEW_ID } from '../../services/output/revealOutputPanel.js'
 import {
   EmitTestErrorLogAction,
   OpenLogsFolderAction,
@@ -33,6 +36,7 @@ import {
   SetLogLevelAction,
   ShowLogsAction,
   ShowOutputChannelAction,
+  ToggleOutputAction,
   ToggleOutputAutoScrollAction,
 } from '../logActions.js'
 
@@ -58,6 +62,7 @@ function makeViewsService() {
   return {
     _serviceBrand: undefined,
     openViewContainer: vi.fn(),
+    openViewContainerForView: vi.fn(() => 'workbench.view.output'),
     getActiveViewContainerId: vi.fn().mockReturnValue(undefined),
     activeContainerByLocation: undefined,
   }
@@ -124,8 +129,9 @@ describe('logActions', () => {
     expect(logFiles.readLogFile).toHaveBeenCalledWith(descriptor.id, 1024 * 1024)
     expect(output.activeChannelName.get()).toBe('Main')
     expect(output.activeChannel?.getText()).toBe('hello log')
-    expect(views.openViewContainer).toHaveBeenCalledWith('workbench.view.output')
-    expect(layout.setVisible).toHaveBeenCalledWith(PartId.Panel, true)
+    expect(views.openViewContainerForView).toHaveBeenCalledWith(OUTPUT_VIEW_ID)
+    expect(layout.focusView).toHaveBeenCalledWith(OUTPUT_VIEW_ID, { source: 'command' })
+    expect(layout.setVisible).not.toHaveBeenCalled()
   })
 
   it('ShowLogsAction does nothing after the user cancels the quick pick', async () => {
@@ -168,7 +174,8 @@ describe('logActions', () => {
     expect(pick).not.toHaveBeenCalled()
     expect(output.activeChannelName.get()).toBe('Logs')
     expect(output.activeChannel?.getText()).toContain('No log files found.')
-    expect(layout.setVisible).toHaveBeenCalledWith(PartId.Panel, true)
+    expect(layout.focusView).toHaveBeenCalledWith(OUTPUT_VIEW_ID, { source: 'command' })
+    expect(layout.setVisible).not.toHaveBeenCalled()
   })
 
   it('OpenLogsFolderAction calls the main-side log files service and appears in Help tools', async () => {
@@ -308,7 +315,8 @@ describe('logActions', () => {
 
     expect(pick).toHaveBeenCalledTimes(1)
     expect(output.activeChannelName.get()).toBe('Console')
-    expect(layout.setVisible).toHaveBeenCalledWith(PartId.Panel, true)
+    expect(layout.focusView).toHaveBeenCalledWith(OUTPUT_VIEW_ID, { source: 'command' })
+    expect(layout.setVisible).not.toHaveBeenCalled()
   })
 
   it('ShowOutputChannelAction does nothing when the user cancels the pick', async () => {
@@ -327,6 +335,84 @@ describe('logActions', () => {
 
     expect(output.activeChannelName.get()).toBe(before)
     expect(layout.setVisible).not.toHaveBeenCalled()
+  })
+
+  describe('ToggleOutputAction', () => {
+    function harness(opts: {
+      visible: boolean
+      activeContainer?: string
+      containerId?: string
+      location?: ViewContainerLocation
+    }) {
+      const layout = {
+        _serviceBrand: undefined,
+        getVisible: vi.fn().mockReturnValue(opts.visible),
+        setVisible: vi.fn(),
+        focusView: vi.fn().mockResolvedValue(true),
+      }
+      const views = {
+        _serviceBrand: undefined,
+        getActiveViewContainerId: vi.fn().mockReturnValue(opts.activeContainer),
+      }
+      const descriptors = {
+        _serviceBrand: undefined,
+        getViewContainerByViewId: vi.fn(() => ({
+          id: opts.containerId ?? 'workbench.view.output',
+        })),
+        getViewLocationById: vi.fn(() => opts.location ?? ViewContainerLocation.Panel),
+      }
+      const services = new ServiceCollection()
+      services.set(ILayoutService, layout as never)
+      services.set(IViewsService, views as never)
+      services.set(IViewDescriptorService, descriptors as never)
+      disposables.push(registerAction2(ToggleOutputAction))
+      return { layout, run: () => runCommand(ToggleOutputAction.ID, services) }
+    }
+
+    it('hides the panel when the Output view is visible and active', async () => {
+      const { layout, run } = harness({ visible: true, activeContainer: 'workbench.view.output' })
+
+      await run()
+
+      expect(layout.setVisible).toHaveBeenCalledWith(PartId.Panel, false)
+      expect(layout.focusView).not.toHaveBeenCalled()
+    })
+
+    it('hides the actual hosting part after the view was moved out of the panel', async () => {
+      const moved = 'workbench.view.generated.secondarySidebar.1'
+      const { layout, run } = harness({
+        visible: true,
+        activeContainer: moved,
+        containerId: moved,
+        location: ViewContainerLocation.SecondarySideBar,
+      })
+
+      await run()
+
+      expect(layout.setVisible).toHaveBeenCalledWith(PartId.SecondarySideBar, false)
+      expect(layout.focusView).not.toHaveBeenCalled()
+    })
+
+    it('focuses the Output view when the panel shows another container', async () => {
+      const { layout, run } = harness({
+        visible: true,
+        activeContainer: 'workbench.view.terminal',
+      })
+
+      await run()
+
+      expect(layout.focusView).toHaveBeenCalledWith(OUTPUT_VIEW_ID, { source: 'command' })
+      expect(layout.setVisible).not.toHaveBeenCalled()
+    })
+
+    it('focuses the Output view when the panel is hidden', async () => {
+      const { layout, run } = harness({ visible: false })
+
+      await run()
+
+      expect(layout.focusView).toHaveBeenCalledWith(OUTPUT_VIEW_ID, { source: 'command' })
+      expect(layout.setVisible).not.toHaveBeenCalled()
+    })
   })
 
   it('ToggleOutputAutoScrollAction flips the shared autoScroll flag', async () => {

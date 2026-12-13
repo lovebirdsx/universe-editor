@@ -7,12 +7,17 @@
 import {
   CommandsRegistry,
   IHostService,
+  ILayoutService,
   ILoggerService,
   INotificationService,
+  IViewDescriptorService,
+  IViewsService,
   InstantiationService,
+  PartId,
   ServiceCollection,
   Severity,
   URI,
+  ViewContainerLocation,
   registerAction2,
   type IHostService as IHostServiceType,
   type ILoggerService as ILoggerServiceType,
@@ -20,6 +25,7 @@ import {
 } from '@universe-editor/platform'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  OpenTimelineAction,
   OpenWithDefaultAppAction,
   RefreshExplorerAction,
   activeEditorSelectionText,
@@ -27,6 +33,7 @@ import {
 import { FileEditorInput } from '../../services/editor/FileEditorInput.js'
 import { FileEditorRegistry } from '../../services/editor/FileEditorRegistry.js'
 import { IExplorerTreeService } from '../../services/explorer/ExplorerTreeService.js'
+import { ITimelineService } from '../../services/timeline/TimelineService.js'
 
 function fakeSelection(text: string, isEmpty = false) {
   return { isEmpty: () => isEmpty, __text: text }
@@ -220,5 +227,76 @@ describe('RefreshExplorerAction', () => {
     expect(refresh).toHaveBeenCalledTimes(1)
     expect(refresh.mock.calls[0]?.[0]?.toString()).toBe(dir.toString())
     expect(refresh.mock.calls[0]?.[1]).toBe(true)
+  })
+})
+
+function runOpenTimeline(options: {
+  containerId?: string
+  location?: ViewContainerLocation
+  collapsed?: boolean
+  activeContainer?: string
+}): {
+  openViewContainer: ReturnType<typeof vi.fn>
+  openViewContainerForView: ReturnType<typeof vi.fn>
+  setVisible: ReturnType<typeof vi.fn>
+  setViewCollapsed: ReturnType<typeof vi.fn>
+  pinUri: ReturnType<typeof vi.fn>
+} {
+  const openViewContainer = vi.fn()
+  const openViewContainerForView = vi.fn(() => options.containerId)
+  const setVisible = vi.fn()
+  const setViewCollapsed = vi.fn()
+  const pinUri = vi.fn()
+  const services = new ServiceCollection()
+  services.set(ILayoutService, { _serviceBrand: undefined, setVisible } as never)
+  services.set(IViewsService, {
+    _serviceBrand: undefined,
+    openViewContainer,
+    openViewContainerForView,
+    getActiveViewContainerId: vi.fn(() => options.activeContainer),
+  } as never)
+  services.set(IViewDescriptorService, {
+    _serviceBrand: undefined,
+    getViewContainerLocation: vi.fn(() => options.location),
+    getViewState: vi.fn(() => ({ collapsed: options.collapsed === true })),
+    setViewCollapsed,
+  } as never)
+  services.set(ITimelineService, { _serviceBrand: undefined, pinUri } as never)
+  const inst = new InstantiationService(services)
+  const registration = registerAction2(OpenTimelineAction)
+  const resource = URI.file('/ws/src/a.ts')
+  inst.invokeFunction((accessor) => {
+    const cmd = CommandsRegistry.getCommand(OpenTimelineAction.ID)!
+    cmd.handler(accessor, { resource: resource.toJSON() })
+  })
+  registration.dispose()
+  return { openViewContainer, openViewContainerForView, setVisible, setViewCollapsed, pinUri }
+}
+
+describe('OpenTimelineAction', () => {
+  it('reveals the part that hosts the Timeline view after it was moved', () => {
+    const timelineContainer = 'workbench.view.generated.secondarySidebar.1'
+    const calls = runOpenTimeline({
+      containerId: timelineContainer,
+      location: ViewContainerLocation.SecondarySideBar,
+      collapsed: true,
+      activeContainer: timelineContainer,
+    })
+
+    expect(calls.openViewContainerForView).toHaveBeenCalledWith('workbench.view.timeline.main')
+    expect(calls.openViewContainer).not.toHaveBeenCalled()
+    expect(calls.setVisible).toHaveBeenCalledWith(PartId.SecondarySideBar, true)
+    expect(calls.setViewCollapsed).toHaveBeenCalledWith('workbench.view.timeline.main', false)
+    expect(calls.pinUri).toHaveBeenCalledTimes(1)
+  })
+
+  it('falls back to the static Explorer container when the view cannot be resolved', () => {
+    const calls = runOpenTimeline({})
+
+    expect(calls.openViewContainerForView).toHaveBeenCalledWith('workbench.view.timeline.main')
+    expect(calls.openViewContainer).toHaveBeenCalledWith('workbench.view.explorer')
+    expect(calls.setVisible).toHaveBeenCalledWith(PartId.SideBar, true)
+    expect(calls.setViewCollapsed).not.toHaveBeenCalled()
+    expect(calls.pinUri).toHaveBeenCalledTimes(1)
   })
 })

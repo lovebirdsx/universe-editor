@@ -23,8 +23,8 @@ import {
   type IFocusEntry,
   type IFocusStackService,
   ILayoutService,
+  IViewDescriptorService,
   PartId,
-  ViewRegistry,
 } from '@universe-editor/platform'
 import { IViewContainerMemoryService } from './ViewContainerMemoryService.js'
 
@@ -50,6 +50,7 @@ export class FocusStackService extends Disposable implements IFocusStackService 
     @IFocusTrackerService tracker: IFocusTrackerService,
     @ILayoutService private readonly _layoutService: ILayoutService,
     @IViewContainerMemoryService private readonly _memory: IViewContainerMemoryService,
+    @IViewDescriptorService private readonly _viewDescriptors: IViewDescriptorService,
   ) {
     super()
     this._register(tracker.onDidFocusChange((e) => this._onFocusChange(e)))
@@ -68,7 +69,10 @@ export class FocusStackService extends Disposable implements IFocusStackService 
     this._entries.unshift({ ...entry, timestamp: Date.now() })
     if (this._entries.length > MAX_DEPTH) this._entries.length = MAX_DEPTH
     if (entry.viewId) {
-      const containerId = ViewRegistry.getView(entry.viewId)?.containerId
+      // Key the memory by the view's runtime container: a view the user dragged
+      // into another container must be remembered there, or
+      // LayoutService._lastFocusedViewForPart looks it up under the wrong id.
+      const containerId = this._viewDescriptors.getViewContainerByViewId(entry.viewId)?.id
       if (containerId) this._memory.setLastFocusedView(containerId, entry.viewId)
     }
     this._onDidChange.fire()

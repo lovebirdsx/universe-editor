@@ -12,9 +12,9 @@ import {
   IHostService,
   IInstantiationService,
   ILayoutService,
+  IViewDescriptorService,
   IViewsService,
   IWorkspaceService,
-  PartId,
   ViewContainerLocation,
   localize2,
   type ExternalTerminalKind,
@@ -23,9 +23,8 @@ import {
 import { FileEditorInput } from '../services/editor/FileEditorInput.js'
 import { TerminalEditorInput } from '../services/editor/TerminalEditorInput.js'
 import { ITerminalManagerService } from '../services/terminal/TerminalManagerService.js'
-import { focusTerminalPanel } from '../services/terminal/terminalPanelFocus.js'
-
-const TERMINAL_CONTAINER_ID = 'workbench.view.terminal'
+import { focusTerminalPanel, TERMINAL_VIEW_ID } from '../services/terminal/terminalPanelFocus.js'
+import { partIdForViewContainerLocation } from '../services/layout/viewContainerLocation.js'
 
 const TERMINAL_KIND_SETTING = 'terminal.external.windowsExec'
 const VALID_KINDS: ReadonlySet<ExternalTerminalKind> = new Set(['wt', 'cmd', 'powershell', 'pwsh'])
@@ -92,10 +91,17 @@ export class ToggleTerminalAction extends Action2 {
   override run(accessor: ServicesAccessor): void {
     const layout = accessor.get(ILayoutService)
     const views = accessor.get(IViewsService)
-    const visible = layout.getVisible(PartId.Panel)
-    const activeId = views.getActiveViewContainerId(ViewContainerLocation.Panel)
-    if (visible && activeId === TERMINAL_CONTAINER_ID) {
-      layout.toggleVisible(PartId.Panel)
+    const viewDescriptors = accessor.get(IViewDescriptorService)
+    // Resolve the Terminal view's runtime host: it may have been dragged out of
+    // the static terminal container / Panel.
+    const containerId = viewDescriptors.getViewContainerByViewId(TERMINAL_VIEW_ID)?.id
+    const location =
+      viewDescriptors.getViewLocationById(TERMINAL_VIEW_ID) ?? ViewContainerLocation.Panel
+    const partId = partIdForViewContainerLocation(location)
+    const visible = layout.getVisible(partId)
+    const activeId = views.getActiveViewContainerId(location)
+    if (visible && containerId !== undefined && activeId === containerId) {
+      layout.setVisible(partId, false)
       return
     }
     focusTerminalPanel(layout)

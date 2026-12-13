@@ -2,10 +2,11 @@ import {
   Disposable,
   ILayoutService,
   IOutputService,
+  IViewDescriptorService,
   IViewsService,
   IWindowsService,
   LogLevel,
-  PartId,
+  ViewContainerLocation,
   type IWorkbenchContribution,
 } from '@universe-editor/platform'
 import {
@@ -13,7 +14,8 @@ import {
   type LogAppendEvent,
   type LogFileDescriptor,
 } from '../../shared/ipc/services.js'
-import { revealOutputPanel } from '../services/output/revealOutputPanel.js'
+import { OUTPUT_VIEW_ID, revealOutputPanel } from '../services/output/revealOutputPanel.js'
+import { partIdForViewContainerLocation } from '../services/layout/viewContainerLocation.js'
 
 const LOG_READ_MAX_BYTES = 1024 * 1024
 
@@ -34,6 +36,7 @@ export class ErrorLogAutoRevealContribution extends Disposable implements IWorkb
     @IOutputService private readonly _output: IOutputService,
     @ILayoutService private readonly _layout: ILayoutService,
     @IViewsService private readonly _views: IViewsService,
+    @IViewDescriptorService private readonly _viewDescriptors: IViewDescriptorService,
     @IWindowsService private readonly _windows: IWindowsService,
   ) {
     super()
@@ -91,10 +94,14 @@ export class ErrorLogAutoRevealContribution extends Disposable implements IWorkb
   }
 
   private async _revealErrorChannel(event: LogAppendEvent): Promise<boolean> {
-    // 面板已可见时不抢 active channel / 焦点（用户可能正盯着面板里的 Output 或
-    // Terminal）。返回 false 不置位 _hasRevealed：one-shot 揭示机会留给面板隐藏
-    // 时到达的第一条 error，而不是被面板常开期间的首条 error 静默消费掉。
-    if (this._layout.getVisible(PartId.Panel)) return false
+    // 视图已可见时不抢 active channel / 焦点（用户可能正盯着Output 或
+    // Terminal）。按运行时位置判断：Output 可能被拖到 Secondary Side Bar 等
+    // 其它 part，写死 Panel 会误判。返回 false 不置位 _hasRevealed：one-shot
+    // 揭示机会留给视图隐藏时到达的第一条 error，而不是被常开期间的首条 error
+    // 静默消费掉。
+    const location =
+      this._viewDescriptors.getViewLocationById(OUTPUT_VIEW_ID) ?? ViewContainerLocation.Panel
+    if (this._layout.getVisible(partIdForViewContainerLocation(location))) return false
 
     const descriptor = await this._findDescriptor(event.channelId)
     if (!descriptor) return false

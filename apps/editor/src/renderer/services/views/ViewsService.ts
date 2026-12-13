@@ -93,6 +93,15 @@ export class ViewsService extends Disposable implements IViewsService {
     this._schedulePersist()
   }
 
+  openViewContainerForView(viewId: string): string | undefined {
+    // Resolve through the runtime mapping: a view the user dragged into a
+    // generated container no longer lives in its static home.
+    const containerId = this._viewDescriptors.getViewContainerByViewId(viewId)?.id
+    if (containerId === undefined) return undefined
+    this.openViewContainer(containerId)
+    return containerId
+  }
+
   closeViewContainer(containerId: string): void {
     const location = this._getLocation(containerId)
     this._activeBeforeDeregister.delete(location)

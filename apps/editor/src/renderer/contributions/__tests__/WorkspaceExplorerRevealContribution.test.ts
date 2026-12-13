@@ -6,12 +6,14 @@ import { describe, expect, it } from 'vitest'
 import {
   Emitter,
   ILayoutService,
+  IViewDescriptorService,
   IViewsService,
   IWorkspaceService,
   InstantiationService,
   PartId,
   ServiceCollection,
   URI,
+  ViewContainerLocation,
   observableValue,
   type IRecentWorkspace,
   type IWorkspace,
@@ -79,8 +81,10 @@ function makeLayoutStub(): {
 function makeViewsStub(activeId?: string): {
   service: (typeof IViewsService)['prototype']
   openContainerCalls: string[]
+  openForViewCalls: string[]
 } {
   const openContainerCalls: string[] = []
+  const openForViewCalls: string[] = []
   let active = activeId
   const service = {
     _serviceBrand: undefined,
@@ -92,21 +96,38 @@ function makeViewsStub(activeId?: string): {
       active = id
       openContainerCalls.push(id)
     },
+    openViewContainerForView: (viewId: string) => {
+      openForViewCalls.push(viewId)
+      return active
+    },
     closeViewContainer: () => {},
     getActiveViewContainerId: () => active,
   } as unknown as (typeof IViewsService)['prototype']
-  return { service, openContainerCalls }
+  return { service, openContainerCalls, openForViewCalls }
+}
+
+function makeViewDescriptorsStub(host?: {
+  id: string
+  location: ViewContainerLocation
+}): (typeof IViewDescriptorService)['prototype'] {
+  return {
+    _serviceBrand: undefined,
+    getViewContainerByViewId: () => (host ? { id: host.id } : undefined),
+    getViewContainerLocation: () => host?.location,
+  } as unknown as (typeof IViewDescriptorService)['prototype']
 }
 
 function makeContribution(
   ws: IWorkspaceServiceType,
   layout: (typeof ILayoutService)['prototype'],
   views: (typeof IViewsService)['prototype'],
+  viewDescriptors: (typeof IViewDescriptorService)['prototype'] = makeViewDescriptorsStub(),
 ): WorkspaceExplorerRevealContribution {
   const services = new ServiceCollection()
   services.set(IWorkspaceService, ws)
   services.set(ILayoutService, layout)
   services.set(IViewsService, views)
+  services.set(IViewDescriptorService, viewDescriptors)
   const inst = new InstantiationService(services)
   return inst.createInstance(WorkspaceExplorerRevealContribution)
 }
@@ -181,6 +202,24 @@ describe('WorkspaceExplorerRevealContribution', () => {
     ws.fireWorkspaceChange({ folder: URI.file('/tmp/myProject'), name: 'myProject' })
 
     expect(openContainerCalls).toContain('workbench.view.explorer')
+
+    contribution.dispose()
+  })
+
+  it('reveals the runtime container after Explorer was moved out of the side bar', () => {
+    const host = {
+      id: 'workbench.view.generated.secondarySidebar.1',
+      location: ViewContainerLocation.SecondarySideBar,
+    }
+    const ws = makeWorkspaceStub()
+    const { service: layout, setVisibleCalls } = makeLayoutStub()
+    const { service: views, openForViewCalls } = makeViewsStub(host.id)
+    const contribution = makeContribution(ws, layout, views, makeViewDescriptorsStub(host))
+
+    ws.fireWorkspaceChange({ folder: URI.file('/tmp/myProject'), name: 'myProject' })
+
+    expect(setVisibleCalls).toContainEqual({ part: PartId.SecondarySideBar, visible: true })
+    expect(openForViewCalls).toContain('workbench.view.explorer.tree')
 
     contribution.dispose()
   })

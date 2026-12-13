@@ -113,6 +113,7 @@ function renderEditor(pendingCount = 0) {
     }
   })
   const openViewContainer = vi.fn()
+  const openViewContainerForView = vi.fn(() => 'workbench.view.scm')
   const setViewCollapsed = vi.fn()
   const services = new ServiceCollection()
   services.set(ICommandService, {
@@ -138,6 +139,7 @@ function renderEditor(pendingCount = 0) {
   services.set(IViewsService, {
     _serviceBrand: undefined,
     openViewContainer,
+    openViewContainerForView,
   } as unknown as IViewsService)
   services.set(IViewDescriptorService, {
     _serviceBrand: undefined,
@@ -148,7 +150,7 @@ function renderEditor(pendingCount = 0) {
       <PerforceGraphEditor input={{} as never} />
     </ServicesContext.Provider>,
   )
-  return { executeCommand, openViewContainer, setViewCollapsed, ...utils }
+  return { executeCommand, openViewContainer, openViewContainerForView, setViewCollapsed, ...utils }
 }
 
 async function flush(): Promise<void> {
@@ -408,7 +410,7 @@ describe('PerforceGraphEditor Ctrl+Enter context menu', () => {
   })
 
   it('opens no menu for the pending-changes node', async () => {
-    const { container } = renderEditor(2)
+    const { container, openViewContainerForView, setViewCollapsed } = renderEditor(2)
     await flush()
 
     const body = scrollBody(container)
@@ -416,6 +418,10 @@ describe('PerforceGraphEditor Ctrl+Enter context menu', () => {
     fireEvent.keyDown(body, { key: 'ArrowUp' })
     await flush()
     expect(perforceGraphViewState.selection).toEqual(['*'])
+    // Selection still bridges to the SCM main view — through the runtime mapping
+    // so a moved view stays mounted (previously this threw and was swallowed).
+    expect(openViewContainerForView).toHaveBeenCalledWith('workbench.view.scm.main')
+    expect(setViewCollapsed).toHaveBeenCalledWith('workbench.view.scm.main', false)
     fireEvent.keyDown(body, { key: 'Enter', ctrlKey: true })
     await flush()
     expect(openMenu()).toBeNull()

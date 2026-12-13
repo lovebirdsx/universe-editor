@@ -4,6 +4,7 @@ import {
   ContextKeyService,
   IContextKeyService,
   ILayoutService,
+  IViewDescriptorService,
   IViewsService,
   InstantiationService,
   KeybindingsRegistry,
@@ -11,16 +12,32 @@ import {
   MenuRegistry,
   PartId,
   ServiceCollection,
+  ViewContainerLocation,
   registerAction2,
   type IDisposable,
 } from '@universe-editor/platform'
 import {
   ShowExplorerAction,
   ShowExtensionsViewAction,
+  ShowScmAction,
   TogglePanelAction,
   ToggleSecondarySidebarVisibilityAction,
   ToggleSidebarVisibilityAction,
 } from '../../actions/layoutActions.js'
+
+/** No runtime override: the static fallback container is used. */
+function stubViewDescriptors(
+  containerId?: string,
+  location = ViewContainerLocation.SideBar,
+): never {
+  return {
+    _serviceBrand: undefined,
+    getViewContainerByViewId: vi.fn(() =>
+      containerId === undefined ? undefined : { id: containerId },
+    ),
+    getViewContainerLocation: vi.fn(() => location),
+  } as never
+}
 
 describe('Built-in layout Action2s', () => {
   const disposables: IDisposable[] = []
@@ -185,6 +202,7 @@ describe('ShowExplorerAction', () => {
     const services = new ServiceCollection()
     services.set(ILayoutService, layout.mock)
     services.set(IViewsService, views.mock)
+    services.set(IViewDescriptorService, stubViewDescriptors())
     const inst = new InstantiationService(services)
     disposables.push(registerAction2(ShowExplorerAction))
 
@@ -204,6 +222,7 @@ describe('ShowExplorerAction', () => {
     const services = new ServiceCollection()
     services.set(ILayoutService, layout.mock)
     services.set(IViewsService, views.mock)
+    services.set(IViewDescriptorService, stubViewDescriptors())
     const inst = new InstantiationService(services)
     disposables.push(registerAction2(ShowExplorerAction))
 
@@ -223,6 +242,7 @@ describe('ShowExplorerAction', () => {
     const services = new ServiceCollection()
     services.set(ILayoutService, layout.mock)
     services.set(IViewsService, views.mock)
+    services.set(IViewDescriptorService, stubViewDescriptors())
     const inst = new InstantiationService(services)
     disposables.push(registerAction2(ShowExplorerAction))
 
@@ -234,12 +254,35 @@ describe('ShowExplorerAction', () => {
     expect(layout.focusView).not.toHaveBeenCalled()
   })
 
+  it('run() hides the part that actually hosts the view after it was moved', async () => {
+    const movedContainer = 'workbench.view.generated.secondarySidebar.1'
+    const layout = makeLayoutService(true, true)
+    const views = makeViewsService(movedContainer)
+    const services = new ServiceCollection()
+    services.set(ILayoutService, layout.mock)
+    services.set(IViewsService, views.mock)
+    services.set(
+      IViewDescriptorService,
+      stubViewDescriptors(movedContainer, ViewContainerLocation.SecondarySideBar),
+    )
+    const inst = new InstantiationService(services)
+    disposables.push(registerAction2(ShowExplorerAction))
+
+    await inst.invokeFunction((accessor) => {
+      return CommandsRegistry.getCommand(ShowExplorerAction.ID)!.handler(accessor)
+    })
+
+    expect(layout.setVisible).toHaveBeenCalledWith(PartId.SecondarySideBar, false)
+    expect(layout.focusView).not.toHaveBeenCalled()
+  })
+
   it('run() calls focusView when SideBar is visible with a different container', async () => {
     const layout = makeLayoutService(true, false)
     const views = makeViewsService('workbench.view.search')
     const services = new ServiceCollection()
     services.set(ILayoutService, layout.mock)
     services.set(IViewsService, views.mock)
+    services.set(IViewDescriptorService, stubViewDescriptors())
     const inst = new InstantiationService(services)
     disposables.push(registerAction2(ShowExplorerAction))
 
@@ -303,6 +346,7 @@ describe('ShowExtensionsViewAction', () => {
     const services = new ServiceCollection()
     services.set(ILayoutService, layout.mock)
     services.set(IViewsService, views.mock)
+    services.set(IViewDescriptorService, stubViewDescriptors())
     const inst = new InstantiationService(services)
     disposables.push(registerAction2(ShowExtensionsViewAction))
 
@@ -322,6 +366,7 @@ describe('ShowExtensionsViewAction', () => {
     const services = new ServiceCollection()
     services.set(ILayoutService, layout.mock)
     services.set(IViewsService, views.mock)
+    services.set(IViewDescriptorService, stubViewDescriptors())
     const inst = new InstantiationService(services)
     disposables.push(registerAction2(ShowExtensionsViewAction))
 
@@ -339,6 +384,7 @@ describe('ShowExtensionsViewAction', () => {
     const services = new ServiceCollection()
     services.set(ILayoutService, layout.mock)
     services.set(IViewsService, views.mock)
+    services.set(IViewDescriptorService, stubViewDescriptors())
     const inst = new InstantiationService(services)
     disposables.push(registerAction2(ShowExtensionsViewAction))
 
@@ -350,5 +396,59 @@ describe('ShowExtensionsViewAction', () => {
       source: 'command',
     })
     expect(layout.setVisible).not.toHaveBeenCalled()
+  })
+})
+
+describe('ShowScmAction', () => {
+  const disposables: IDisposable[] = []
+  afterEach(() => {
+    while (disposables.length > 0) disposables.pop()?.dispose()
+  })
+
+  function makeHarness(activeContainer: string, descriptors: never) {
+    const layout = {
+      getVisible: vi.fn(() => true),
+      setVisible: vi.fn(),
+      getPart: vi.fn(() => ({ focus: vi.fn(), isFocused: vi.fn(() => true) })),
+      focusView: vi.fn().mockResolvedValue(true),
+    }
+    const services = new ServiceCollection()
+    services.set(ILayoutService, layout as never)
+    services.set(IViewsService, {
+      _serviceBrand: undefined,
+      getActiveViewContainerId: vi.fn(() => activeContainer),
+    } as never)
+    services.set(IViewDescriptorService, descriptors)
+    disposables.push(registerAction2(ShowScmAction))
+    const inst = new InstantiationService(services)
+    return {
+      layout,
+      run: () =>
+        inst.invokeFunction((accessor) => {
+          return CommandsRegistry.getCommand(ShowScmAction.ID)!.handler(accessor)
+        }),
+    }
+  }
+
+  it('run() hides SideBar when visible with SCM active and focused', async () => {
+    const { layout, run } = makeHarness('workbench.view.scm', stubViewDescriptors())
+
+    await run()
+
+    expect(layout.setVisible).toHaveBeenCalledWith(PartId.SideBar, false)
+    expect(layout.focusView).not.toHaveBeenCalled()
+  })
+
+  it('run() hides the part that actually hosts the SCM view after it was moved', async () => {
+    const movedContainer = 'workbench.view.generated.secondarySidebar.1'
+    const { layout, run } = makeHarness(
+      movedContainer,
+      stubViewDescriptors(movedContainer, ViewContainerLocation.SecondarySideBar),
+    )
+
+    await run()
+
+    expect(layout.setVisible).toHaveBeenCalledWith(PartId.SecondarySideBar, false)
+    expect(layout.focusView).not.toHaveBeenCalled()
   })
 })

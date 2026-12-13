@@ -38,8 +38,19 @@ const stubViewDescriptors = {
 function makeService(
   storage: IStorageService = stubStorage,
   workspace: IWorkspaceService = stubWorkspace,
+  viewDescriptors: IViewDescriptorService = stubViewDescriptors,
 ): ViewsService {
-  return new ViewsService(storage, workspace, stubViewDescriptors)
+  return new ViewsService(storage, workspace, viewDescriptors)
+}
+
+function descriptorsWithHost(viewId: string, containerId: string): IViewDescriptorService {
+  return {
+    ...stubViewDescriptors,
+    getViewContainerByViewId: (id: string) =>
+      id === viewId ? ({ id: containerId } as never) : undefined,
+    getViewContainerLocation: (id: string) =>
+      id === containerId ? ViewContainerLocation.SideBar : undefined,
+  } as unknown as IViewDescriptorService
 }
 
 describe('ViewsService', () => {
@@ -54,6 +65,34 @@ describe('ViewsService', () => {
     svc.openViewContainer('explorer')
     svc.openViewContainer('search')
     expect(svc.getActiveViewContainerId(ViewContainerLocation.SideBar)).toBe('search')
+  })
+
+  it('openViewContainerForView opens the runtime container that hosts the view', () => {
+    const svc = makeService(
+      undefined,
+      undefined,
+      descriptorsWithHost('test.view', 'workbench.view.generated.sidebar.1'),
+    )
+
+    expect(svc.openViewContainerForView('test.view')).toBe('workbench.view.generated.sidebar.1')
+    expect(svc.getActiveViewContainerId(ViewContainerLocation.SideBar)).toBe(
+      'workbench.view.generated.sidebar.1',
+    )
+  })
+
+  it('openViewContainerForView follows the runtime mapping, not the static home', () => {
+    const svc = makeService(undefined, undefined, descriptorsWithHost('test.view', 'test.host'))
+
+    svc.openViewContainerForView('test.view')
+    expect(svc.getActiveViewContainerId(ViewContainerLocation.SideBar)).toBe('test.host')
+  })
+
+  it('openViewContainerForView returns undefined and keeps the active container for an unknown view', () => {
+    const svc = makeService(undefined, undefined, descriptorsWithHost('test.known', 'test.host'))
+    svc.openViewContainer('explorer')
+
+    expect(svc.openViewContainerForView('test.unknown')).toBeUndefined()
+    expect(svc.getActiveViewContainerId(ViewContainerLocation.SideBar)).toBe('explorer')
   })
 
   it('closeViewContainer clears active when matching, otherwise no-op', () => {

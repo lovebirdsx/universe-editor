@@ -17,7 +17,6 @@ import {
   IViewsService,
   IWorkspaceService,
   MenuId,
-  PartId,
   Severity,
   URI,
   ViewContainerLocation,
@@ -35,6 +34,7 @@ import { openResourceForRead } from '../services/resourcePreview/openResourcePre
 import { IWindowFocusService } from '../services/windows/windowFocusService.js'
 import { ensureSideGroup } from '../services/editor/openToSide.js'
 import { isPartFocusedInActiveDocument } from '../services/focus/partFocus.js'
+import { partIdForViewContainerLocation } from '../services/layout/viewContainerLocation.js'
 import { toPngBase64 } from '../services/acp/promptImage.js'
 import { copyMessageAsImage } from '../workbench/agents/messageImageCopy.js'
 import { findByStickyKey } from '../workbench/agents/stickyScroll.js'
@@ -329,14 +329,21 @@ export class ShowAcpSessionChangesAction extends Action2 {
       accessor.get(IAcpSessionService).setActive(target.editor.sessionId)
     }
 
-    // Explorer-style toggle: re-invoking while the view holds focus hides the sidebar.
+    // The view can be dragged into another container / part, so resolve its
+    // runtime host instead of assuming the static Session Changes container.
+    const containerId =
+      viewDescriptorService.getViewContainerByViewId(SESSION_CHANGES_VIEW_ID)?.id ??
+      SESSION_CHANGES_CONTAINER_ID
+    const location =
+      viewDescriptorService.getViewContainerLocation(containerId) ?? ViewContainerLocation.SideBar
+    const partId = partIdForViewContainerLocation(location)
+    // Explorer-style toggle: re-invoking while the view holds focus hides its part.
     if (
-      layoutService.getVisible(PartId.SideBar) &&
-      viewsService.getActiveViewContainerId(ViewContainerLocation.SideBar) ===
-        SESSION_CHANGES_CONTAINER_ID &&
-      isPartFocusedInActiveDocument(layoutService, PartId.SideBar)
+      layoutService.getVisible(partId) &&
+      viewsService.getActiveViewContainerId(location) === containerId &&
+      isPartFocusedInActiveDocument(layoutService, partId)
     ) {
-      layoutService.setVisible(PartId.SideBar, false)
+      layoutService.setVisible(partId, false)
       return
     }
     await showSessionChangesView(layoutService, viewsService, viewDescriptorService)
@@ -356,7 +363,7 @@ async function showSessionChangesView(
   viewsService: IViewsService,
   viewDescriptorService: IViewDescriptorService,
 ): Promise<void> {
-  viewsService.openViewContainer(SESSION_CHANGES_CONTAINER_ID)
+  viewsService.openViewContainerForView(SESSION_CHANGES_VIEW_ID)
   viewDescriptorService.setViewCollapsed(SESSION_CHANGES_VIEW_ID, false)
   await layoutService.focusView(SESSION_CHANGES_VIEW_ID, { source: 'command' })
 }
