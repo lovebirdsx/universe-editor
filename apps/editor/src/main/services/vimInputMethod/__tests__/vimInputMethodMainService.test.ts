@@ -5,6 +5,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
   VimInputMethodMainService,
+  VimInputMethodSharedState,
   WM_INPUTLANGCHANGE,
   type InputMethodTrackedWindow,
   type Win32Imports,
@@ -14,7 +15,21 @@ function createFakeWindow(initialFocused = true) {
   let focused = initialFocused
   let destroyed = false
   const hooks = new Map<number, (wParam: Buffer, lParam: Buffer) => void>()
-  const closedListeners = new Set<() => void>()
+  const listeners = new Map<string, Set<() => void>>()
+  const addListener = (event: string, cb: () => void): void => {
+    let set = listeners.get(event)
+    if (set === undefined) {
+      set = new Set()
+      listeners.set(event, set)
+    }
+    set.add(cb)
+  }
+  const removeListener = (event: string, cb: () => void): void => {
+    listeners.get(event)?.delete(cb)
+  }
+  const emit = (event: string): void => {
+    for (const cb of [...(listeners.get(event) ?? [])]) cb()
+  }
   const win: InputMethodTrackedWindow = {
     hookWindowMessage: vi.fn((msg, cb) => {
       hooks.set(msg, cb)
@@ -24,12 +39,16 @@ function createFakeWindow(initialFocused = true) {
     }),
     isDestroyed: () => destroyed,
     isFocused: () => focused,
-    once: vi.fn((_event, cb) => {
-      closedListeners.add(cb)
+    on: vi.fn((event: 'focus' | 'blur' | 'closed', cb: () => void) => {
+      addListener(event, cb)
       return win
     }),
-    removeListener: vi.fn((_event, cb) => {
-      closedListeners.delete(cb)
+    once: vi.fn((event: 'closed', cb: () => void) => {
+      addListener(event, cb)
+      return win
+    }),
+    removeListener: vi.fn((event: 'focus' | 'blur' | 'closed', cb: () => void) => {
+      removeListener(event, cb)
       return win
     }),
   }
@@ -38,12 +57,20 @@ function createFakeWindow(initialFocused = true) {
     setFocused(next: boolean) {
       focused = next
     },
+    emitFocus() {
+      focused = true
+      emit('focus')
+    },
+    emitBlur() {
+      focused = false
+      emit('blur')
+    },
     emitLanguageChange() {
       hooks.get(WM_INPUTLANGCHANGE)?.(Buffer.alloc(8), Buffer.alloc(8))
     },
     close() {
       destroyed = true
-      for (const cb of [...closedListeners]) cb()
+      emit('closed')
     },
     isHooked: () => hooks.has(WM_INPUTLANGCHANGE),
   }
@@ -818,6 +845,197 @@ describe('VimInputMethodMainService', () => {
       service.dispose()
       expect(second.win.unhookWindowMessage).toHaveBeenCalledTimes(1)
       expect(second.isHooked()).toBe(false)
+    })
+  })
+
+  describe('cross-window shared state', () => {
+    const flushAsync = () => new Promise((resolve) => setTimeout(resolve, 0))
+
+    function createSharedHarness() {
+      let layout = ZH_CN_HKL
+      const api = createApi({
+        GetKeyboardLayout: () => layout,
+        PostMessageW: (...args: number[]) => {
+          layout = args[3]!
+          return 1
+        },
+      })
+      const shared = new VimInputMethodSharedState()
+      const serviceA = new VimInputMethodMainService(
+        createLogger(),
+        async () => api,
+        undefined,
+        shared,
+      )
+      const serviceB = new VimInputMethodMainService(
+        createLogger(),
+        async () => api,
+        undefined,
+        shared,
+      )
+      const windowA = createFakeWindow(false)
+      const windowB = createFakeWindow(false)
+      serviceA.trackWindow(windowA.win)
+      serviceB.trackWindow(windowB.win)
+      return {
+        shared,
+        serviceA,
+        serviceB,
+        windowA,
+        windowB,
+        layout: () => layout,
+      }
+    }
+
+    it('keeps a background restore from clobbering the focused window English', async () => {
+      const h = createSharedHarness()
+      h.windowA.emitFocus()
+      await expect(h.serviceA.switchToEnglish()).resolves.toBe(true)
+      expect(h.layout()).toBe(EN_US_HKL)
+
+      // B is native by expectation but is not focused: its restore is a no-op.
+      await h.serviceB.restore()
+      expect(h.layout()).toBe(EN_US_HKL)
+      expect(h.shared.desiredByOwner.get(h.serviceB)).toBe('native')
+
+      // Focusing B restores the Chinese layout A saved when it switched.
+      h.windowB.emitFocus()
+      await flushAsync()
+      expect(h.layout()).toBe(ZH_CN_HKL)
+
+      // Back to A: its English expectation is reapplied.
+      h.windowA.emitFocus()
+      await flushAsync()
+      expect(h.layout()).toBe(EN_US_HKL)
+
+      h.serviceA.dispose()
+      h.serviceB.dispose()
+    })
+
+    it('gives English back when the app loses focus and reapplies it on return', async () => {
+      const h = createSharedHarness()
+      h.windowA.emitFocus()
+      await h.serviceA.switchToEnglish()
+      expect(h.layout()).toBe(EN_US_HKL)
+
+      h.windowA.emitBlur()
+      await flushAsync()
+      expect(h.layout()).toBe(ZH_CN_HKL)
+
+      h.windowA.emitFocus()
+      await flushAsync()
+      expect(h.layout()).toBe(EN_US_HKL)
+
+      h.serviceA.dispose()
+      h.serviceB.dispose()
+    })
+
+    it('keeps the saved method across an app blur while suspended', async () => {
+      const h = createSharedHarness()
+      h.windowA.emitFocus()
+      await h.serviceA.switchToEnglish()
+      await h.serviceA.suspend()
+      expect(h.shared.saved).not.toBeNull()
+
+      h.windowA.emitBlur()
+      await flushAsync()
+      expect(h.layout()).toBe(ZH_CN_HKL)
+
+      h.windowA.emitFocus()
+      await flushAsync()
+      expect(h.layout()).toBe(EN_US_HKL)
+
+      await h.serviceA.restore()
+      expect(h.layout()).toBe(ZH_CN_HKL)
+
+      h.serviceA.dispose()
+      h.serviceB.dispose()
+    })
+
+    it('defers a queued English switch when another window takes focus', async () => {
+      let layout = ZH_CN_HKL
+      const api = createApi({
+        GetKeyboardLayout: () => layout,
+        PostMessageW: (...args: number[]) => {
+          layout = args[3]!
+          return 1
+        },
+      })
+      let releaseApi!: () => void
+      const apiGate = new Promise<void>((resolve) => {
+        releaseApi = resolve
+      })
+      const shared = new VimInputMethodSharedState()
+      const serviceA = new VimInputMethodMainService(
+        createLogger(),
+        async () => {
+          await apiGate
+          return api
+        },
+        undefined,
+        shared,
+      )
+      const serviceB = new VimInputMethodMainService(
+        createLogger(),
+        async () => api,
+        undefined,
+        shared,
+      )
+      const windowA = createFakeWindow(false)
+      const windowB = createFakeWindow(false)
+      serviceA.trackWindow(windowA.win)
+      serviceB.trackWindow(windowB.win)
+
+      windowA.emitFocus()
+      const switching = serviceA.switchToEnglish()
+      // Let the queued task reach the async API load before focus moves.
+      await Promise.resolve()
+      windowB.emitFocus()
+      expect(shared.focusedOwner).toBe(serviceB)
+      releaseApi()
+      await expect(switching).resolves.toBe(true)
+      expect(layout).toBe(ZH_CN_HKL)
+      expect(shared.desiredByOwner.get(serviceA)).toBe('english')
+
+      // Returning to A replays the intent that was registered while it waited.
+      windowA.emitFocus()
+      await flushAsync()
+      expect(layout).toBe(EN_US_HKL)
+
+      serviceA.dispose()
+      serviceB.dispose()
+    })
+
+    it('registers a background switch without touching the OS until focused', async () => {
+      const h = createSharedHarness()
+      h.windowA.emitFocus()
+      await expect(h.serviceB.switchToEnglish()).resolves.toBe(true)
+      expect(h.layout()).toBe(ZH_CN_HKL)
+      expect(h.shared.desiredByOwner.get(h.serviceB)).toBe('english')
+
+      h.windowB.emitFocus()
+      await flushAsync()
+      expect(h.layout()).toBe(EN_US_HKL)
+
+      h.serviceA.dispose()
+      h.serviceB.dispose()
+    })
+
+    it('clears its desired state on dispose without dropping the shared baseline', async () => {
+      const h = createSharedHarness()
+      h.windowA.emitFocus()
+      await h.serviceA.switchToEnglish()
+
+      h.serviceA.dispose()
+      expect(h.shared.desiredByOwner.has(h.serviceA)).toBe(false)
+      expect(h.shared.saved).not.toBeNull()
+
+      // The remaining window can still restore the saved baseline.
+      h.windowB.emitFocus()
+      await h.serviceB.restore()
+      expect(h.layout()).toBe(ZH_CN_HKL)
+
+      h.serviceB.dispose()
     })
   })
 })

@@ -8,6 +8,7 @@ import { combinedDisposable, ShutdownReason, URI } from '@universe-editor/platfo
 import { getTempRoot } from '@universe-editor/temp-root'
 import { windowOwner } from '@universe-editor/node-services'
 import { processLifecycle } from '../../process/processLifecycle.js'
+import { VimInputMethodSharedState } from '../../vimInputMethod/vimInputMethodMainService.js'
 import type { IWorkspaceFolderOpenGuard } from '../../workspace/folderOpenGuard.js'
 
 // --- Mock IPC bootstrap ---
@@ -242,6 +243,7 @@ function makeOpts() {
       exchangeRate: {} as never,
       resourceAccess: {} as never,
       environmentSnapshot: {} as never,
+      vimInputMethodState: new VimInputMethodSharedState(),
       errorSink: { recordLocal: vi.fn() } as never,
       diagnostics: { invalidateWindowRenderer: () => {} } as never,
       issueReporter: {} as never,

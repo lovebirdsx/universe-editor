@@ -149,6 +149,15 @@
 - 终端搜索框（`/`、`?`）聚焦时保持原生输入法，关闭搜索返回终端后会再切一次英文。
 - 仅 Windows 生效；与 `vim.autoSwitchInputMethod`（终端 Normal Mode 的英文锁定）相互独立，关闭本项不影响 Normal Mode 的切英文行为。
 
+### 打开 Quick Pick 时切英文（Windows）
+
+`quickInput.autoSwitchInputMethod`（默认 `true`）控制筛选型 Quick Pick（命令面板、文件/符号搜索、路径输入等）打开时是否把系统输入法切到英文。
+
+- 只覆盖带筛选列表的 picker；重命名、提交信息等自由文本输入框保持原输入法。
+- 切到英文后**不锁定**：按 `Shift` 仍可切回中文，编辑器不会拉回。
+- 关闭 Quick Pick 后恢复打开前的输入法；若打开前 Vim Normal 正持有英文，则仍回到英文。
+- 仅 Windows 生效。
+
 ## 自动保存
 
 编辑器支持三种保存时机，用 `files.autoSave` 配置：

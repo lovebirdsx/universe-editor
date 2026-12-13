@@ -6,7 +6,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { resetVimInputMethodForTests } from '../vimInputMethod.js'
+import { resetVimInputMethodForTests } from '../../../../services/inputMethod/vimInputMethod.js'
 import { getVimRegister, resetVimRegisterForTests } from '../vimRegisters.js'
 import { resetVimSessionForTests } from '../vimSession.js'
 import { createVimHarness } from './fakeVimEditor.js'

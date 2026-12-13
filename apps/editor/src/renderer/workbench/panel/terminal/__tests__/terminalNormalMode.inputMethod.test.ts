@@ -13,7 +13,7 @@ import type { VimSurfaceMode } from '@universe-editor/workbench-ui'
 import {
   requestInputMethod,
   resetVimInputMethodForTests,
-} from '../../../editor/vim/vimInputMethod.js'
+} from '../../../../services/inputMethod/vimInputMethod.js'
 import {
   TerminalNormalModeController,
   type TerminalNormalModeTarget,

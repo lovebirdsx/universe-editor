@@ -5,15 +5,16 @@
  *  suppress IME composition, so Normal mode leaves the input method instead: main
  *  switches the focused window to English there and Insert mode restores it.
  *
- *  Main keeps one saved input method per window (`VimInputMethodMainService.saved`),
- *  so ownership is tracked at the same granularity here — a per-controller copy
- *  would let a newly mounted editor group restore Chinese under the focused
- *  group's feet. Every caller identifies itself with an `owner` token: only the
- *  current holder of English can hand it back, so a background editor reacting to
- *  a config change cannot cancel the focused surface's English.
+ *  Main shares the saved input method and the English lock across all windows
+ *  (Windows keeps the input language per UI thread), so ownership is tracked once
+ *  per renderer — a per-controller copy would let a newly mounted editor group
+ *  restore Chinese under the focused group's feet. Every caller identifies itself
+ *  with an `owner` token: only the current holder of English can hand it back, so
+ *  a background editor reacting to a config change cannot cancel the focused
+ *  surface's English.
  *--------------------------------------------------------------------------------------------*/
 
-import type { IVimInputMethodService } from '../../../../shared/ipc/vimInputMethodService.js'
+import type { IVimInputMethodService } from '../../../shared/ipc/vimInputMethodService.js'
 
 export type VimInputMethodTarget = 'english' | 'native'
 
@@ -28,6 +29,13 @@ let englishOwner: VimInputMethodOwner | null = null
 let suspendedBy: VimInputMethodOwner | null = null
 let reassertQueued = false
 let inputMethodChain: Promise<void> = Promise.resolve()
+/** Surfaces (currently Quick Pick) that borrow English without owning the lock. */
+const borrowers = new Set<VimInputMethodOwner>()
+let borrowSession: {
+  readonly previousOwner: VimInputMethodOwner | null
+  readonly previousState: InputMethodState
+  readonly previousSuspender: VimInputMethodOwner | null
+} | null = null
 
 /**
  * Ask main for `desired` on behalf of `owner`. `english` takes the window-wide
@@ -89,6 +97,73 @@ export function suspendInputMethod(
           console.debug('[vim] input method restore failed', restoreError)
         })
     })
+}
+
+/**
+ * Take English for a surface that only needs it while it is open (Quick Pick).
+ * Unlike `requestInputMethod('english')`, the lock is dropped right away so the
+ * user can still switch to Chinese by hand. The input method active before the
+ * first borrow is remembered for {@link returnInputMethod}.
+ */
+export function borrowInputMethod(
+  owner: VimInputMethodOwner,
+  service: IVimInputMethodService,
+): void {
+  if (borrowers.has(owner)) return
+  if (borrowers.size === 0) {
+    borrowSession = {
+      previousOwner: englishOwner,
+      previousState: inputMethodState,
+      previousSuspender: suspendedBy,
+    }
+  }
+  borrowers.add(owner)
+  // Another surface (the flash pattern box, terminal Insert) already has English
+  // active without the lock. Take the suspension over: otherwise that surface's
+  // focus-out release would restore Chinese while the picker is open.
+  if (inputMethodState === 'suspended' && suspendedBy !== null && !borrowers.has(suspendedBy)) {
+    requestInputMethod(owner, service, 'english')
+    suspendInputMethod(owner, service)
+    return
+  }
+  // Nested borrower: the outermost one already claimed and suspended English.
+  if (inputMethodState === 'suspended') return
+  // Claim English first (no IPC when it already is), then suspend to release
+  // the lock while keeping main's saved method for the eventual return.
+  requestInputMethod(owner, service, 'english')
+  suspendInputMethod(owner, service)
+}
+
+/**
+ * Give back what {@link borrowInputMethod} took. Only the last borrower
+ * restores, so nested surfaces do not fight over the saved input method.
+ */
+export function returnInputMethod(
+  owner: VimInputMethodOwner,
+  service: IVimInputMethodService,
+): void {
+  if (!borrowers.delete(owner)) return
+  if (borrowers.size > 0) return
+  const session = borrowSession
+  borrowSession = null
+  if (session === null) return
+  // We borrowed from a suspension owned by another surface. Hand it back so that
+  // surface's own release restores exactly as if the picker had never opened.
+  if (session.previousState === 'suspended') {
+    if (session.previousSuspender !== null) {
+      inputMethodState = 'suspended'
+      suspendedBy = session.previousSuspender
+      englishOwner = null
+      return
+    }
+    requestInputMethod(owner, service, 'native')
+    return
+  }
+  if (session.previousOwner !== null) {
+    requestInputMethod(session.previousOwner, service, 'english')
+    return
+  }
+  requestInputMethod(owner, service, 'native')
 }
 
 /**
@@ -171,4 +246,6 @@ export function resetVimInputMethodForTests(): void {
   suspendedBy = null
   reassertQueued = false
   inputMethodChain = Promise.resolve()
+  borrowers.clear()
+  borrowSession = null
 }

@@ -47,7 +47,7 @@ import {
   releaseInputMethod,
   requestInputMethod,
   suspendInputMethod,
-} from './vimInputMethod.js'
+} from '../../../services/inputMethod/vimInputMethod.js'
 import { consumeEvent, isImeKeyEvent, toVimKeyInput } from './vimKeyUtils.js'
 import {
   buildPrefixTables,

@@ -8,7 +8,7 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createTextEditor, createVimHarness } from './fakeVimEditor.js'
-import { resetVimInputMethodForTests } from '../vimInputMethod.js'
+import { resetVimInputMethodForTests } from '../../../../services/inputMethod/vimInputMethod.js'
 import { resetVimSessionForTests } from '../vimSession.js'
 import type { VimEditorSelection } from '../vimTypes.js'
 import type { FlashEditorEntry } from '../flash/flashHost.js'

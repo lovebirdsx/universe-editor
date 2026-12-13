@@ -1561,6 +1561,9 @@ export const ZH_CN_MESSAGES: MessageMap = {
     '控制编辑器是否自动检查更新。none：从不；manual：仅通过命令；start：启动后不久检查一次；default：启动时检查并周期检查。标记为紧急的版本会在 start / default 下于后台自动下载，正常退出时安装。',
   'settings.workbench.chat.virtualizationThreshold.description':
     'Agent 会话时间线项超过此数量时启用虚拟滚动。',
+  'settings.quickInput': '快速输入',
+  'settings.quickInput.autoSwitchInputMethod.description':
+    '打开筛选型 Quick Pick（命令面板、文件/符号搜索、路径输入等）时把系统输入法切到英文；自由文本输入框保持原输入法。仍可按 Shift 切回中文，关闭后恢复打开前的输入法。仅 Windows 生效。',
   'settings.workbench.colorTheme.description': '工作台颜色主题。',
   'settings.workbench.fontFamily.description': '控制工作台 UI 字体。',
   'settings.workbench.tree.virtualizationThreshold.description':

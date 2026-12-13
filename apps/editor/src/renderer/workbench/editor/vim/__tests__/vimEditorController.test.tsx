@@ -5,7 +5,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { monaco } from '../../monaco/MonacoLoader.js'
 import { createVimEditorController } from '../vimEditorController.js'
-import { resetVimInputMethodForTests } from '../vimInputMethod.js'
+import { resetVimInputMethodForTests } from '../../../../services/inputMethod/vimInputMethod.js'
 import { resetVimRegisterForTests, setVimRegister } from '../vimRegisters.js'
 import { getLastVimSearch, resetVimSearchForTests } from '../vimSearch.js'
 import type { VimEditor, VimEditorSelection, VimRange } from '../vimTypes.js'

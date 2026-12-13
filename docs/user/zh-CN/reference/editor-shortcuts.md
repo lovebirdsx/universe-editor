@@ -163,7 +163,7 @@
 - **某个键被快捷键抢走了**：你若给该键绑定了自己的快捷键，Vim 会让行（保留键除外），见下文[优先级](#优先级用户键位保留集与自定义映射)。
 - **`Ctrl+V` 不能粘贴 / `Ctrl+R` 变成重做**：编辑器文本 Normal 下这些 Ctrl 键归 Vim；需要粘贴先 `i` 进入 Insert，或用 `p`。
 - **想在终端里用**：终端默认是 Insert（按键属于 shell），按 `Ctrl+Shift+\` 进入终端 Normal Mode。
-- **中文输入法停在中文**：`vim.autoSwitchInputMethod`（默认开，仅 Windows）会在 Normal 下切英文、Insert 恢复；Normal 持有英文期间若按 `Win+Space` 或单按 `Shift` 切到中文，也会自动拉回英文。只有**当前有焦点**的界面会切；切到别的应用（Alt+Tab）或窗口失焦时会还给你原来的输入法，回来后再切英文；多个分屏同时打开时，后台的编辑器不会抢走当前编辑器的英文。终端另有 `terminal.integrated.autoSwitchInputMethodOnFocus`（默认开，仅 Windows）：每次聚焦终端时切一次英文但不锁定，方便直接打命令；想输入中文可手动切回，见[终端 Normal Mode](#终端-normal-mode)。
+- **中文输入法停在中文**：`vim.autoSwitchInputMethod`（默认开，仅 Windows）会在 Normal 下切英文、Insert 恢复；Normal 持有英文期间若按 `Win+Space` 或单按 `Shift` 切到中文，也会自动拉回英文。只有**当前有焦点**的界面会切；切到别的应用（Alt+Tab）或窗口失焦时会还给你原来的输入法，回来后再切英文；多个分屏同时打开时，后台的编辑器不会抢走当前编辑器的英文。Quick Pick（`Ctrl+P` / `Ctrl+Shift+P` / `@` / `#` / 路径输入）由 `quickInput.autoSwitchInputMethod`（默认开，仅 Windows）单独控制：打开时借用英文但不锁定，可按 `Shift` 切回中文，关闭后恢复打开前的输入法；`showInputBox` 等自由文本输入框不受影响。终端另有 `terminal.integrated.autoSwitchInputMethodOnFocus`（默认开，仅 Windows）：每次聚焦终端时切一次英文但不锁定，方便直接打命令；想输入中文可手动切回，见[终端 Normal Mode](#终端-normal-mode)。
 - **想临时关掉某一块**：`vim.surfaces.*` 可按界面关闭，例如 `vim.surfaces.editor` 只关编辑器文本（含 Chat 输入框、Output 面板与未打开编辑器时的空白编辑区）；`vim.surfaces.fallback` 关掉工作台兜底（见下方「没有专属界面的区域」）。
 - **想看当前有哪些键**：`Space ?`（键位速查表）或命令「Vim：显示当前键位映射」。
 
@@ -522,6 +522,8 @@ Normal Mode 是只读的：写命令（`d`、`c`、`p`、`x` 等）会提示不�
 | `vim.surfaces.editor` | `true` | 编辑器文本、Chat 输入框、Output 面板与空白编辑区；关闭后编辑器按普通 Monaco 工作，leader 序列也不再生效 |
 | `vim.surfaces.fallback` | `true` | 工作台兜底：没有专属 Vim 界面的焦点位置（图片预览、纯 React 编辑器、侧栏 / 面板空白等）仍可用 leader；只认 leader，局部键位与数字透传，原生控件上让行 |
 | `vim.prompt.defaultMode` | `normal` | 新打开的 Chat 输入框起始模式：`normal`（按 `i` 开始输入）或 `insert`（打开即可打字）；仅在 Vim 启用且 `vim.surfaces.editor` 开启时生效 |
+
+Quick Pick 的输入法切换独立于 Vim：`quickInput.autoSwitchInputMethod`（默认 `true`，仅 Windows）在筛选型 Quick Pick（`Ctrl+P` / `Ctrl+Shift+P` / `@` / `#` / 路径输入）打开时借用英文输入法，但不锁定；可按 `Shift` 切回中文，关闭后恢复打开前的输入法。`showInputBox` 等自由文本输入框保持原输入法。
 
 ### 排障：当前键位与分发轨迹
 

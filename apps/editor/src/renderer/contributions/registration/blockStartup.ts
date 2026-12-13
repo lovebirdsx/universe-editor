@@ -55,6 +55,7 @@ import {
   SessionsViewContainerContribution,
 } from '../AgentsContributions.js'
 import { QuickAccessContribution } from '../QuickAccessContribution.js'
+import { QuickInputImeContribution } from '../QuickInputImeContribution.js'
 import { SearchPersistenceContribution } from '../SearchPersistenceContribution.js'
 
 // Install the Monaco standalone override services (cross-file rename writer +
@@ -184,6 +185,14 @@ ContributionsRegistry.registerContribution(
 ContributionsRegistry.registerContribution(
   'workbench.contrib.vimMode',
   VimModeContribution,
+  WorkbenchPhase.BlockStartup,
+)
+
+// Filtering pickers open in English by borrowing the IME from the owner model;
+// installed early so the first Ctrl+P of the session already benefits.
+ContributionsRegistry.registerContribution(
+  'workbench.contrib.quickInputIme',
+  QuickInputImeContribution,
   WorkbenchPhase.BlockStartup,
 )
 

@@ -81,7 +81,7 @@ Vim 模式是**工作台级**能力，不在 Monaco 内注册原生命令，也�
 | `flash/flashPrompt.ts` | pattern 输入浮层（Monaco overlay widget + 真实 `<input>`，IME 组合守卫）；文本焦点离开 Monaco，控制器自然放行输入 |
 | `flash/flashHost.ts` | 多编辑器 overlay 生命周期、可见性过滤（同 document / `isConnected` / 有尺寸）、滚动与 layout 防抖重排、pick 时聚焦目标编辑器 |
 | `flash/flashSession.ts` | 会话状态机：pattern / label 两阶段，label 阶段冻结目标；jump / remote / search 由 prompt 或搜索框驱动，find / word 直接捕获标签键；`start()` 在总开关或对应模式开关关闭时返回 false，find / word 另在目标少于 2 个时返回 false，让调用方回退原行为。find 会话在 `vim.flash.find.jumpToFirst` 下置 `autoJumped`：光标已由 controller 移到第一处，未输入标签时非标签前缀键 `cancelForKeyboard()` 后返回 false，交给 reducer 执行；落地后 `dropLandedTarget()` 移除该处目标并按剩余数量重新生成标签 |
-| `vimInputMethod.ts` | **窗口级**输入法归属（owner 模型）：`requestInputMethod(owner, service, desired)` 只在状态迁移时发 IPC 并串行化；`releaseInputMethod(owner, service)` 仅当前持有英文的 owner 才生效。编辑器 controller / 终端 Normal / `VimImeCoordinator` 共用 |
+| `services/inputMethod/vimInputMethod.ts` | **应用级**输入法归属（owner 模型）：`requestInputMethod(owner, service, desired)` 只在状态迁移时发 IPC 并串行化；`releaseInputMethod(owner, service)` 仅当前持有英文的 owner 才生效；`borrowInputMethod` / `returnInputMethod` 供筛选型 Quick Pick 借用英文并在关闭时归还。编辑器 controller / 终端 Normal / `VimImeCoordinator` / Quick Input contribution 共用 |
 | `vimKeyUtils.ts` | `isFunctionKeyName` / `accumulateCount` / `consumeEvent` / `toVimKeyInput`（含 AltGr / Option 产生的字符）/ `scrollViewportPayload` / `pageScrollPayload`，编辑器与 Output 共用 |
 | `vimKeyHelp.ts` | 速查表里的编辑器键位说明——**从上面的注册表派生**（motion / operator / 文本对象 / 前缀表 / 简单命令 / Visual 键），加键位自动出现在速查表；`EXTRA_ROWS` 只放 reducer 内联处理的键（`.` `v` `"x` `r`…）。描述用英文，`vim.keyHelp.<slug>` 本地化；`describeVimKeyHelp()` 同时供 which-key 使用 |
 | `vimPendingHints.ts` | 纯函数 `computeVimPendingHint(state)`：从同一批注册表派生编辑器内核前缀的 which-key 候选（`g` / `z` / `[` / `]`、操作符等待、`i`/`a` 文本对象、Visual `g`），静态表按类别 memo；等待字符参数（`f` / `r` / `"`）与纯计数返回 undefined |
@@ -467,13 +467,15 @@ KeybindingsRegistry.hasBindingAtOrAbove(
 
 ## 输入法
 
-Normal 下切英文是**窗口级**状态（main 只存一份「保存的输入法」），所以所有请求都收口到 `vimInputMethod.ts`，且采用 **owner 模型**：
+Normal 下切英文是**应用级共享**状态（main 所有窗口共享一份「保存的输入法」与期望状态），所以所有请求都收口到 `vimInputMethod.ts`，且采用 **owner 模型**：
 
 ```ts
 requestInputMethod(owner, service, desired) // 'english' | 'native'
 reassertInputMethod(owner, service)         // 持有英文时突破去重再次确认英文
 suspendInputMethod(owner, service)          // 为 Vim 自有的文本输入临时释放英文锁（保留 restore 目标）
 releaseInputMethod(owner, service)          // 仅当 owner 正持有英文时才归还
+borrowInputMethod(owner, service)           // Quick Pick 借用英文：先持有再 suspend
+returnInputMethod(owner, service)           // 最后一个 borrower 归还打开前的状态
 ```
 
 - `english` 会把窗口级所有权交给调用方（后到者替换前任持有者）；`native` 只有在「调用方持有英文」或「无人持有」时才生效，所以从没切过英文的 surface 无法撤销别人的切换。
@@ -482,6 +484,8 @@ releaseInputMethod(owner, service)          // 仅当 owner 正持有英文时�
 - **flash pattern 框挂起英文锁**（`vim.flash.englishInputMethod`，默认开，属于 `vim.autoSwitchInputMethod` 的子行为）：`s` / 操作符后 `r` 的 pattern 框是 Normal 下的真实 `<input>`，聚焦时 Monaco 文本区失焦。若不处理，`syncInputMethod` 的失焦分支会 `release` → main `restore()` 把进入 Normal 前的输入法（常为中文）切进框里；关闭框回到 Normal 后 `switchToEnglish()` 又会把框内手选的布局写进 `saved`，下次 `s` 继续中文。现在失焦且 `flash.inputFocused()` 时改调 `suspendInputMethod`：renderer 状态 `english → suspended` 并让出 owner；main 的 `suspend()` 尽力重申英文后置 `suspended`、清 `englishHeld` / `activeHwnd`，**保留 `saved`**；框内可手动切 IME，`reassertInputMethod` 在 suspended 下是 no-op。焦点回到 Normal 时 `requestInputMethod('english')` 走 resume——`switchToEnglish()` 见 `suspended` 调 `reassertEnglish(api, false)`，只重申英文、不把框内选择写回 `saved`。框被点走（prompt 失焦取消、未把焦点还给编辑器）时 `flashSession` 的 `onDismiss` 让 controller `releaseInputMethod` 归还，编辑器销毁同理；`suspend` IPC 失败且状态仍是 suspended 时回退 native 并补发 `restore()`。关闭该设置恢复旧行为（失焦即 `restore`）；修改只影响之后打开的框。
 - **终端聚焦一次性切换**（`terminal.integrated.autoSwitchInputMethodOnFocus`，默认开，仅 Windows，与 `vim.autoSwitchInputMethod` 独立）：终端 Insert 模式下每次聚焦（打开面板 / 点进终端 / Alt+Tab 回来）由 `TerminalNormalModeController` 的 `_focusSwitchArmed` / `_focusSwitchApplied` 驱动。应用时依次调用 `requestInputMethod('english')` + `suspendInputMethod`——**不能只调 `switchToEnglish()`**，否则会持续持有并把用户手切的布局拉回。`suspend` 让出 owner 但保留 restore 目标，因此用户可以手动切回中文；同一焦点内的普通 `syncInputMethod()` 在 `applied` 后直接返回，不重复请求也不 release。搜索框聚焦时 `isSearchFocused()` 让分支走 release，关闭搜索后重新武装并切一次。进入 Normal 会清掉 armed/applied，退出 Normal 仍走原有 release/restore；失焦 / detach 同样 release。
 - owner 是任意对象（controller / coordinator 实例本身），测试里用 `resetVimInputMethodForTests()` 清理模块级状态。
+- **Quick Pick 借用英文**：筛选型 picker（`type: 'pick'`，含路径输入）打开时由 `QuickInputImeContribution` 以 borrower 身份 `borrowInputMethod`：先确保英文，再 `suspend` 释放锁；若打开前已有别的 surface 处于 suspended（flash 框 / 终端 Insert 一次性切英文），借用会**接管这次挂起**，使原 surface 的失焦 release 不会在 picker 打开期间恢复中文；关闭时 `returnInputMethod` 把挂起交还给原 surface，打开前有 Vim owner 就归还英文，否则恢复打开前输入法。`type: 'input'` 的自由文本不参与。借用期间可按 Shift 切中文，Vim 的 reassert 不会拉回；设置 `quickInput.autoSwitchInputMethod`（默认开，仅 Windows）。
+- **多窗口仲裁**：`VimInputMethodSharedState` 共享 `saved/englishHeld/suspended/activeHwnd`、每个窗口服务的 `desired`、`focusedOwner` 和串行链。只有聚焦窗口应用 desired，后台窗口只登记；`trackWindow` 的 focus/blur 负责在窗口切换时重新应用。应用整体失焦时恢复用户基线但**保留 `saved`**，否则挂起中的 surface 回焦后会丢失要恢复的输入法。这样 A 窗口留下的英文不会粘住期望中文的 B，A 的中文也不会污染期望英文的 B。
 
 三方各管各的：
 
@@ -516,10 +520,10 @@ releaseInputMethod(owner, service)          // 仅当 owner 正持有英文时�
 | --- | --- |
 | workbench-ui | `src/__tests__/vimSequence.test.ts`、`vimSurfaceRegistry.test.tsx`、`vimSurfaceAdapters.test.tsx`、`vimIndexActions.test.ts`、`vimDefaultKeymap.test.ts`、`vimSurfaceKeymap.test.tsx`、`ctrlNavigationRegistry.test.tsx` |
 | platform | `src/__tests__/command/keybindingRegistry.test.ts`（含 User 覆盖 / `hasBindingAtOrAbove`） |
-| 服务 / 键位 | `services/vim/__tests__/`：`vimModeService.test.ts`、`vimAppKeymap.test.ts`、`vimKeymapMerge.test.ts`、`vimKeyFormat.test.ts`、`vimCheatSheet.test.ts`、`vimCommandTitle.test.ts`；`contributions/__tests__/vimConfigKeys.test.ts`（保证 `VIM_SERVICE_CONFIG_KEYS` 覆盖 `SettingsContribution` 注册的 `vim.*`） |
+| 服务 / 键位 | `services/vim/__tests__/`：`vimModeService.test.ts`、`vimAppKeymap.test.ts`、`vimKeymapMerge.test.ts`、`vimKeyFormat.test.ts`、`vimCheatSheet.test.ts`、`vimCommandTitle.test.ts`；`services/inputMethod/__tests__/vimInputMethod.test.ts`（owner 模型与 Quick Pick 借用/归还）；`contributions/__tests__/vimConfigKeys.test.ts`（保证 `VIM_SERVICE_CONFIG_KEYS` 覆盖 `SettingsContribution` 注册的 `vim.*`）、`QuickInputImeContribution.test.ts` |
 | 分发 / 反馈 | `workbench/vim/__tests__/`：`vimDispatcher.test.ts`（含内核前缀的 300ms 打开、已打开时立即刷新、`suggestWidgetVisible` 抑制、engine 优先）、`useVimDispatcher.test.tsx`、`vimImeCoordinator.test.ts`、`vimWhichKeyItems.test.ts`、`VimWhichKey.test.tsx`；`actions/__tests__/vimActions.test.ts` / `vimSurfaceActions.test.ts` / `vimCheatSheetAction.test.ts` |
 | surface 适配 | `workbench/editor/__tests__/useEditorTabsVim.test.tsx` / `EditorGroupView.vimEmptyArea.test.tsx`（空编辑区 surface 与关闭最后一个编辑器后的焦点交接）/ `DiffEditor.readOnlyVim.test.tsx`（只读快照 diff 的 Vim 接入）/ `useMarkdownKeyboardNav.test.tsx`、`activitybar/__tests__/ActivityBar.vim.test.tsx`、`paneComposite/__tests__/PaneCompositeHeader.vim.test.tsx`、`preferences/__tests__/SettingsEditor.vim.test.tsx`、`gitGraph/__tests__/useGraphKeyboardNav.vim.test.tsx`、`terminal/__tests__/terminalNormalMode.test.ts` / `terminalNormalMode.inputMethod.test.ts`（owner 模型下的焦点 / 归还）/ `TerminalInstance.vimReparent.test.tsx`（面板 ↔ 编辑器区 reparent 保持 Normal） |
-| 编辑器内核（纯） | `workbench/editor/vim/__tests__/`：`vimKeymap` / `vimMotions` / `vimOperators` / `vimTextObjects` / `vimRegisters` / `vimSearch` / `vimInputMethod` / `vimKeyHelp` / `vimPendingHints`（内核 which-key 候选）/ `vimVisual` / `vimKeyUtils` / `vimViewport`（显示行几何与折叠，内联 mock `getTopForPosition`）`.test.ts` |
+| 编辑器内核（纯） | `workbench/editor/vim/__tests__/`：`vimKeymap` / `vimMotions` / `vimOperators` / `vimTextObjects` / `vimRegisters` / `vimSearch` / `vimKeyHelp` / `vimPendingHints`（内核 which-key 候选）/ `vimVisual` / `vimKeyUtils` / `vimViewport`（显示行几何与折叠，内联 mock `getTopForPosition`）`.test.ts` |
 | 编辑器内核（绑 Monaco） | 同目录 `vimEditorController.test.tsx`（含 Insert 退出关补全、hover 关闭与 Esc 优先级、`getPendingHint`）、`vimEditorFeatures.test.tsx`（`.` / 寄存器 / Insert 分组等）、`vimEditorVisual.test.tsx`、`vimEditorRegressions.test.tsx`（审查修复的回归集：pending 取消、curswant、折叠、只读、`.` 按键流、输入法归属…），统一用 `fakeVimEditor.ts` 搭假编辑器 |
 | Output | `workbench/panel/output/__tests__/outputVimKeymap.test.ts` / `outputVimController.test.ts` / `LogOutputView.test.tsx` |
 | 视口滚动 | `packages/workbench-ui/src/__tests__/scrollViewport.test.ts`、`vimSurfaceAdapters.test.tsx`（Tree/FlatList/Overlay）、`gitGraph/__tests__/useGraphKeyboardNav.vim.test.tsx`、`agents/__tests__/ChatBody.test.tsx` |

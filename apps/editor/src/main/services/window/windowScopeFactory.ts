@@ -185,6 +185,9 @@ export async function createWindowScopedServices(opts: {
   const vimInputMethod = disposables.add(
     new VimInputMethodMainService(
       logService.createLogger({ id: 'vimInputMethod', name: 'VimInputMethod' }),
+      undefined,
+      undefined,
+      appServices.vimInputMethodState,
     ),
   )
   vimInputMethod.trackWindow(win)

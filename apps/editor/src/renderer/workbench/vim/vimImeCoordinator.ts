@@ -10,7 +10,7 @@
  *  Editors and terminals own their own IME state (`vimEditorController`,
  *  `TerminalNormalModeController`): this coordinator never claims the input
  *  method while one of them is active. All three take and give English through
- *  the owner API of `editor/vim/vimInputMethod.ts`, where only the current holder
+ *  the owner API of `services/inputMethod/vimInputMethod.ts`, where only the current holder
  *  can release, so a list -> editor hop neither flips the IME twice nor lets a
  *  stale owner restore Chinese under the new one.
  *
@@ -30,7 +30,7 @@ import {
   reassertInputMethod,
   releaseInputMethod,
   requestInputMethod,
-} from '../editor/vim/vimInputMethod.js'
+} from '../../services/inputMethod/vimInputMethod.js'
 import { VIM_SERVICE_CONFIG_KEYS, type IVimModeService } from '../../services/vim/vimModeService.js'
 import {
   getWorkbenchDocuments,

@@ -876,6 +876,23 @@ export class SettingsContribution extends Disposable implements IWorkbenchContri
 
     this._register(
       ConfigurationRegistry.registerConfiguration({
+        id: 'quickInput',
+        title: localize('settings.quickInput', 'Quick Input'),
+        properties: {
+          'quickInput.autoSwitchInputMethod': {
+            type: 'boolean',
+            default: true,
+            description: localize(
+              'settings.quickInput.autoSwitchInputMethod.description',
+              'Switch the OS input method to English when a filtering Quick Pick opens (command palette, file/symbol search, path input). Free-text input boxes keep the current input method. Shift still switches to Chinese, and closing the picker restores the input method that was active before. Windows only; ignored elsewhere.',
+            ),
+          },
+        },
+      }),
+    )
+
+    this._register(
+      ConfigurationRegistry.registerConfiguration({
         id: 'terminal',
         title: localize('settings.terminal', 'Terminal'),
         properties: {

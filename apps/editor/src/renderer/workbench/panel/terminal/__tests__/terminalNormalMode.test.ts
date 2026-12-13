@@ -4,7 +4,7 @@ import {
   releaseInputMethod,
   requestInputMethod,
   suspendInputMethod,
-} from '../../../editor/vim/vimInputMethod.js'
+} from '../../../../services/inputMethod/vimInputMethod.js'
 import type { VimMode } from '../../../editor/vim/vimTypes.js'
 import {
   TerminalNormalModeController,
@@ -14,9 +14,9 @@ import {
 } from '../terminalNormalMode.js'
 import { FakeTerminal, type FakeTerminalOptions } from './fakeTerminal.js'
 
-// The window-wide owner model lives in editor/vim/vimInputMethod.ts (own tests);
+// The window-wide owner model lives in services/inputMethod/vimInputMethod.ts (own tests);
 // here only the terminal's use of it is asserted.
-vi.mock('../../../editor/vim/vimInputMethod.js', () => ({
+vi.mock('../../../../services/inputMethod/vimInputMethod.js', () => ({
   requestInputMethod: vi.fn(),
   releaseInputMethod: vi.fn(),
   suspendInputMethod: vi.fn(),

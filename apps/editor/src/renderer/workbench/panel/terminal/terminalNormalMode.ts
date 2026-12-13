@@ -12,7 +12,7 @@
  *  through. `vim.terminal.escapeToNormal` can force `always`, `double` or `off`.
  *
  *  Input method: English is held while this terminal is in Normal mode AND has
- *  focus, through the window-wide owner API in `editor/vim/vimInputMethod.ts`.
+ *  focus, through the window-wide owner API in `services/inputMethod/vimInputMethod.ts`.
  *  Focus also performs a one-shot English switch in Insert mode and immediately
  *  suspends the hold, so shell commands start in English but the user can switch
  *  back by hand. `dispose()` is a detach (reparent / unmount): it releases the
@@ -31,7 +31,7 @@ import {
   releaseInputMethod,
   requestInputMethod,
   suspendInputMethod,
-} from '../../editor/vim/vimInputMethod.js'
+} from '../../../services/inputMethod/vimInputMethod.js'
 import { consumeEvent, isImeKeyEvent, toVimKeyInput } from '../../editor/vim/vimKeyUtils.js'
 import { PREFIX_TABLES, formatPendingKeys, reduceVimKey } from '../../editor/vim/vimKeymap.js'
 import {

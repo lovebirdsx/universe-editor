@@ -47,8 +47,9 @@ describe('ApplicationServices type', () => {
       remoteStatus: {} as ApplicationServices['remoteStatus'],
       mobileGateway: {} as ApplicationServices['mobileGateway'],
       triggers: {} as ApplicationServices['triggers'],
+      vimInputMethodState: {} as ApplicationServices['vimInputMethodState'],
     }
-    expect(Object.keys(svc)).toHaveLength(39)
+    expect(Object.keys(svc)).toHaveLength(40)
   })
 })
 

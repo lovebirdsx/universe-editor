@@ -4,10 +4,12 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  borrowInputMethod,
   reassertInputMethod,
   releaseInputMethod,
   requestInputMethod,
   resetVimInputMethodForTests,
+  returnInputMethod,
   suspendInputMethod,
 } from '../vimInputMethod.js'
 
@@ -343,6 +345,90 @@ describe('vimInputMethod', () => {
 
     // Closing the box into Insert asks for native directly instead of releasing.
     requestInputMethod(owner, service, 'native')
+    await flush()
+    expect(service.restore).toHaveBeenCalledTimes(1)
+  })
+
+  it('borrows English for a picker and restores the pre-open method on return', async () => {
+    const service = createService()
+    const picker = {}
+    borrowInputMethod(picker, service)
+    await flush()
+    expect(service.switchToEnglish).toHaveBeenCalledTimes(1)
+    expect(service.suspend).toHaveBeenCalledTimes(1)
+
+    // The borrow is not a lock: a manual Shift re-assert must not fight it.
+    reassertInputMethod(null, service)
+    await flush()
+    expect(service.switchToEnglish).toHaveBeenCalledTimes(1)
+
+    returnInputMethod(picker, service)
+    await flush()
+    expect(service.restore).toHaveBeenCalledTimes(1)
+  })
+
+  it('returns English to the Vim owner that held it before the picker opened', async () => {
+    const service = createService()
+    const editor = {}
+    const picker = {}
+    requestInputMethod(editor, service, 'english')
+    await flush()
+    borrowInputMethod(picker, service)
+    await flush()
+    expect(service.switchToEnglish).toHaveBeenCalledTimes(1)
+    expect(service.suspend).toHaveBeenCalledTimes(1)
+
+    returnInputMethod(picker, service)
+    await flush()
+    expect(service.switchToEnglish).toHaveBeenCalledTimes(2)
+    expect(service.restore).not.toHaveBeenCalled()
+  })
+
+  it('takes over an existing suspension and hands it back on return', async () => {
+    const service = createService()
+    const box = {}
+    const picker = {}
+    requestInputMethod(box, service, 'english')
+    await flush()
+    suspendInputMethod(box, service)
+    await flush()
+
+    borrowInputMethod(picker, service)
+    await flush()
+    expect(service.switchToEnglish).toHaveBeenCalledTimes(2)
+    expect(service.suspend).toHaveBeenCalledTimes(2)
+
+    // The box lost focus while the picker is open; its release must not restore
+    // Chinese under the picker.
+    releaseInputMethod(box, service)
+    await flush()
+    expect(service.restore).not.toHaveBeenCalled()
+
+    // Returning hands the suspension back without touching main: the box still
+    // owns the saved method and can restore it when it is really done.
+    returnInputMethod(picker, service)
+    await flush()
+    expect(service.restore).not.toHaveBeenCalled()
+    releaseInputMethod(box, service)
+    await flush()
+    expect(service.restore).toHaveBeenCalledTimes(1)
+  })
+
+  it('restores only after the last nested borrower returns', async () => {
+    const service = createService()
+    const first = {}
+    const second = {}
+    borrowInputMethod(first, service)
+    borrowInputMethod(second, service)
+    await flush()
+    expect(service.switchToEnglish).toHaveBeenCalledTimes(1)
+    expect(service.suspend).toHaveBeenCalledTimes(1)
+
+    returnInputMethod(first, service)
+    await flush()
+    expect(service.restore).not.toHaveBeenCalled()
+
+    returnInputMethod(second, service)
     await flush()
     expect(service.restore).toHaveBeenCalledTimes(1)
   })

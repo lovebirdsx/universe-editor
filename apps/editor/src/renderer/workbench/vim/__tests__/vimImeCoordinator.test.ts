@@ -1,7 +1,7 @@
 /*---------------------------------------------------------------------------------------------
  *  Copyright (c) Universe Editor Authors. All rights reserved.
  *  IME handoff for non-editor Vim surfaces. Runs against the real window-wide
- *  ownership guard (`editor/vim/vimInputMethod.ts`) with a fake main-process service.
+ *  ownership guard (`services/inputMethod/vimInputMethod.ts`) with a fake main-process service.
  *--------------------------------------------------------------------------------------------*/
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -9,7 +9,10 @@ import { Emitter } from '@universe-editor/platform'
 import type { VimSurfaceKind, VimSurfaceMode } from '@universe-editor/workbench-ui'
 import { VimImeCoordinator, type IVimImeWindowSource } from '../vimImeCoordinator.js'
 import type { IVimActiveSurface } from '../../../services/vim/vimModeService.js'
-import { requestInputMethod, resetVimInputMethodForTests } from '../../editor/vim/vimInputMethod.js'
+import {
+  requestInputMethod,
+  resetVimInputMethodForTests,
+} from '../../../services/inputMethod/vimInputMethod.js'
 
 /** A workbench window stand-in: just what the coordinator reads from a Document. */
 function fakeWindow(focused = true) {

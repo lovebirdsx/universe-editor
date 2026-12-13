@@ -21,13 +21,13 @@ import {
   releaseInputMethod,
   requestInputMethod,
   suspendInputMethod,
-} from '../../../editor/vim/vimInputMethod.js'
+} from '../../../../services/inputMethod/vimInputMethod.js'
 import { EditorGroupContext } from '../../../editor/EditorGroupContext.js'
 import { ServicesContext } from '../../../useService.js'
 import { TerminalInstance } from '../TerminalInstance.js'
 import { FakeTerminal } from './fakeTerminal.js'
 
-vi.mock('../../../editor/vim/vimInputMethod.js', () => ({
+vi.mock('../../../../services/inputMethod/vimInputMethod.js', () => ({
   requestInputMethod: vi.fn(),
   releaseInputMethod: vi.fn(),
   suspendInputMethod: vi.fn(),

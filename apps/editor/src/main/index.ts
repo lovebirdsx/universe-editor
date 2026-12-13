@@ -159,6 +159,7 @@ import {
   resolveProcessJobAddonPath,
 } from './services/process/processLifecycle.js'
 import type { ApplicationServices } from './window/scopedServicesFactory.js'
+import { VimInputMethodSharedState } from './services/vimInputMethod/vimInputMethodMainService.js'
 // Side-effect: registers all application-singleton main services with registerSingleton.
 import './services/main-services.js'
 
@@ -799,6 +800,7 @@ function getOrCreateServices(): { app: ApplicationServices; windows: WindowMainS
       remoteStatus: accessor.get(IRemoteStatusService) as RemoteStatusMainService,
       mobileGateway: accessor.get(IMobileGatewayService) as MobileGatewayMainService,
       triggers: accessor.get(ITriggerMainService) as TriggerMainService,
+      vimInputMethodState: new VimInputMethodSharedState(),
     }))
   }
   if (!windowMainService) {

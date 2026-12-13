@@ -48,6 +48,7 @@ import type { DiagnosticsMainService } from '../services/diagnostics/diagnostics
 import type { BugRecordingMainService } from '../services/bugRecording/bugRecordingMainService.js'
 import type { IProcessMonitorService } from '../../shared/ipc/processMonitorService.js'
 import type { IVimInputMethodService } from '../../shared/ipc/vimInputMethodService.js'
+import type { VimInputMethodSharedState } from '../services/vimInputMethod/vimInputMethodMainService.js'
 import type { IHostServiceWire } from '@universe-editor/platform'
 import type { RecentWorkspacesMainService } from '../services/workspace/recentWorkspacesMainService.js'
 import type { SessionSwitcherMainService } from '../services/sessionSwitcher/sessionSwitcherMainService.js'
@@ -144,6 +145,11 @@ export interface ApplicationServices {
    * as the window provider once it exists.
    */
   readonly triggers: TriggerMainService
+  /**
+   * OS input-method state shared by every window: Windows keeps the input
+   * language per UI thread, so per-window copies would fight each other.
+   */
+  readonly vimInputMethodState: VimInputMethodSharedState
 }
 
 /**
