@@ -392,22 +392,19 @@ export class LayoutService extends Disposable implements ILayoutService {
   /**
    * Views focusView() can safely open, in display order and already `when`-filtered.
    *
-   * focusView() resolves containers and locations through the static registries,
-   * so a view or container moved at runtime would make it re-open the default
-   * container (a visible layout switch, persisted by openViewContainer). Only
-   * delegate when the static home still matches what is on screen.
+   * Resolve through the runtime mapping rather than the static registries: a
+   * view the user dragged into the active container still lives on screen
+   * there, and focusView() opens the container it actually belongs to now.
    */
   private _delegableViews(id: PartId): readonly IViewDescriptor[] | undefined {
     const location = LayoutService._locationForPartId(id)
     if (location === undefined) return undefined
     const containerId = this._viewsService.getActiveViewContainerId(location)
     if (!containerId) return undefined
-    if (ViewContainerRegistry.getViewContainer(containerId)?.location !== location) {
+    if (this._viewDescriptors.getViewContainerLocation(containerId) !== location) {
       return undefined
     }
-    return this._viewDescriptors
-      .getViewsByContainer(containerId)
-      .filter((v) => ViewRegistry.getView(v.id)?.containerId === containerId)
+    return this._viewDescriptors.getViewsByContainer(containerId)
   }
 
   private _lastFocusedViewForPart(id: PartId): string | undefined {
@@ -432,13 +429,17 @@ export class LayoutService extends Disposable implements ILayoutService {
   }
 
   async focusView(viewId: string, opts: IFocusPartOptions = {}): Promise<boolean> {
-    const descriptor = this._findViewDescriptor(viewId)
-    if (!descriptor) return false
-    const container = ViewContainerRegistry.getViewContainer(descriptor.containerId)
+    if (!this._findViewDescriptor(viewId)) return false
+    // Resolve through the runtime mapping: a view (or its container) the user
+    // dragged somewhere else must open where it actually lives now, not at the
+    // static home. Opening the latter leaves the moved container unreachable.
+    const container = this._viewDescriptors.getViewContainerByViewId(viewId)
     if (!container) return false
+    const location =
+      this._viewDescriptors.getViewContainerLocation(container.id) ?? container.location
 
     // Make the container visible at its location, then bring its hosting part up.
-    this._viewsService.openViewContainer(descriptor.containerId)
+    this._viewsService.openViewContainer(container.id)
     // A view can also be collapsed *within* an otherwise visible container.
     // Collapsed panes still render their children — into a display:none subtree —
     // so the registry hands back an element the browser then refuses to focus,
@@ -447,7 +448,7 @@ export class LayoutService extends Disposable implements ILayoutService {
     if (this._viewDescriptors.getViewState(viewId).collapsed === true) {
       this._viewDescriptors.setViewCollapsed(viewId, false)
     }
-    const partId = LayoutService._partIdForLocation(container.location)
+    const partId = LayoutService._partIdForLocation(location)
     if (LayoutService._requestedFocus(opts)) this._windowFocus.focusMainWindow()
     const ok = await this._focusPart(partId, opts, viewId)
     if (!ok) return false

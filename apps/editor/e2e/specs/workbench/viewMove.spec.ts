@@ -204,6 +204,48 @@ test.describe('@p0 view move persistence', () => {
     }
   })
 
+  test('clicking the Activity Bar icon opens the generated container @regression', async () => {
+    test.setTimeout(120_000)
+    const userDataDir = mkTempDir('universe-editor-viewclick-')
+    const workspaceFolder = mkTempDir('universe-editor-ws-viewclick-')
+    try {
+      seedGlobalState(userDataDir, workspaceFolder)
+      const { app, page } = await launchWithState(userDataDir)
+      try {
+        // SideBar location (0) → a generated container holding only this view.
+        await page.evaluate((id) => window.__E2E__!.moveViewToLocation(id, 0), SEARCH_VIEW)
+        const host = await page.evaluate(
+          (id) => window.__E2E__!.getViewContainerByViewId(id),
+          SEARCH_VIEW,
+        )
+        expect(host).toBeDefined()
+        expect(host).not.toBe(SEARCH_CONTAINER)
+
+        // The default active container is still Explorer. Before the fix the
+        // click reopened the view's static home (Search), leaving the generated
+        // container — and therefore the clicked icon — without visible effect.
+        await page.getByTestId(`activitybar-item-${host}`).click()
+
+        await expect
+          .poll(() => page.evaluate(() => window.__E2E__!.getActiveViewContainerId(0)), {
+            timeout: 5000,
+          })
+          .toBe(host)
+        await expectNoLeaks(page)
+      } finally {
+        await closeApp(app)
+      }
+    } finally {
+      for (const dir of [workspaceFolder, userDataDir]) {
+        try {
+          rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+        } catch {
+          /* best-effort */
+        }
+      }
+    }
+  })
+
   test('merging a view container folds all its views into the target and persists', async () => {
     test.setTimeout(120_000)
     const userDataDir = mkTempDir('universe-editor-viewmerge-')

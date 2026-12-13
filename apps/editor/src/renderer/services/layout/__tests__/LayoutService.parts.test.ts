@@ -63,6 +63,13 @@ function makeViewDescriptors(
   return {
     _serviceBrand: undefined,
     getViewsByContainer: vi.fn(() => views),
+    getViewContainerByViewId: vi.fn((viewId: string) => {
+      const view = ViewRegistry.getView(viewId)
+      return view ? ViewContainerRegistry.getViewContainer(view.containerId) : undefined
+    }),
+    getViewContainerLocation: vi.fn(
+      (containerId: string) => ViewContainerRegistry.getViewContainer(containerId)?.location,
+    ),
     getViewState: vi.fn(() => ({ collapsed })),
     setViewCollapsed: vi.fn(),
   } as unknown as IViewDescriptorService
@@ -272,6 +279,73 @@ describe('LayoutService — focus routing', () => {
     expect(focus.focusMainWindowCalls).toBe(1)
 
     registered.dispose()
+  })
+
+  // Regression: dragging a view out to a generated Activity Bar container and
+  // clicking that icon used to reopen the view's static home container, so the
+  // icon looked dead whenever the default container was already active.
+  it('opens the runtime container a view was dragged into', async () => {
+    const registered = registerProbeView()
+    const generatedId = 'workbench.view.generated.sidebar.1'
+    const generated = ViewContainerRegistry.registerViewContainer({
+      id: generatedId,
+      label: 'Custom Views',
+      icon: 'window',
+      order: 100,
+      location: ViewContainerLocation.SideBar,
+      generated: true,
+    })
+    try {
+      const views = makeProbeViews()
+      const viewDescriptors = {
+        ...makeViewDescriptors(),
+        getViewContainerByViewId: vi.fn(() => ViewContainerRegistry.getViewContainer(generatedId)),
+      } as unknown as IViewDescriptorService
+      const svc = newFocusSvc(
+        makeRegistryFor(undefined),
+        viewDescriptors,
+        undefined,
+        undefined,
+        undefined,
+        views,
+      )
+
+      await svc.focusView(VIEW_ID, { timeoutMs: 20 })
+
+      expect(views.openViewContainer).toHaveBeenCalledWith(generatedId)
+      expect(views.openViewContainer).not.toHaveBeenCalledWith(CONTAINER_ID)
+    } finally {
+      generated.dispose()
+      registered.dispose()
+    }
+  })
+
+  it('uses the runtime location when the view container moved between parts', async () => {
+    const registered = registerProbeView()
+    const secondaryFocus = vi.fn()
+    try {
+      const views = makeProbeViews()
+      const viewDescriptors = {
+        ...makeViewDescriptors(),
+        getViewContainerLocation: vi.fn(() => ViewContainerLocation.SecondarySideBar),
+      } as unknown as IViewDescriptorService
+      const svc = newFocusSvc(
+        makeRegistryFor(undefined),
+        viewDescriptors,
+        undefined,
+        undefined,
+        undefined,
+        views,
+      )
+      svc.registerPart(makePart(PartId.SecondarySideBar, secondaryFocus))
+
+      await svc.focusView(VIEW_ID, { timeoutMs: 20 })
+
+      expect(views.openViewContainer).toHaveBeenCalledWith(CONTAINER_ID)
+      expect(secondaryFocus).toHaveBeenCalled()
+    } finally {
+      registered.dispose()
+    }
   })
 
   it('focusPart brings the main window forward except for the editor area', async () => {
@@ -600,7 +674,7 @@ describe('LayoutService — focus routing', () => {
     expect(viewDescriptors.getViewsByContainer).not.toHaveBeenCalled()
   })
 
-  it('does not switch containers when the only view was moved away at runtime', async () => {
+  it('delegates to the runtime container when the view was moved away', async () => {
     const registered = registerProbeView()
     const movedContainerId = 'workbench.view.focusProbe.moved'
     const movedContainer = ViewContainerRegistry.registerViewContainer({
@@ -612,7 +686,13 @@ describe('LayoutService — focus routing', () => {
     })
     try {
       const views = makeProbeViews(movedContainerId)
-      const viewDescriptors = makeViewDescriptors(false, [{ id: VIEW_ID } as IViewDescriptor])
+      const viewDescriptors = {
+        ...makeViewDescriptors(false, [{ id: VIEW_ID } as IViewDescriptor]),
+        // The view was dragged out of its static home into the moved container.
+        getViewContainerByViewId: vi.fn(() =>
+          ViewContainerRegistry.getViewContainer(movedContainerId),
+        ),
+      } as unknown as IViewDescriptorService
       const svc = newFocusSvc(
         makeRegistryFor(undefined),
         viewDescriptors,
@@ -623,10 +703,11 @@ describe('LayoutService — focus routing', () => {
       )
 
       await expect(
-        svc.focusPart(PartId.SideBar, { source: 'command', timeoutMs: 50 }),
+        svc.focusPart(PartId.SideBar, { source: 'command', timeoutMs: 20 }),
       ).resolves.toBe(true)
 
-      expect(views.openViewContainer).not.toHaveBeenCalled()
+      expect(views.openViewContainer).toHaveBeenCalledWith(movedContainerId)
+      expect(views.openViewContainer).not.toHaveBeenCalledWith(CONTAINER_ID)
     } finally {
       movedContainer.dispose()
       registered.dispose()
