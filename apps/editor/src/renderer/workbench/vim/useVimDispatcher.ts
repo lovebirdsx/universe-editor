@@ -70,6 +70,8 @@ export function useVimDispatcher(targetDocument: Document = document): void {
               kind: active.surface.kind,
               id: active.surface.id,
               defaultMode: active.surface.defaultMode,
+              coordinatorManagesInputMethod: active.surface.coordinatorManagesInputMethod,
+              isTextInputFocused: active.surface.actions.isVimTextInputFocused,
             },
       )
     }

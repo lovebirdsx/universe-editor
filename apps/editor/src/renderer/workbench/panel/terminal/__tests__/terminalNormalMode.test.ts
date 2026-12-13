@@ -669,25 +669,33 @@ describe('TerminalNormalModeController pending state', () => {
 })
 
 describe('TerminalNormalModeController input method', () => {
-  it('claims English on entry and gives it back on exit, as the terminal owner', () => {
+  it('claims English on entry and re-runs the Insert one-shot on exit', () => {
     const inputMethod = fakeInputMethod()
     const { controller } = makeController({ inputMethod })
 
     controller.enterNormalMode()
     expect(requestInputMethod).toHaveBeenLastCalledWith(controller, inputMethod, 'english')
 
+    vi.mocked(releaseInputMethod).mockClear()
     controller.exitNormalMode()
-    expect(releaseInputMethod).toHaveBeenLastCalledWith(controller, inputMethod)
+    expect(requestInputMethod).toHaveBeenLastCalledWith(controller, inputMethod, 'english')
+    expect(suspendInputMethod).toHaveBeenCalledTimes(1)
+    expect(releaseInputMethod).not.toHaveBeenCalled()
   })
 
-  it('honours vim.autoSwitchInputMethod=false', () => {
+  it('keeps the Insert one-shot independent of vim.autoSwitchInputMethod', () => {
     const inputMethod = fakeInputMethod()
     const { controller } = makeController({ inputMethod, autoSwitch: () => false })
 
     controller.enterNormalMode()
+    expect(releaseInputMethod).toHaveBeenLastCalledWith(controller, inputMethod)
+    vi.mocked(requestInputMethod).mockClear()
+    vi.mocked(suspendInputMethod).mockClear()
+
     controller.exitNormalMode()
 
-    expect(requestInputMethod).not.toHaveBeenCalled()
+    expect(requestInputMethod).toHaveBeenLastCalledWith(controller, inputMethod, 'english')
+    expect(suspendInputMethod).toHaveBeenCalledTimes(1)
   })
 
   it('hands the input method back when focus leaves and re-asserts it on return', () => {
@@ -753,7 +761,7 @@ describe('TerminalNormalModeController input method', () => {
     expect(suspendInputMethod).toHaveBeenLastCalledWith(controller, inputMethod)
   })
 
-  it('keeps Normal entry/exit semantics after a focus switch', () => {
+  it('re-runs the Insert one-shot after a focus switch', () => {
     const inputMethod = fakeInputMethod()
     const { controller } = makeController({ inputMethod })
     controller.handleFocusIn()
@@ -765,7 +773,48 @@ describe('TerminalNormalModeController input method', () => {
     expect(suspendInputMethod).not.toHaveBeenCalled()
 
     vi.mocked(requestInputMethod).mockClear()
+    vi.mocked(suspendInputMethod).mockClear()
     controller.exitNormalMode()
+    expect(requestInputMethod).toHaveBeenLastCalledWith(controller, inputMethod, 'english')
+    expect(suspendInputMethod).toHaveBeenCalledTimes(1)
+    expect(releaseInputMethod).not.toHaveBeenCalled()
+  })
+
+  it('re-arms before the synchronous mode-change subscriber runs', () => {
+    const inputMethod = fakeInputMethod()
+    const { controller, vim } = makeController({ inputMethod })
+    controller.handleFocusIn()
+    vim.setMode.mockImplementation((key, mode) => {
+      vim.modes.set(key, mode)
+      if (mode === 'insert') controller.syncInputMethod()
+    })
+    controller.enterNormalMode()
+    vi.mocked(requestInputMethod).mockClear()
+    vi.mocked(suspendInputMethod).mockClear()
+    vi.mocked(releaseInputMethod).mockClear()
+
+    controller.exitNormalMode()
+
+    expect(releaseInputMethod).not.toHaveBeenCalled()
+    expect(requestInputMethod).toHaveBeenCalledTimes(1)
+    expect(requestInputMethod).toHaveBeenLastCalledWith(controller, inputMethod, 'english')
+    expect(suspendInputMethod).toHaveBeenCalledTimes(1)
+  })
+
+  it('restores when leaving Normal with the focus switch turned off', () => {
+    const inputMethod = fakeInputMethod()
+    const { controller } = makeController({
+      inputMethod,
+      autoSwitchOnFocus: () => false,
+    })
+    controller.handleFocusIn()
+    controller.enterNormalMode()
+    vi.mocked(requestInputMethod).mockClear()
+    vi.mocked(suspendInputMethod).mockClear()
+    vi.mocked(releaseInputMethod).mockClear()
+
+    controller.exitNormalMode()
+
     expect(releaseInputMethod).toHaveBeenLastCalledWith(controller, inputMethod)
     expect(requestInputMethod).not.toHaveBeenCalled()
     expect(suspendInputMethod).not.toHaveBeenCalled()

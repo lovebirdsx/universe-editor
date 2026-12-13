@@ -112,6 +112,15 @@ export class VimImeCoordinator extends Disposable {
       entry.focused = true
       this._sync()
     }
+    // Focus moving between widgets inside one surface (the Output find box, the
+    // Chat flash prompt) does not change the active surface, so re-derive here.
+    // Defer one microtask so the widget's own focus handler updates its state
+    // first. Cross-window moves stay with the window focus/blur listeners above.
+    const onFocusChange = (): void => {
+      queueMicrotask(() => {
+        if (!this._disposed && doc.hasFocus()) this._sync()
+      })
+    }
     // A bare Shift tap toggles Chinese/English inside TSF IMEs without firing
     // `WM_INPUTLANGCHANGE`. Re-assert English on release when any Normal owner holds it.
     const onKeyDown = (event: KeyboardEvent): void => {
@@ -129,11 +138,15 @@ export class VimImeCoordinator extends Disposable {
     }
     win.addEventListener('blur', onBlur)
     win.addEventListener('focus', onFocus)
+    win.addEventListener('focusin', onFocusChange)
+    win.addEventListener('focusout', onFocusChange)
     win.addEventListener('keydown', onKeyDown, true)
     win.addEventListener('keyup', onKeyUp, true)
     entry.dispose = () => {
       win.removeEventListener('blur', onBlur)
       win.removeEventListener('focus', onFocus)
+      win.removeEventListener('focusin', onFocusChange)
+      win.removeEventListener('focusout', onFocusChange)
       win.removeEventListener('keydown', onKeyDown, true)
       win.removeEventListener('keyup', onKeyUp, true)
     }
@@ -163,9 +176,16 @@ export class VimImeCoordinator extends Disposable {
     const surface = this._vim.activeSurface
     if (surface === undefined || !this._vim.isSurfaceEnabled(surface.kind)) return 'native'
     const mode = this._vim.getMode(surface.surfaceKey, surface.defaultMode)
-    // Editors / terminals decide for themselves while they are in Normal mode.
-    if (surface.kind === 'editor') return mode === 'insert' ? 'native' : 'leave'
+    // Terminals decide for themselves while they are in Normal mode.
     if (surface.kind === 'terminal') return mode === 'terminal-normal' ? 'leave' : 'native'
+    // Editor controllers own the IME. In Insert the coordinator must still give
+    // back its own hold, or their native request is ignored by the owner guard.
+    if (surface.kind === 'editor' && surface.coordinatorManagesInputMethod !== true) {
+      return mode === 'insert' ? 'native' : 'leave'
+    }
+    // Coordinator-managed editor surfaces (Output, Chat cards) leave the IME
+    // native while one of their own text inputs is focused.
+    if (surface.isTextInputFocused?.() === true) return 'native'
     return mode === 'normal' ? 'english' : 'native'
   }
 

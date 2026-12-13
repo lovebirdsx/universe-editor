@@ -52,6 +52,10 @@ export interface IVimActiveSurface {
   readonly kind: VimSurfaceKind
   readonly id: string
   readonly defaultMode: VimSurfaceMode
+  /** The surface has no IME controller; `VimImeCoordinator` owns English in Normal. */
+  readonly coordinatorManagesInputMethod?: boolean | undefined
+  /** Read live: an internal text input (Output find, Chat flash) takes focus. */
+  readonly isTextInputFocused?: (() => boolean) | undefined
 }
 
 export interface IVimModeChangeEvent {
@@ -474,8 +478,15 @@ export class VimModeService extends Disposable implements IVimModeService {
     const same =
       this._activeSurface?.surfaceKey === surface?.surfaceKey &&
       this._activeSurface?.kind === surface?.kind &&
-      this._activeSurface?.id === surface?.id
-    if (same) return
+      this._activeSurface?.id === surface?.id &&
+      this._activeSurface?.coordinatorManagesInputMethod === surface?.coordinatorManagesInputMethod
+    if (same) {
+      // Refresh the snapshot even without a visible change: split views share a
+      // surfaceKey, and callbacks captured here (isTextInputFocused) must belong
+      // to the instance that most recently reported itself.
+      this._activeSurface = surface
+      return
+    }
     const previous = this._activeSurface
     this._activeSurface = surface
     // Pending keys, the unsupported notice and which-key belong to the surface

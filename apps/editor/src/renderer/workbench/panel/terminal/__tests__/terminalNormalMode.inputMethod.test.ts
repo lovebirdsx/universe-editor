@@ -49,12 +49,18 @@ function setup() {
     suspend: vi.fn(async () => undefined),
     restore: vi.fn(async () => undefined),
   }
-  const make = (surfaceKey = 'terminal:t1') =>
+  const make = (
+    surfaceKey = 'terminal:t1',
+    options: { autoSwitchInputMethod?: () => boolean } = {},
+  ) =>
     new TerminalNormalModeController({
       surfaceKey,
       target: makeTerminal(),
       vimModeService: vim,
       inputMethodService: inputMethod,
+      ...(options.autoSwitchInputMethod === undefined
+        ? {}
+        : { autoSwitchInputMethod: options.autoSwitchInputMethod }),
       copySelection: async () => {},
     })
   return { make, inputMethod }
@@ -150,5 +156,82 @@ describe('TerminalNormalModeController input method (real ownership guard)', () 
     await settle()
 
     expect(inputMethod.restore).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps English through Normal → Insert instead of restoring the pre-Normal layout', async () => {
+    const { make, inputMethod } = setup()
+    const terminal = make()
+
+    terminal.enterNormalMode()
+    await settle()
+    expect(inputMethod.switchToEnglish).toHaveBeenCalledTimes(1)
+
+    terminal.exitNormalMode()
+    await settle()
+
+    expect(inputMethod.suspend).toHaveBeenCalledTimes(1)
+    expect(inputMethod.restore).not.toHaveBeenCalled()
+    expect(inputMethod.switchToEnglish).toHaveBeenCalledTimes(1)
+
+    terminal.handleFocusOut()
+    await settle()
+    expect(inputMethod.restore).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not restore when Normal → Insert happens before the switch settles', async () => {
+    const { make, inputMethod } = setup()
+    let finishSwitch!: (value: boolean) => void
+    inputMethod.switchToEnglish.mockImplementationOnce(
+      () =>
+        new Promise<boolean>((resolve) => {
+          finishSwitch = resolve
+        }),
+    )
+    const terminal = make()
+
+    terminal.enterNormalMode()
+    terminal.exitNormalMode()
+    await settle()
+
+    expect(inputMethod.suspend).not.toHaveBeenCalled()
+    expect(inputMethod.restore).not.toHaveBeenCalled()
+
+    finishSwitch(true)
+    await settle()
+
+    expect(inputMethod.suspend).toHaveBeenCalledTimes(1)
+    expect(inputMethod.restore).not.toHaveBeenCalled()
+  })
+
+  it('re-holds English when re-entering Normal after the Insert one-shot', async () => {
+    const { make, inputMethod } = setup()
+    const terminal = make()
+
+    terminal.enterNormalMode()
+    await settle()
+    terminal.exitNormalMode()
+    await settle()
+    terminal.enterNormalMode()
+    await settle()
+
+    expect(inputMethod.switchToEnglish).toHaveBeenCalledTimes(2)
+    expect(inputMethod.suspend).toHaveBeenCalledTimes(1)
+    expect(inputMethod.restore).not.toHaveBeenCalled()
+  })
+
+  it('runs the Insert one-shot on exit even when vim.autoSwitchInputMethod=false', async () => {
+    const { make, inputMethod } = setup()
+    const terminal = make('terminal:t1', { autoSwitchInputMethod: () => false })
+
+    terminal.enterNormalMode()
+    await settle()
+    expect(inputMethod.switchToEnglish).not.toHaveBeenCalled()
+
+    terminal.exitNormalMode()
+    await settle()
+
+    expect(inputMethod.switchToEnglish).toHaveBeenCalledTimes(1)
+    expect(inputMethod.suspend).toHaveBeenCalledTimes(1)
+    expect(inputMethod.restore).not.toHaveBeenCalled()
   })
 })

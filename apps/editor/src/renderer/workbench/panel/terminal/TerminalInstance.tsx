@@ -123,6 +123,8 @@ export function TerminalInstance({
       vimModeService.onDidChangeMode((event) => {
         if (event.surfaceKey !== surfaceKey) return
         read()
+        // Must stay synchronous: exitNormalMode() re-arms the Insert one-shot
+        // before setMode so this subscriber applies it in the same event.
         normalModeRef.current?.syncInputMethod()
         // Re-focus xterm when entering normal mode: switchToEn() may briefly move
         // focus away. Panel terminals recover via `focused` prop re-firing; editor

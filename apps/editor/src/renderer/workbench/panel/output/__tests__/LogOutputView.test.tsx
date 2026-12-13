@@ -448,6 +448,27 @@ describe('LogOutputView Vim surface', () => {
     expect(typeof active?.surface.actions.handleStroke).toBe('function')
   })
 
+  it('hands the input method to the coordinator but yields to a widget text input', async () => {
+    const { output } = setup('workbench.view.output.main')
+    output.createChannel('main').append('one\n')
+    await settle()
+
+    const nativeEditContext = document.querySelector('.native-edit-context') as HTMLElement
+    const container = nativeEditContext.parentElement as HTMLElement
+    act(() => nativeEditContext.focus())
+
+    const surface = getActiveVimSurface(document)!.surface
+    expect(surface.coordinatorManagesInputMethod).toBe(true)
+    expect(surface.actions.isVimTextInputFocused?.()).toBe(false)
+
+    // The find widget's <input> lives inside the editor container but is not the
+    // text editor, so the IME must be handed back while it owns focus.
+    const findInput = document.createElement('input')
+    container.appendChild(findInput)
+    act(() => findInput.focus())
+    expect(surface.actions.isVimTextInputFocused?.()).toBe(true)
+  })
+
   it('consumes Normal-mode j through the reduced controller', async () => {
     const { output } = setup('workbench.view.output.main')
     output.createChannel('main').append('one\ntwo\nthree\n')

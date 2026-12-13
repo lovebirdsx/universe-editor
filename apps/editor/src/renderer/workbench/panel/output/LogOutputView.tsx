@@ -73,8 +73,20 @@ export function LogOutputView({
     focus: 'within',
     getSurfaceKey: () => vimSurfaceKey,
     defaultMode: 'normal',
+    coordinatorManagesInputMethod: true,
     actions: {
       handleStroke: (event) => vimControllerRef.current?.handleKeyDown(event) ?? false,
+      // Monaco's find box lives inside the editor DOM but is a real text input;
+      // hand the IME back to the user while it owns focus. Read the editor's
+      // synchronous focus state (not the controller's event-tracked flag) so a
+      // focus change in either direction is observed on the same event.
+      isVimTextInputFocused: () => {
+        const ed = editorRef.current
+        if (ed === null) return false
+        const container = ed.getContainerDomNode()
+        const active = container.ownerDocument.activeElement
+        return active !== null && container.contains(active) && !ed.hasTextFocus()
+      },
     },
   })
 

@@ -200,6 +200,14 @@ export interface IVimSurfaceRegistration {
    */
   readonly enabled?: boolean | undefined
   readonly defaultMode: VimSurfaceMode
+  /**
+   * Editor surfaces only. Set when the surface has no IME controller of its own
+   * (the Output panel, Chat cards): `VimImeCoordinator` then switches the window
+   * to English while it is in Normal mode, like it does for lists. Left unset by
+   * editors whose controller owns the input method (File/Diff/Swarm/Prompt) and
+   * by terminal surfaces, which have their own policies.
+   */
+  readonly coordinatorManagesInputMethod?: boolean | undefined
   readonly actions: IVimSurfaceActions
   /**
    * Whether bare digits start a count on this surface (default true). Hosts that

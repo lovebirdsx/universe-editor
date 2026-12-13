@@ -44,6 +44,12 @@ function fakeWindow(focused = true) {
     keyUp: (key: string) => {
       target.dispatchEvent(Object.assign(new Event('keyup'), { key }))
     },
+    focusIn: () => {
+      target.dispatchEvent(new Event('focusin'))
+    },
+    focusOut: () => {
+      target.dispatchEvent(new Event('focusout'))
+    },
   }
 }
 
@@ -96,8 +102,18 @@ function harness(options: { enabled?: boolean; autoSwitch?: boolean } = {}) {
     removeEmitter.fire(win.doc)
   }
   const coordinator = new VimImeCoordinator(vim, inputMethod, config as never, windows)
-  const activate = (kind: VimSurfaceKind, defaultMode: VimSurfaceMode = 'normal') => {
-    state.surface = { surfaceKey: `${kind}:1`, kind, id: `${kind}-1`, defaultMode }
+  const activate = (
+    kind: VimSurfaceKind,
+    defaultMode: VimSurfaceMode = 'normal',
+    extra: Partial<IVimActiveSurface> = {},
+  ) => {
+    state.surface = {
+      surfaceKey: `${kind}:1`,
+      kind,
+      id: `${kind}-1`,
+      defaultMode,
+      ...extra,
+    }
     surfaceEmitter.fire(state.surface)
   }
   const deactivate = () => {
@@ -185,6 +201,64 @@ describe('VimImeCoordinator', () => {
     await h.settle()
     expect(h.inputMethod.switchToEnglish).not.toHaveBeenCalled()
     expect(h.inputMethod.restore).not.toHaveBeenCalled()
+    h.coordinator.dispose()
+  })
+
+  it('switches English for a coordinator-managed editor surface in Normal', async () => {
+    const h = harness()
+    h.activate('editor', 'normal', { coordinatorManagesInputMethod: true })
+    await h.settle()
+    expect(h.inputMethod.switchToEnglish).toHaveBeenCalledTimes(1)
+
+    h.deactivate()
+    await h.settle()
+    expect(h.inputMethod.restore).toHaveBeenCalledTimes(1)
+    h.coordinator.dispose()
+  })
+
+  it('yields the IME while an internal text input of a managed editor owns focus', async () => {
+    const h = harness()
+    const focus = { input: false }
+    h.activate('editor', 'normal', {
+      coordinatorManagesInputMethod: true,
+      isTextInputFocused: () => focus.input,
+    })
+    await h.settle()
+    expect(h.inputMethod.switchToEnglish).toHaveBeenCalledTimes(1)
+
+    focus.input = true
+    h.main.focusIn()
+    await h.settle()
+    expect(h.inputMethod.restore).toHaveBeenCalledTimes(1)
+
+    focus.input = false
+    h.main.focusIn()
+    await h.settle()
+    expect(h.inputMethod.switchToEnglish).toHaveBeenCalledTimes(2)
+    h.coordinator.dispose()
+  })
+
+  it('releases its hold when a managed editor enters Insert', async () => {
+    const h = harness()
+    h.activate('editor', 'normal', { coordinatorManagesInputMethod: true })
+    await h.settle()
+
+    h.setMode('editor:1', 'insert')
+    await h.settle()
+
+    expect(h.inputMethod.restore).toHaveBeenCalledTimes(1)
+    h.coordinator.dispose()
+  })
+
+  it('releases a managed editor hold when focus moves to an IME-owning editor Insert', async () => {
+    const h = harness()
+    h.activate('editor', 'normal', { coordinatorManagesInputMethod: true })
+    await h.settle()
+
+    h.activate('editor', 'insert', { surfaceKey: 'editor:2', id: 'editor-2' })
+    await h.settle()
+
+    expect(h.inputMethod.restore).toHaveBeenCalledTimes(1)
     h.coordinator.dispose()
   })
 

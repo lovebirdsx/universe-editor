@@ -189,6 +189,29 @@ describe('VimDispatcher', () => {
     expect(commands).toHaveBeenCalledWith('list.focusDown', { count: 1 })
   })
 
+  it('reports the coordinator-managed input-method fields on the active surface', () => {
+    const el = element()
+    const isTextInputFocused = () => false
+    registerVimSurface(
+      surface('editor', el, {
+        coordinatorManagesInputMethod: true,
+        actions: { isVimTextInputFocused: isTextInputFocused },
+      }),
+      doc,
+    )
+    el.focus()
+    const { dispatcher, vim } = createDispatcher()
+
+    dispatcher.handleKeyDown(doc, press('j'))
+
+    expect(vim.activeSurface).toMatchObject({
+      surfaceKey: 'editor:1',
+      kind: 'editor',
+      coordinatorManagesInputMethod: true,
+    })
+    expect(vim.activeSurface?.isTextInputFocused).toBe(isTextInputFocused)
+  })
+
   it('passes a count into the command', () => {
     const el = element()
     registerVimSurface(surface('list', el), doc)

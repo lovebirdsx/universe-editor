@@ -121,6 +121,38 @@ describe('VimModeService', () => {
     expect(context.get('vimNormalMode')).toBe(false)
   })
 
+  it('re-publishes the active surface when the IME ownership flag changes', () => {
+    const { service } = create()
+    const listener = vi.fn()
+    const sub = service.onDidChangeActiveSurface(listener)
+    service.activateSurface(EDITOR)
+    listener.mockClear()
+
+    service.activateSurface({ ...EDITOR, coordinatorManagesInputMethod: true })
+
+    expect(listener).toHaveBeenCalledTimes(1)
+    expect(listener).toHaveBeenCalledWith(
+      expect.objectContaining({ coordinatorManagesInputMethod: true }),
+    )
+    sub.dispose()
+  })
+
+  it('refreshes the snapshot when only a callback changed, without re-firing', () => {
+    const { service } = create()
+    const listener = vi.fn()
+    const sub = service.onDidChangeActiveSurface(listener)
+    const first = () => false
+    const second = () => true
+    service.activateSurface({ ...EDITOR, isTextInputFocused: first })
+    listener.mockClear()
+
+    service.activateSurface({ ...EDITOR, isTextInputFocused: second })
+
+    expect(listener).not.toHaveBeenCalled()
+    expect(service.activeSurface?.isTextInputFocused).toBe(second)
+    sub.dispose()
+  })
+
   it('treats the empty editor area as a normal editor surface', () => {
     const { service, context, status } = create()
     service.activateSurface({

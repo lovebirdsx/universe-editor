@@ -563,6 +563,8 @@ export class VimDispatcher {
       kind,
       id: active.surface.id,
       defaultMode: active.surface.defaultMode,
+      coordinatorManagesInputMethod: active.surface.coordinatorManagesInputMethod,
+      isTextInputFocused: active.surface.actions.isVimTextInputFocused,
     })
   }
 

@@ -143,9 +143,10 @@
 
 ### 聚焦终端时切英文（Windows）
 
-`terminal.integrated.autoSwitchInputMethodOnFocus`（默认 `true`）控制**每次聚焦终端**时是否把系统输入法切到英文一次。它覆盖面板终端与编辑器内终端，包括从其它界面点进终端、以及 Alt+Tab 回来后重新聚焦。
+`terminal.integrated.autoSwitchInputMethodOnFocus`（默认 `true`）控制**每次聚焦终端或从终端 Normal 返回 Insert** 时是否把系统输入法切到英文一次。它覆盖面板终端与编辑器内终端，包括从其它界面点进终端、以及 Alt+Tab 回来后重新聚焦。
 
 - 只切一次、**不锁定**：切换后仍可用 `Win+Space` / `Alt+Shift` / `Shift` 手动切回中文，编辑器不会拉回，方便在 shell 里输入中文。
+- 从 Normal 按 `i` / `a` / `q` 回到 Insert 时同样会再切一次英文（不锁定）；关闭本项则回到 Normal 前的输入法。
 - 终端搜索框（`/`、`?`）聚焦时保持原生输入法，关闭搜索返回终端后会再切一次英文。
 - 仅 Windows 生效；与 `vim.autoSwitchInputMethod`（终端 Normal Mode 的英文锁定）相互独立，关闭本项不影响 Normal Mode 的切英文行为。
 

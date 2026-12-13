@@ -245,9 +245,9 @@ export class TerminalNormalModeController {
   private _followOutput = true
   /** DOM focus is inside this terminal; English is only held while it is. */
   private _focused = false
-  /** A focus arrival may perform the one-shot English switch. */
+  /** A focus arrival or a return from Normal may perform the one-shot English switch. */
   private _focusSwitchArmed = false
-  /** The one-shot already ran for this focus session; later syncs must not repeat it. */
+  /** The one-shot already ran for this Insert session; later syncs must not repeat it. */
   private _focusSwitchApplied = false
 
   constructor(options: TerminalNormalModeOptions) {
@@ -358,6 +358,14 @@ export class TerminalNormalModeController {
     this._state = INITIAL_VIM_STATE
     this._visual = null
     this._desiredColumn = null
+    // Returning to Insert is a fresh command-input session for this focus. Re-arm
+    // before setMode: it fires onDidChangeMode synchronously and TerminalInstance
+    // calls syncInputMethod() from that event. Without the re-arm the Insert branch
+    // is skipped, sync falls through to release(), and main restores the layout
+    // saved before Normal (usually Chinese). The focus one-shot is governed by
+    // autoSwitchInputMethodOnFocus alone; vim.autoSwitchInputMethod only gates the
+    // Normal hold in syncInputMethod().
+    this.armFocusSwitch()
     this._options.vimModeService.setMode(this._options.surfaceKey, INSERT_MODE)
     this.syncInputMethod()
     this._options.target.focus()
@@ -372,11 +380,14 @@ export class TerminalNormalModeController {
     // A real arrival starts a new focus session. Landing in (or already being
     // in) the search box also starts one: when it hands focus back to xterm,
     // the one-shot runs then.
-    if (!wasFocused || this.isSearchFocused()) {
-      this._focusSwitchArmed = true
-      this._focusSwitchApplied = false
-    }
+    if (!wasFocused || this.isSearchFocused()) this.armFocusSwitch()
     this.syncInputMethod()
+  }
+
+  /** Start a fresh Insert session: the next sync may run the one-shot English switch. */
+  private armFocusSwitch(): void {
+    this._focusSwitchArmed = true
+    this._focusSwitchApplied = false
   }
 
   /** DOM focus left the terminal (also: the window lost focus, e.g. Alt+Tab). */
@@ -1174,8 +1185,8 @@ export class TerminalNormalModeController {
     const service = this._options.inputMethodService
     if (service === undefined) return
 
-    // Normal mode: keep the window-wide English hold. Entering Normal also ends
-    // the focus one-shot, so leaving Normal still restores as before.
+    // Normal mode: keep the window-wide English hold. Entering Normal ends the
+    // focus one-shot; exitNormalMode() re-arms it for the next Insert session.
     if (this._focused && !this.isSearchFocused() && this.isNormalMode()) {
       this._focusSwitchArmed = false
       this._focusSwitchApplied = false
@@ -1188,7 +1199,8 @@ export class TerminalNormalModeController {
     }
 
     // Focused Insert: switch once, then drop the hold so the user can switch
-    // back by hand. Later syncs in the same focus must not repeat or release.
+    // back by hand. Runs on focus arrival and when leaving Normal; later syncs
+    // in the same Insert session must not repeat or release.
     if (
       this._focused &&
       !this.isSearchFocused() &&

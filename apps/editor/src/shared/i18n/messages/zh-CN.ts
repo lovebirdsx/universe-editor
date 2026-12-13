@@ -1531,7 +1531,7 @@ export const ZH_CN_MESSAGES: MessageMap = {
   'settings.terminal.external.windowsExec.description':
     '运行"在外部终端中打开"时，要在 Windows 上启动的终端。',
   'settings.terminal.integrated.autoSwitchInputMethodOnFocus.description':
-    '每次聚焦终端（面板终端与编辑器内终端）时把系统输入法切到英文一次，但不锁定：随后仍可用 Win+Space / Alt+Shift / Shift 手动切回中文，编辑器不会拉回。终端搜索框聚焦时保持原生输入法，返回终端后重新切英文。仅 Windows 生效；终端 Normal 模式的英文锁定仍由 `vim.autoSwitchInputMethod` 控制。',
+    '每次聚焦终端（面板终端与编辑器内终端）或从终端 Normal 按 i / a / q 回到 Insert 时把系统输入法切到英文一次，但不锁定：随后仍可用 Win+Space / Alt+Shift / Shift 手动切回中文，编辑器不会拉回。终端搜索框聚焦时保持原生输入法，返回终端后重新切英文。仅 Windows 生效；终端 Normal 模式的英文锁定仍由 `vim.autoSwitchInputMethod` 控制。',
   'settings.terminal.integrated.cwd.description':
     '新建集成终端的默认工作目录。支持 ${workspaceFolder}、${userHome}、${env:NAME} 等变量。留空则使用工作区根目录。',
   'settings.terminal.integrated.fontFamily.description': '控制终端字体。',

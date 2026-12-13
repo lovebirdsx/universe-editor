@@ -146,4 +146,48 @@ describe('useVimDispatcher across workbench documents', () => {
 
     view.unmount()
   })
+
+  it('publishes coordinator-managed input-method fields', () => {
+    vi.useFakeTimers()
+    const win = new Window()
+    const doc = win.document as unknown as Document
+    const registration = registerWorkbenchDocument(doc)
+    cleanups.push(() => registration.dispose())
+    setActiveWorkbenchDocument(doc)
+
+    const el = doc.createElement('div')
+    el.tabIndex = 0
+    doc.body.appendChild(el)
+    const isTextInputFocused = () => false
+    registerVimSurface(
+      {
+        id: 'editor:managed',
+        kind: 'editor',
+        getElement: () => el,
+        getSurfaceKey: () => 'editor:managed',
+        defaultMode: 'normal',
+        coordinatorManagesInputMethod: true,
+        actions: { isVimTextInputFocused: isTextInputFocused },
+      },
+      doc,
+    )
+    const vim = {
+      activateSurface: vi.fn(),
+      setSequencePendingKeys: vi.fn(),
+      setWhichKey: vi.fn(),
+    }
+    const view = mountDocument(doc, vim)
+    el.focus()
+    dispatchFocus(doc, win, 'focusin')
+    vi.runAllTimers()
+
+    expect(vim.activateSurface).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        surfaceKey: 'editor:managed',
+        coordinatorManagesInputMethod: true,
+        isTextInputFocused,
+      }),
+    )
+    view.unmount()
+  })
 })
