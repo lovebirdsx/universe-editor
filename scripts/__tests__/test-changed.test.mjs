@@ -5,19 +5,26 @@
  *  These guard the safety boundary of the fast path:
  *    1. OVER-scoping is cheap, UNDER-scoping is a false green — anything vitest's
  *       static import graph cannot track (config alias stubs, cross-package dist
- *       imports, deleted sources, vitest/tsconfig/package.json changes) must fall
- *       back to the full turbo run.
+ *       imports, deleted sources, vitest/tsconfig/package.json changes) must set
+ *       `packageLevel` and run package-level `turbo --affected` tests.
  *    2. Command construction: related files go through as forward-slash absolute
  *       paths (the integration config's root is integration/, relative paths are
  *       ambiguous), targeted files stay package-relative.
  *    3. A changed file may belong to several domains at once — editor's src feeds
  *       both the unit and the integration suites, and both must run.
+ *    4. Empty change sets are a no-op (CI is the full-run safety net).
  *--------------------------------------------------------------------------------------------*/
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { isAbsolute } from 'node:path'
-import { buildLeafSet, buildPlans, classifyCheck } from '../test-changed.mjs'
+import {
+  buildLeafSet,
+  buildPlans,
+  classifyCheck,
+  classifyCheckWithBase,
+  parseDiffNameStatus,
+} from '../test-changed.mjs'
 
 const PKGS = [
   {
@@ -77,7 +84,13 @@ test('editor src change → related plans for BOTH unit and integration domains'
   const labels = cls.plans.map((p) => p.label).sort()
   assert.deepEqual(labels, ['integration related', 'unit related'])
   const unit = cls.plans.find((p) => p.label === 'unit related')
-  assert.deepEqual(unit.args.slice(0, 5), ['exec', 'vitest', 'related', '--run', '--passWithNoTests'])
+  assert.deepEqual(unit.args.slice(0, 5), [
+    'exec',
+    'vitest',
+    'related',
+    '--run',
+    '--passWithNoTests',
+  ])
   const file = unit.args[5]
   assert.ok(!file.includes('\\'), `expected forward slashes, got ${file}`)
   assert.ok(file.endsWith('apps/editor/src/renderer/services/explorer/explorerService.ts'))
@@ -104,11 +117,13 @@ test('integration fixture change → integration related only', () => {
   )
 })
 
-test('test-stubs change → full (injected via config resolve.alias, not in import graph)', () => {
-  assert.equal(classify(changed('apps/editor/test-stubs/monaco-editor.ts')).mode, 'full')
+test('test-stubs change → package-level tests (injected via config resolve.alias)', () => {
+  const cls = classify(changed('apps/editor/test-stubs/monaco-editor.ts'))
+  assert.equal(cls.mode, 'fast')
+  assert.equal(cls.packageLevel, true)
 })
 
-test('config-level files → full', () => {
+test('config-level files → package-level tests, not a global full run', () => {
   for (const p of [
     'apps/editor/vitest.config.ts',
     'apps/editor/vitest.renderer-setup.ts',
@@ -118,13 +133,18 @@ test('config-level files → full', () => {
     'apps/editor/integration/tsconfig.json',
     'extensions/perforce/vitest.config.ts',
   ]) {
-    assert.equal(classify(changed(p)).mode, 'full', p)
+    const cls = classify(changed(p))
+    assert.equal(cls.mode, 'fast', p)
+    assert.equal(cls.packageLevel, true, p)
   }
 })
 
-test('non-leaf package source → full (downstream imports its dist, out of graph reach)', () => {
-  assert.equal(classify(changed('packages/platform/src/base/event.ts')).mode, 'full')
-  assert.equal(classify(changed('extensions/git/src/gitService.ts')).mode, 'full')
+test('non-leaf package source → package-level tests (downstream imports its dist)', () => {
+  for (const p of ['packages/platform/src/base/event.ts', 'extensions/git/src/gitService.ts']) {
+    const cls = classify(changed(p))
+    assert.equal(cls.mode, 'fast', p)
+    assert.equal(cls.packageLevel, true, p)
+  }
 })
 
 test('leaf extension source → single-domain related with --passWithNoTests', () => {
@@ -142,11 +162,12 @@ test('global files → full', () => {
   }
 })
 
-test('mixed leaf src + non-leaf src → full is contagious', () => {
+test('mixed leaf src + non-leaf src → package-level tests, not global full', () => {
   const cls = classify(
     changed('apps/editor/src/renderer/main.tsx', 'packages/platform/src/index.ts'),
   )
-  assert.equal(cls.mode, 'full')
+  assert.equal(cls.mode, 'fast')
+  assert.equal(cls.packageLevel, true)
 })
 
 test('e2e / bench / docs / non-test-package files → outside, no plans', () => {
@@ -163,14 +184,15 @@ test('e2e / bench / docs / non-test-package files → outside, no plans', () => 
   assert.equal(cls.outside.length, 4)
 })
 
-test('deleted source file → full (no import graph for a file that is gone)', () => {
+test('deleted source file → package-level tests (no import graph for a file that is gone)', () => {
   const cls = classifyCheck(
     [{ path: 'apps/editor/src/renderer/gone.ts', deleted: true }],
     PKGS,
     LEAF,
     () => false,
   )
-  assert.equal(cls.mode, 'full')
+  assert.equal(cls.mode, 'fast')
+  assert.equal(cls.packageLevel, true)
 })
 
 test('deleted test file → skipped, no plans', () => {
@@ -197,8 +219,50 @@ test('mixed targeted + related in one package → both plans, ^... build filter'
   assert.deepEqual(cls.buildFilters, ['@universe-editor/editor^...'])
 })
 
-test('empty change set → full (turbo cache semantics decide)', () => {
-  assert.equal(classify([]).mode, 'full')
+test('empty change set → none (CI is the full-run safety net)', () => {
+  assert.equal(classify([]).mode, 'none')
+})
+
+test('parseDiffNameStatus: 已提交的删除不被丢弃，rename 取新路径', () => {
+  assert.deepEqual(parseDiffNameStatus('M\0apps/editor/src/a.ts\0'), [
+    { path: 'apps/editor/src/a.ts', deleted: false },
+  ])
+  assert.deepEqual(parseDiffNameStatus('D\0apps/editor/src/gone.ts\0'), [
+    { path: 'apps/editor/src/gone.ts', deleted: true },
+  ])
+  assert.deepEqual(parseDiffNameStatus('R100\0apps/editor/src/old.ts\0apps/editor/src/new.ts\0'), [
+    { path: 'apps/editor/src/new.ts', deleted: false },
+  ])
+  assert.deepEqual(parseDiffNameStatus(''), [])
+})
+
+test('classifyCheckWithBase: 无基线且无变更 → full（无法区分「没变」与「没比到」）', () => {
+  assert.equal(classifyCheckWithBase([], undefined, PKGS, LEAF, exists).mode, 'full')
+  assert.equal(classifyCheckWithBase([], 'main', PKGS, LEAF, exists).mode, 'none')
+})
+
+test('classifyCheckWithBase: 无基线但有未提交变更 → 按变更分类', () => {
+  const cls = classifyCheckWithBase(
+    changed('apps/editor/src/main/__tests__/bar.test.ts'),
+    undefined,
+    PKGS,
+    LEAF,
+    exists,
+  )
+  assert.equal(cls.mode, 'fast')
+  assert.ok(cls.plans.some((p) => p.label === 'unit targeted'))
+})
+
+test('packageLevel 与无关包的 targeted plan 同时存在（两者都不能丢）', () => {
+  const cls = classify(
+    changed('packages/platform/src/index.ts', 'extensions/perforce/src/__tests__/p4.test.ts'),
+  )
+  assert.equal(cls.mode, 'fast')
+  assert.equal(cls.packageLevel, true)
+  assert.deepEqual(
+    cls.plans.map((p) => p.pkgName),
+    ['@universe-editor/perforce'],
+  )
 })
 
 /* ---- buildPlans (the plain `pnpm test:changed` path, no --check) ---- */
@@ -212,10 +276,7 @@ test('buildPlans: editor src change → BOTH unit and integration domains go ful
   const { plans } = plansFor(changed('apps/editor/src/renderer/services/explorer/foo.ts'))
   assert.equal(plans.length, 1)
   const domains = plans[0].domains
-  assert.deepEqual(
-    domains.map((d) => d.label).sort(),
-    ['integration', 'unit'],
-  )
+  assert.deepEqual(domains.map((d) => d.label).sort(), ['integration', 'unit'])
   assert.ok(
     domains.every((d) => d.full),
     'both domains must run in full',
@@ -232,10 +293,7 @@ test('buildPlans: integration-only change leaves the unit domain idle', () => {
 
 test('buildPlans: editor pkg-level file → BOTH domains go full', () => {
   const { plans } = plansFor(changed('apps/editor/package.json'))
-  assert.deepEqual(
-    plans[0].domains.map((d) => d.label).sort(),
-    ['integration', 'unit'],
-  )
+  assert.deepEqual(plans[0].domains.map((d) => d.label).sort(), ['integration', 'unit'])
 })
 
 test('buildPlans: editor test file → targeted only, no domain goes full', () => {
@@ -248,4 +306,3 @@ test('buildPlans: editor test file → targeted only, no domain goes full', () =
   assert.equal(domains[0].full, false)
   assert.deepEqual(domains[0].targeted, ['src/main/__tests__/bar.test.ts'])
 })
-

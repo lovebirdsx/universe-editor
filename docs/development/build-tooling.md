@@ -92,7 +92,7 @@ pnpm --filter @universe-editor/editor package:win:dir
 
 ## 6. pnpm check 的组成与边界
 
-`pnpm check`（根 `package.json`）= 护栏族 `docs:check` / `sensitive:check` / `skills:check` / `knowledge:check` / `claude-md:check` / `builtin-engines:check` / `temp-root:check` / `primitives-deps:check` + `test:scripts` + `test-changed --check`（按变更在 targeted / related / 退 turbo 全量三档里选）。
+`pnpm check`（根 `package.json`）= 护栏族 `docs:check` / `sensitive:check` / `skills:check` / `knowledge:check` / `claude-md:check` / `builtin-engines:check` / `temp-root:check` / `primitives-deps:check` + `test:scripts` + `test-changed --check`（以上由 `scripts/check.mjs` 并发执行；无变更跳过，纯测试 / 叶子包源码走 targeted / related，配置类 / 非叶子包源码 / 删除走 turbo `--affected` 包级测试，lockfile / turbo.json 等全局文件退全量）。
 
 `pnpm check:full` = `docs:check` / `sensitive:check` / `skills:check` / `primitives-deps:check` + `test:scripts` + `turbo run lint typecheck test…build`。
 

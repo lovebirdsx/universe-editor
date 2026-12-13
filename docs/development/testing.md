@@ -2,7 +2,7 @@
 
 本仓库分三层测试，全部经 `pnpm check` / CI 门禁：**单元测试**（vitest）、**集成测试**（vitest，跨窗口/多进程场景）、**E2E 冒烟**（Playwright + Electron，跑打包产物）。
 
-> 只想跑一遍全绿：`pnpm check`——`docs:check` + `skills:check` + `knowledge:check` + lint/typecheck（turbo 缓存）+ `test:scripts`（`scripts/**` 侧的 node:test 全量，仓库自检护栏在这里）+ 按变更选测试（纯测试变更只跑变更文件；叶子包源码变更用 `vitest related` 按 import 图选受影响测试；配置类/上游包变更退 turbo 全量）。需要全量语义用 `pnpm check:full`。改了交互逻辑再跑 `pnpm e2e:smoke`（@p0 冒烟）或 `pnpm e2e`（全量）。本地是快信号，完备性由 CI 全量兜底。
+> 只想跑一遍全绿：`pnpm check`——`docs:check` + `skills:check` + `knowledge:check` + lint/typecheck（turbo 缓存）+ `test:scripts`（`scripts/**` 侧的 node:test 全量，仓库自检护栏在这里）+ 按变更选测试（纯测试变更只跑变更文件；叶子包源码变更用 `vitest related` 按 import 图选受影响测试；配置类 / 非叶子包源码 / 删除走 turbo `--affected` 包级测试；无变更跳过；lockfile / turbo.json 等全局文件退全量）。需要全量语义用 `pnpm check:full`。改了交互逻辑再跑 `pnpm e2e:smoke`（@p0 冒烟）或 `pnpm e2e`（全量）。本地是快信号，完备性由 CI 全量兜底。
 
 ## 一览
 

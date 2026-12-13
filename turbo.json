@@ -204,9 +204,12 @@
         "UNIVERSE_ORPHAN_SWEEP_MS"
       ]
     },
+    // .eslintcache 不进 outputs：ESLint 缓存键是绝对路径，worktree 共享缓存恢复时
+    // 不会重写内容，恢复回来的缓存指向另一个 checkout、整包 miss（editor 冷跑 ~87s）。
+    // 首次缓存由 scripts/dev/seed-eslint-cache.mjs 从主 worktree 复制并重写路径。
     "lint": {
       "outputLogs": "new-only",
-      "outputs": [".eslintcache"]
+      "outputs": []
     },
     // 收窄理由与同步约束见 editor#typecheck 注释；lint 命令 = eslint src bench integration e2e
     "@universe-editor/editor#lint": {
@@ -223,7 +226,7 @@
         "package.json",
         "tsconfig*.json"
       ],
-      "outputs": [".eslintcache"]
+      "outputs": []
     },
     "lint:fix": {
       "cache": false

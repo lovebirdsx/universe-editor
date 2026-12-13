@@ -7,29 +7,32 @@
  *    pnpm test:changed --base main  # 工作区相对 merge-base(main, HEAD) 的全部差异
  *    node scripts/test-changed.mjs --check
  *                                   # pnpm check 的 test 环节，按变更分类选执行策略：
+ *                                   #   无变更         → 跳过（CI 全量兜底，空跑没有意义）
  *                                   #   纯测试文件     → 只跑变更的测试文件（targeted）
  *                                   #   叶子包源码     → vitest related 按 import 图选受影响测试
- *                                   #   配置类/非叶子包 → 原样委托 turbo run lint typecheck test
+ *                                   #   非叶子源码/配置 → turbo --affected 跑包级测试（含下游包）
+ *                                   #   lockfile/turbo → 原样委托 turbo 全量
  *
  *  --check 的安全边界（完备性由 CI 全量兜底，本地是快信号不是放水门禁）：
  *    - targeted：测试文件是 import 图的叶子，改 A 测试不影响 B 测试，精确安全。
- *    - related：vitest 静态 import 图能追到「谁引用了变更源码」，但三类依赖不在图内，
- *      对应三条退全量规则：
+ *    - related：vitest 静态 import 图能追到「谁引用了变更源码」，但三类依赖不在图内：
  *        1. config alias 注入（editor 的 test-stubs 经 resolve.alias 替换 monaco）
- *           → test-stubs/ 判 full；
+ *           → 包级 affected 测试；
  *        2. 跨包 dist 边界（下游包 import 的是上游 dist/，图断在包界）
- *           → 仅无 workspace dependent 的叶子包可 related，非叶子包源码变更退 full；
- *        3. 配置本身改变收集/解析规则 → package.json、tsconfig*、vitest 配置、
- *           lockfile、turbo.json 变更退 full。删除源码文件同样退 full（已删文件无法建图，
- *           而引用它的测试正是最该跑的）。
+ *           → 非叶子包源码变更走包级 affected 测试，turbo 的包图会带上下游；
+ *        3. 配置本身改变收集/解析规则 → package.json、tsconfig*、vitest 配置变更走包级
+ *           affected 测试。删除源码文件同理（已删文件无法建图）。
  *    - 判定集合与各包 vitest include 精确对齐（editor unit = src/{main,shared,renderer}，
  *      integration = integration/scenarios，其余包 = src/）。
+ *    - --affected 与 collectChangedFiles 共用同一个 base（分支上取 merge-base(main, HEAD)，
+ *      main/无 main 时取工作区未提交变更）；无变更时 turbo 选中 0 个包，直接跳过。
  *--------------------------------------------------------------------------------------------*/
 
 import { spawnSync } from 'node:child_process'
 import { existsSync, readFileSync, readdirSync, realpathSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { seedEslintCaches } from './dev/seed-eslint-cache.mjs'
 
 const repoRoot = fileURLToPath(new URL('..', import.meta.url))
 
@@ -40,6 +43,14 @@ const EDITOR_UNIT_ROOTS = ['src/main/', 'src/shared/', 'src/renderer/']
 const GLOBAL_FULL_RUN_FILES = new Set(['pnpm-lock.yaml', 'pnpm-workspace.yaml'])
 // 额外只让 --check 退全量：turbo.json 改变任务图/缓存语义，但不改变 vitest 结果本身
 const CHECK_FULL_RUN_FILES = new Set([...GLOBAL_FULL_RUN_FILES, 'turbo.json'])
+// editor 把 test 拆成 4 个 project；full / --affected 都要显式调度它们
+const TEST_TASKS = [
+  'test',
+  'test:main',
+  'test:renderer-node',
+  'test:renderer-dom',
+  'test:integration',
+]
 
 function git(args) {
   const r = spawnSync('git', args, { cwd: repoRoot, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
@@ -54,15 +65,14 @@ function git(args) {
 // 仅拼接不转义（裸 ^ 会被 cmd 当转义符吞成 `pkg...`）。显式走 cmd /d /s /c：cmd 只剥离
 // 命令串首尾引号、中间参数里的引号会字面进入 argv，所以包引号传参不可靠——对 cmd 元
 // 字符做 caret 转义（^ 写成 ^^）；空格无法 caret 转义，受控 args 里出现即显式报错。
-function spawnPnpm(args) {
+function spawnPnpm(args, env) {
+  const options = { cwd: repoRoot, stdio: 'inherit' }
+  if (env) options.env = { ...process.env, ...env }
   if (process.platform !== 'win32') {
-    return spawnSync('pnpm', args, { cwd: repoRoot, stdio: 'inherit' })
+    return spawnSync('pnpm', args, options)
   }
   const cmd = ['pnpm', ...args.map(escapeCmdArg)].join(' ')
-  return spawnSync(process.env.ComSpec ?? 'cmd.exe', ['/d', '/s', '/c', cmd], {
-    cwd: repoRoot,
-    stdio: 'inherit',
-  })
+  return spawnSync(process.env.ComSpec ?? 'cmd.exe', ['/d', '/s', '/c', cmd], options)
 }
 
 function escapeCmdArg(arg) {
@@ -73,8 +83,8 @@ function escapeCmdArg(arg) {
   return /[&|<>^]/.test(arg) ? arg.replace(/[&|<>^]/g, (c) => `^${c}`) : arg
 }
 
-function pnpm(args) {
-  const r = spawnPnpm(args)
+function pnpm(args, env) {
+  const r = spawnPnpm(args, env)
   if (r.error || r.status !== 0) process.exit(r.status ?? 1)
 }
 
@@ -92,27 +102,59 @@ function parsePorcelain(out) {
   return files
 }
 
+// --name-status -z: "M\0<path>\0"；R/C 为 "R100\0<old>\0<new>\0"；D 必须保留（已提交的
+// 删除不在 porcelain 里，过滤掉会让整次 check 误判为「无变更」）。
+export function parseDiffNameStatus(out) {
+  const parts = out.split('\0')
+  const files = []
+  for (let i = 0; i < parts.length; i++) {
+    const status = parts[i]
+    if (!status) continue
+    const kind = status[0]
+    if (kind === 'R' || kind === 'C') {
+      const next = parts[i + 2]
+      i += 2
+      if (next) files.push({ path: next, deleted: false })
+    } else {
+      const next = parts[i + 1]
+      i += 1
+      if (next) files.push({ path: next, deleted: kind === 'D' })
+    }
+  }
+  return files
+}
+
 function collectChangedFiles(baseRef) {
-  if (!baseRef) return parsePorcelain(git(['status', '--porcelain=v1', '-z']))
+  if (!baseRef) return parsePorcelain(git(['status', '--porcelain=v1', '-z', '-uall']))
   const mergeBase = git(['merge-base', baseRef, 'HEAD']).trim()
-  const committed = git(['diff', '--name-only', '-z', '--diff-filter=d', mergeBase])
-    .split('\0')
-    .filter(Boolean)
-    .map((p) => ({ path: p, deleted: false }))
-  // diff 不含 untracked，从 porcelain 补
+  const committed = parseDiffNameStatus(git(['diff', '--name-status', '-z', mergeBase]))
+  // diff 不含 untracked，从 porcelain 补；-uall 展开新目录，否则目录下测试会被折叠掉
   const seen = new Set(committed.map((f) => f.path))
-  const untracked = parsePorcelain(git(['status', '--porcelain=v1', '-z'])).filter(
+  const untracked = parsePorcelain(git(['status', '--porcelain=v1', '-z', '-uall'])).filter(
     (f) => !seen.has(f.path),
   )
   return [...committed, ...untracked]
 }
 
-// --check 基线：在任务分支上取 main 的 merge-base（覆盖已提交的分支工作），否则未提交变更
+// --check 基线：在任务分支上取主干的 merge-base（覆盖已提交的分支工作），否则未提交变更
 function resolveCheckBase() {
   const branch = git(['rev-parse', '--abbrev-ref', 'HEAD']).trim()
   if (branch === 'main') return undefined
-  const r = spawnSync('git', ['rev-parse', '--verify', 'main'], { cwd: repoRoot, stdio: 'pipe' })
-  return r.status === 0 ? 'main' : undefined
+  for (const ref of ['main', 'master', 'origin/HEAD']) {
+    const r = spawnSync('git', ['rev-parse', '--verify', '--quiet', ref], {
+      cwd: repoRoot,
+      stdio: 'pipe',
+    })
+    if (r.status === 0) return ref
+  }
+  return undefined
+}
+
+// turbo --affected 默认也拿 merge-base(default, HEAD)，但显式传 SHA 可避免 CI/本地默认分支
+// 探测差异；不传 TURBO_SCM_HEAD，让 turbo 把工作区未提交变更也算进来。
+function turboAffectedEnv(baseRef) {
+  if (!baseRef) return undefined
+  return { TURBO_SCM_BASE: git(['merge-base', baseRef, 'HEAD']).trim() }
 }
 
 /** 全部 workspace 包（含无 test script 的，供叶子判定），deps 只收 workspace: 依赖。 */
@@ -168,7 +210,8 @@ function domainsFor(pkgName) {
       {
         label: 'unit',
         isTest: (rel) => EDITOR_UNIT_ROOTS.some((p) => rel.startsWith(p)) && TEST_FILE_RE.test(rel),
-        isFull: (rel) => isPkgLevel(rel) || rel.startsWith('test-stubs/') || rel.startsWith('vitest'),
+        isFull: (rel) =>
+          isPkgLevel(rel) || rel.startsWith('test-stubs/') || rel.startsWith('vitest'),
         isRelated: (rel) => rel.startsWith('src/'),
         affects: (rel) =>
           isPkgLevel(rel) ||
@@ -176,7 +219,14 @@ function domainsFor(pkgName) {
           rel.startsWith('test-stubs/') ||
           rel.startsWith('vitest'),
         run: (files) => ['exec', 'vitest', 'run', ...files],
-        relatedRun: (files) => ['exec', 'vitest', 'related', '--run', '--passWithNoTests', ...files],
+        relatedRun: (files) => [
+          'exec',
+          'vitest',
+          'related',
+          '--run',
+          '--passWithNoTests',
+          ...files,
+        ],
       },
       {
         label: 'integration',
@@ -264,8 +314,11 @@ export function buildPlans(changed, pkgs, fileExists) {
 }
 
 /**
- * --check 的变更分类：返回 { mode: 'full', reason } 或
- * { mode: 'fast', plans, buildFilters, outside, hasRelated }。
+ * --check 的变更分类：返回 { mode: 'none' }、
+ * { mode: 'full', reason } 或
+ * { mode: 'fast', packageLevel, plans, buildFilters, outside, hasRelated }。
+ * packageLevel 表示存在无法用 import 图精确选测的变更（非叶子包源码、删源码、配置/
+ * test-stubs），执行侧改用 `turbo run ... --affected` 跑包级测试（turbo 包图会带上下游）。
  * plans 为可直接执行的扁平计划 { pkgName, label, args, desc }；
  * buildFilters 是前置 turbo build 的 --filter 参数（targeted-only 包 `<pkg>...` 保持
  * 原语义必缓存命中；related 包 `<pkg>^...` 只 build 上游 dist——vitest 直编本包 src，
@@ -275,11 +328,11 @@ export function buildPlans(changed, pkgs, fileExists) {
 export function classifyCheck(changed, pkgs, leafSet, fileExists) {
   const exists = fileExists ?? ((p) => existsSync(path.join(repoRoot, p)))
   if (changed.length === 0) {
-    // 无变更也委托 turbo：缓存命中则秒过，未知状态交缓存语义兜底
-    return { mode: 'full', reason: 'no changes detected' }
+    return { mode: 'none', reason: 'no changes detected' }
   }
   const testPkgs = pkgs.filter((p) => p.hasTest)
   const outside = []
+  let packageLevel = false
   const byPkg = new Map()
   const bucket = (pkg, label) => {
     let entry = byPkg.get(pkg.name)
@@ -312,18 +365,19 @@ export function classifyCheck(changed, pkgs, leafSet, fileExists) {
       continue
     }
     if (domains.some((d) => d.isFull(rel))) {
-      return { mode: 'full', reason: `config-level file changed: ${f.path}` }
+      packageLevel = true
+      continue
     }
     const relatedDomains = domains.filter((d) => d.isRelated(rel))
     if (relatedDomains.length > 0) {
       if (!leafSet.has(pkg.name)) {
-        return {
-          mode: 'full',
-          reason: `non-leaf package source changed: ${f.path} (downstream packages import its dist, out of related's reach)`,
-        }
+        // 下游包 import 上游 dist，静态 import 图断在包界：让 turbo 包图带上下游跑包级测试
+        packageLevel = true
+        continue
       }
       if (f.deleted || !exists(f.path)) {
-        return { mode: 'full', reason: `source file deleted: ${f.path} (cannot build import graph)` }
+        packageLevel = true
+        continue
       }
       for (const d of relatedDomains) bucket(pkg, d.label).related.push(rel)
       continue
@@ -349,9 +403,7 @@ export function classifyCheck(changed, pkgs, leafSet, fileExists) {
       }
       if (dom.related.length > 0) {
         pkgHasRelated = true
-        const abs = dom.related.map((rel) =>
-          path.join(repoRoot, pkg.root, rel).replace(/\\/g, '/'),
-        )
+        const abs = dom.related.map((rel) => path.join(repoRoot, pkg.root, rel).replace(/\\/g, '/'))
         plans.push({
           pkgName: pkg.name,
           label: `${label} related`,
@@ -367,7 +419,18 @@ export function classifyCheck(changed, pkgs, leafSet, fileExists) {
       buildFilters.push(`${pkg.name}...`)
     }
   }
-  return { mode: 'fast', plans, buildFilters, outside, hasRelated }
+  return { mode: 'fast', packageLevel, plans, buildFilters, outside, hasRelated }
+}
+
+/**
+ * --check 的入口分类。空变更只有在有明确基线（任务分支 vs main/master/origin）时才可信；
+ * 拿不到基线时无法区分「真的没变」与「没比到」，退全量而不是静默跳过。
+ */
+export function classifyCheckWithBase(changed, baseRef, pkgs, leafSet, fileExists) {
+  if (changed.length === 0 && baseRef === undefined) {
+    return { mode: 'full', reason: 'no uncommitted changes and no base branch to compare' }
+  }
+  return classifyCheck(changed, pkgs, leafSet, fileExists)
 }
 
 function runPlans(plans) {
@@ -391,39 +454,47 @@ function checkMain() {
   const baseRef = resolveCheckBase()
   const changed = collectChangedFiles(baseRef)
   const pkgs = discoverPackages()
-  const cls = classifyCheck(changed, pkgs, buildLeafSet(pkgs))
+  const cls = classifyCheckWithBase(changed, baseRef, pkgs, buildLeafSet(pkgs))
+
+  if (cls.mode === 'none') {
+    console.log('test-changed: no changes detected, skipping lint/typecheck/tests')
+    return
+  }
+
+  // ESLint 缓存键是绝对路径；Turbo 命中 lint 缓存时不再恢复 .eslintcache（见 turbo.json），
+  // 这里给新 worktree 从主 worktree 播种一次，避免整包冷跑。
+  seedEslintCaches()
 
   if (cls.mode === 'full') {
     console.log(`test-changed: ${cls.reason} → delegating to turbo full run`)
     // editor 没有裸 test script（拆成 test:main/test:renderer-node/test:renderer-dom/
     // test:integration 四个并行子任务），full 模式必须把它们都调度进来，否则 editor
     // 测试被静默跳过。
-    pnpm([
-      'exec',
-      'turbo',
-      'run',
-      'lint',
-      'typecheck',
-      'test',
-      'test:main',
-      'test:renderer-node',
-      'test:renderer-dom',
-      'test:integration',
-    ])
+    pnpm(['exec', 'turbo', 'run', 'lint', 'typecheck', ...TEST_TASKS])
     return
   }
 
   console.log(`test-changed: fast mode (base: ${baseRef ?? 'uncommitted changes'})`)
   for (const p of cls.plans) console.log(`  ${p.pkgName} [${p.label}] — ${p.desc}`)
-  if (cls.hasRelated) {
+  const turboEnv = turboAffectedEnv(baseRef)
+
+  // lint/typecheck 只跑受影响包；依赖图的包级传播交给 turbo，而不是全仓固定跑一遍。
+  pnpm(['exec', 'turbo', 'run', 'lint', 'typecheck', '--affected'], turboEnv)
+
+  if (cls.packageLevel) {
     console.log(
-      'ℹ related 按静态 import 图选测试（动态 import / 配置注入不在图内），CI 全量兜底；需全量语义用 pnpm check:full',
+      'ℹ package-level change (non-leaf source / config / deleted file) → turbo --affected tests, including downstream packages',
     )
+    pnpm(['exec', 'turbo', 'run', ...TEST_TASKS, '--affected'], turboEnv)
   }
-
-  pnpm(['exec', 'turbo', 'run', 'lint', 'typecheck'])
-
+  // packageLevel 与 plans 可能同时存在（例：非叶子包源码 + 无关包的测试改动）。
+  // --affected 只覆盖变更包及其下游，不能吞掉其它包的 targeted/related 计划。
   if (cls.plans.length > 0) {
+    if (cls.hasRelated) {
+      console.log(
+        'ℹ related 按静态 import 图选测试（动态 import / 配置注入不在图内），CI 全量兜底；需全量语义用 pnpm check:full',
+      )
+    }
     // targeted/related 绕过 turbo test，丢失 dependsOn ^build 的 dist 新鲜度保证，先补 build
     //（filter 语义见 classifyCheck 注释；前提：所有包的 vitest 均直编 src、不 import 自身 dist）
     pnpm(['exec', 'turbo', 'run', 'build', ...cls.buildFilters.map((f) => `--filter=${f}`)])
@@ -504,7 +575,9 @@ function main() {
 const invokedDirectly =
   process.argv[1] &&
   realpathSync(process.argv[1]).split(path.sep).join('/') ===
-    fileURLToPath(import.meta.url).split(path.sep).join('/')
+    fileURLToPath(import.meta.url)
+      .split(path.sep)
+      .join('/')
 if (invokedDirectly) {
   main()
 }
