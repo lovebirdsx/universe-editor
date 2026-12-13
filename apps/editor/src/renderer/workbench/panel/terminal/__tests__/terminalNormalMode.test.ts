@@ -1,6 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { VimSurfaceMode } from '@universe-editor/workbench-ui'
-import { releaseInputMethod, requestInputMethod } from '../../../editor/vim/vimInputMethod.js'
+import {
+  releaseInputMethod,
+  requestInputMethod,
+  suspendInputMethod,
+} from '../../../editor/vim/vimInputMethod.js'
 import type { VimMode } from '../../../editor/vim/vimTypes.js'
 import {
   TerminalNormalModeController,
@@ -15,11 +19,13 @@ import { FakeTerminal, type FakeTerminalOptions } from './fakeTerminal.js'
 vi.mock('../../../editor/vim/vimInputMethod.js', () => ({
   requestInputMethod: vi.fn(),
   releaseInputMethod: vi.fn(),
+  suspendInputMethod: vi.fn(),
 }))
 
 beforeEach(() => {
   vi.mocked(requestInputMethod).mockClear()
   vi.mocked(releaseInputMethod).mockClear()
+  vi.mocked(suspendInputMethod).mockClear()
 })
 
 type KeyModifiers = {
@@ -98,6 +104,8 @@ function makeController(
     enabled?: boolean
     inputMethod?: ReturnType<typeof fakeInputMethod>
     autoSwitch?: () => boolean
+    autoSwitchOnFocus?: () => boolean
+    isSearchFocused?: () => boolean
     terminal?: FakeTerminal
     escapeToNormal?: () => TerminalEscapeToNormal
     search?: TerminalSearchActions
@@ -122,6 +130,12 @@ function makeController(
     vimModeService: vim,
     ...(overrides.inputMethod !== undefined ? { inputMethodService: overrides.inputMethod } : {}),
     ...(overrides.autoSwitch !== undefined ? { autoSwitchInputMethod: overrides.autoSwitch } : {}),
+    ...(overrides.autoSwitchOnFocus !== undefined
+      ? { autoSwitchInputMethodOnFocus: overrides.autoSwitchOnFocus }
+      : {}),
+    ...(overrides.isSearchFocused !== undefined
+      ? { isSearchFocused: overrides.isSearchFocused }
+      : {}),
     ...(overrides.escapeToNormal !== undefined ? { escapeToNormal: overrides.escapeToNormal } : {}),
     copySelection: copy,
     writeClipboard,
@@ -692,13 +706,106 @@ describe('TerminalNormalModeController input method', () => {
     expect(requestInputMethod).toHaveBeenLastCalledWith(controller, inputMethod, 'english')
   })
 
-  it('never claims English for a terminal that is focused but in Insert mode', () => {
+  it('switches a focused Insert terminal to English once, then suspends the hold', () => {
     const inputMethod = fakeInputMethod()
     const { controller } = makeController({ inputMethod })
 
     controller.handleFocusIn()
 
+    expect(requestInputMethod).toHaveBeenLastCalledWith(controller, inputMethod, 'english')
+    expect(suspendInputMethod).toHaveBeenLastCalledWith(controller, inputMethod)
+
+    vi.mocked(requestInputMethod).mockClear()
+    vi.mocked(suspendInputMethod).mockClear()
+    controller.syncInputMethod()
+
     expect(requestInputMethod).not.toHaveBeenCalled()
+    expect(suspendInputMethod).not.toHaveBeenCalled()
+  })
+
+  it('honours terminal.integrated.autoSwitchInputMethodOnFocus=false', () => {
+    const inputMethod = fakeInputMethod()
+    const { controller } = makeController({ inputMethod, autoSwitchOnFocus: () => false })
+
+    controller.handleFocusIn()
+
+    expect(requestInputMethod).not.toHaveBeenCalled()
+    expect(suspendInputMethod).not.toHaveBeenCalled()
+    expect(releaseInputMethod).toHaveBeenLastCalledWith(controller, inputMethod)
+  })
+
+  it('does not switch while the search box owns focus and re-applies when focus returns', () => {
+    const inputMethod = fakeInputMethod()
+    const state = { searchFocused: true }
+    const { controller } = makeController({
+      inputMethod,
+      isSearchFocused: () => state.searchFocused,
+    })
+
+    controller.handleFocusIn()
+    expect(requestInputMethod).not.toHaveBeenCalled()
+    expect(suspendInputMethod).not.toHaveBeenCalled()
+    expect(releaseInputMethod).toHaveBeenLastCalledWith(controller, inputMethod)
+
+    state.searchFocused = false
+    controller.handleFocusIn()
+    expect(requestInputMethod).toHaveBeenLastCalledWith(controller, inputMethod, 'english')
+    expect(suspendInputMethod).toHaveBeenLastCalledWith(controller, inputMethod)
+  })
+
+  it('keeps Normal entry/exit semantics after a focus switch', () => {
+    const inputMethod = fakeInputMethod()
+    const { controller } = makeController({ inputMethod })
+    controller.handleFocusIn()
+    vi.mocked(requestInputMethod).mockClear()
+    vi.mocked(suspendInputMethod).mockClear()
+
+    controller.enterNormalMode()
+    expect(requestInputMethod).toHaveBeenLastCalledWith(controller, inputMethod, 'english')
+    expect(suspendInputMethod).not.toHaveBeenCalled()
+
+    vi.mocked(requestInputMethod).mockClear()
+    controller.exitNormalMode()
+    expect(releaseInputMethod).toHaveBeenLastCalledWith(controller, inputMethod)
+    expect(requestInputMethod).not.toHaveBeenCalled()
+    expect(suspendInputMethod).not.toHaveBeenCalled()
+  })
+
+  it('releases on focus out and re-arms on the next focus in', () => {
+    const inputMethod = fakeInputMethod()
+    const { controller } = makeController({ inputMethod })
+    controller.handleFocusIn()
+    vi.mocked(requestInputMethod).mockClear()
+    vi.mocked(suspendInputMethod).mockClear()
+    vi.mocked(releaseInputMethod).mockClear()
+
+    controller.handleFocusOut()
+    expect(releaseInputMethod).toHaveBeenLastCalledWith(controller, inputMethod)
+
+    vi.mocked(requestInputMethod).mockClear()
+    controller.handleFocusIn()
+    expect(requestInputMethod).toHaveBeenLastCalledWith(controller, inputMethod, 'english')
+    expect(suspendInputMethod).toHaveBeenLastCalledWith(controller, inputMethod)
+  })
+
+  it('stops the switch when the option is turned off at runtime', () => {
+    const inputMethod = fakeInputMethod()
+    const state = { enabled: true }
+    const { controller } = makeController({
+      inputMethod,
+      autoSwitchOnFocus: () => state.enabled,
+    })
+    controller.handleFocusIn()
+    vi.mocked(requestInputMethod).mockClear()
+    vi.mocked(suspendInputMethod).mockClear()
+    vi.mocked(releaseInputMethod).mockClear()
+
+    state.enabled = false
+    controller.syncInputMethod()
+
+    expect(releaseInputMethod).toHaveBeenLastCalledWith(controller, inputMethod)
+    expect(requestInputMethod).not.toHaveBeenCalled()
+    expect(suspendInputMethod).not.toHaveBeenCalled()
   })
 
   it('re-asserts English after a remount when the remembered mode is still Normal', () => {

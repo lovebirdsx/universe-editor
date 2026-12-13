@@ -114,4 +114,41 @@ describe('TerminalNormalModeController input method (real ownership guard)', () 
 
     expect(inputMethod.restore).toHaveBeenCalledTimes(1)
   })
+
+  it('switches a focused Insert terminal to English and leaves the hold suspended', async () => {
+    const { make, inputMethod } = setup()
+    const terminal = make()
+
+    terminal.handleFocusIn()
+    await settle()
+
+    expect(inputMethod.switchToEnglish).toHaveBeenCalledTimes(1)
+    expect(inputMethod.suspend).toHaveBeenCalledTimes(1)
+    expect(inputMethod.restore).not.toHaveBeenCalled()
+  })
+
+  it('does not repeat the switch when another sync runs in the same focus', async () => {
+    const { make, inputMethod } = setup()
+    const terminal = make()
+
+    terminal.handleFocusIn()
+    await settle()
+    terminal.syncInputMethod()
+    await settle()
+
+    expect(inputMethod.switchToEnglish).toHaveBeenCalledTimes(1)
+    expect(inputMethod.suspend).toHaveBeenCalledTimes(1)
+  })
+
+  it('restores the input method when the Insert terminal loses focus', async () => {
+    const { make, inputMethod } = setup()
+    const terminal = make()
+
+    terminal.handleFocusIn()
+    await settle()
+    terminal.handleFocusOut()
+    await settle()
+
+    expect(inputMethod.restore).toHaveBeenCalledTimes(1)
+  })
 })

@@ -13,8 +13,11 @@
  *
  *  Input method: English is held while this terminal is in Normal mode AND has
  *  focus, through the window-wide owner API in `editor/vim/vimInputMethod.ts`.
- *  `dispose()` is a detach (reparent / unmount): it releases the input method but
- *  keeps the remembered mode, since the xterm holder and the mode outlive the view.
+ *  Focus also performs a one-shot English switch in Insert mode and immediately
+ *  suspends the hold, so shell commands start in English but the user can switch
+ *  back by hand. `dispose()` is a detach (reparent / unmount): it releases the
+ *  input method but keeps the remembered mode, since the xterm holder and the
+ *  mode outlive the view.
  *--------------------------------------------------------------------------------------------*/
 
 import type {
@@ -24,7 +27,11 @@ import type {
 } from '@universe-editor/workbench-ui'
 import type { IVimModeService } from '../../../services/vim/vimModeService.js'
 import type { IVimInputMethodService } from '../../../../shared/ipc/vimInputMethodService.js'
-import { releaseInputMethod, requestInputMethod } from '../../editor/vim/vimInputMethod.js'
+import {
+  releaseInputMethod,
+  requestInputMethod,
+  suspendInputMethod,
+} from '../../editor/vim/vimInputMethod.js'
 import { consumeEvent, isImeKeyEvent, toVimKeyInput } from '../../editor/vim/vimKeyUtils.js'
 import { PREFIX_TABLES, formatPendingKeys, reduceVimKey } from '../../editor/vim/vimKeymap.js'
 import {
@@ -118,6 +125,8 @@ export interface TerminalNormalModeOptions {
   readonly inputMethodService?: IVimInputMethodService | undefined
   /** Reads `vim.autoSwitchInputMethod`; defaults to enabled when omitted. */
   readonly autoSwitchInputMethod?: (() => boolean) | undefined
+  /** Reads `terminal.integrated.autoSwitchInputMethodOnFocus`; defaults to enabled. */
+  readonly autoSwitchInputMethodOnFocus?: (() => boolean) | undefined
   readonly copySelection: TerminalNormalModeCopy
   /** Writes yanked text to the OS clipboard. Defaults to no-op. */
   readonly writeClipboard?: ((text: string) => void | Promise<void>) | undefined
@@ -236,6 +245,10 @@ export class TerminalNormalModeController {
   private _followOutput = true
   /** DOM focus is inside this terminal; English is only held while it is. */
   private _focused = false
+  /** A focus arrival may perform the one-shot English switch. */
+  private _focusSwitchArmed = false
+  /** The one-shot already ran for this focus session; later syncs must not repeat it. */
+  private _focusSwitchApplied = false
 
   constructor(options: TerminalNormalModeOptions) {
     this._options = options
@@ -354,13 +367,23 @@ export class TerminalNormalModeController {
 
   /** DOM focus entered the terminal (also: the window regained focus). */
   handleFocusIn(): void {
+    const wasFocused = this._focused
     this._focused = true
+    // A real arrival starts a new focus session. Landing in (or already being
+    // in) the search box also starts one: when it hands focus back to xterm,
+    // the one-shot runs then.
+    if (!wasFocused || this.isSearchFocused()) {
+      this._focusSwitchArmed = true
+      this._focusSwitchApplied = false
+    }
     this.syncInputMethod()
   }
 
   /** DOM focus left the terminal (also: the window lost focus, e.g. Alt+Tab). */
   handleFocusOut(): void {
     this._focused = false
+    this._focusSwitchArmed = false
+    this._focusSwitchApplied = false
     this.syncInputMethod()
   }
 
@@ -599,6 +622,8 @@ export class TerminalNormalModeController {
     this._visual = null
     this._state = INITIAL_VIM_STATE
     this._focused = false
+    this._focusSwitchArmed = false
+    this._focusSwitchApplied = false
     // The coarse mode is remembered across a panel <-> editor reparent; a
     // leftover Visual sub-mode would make the status bar claim VISUAL until the
     // remounted controller's first stroke.
@@ -1148,12 +1173,38 @@ export class TerminalNormalModeController {
   syncInputMethod(): void {
     const service = this._options.inputMethodService
     if (service === undefined) return
-    const english =
+
+    // Normal mode: keep the window-wide English hold. Entering Normal also ends
+    // the focus one-shot, so leaving Normal still restores as before.
+    if (this._focused && !this.isSearchFocused() && this.isNormalMode()) {
+      this._focusSwitchArmed = false
+      this._focusSwitchApplied = false
+      if (this._options.autoSwitchInputMethod?.() !== false) {
+        requestInputMethod(this, service, 'english')
+      } else {
+        releaseInputMethod(this, service)
+      }
+      return
+    }
+
+    // Focused Insert: switch once, then drop the hold so the user can switch
+    // back by hand. Later syncs in the same focus must not repeat or release.
+    if (
       this._focused &&
       !this.isSearchFocused() &&
-      this.isNormalMode() &&
-      this._options.autoSwitchInputMethod?.() !== false
-    if (english) requestInputMethod(this, service, 'english')
-    else releaseInputMethod(this, service)
+      !this.isNormalMode() &&
+      this._focusSwitchArmed &&
+      this._options.autoSwitchInputMethodOnFocus?.() !== false
+    ) {
+      if (!this._focusSwitchApplied) {
+        this._focusSwitchApplied = true
+        requestInputMethod(this, service, 'english')
+        suspendInputMethod(this, service)
+      }
+      return
+    }
+
+    this._focusSwitchApplied = false
+    releaseInputMethod(this, service)
   }
 }

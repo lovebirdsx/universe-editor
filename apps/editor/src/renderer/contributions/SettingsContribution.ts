@@ -1030,6 +1030,14 @@ export class SettingsContribution extends Disposable implements IWorkbenchContri
               'Controls the font family of the terminal.',
             ),
           },
+          'terminal.integrated.autoSwitchInputMethodOnFocus': {
+            type: 'boolean',
+            default: true,
+            description: localize(
+              'settings.terminal.integrated.autoSwitchInputMethodOnFocus.description',
+              'Switch the OS input method to English once whenever a terminal gains focus, without locking it: you can still switch back by hand. Windows only; ignored elsewhere. Terminal Normal mode keeps its own English hold under `vim.autoSwitchInputMethod`.',
+            ),
+          },
         },
       }),
     )

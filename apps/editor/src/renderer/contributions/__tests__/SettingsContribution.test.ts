@@ -41,6 +41,9 @@ describe('SettingsContribution', () => {
     )
     expect(ConfigurationRegistry.getDefaultValue('files.autoSave')).toBe('off')
     expect(ConfigurationRegistry.getDefaultValue('files.autoSaveDelay')).toBe(1000)
+    expect(
+      ConfigurationRegistry.getDefaultValue('terminal.integrated.autoSwitchInputMethodOnFocus'),
+    ).toBe(true)
     expect(ConfigurationRegistry.getDefaultValue('files.nativeDialog.enable')).toBe(true)
     expect(ConfigurationRegistry.getDefaultValue('files.watcherExclude')).toMatchObject({
       '**/.vs/**': true,

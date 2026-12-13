@@ -141,6 +141,14 @@
 - 每个 profile 还支持 `args`（启动参数数组）与 `env`（附加环境变量）。
 - Windows 上不想让 WSL 发行版出现在菜单里，把 `terminal.integrated.useWslProfiles` 设为 `false`。
 
+### 聚焦终端时切英文（Windows）
+
+`terminal.integrated.autoSwitchInputMethodOnFocus`（默认 `true`）控制**每次聚焦终端**时是否把系统输入法切到英文一次。它覆盖面板终端与编辑器内终端，包括从其它界面点进终端、以及 Alt+Tab 回来后重新聚焦。
+
+- 只切一次、**不锁定**：切换后仍可用 `Win+Space` / `Alt+Shift` / `Shift` 手动切回中文，编辑器不会拉回，方便在 shell 里输入中文。
+- 终端搜索框（`/`、`?`）聚焦时保持原生输入法，关闭搜索返回终端后会再切一次英文。
+- 仅 Windows 生效；与 `vim.autoSwitchInputMethod`（终端 Normal Mode 的英文锁定）相互独立，关闭本项不影响 Normal Mode 的切英文行为。
+
 ## 自动保存
 
 编辑器支持三种保存时机，用 `files.autoSave` 配置：

@@ -17,7 +17,11 @@ import { IVimInputMethodService } from '../../../../../shared/ipc/vimInputMethod
 import { ITerminalManagerService } from '../../../../services/terminal/TerminalManagerService.js'
 import { ITerminalXtermService } from '../../../../services/terminal/TerminalXtermService.js'
 import { IVimModeService } from '../../../../services/vim/vimModeService.js'
-import { releaseInputMethod, requestInputMethod } from '../../../editor/vim/vimInputMethod.js'
+import {
+  releaseInputMethod,
+  requestInputMethod,
+  suspendInputMethod,
+} from '../../../editor/vim/vimInputMethod.js'
 import { EditorGroupContext } from '../../../editor/EditorGroupContext.js'
 import { ServicesContext } from '../../../useService.js'
 import { TerminalInstance } from '../TerminalInstance.js'
@@ -26,6 +30,7 @@ import { FakeTerminal } from './fakeTerminal.js'
 vi.mock('../../../editor/vim/vimInputMethod.js', () => ({
   requestInputMethod: vi.fn(),
   releaseInputMethod: vi.fn(),
+  suspendInputMethod: vi.fn(),
 }))
 
 class FakeResizeObserver {
@@ -34,7 +39,7 @@ class FakeResizeObserver {
   disconnect(): void {}
 }
 
-function setup() {
+function setup(options: { mode?: VimSurfaceMode; autoSwitchOnFocus?: boolean } = {}) {
   const textarea = document.createElement('textarea')
   const wrapper = document.createElement('div')
   wrapper.appendChild(textarea)
@@ -62,7 +67,9 @@ function setup() {
     hasSelection: () => false,
   }
 
-  const modes = new Map<string, VimSurfaceMode>([['terminal:t1', 'terminal-normal']])
+  const modes = new Map<string, VimSurfaceMode>([
+    ['terminal:t1', options.mode ?? 'terminal-normal'],
+  ])
   const modeEmitter = new Emitter<{ surfaceKey: string; mode: VimSurfaceMode }>()
   const state = { enabled: true }
   const vim = {
@@ -90,11 +97,15 @@ function setup() {
   const inputMethod = {
     _serviceBrand: undefined,
     switchToEnglish: vi.fn(async () => true),
+    suspend: vi.fn(async () => undefined),
     restore: vi.fn(async () => undefined),
   }
   const config = {
     _serviceBrand: undefined,
-    get: () => undefined,
+    get: (key: string) =>
+      key === 'terminal.integrated.autoSwitchInputMethodOnFocus'
+        ? options.autoSwitchOnFocus
+        : undefined,
     onDidChangeConfiguration: new Emitter<never>().event,
   }
 
@@ -145,6 +156,7 @@ describe('TerminalInstance Normal mode across reparent', () => {
     globalThis.ResizeObserver = FakeResizeObserver as never
     vi.mocked(requestInputMethod).mockClear()
     vi.mocked(releaseInputMethod).mockClear()
+    vi.mocked(suspendInputMethod).mockClear()
   })
 
   afterEach(() => {
@@ -198,6 +210,32 @@ describe('TerminalInstance Normal mode across reparent', () => {
       window.dispatchEvent(new Event('focus'))
     })
     expect(requestInputMethod).toHaveBeenLastCalledWith(expect.any(Object), inputMethod, 'english')
+  })
+
+  it('switches a focused Insert terminal to English once and does not lock it', async () => {
+    const { mount, textarea, inputMethod } = setup({ mode: 'insert' })
+    mount()
+
+    await act(async () => textarea.focus())
+    expect(requestInputMethod).toHaveBeenLastCalledWith(expect.any(Object), inputMethod, 'english')
+    expect(suspendInputMethod).toHaveBeenLastCalledWith(expect.any(Object), inputMethod)
+
+    vi.mocked(requestInputMethod).mockClear()
+    vi.mocked(suspendInputMethod).mockClear()
+    await act(async () => textarea.blur())
+    expect(releaseInputMethod).toHaveBeenLastCalledWith(expect.any(Object), inputMethod)
+    expect(requestInputMethod).not.toHaveBeenCalled()
+    expect(suspendInputMethod).not.toHaveBeenCalled()
+  })
+
+  it('honours terminal.integrated.autoSwitchInputMethodOnFocus=false', async () => {
+    const { mount, textarea } = setup({ mode: 'insert', autoSwitchOnFocus: false })
+    mount()
+
+    await act(async () => textarea.focus())
+
+    expect(requestInputMethod).not.toHaveBeenCalled()
+    expect(suspendInputMethod).not.toHaveBeenCalled()
   })
 
   it('forgets the remembered mode only when the terminal itself is removed', async () => {
