@@ -213,7 +213,6 @@ export function TerminalInstance({
         theme?.getColor(themeId)?.toString() ?? fallback
       return {
         cursor: color('terminalCursor.foreground', 'rgba(128, 128, 128, 0.55)'),
-        line: color('editor.lineHighlightBackground', 'rgba(128, 128, 128, 0.16)'),
         selection: color('terminal.selectionBackground', 'rgba(96, 144, 224, 0.45)'),
       }
     }

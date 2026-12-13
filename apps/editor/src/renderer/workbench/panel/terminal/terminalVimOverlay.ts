@@ -2,9 +2,9 @@
  *  Copyright (c) Universe Editor Authors. All rights reserved.
  *
  *  Decoration layer for terminal Vim Normal mode: a block cursor on the character
- *  plus a subtle current-line highlight, and per-row selection blocks. Everything
- *  is anchored with xterm markers, so scrolling, output and resizes keep it glued
- *  to the right buffer line. xterm's native selection is left alone for the mouse.
+ *  and per-row selection blocks. Everything is anchored with xterm markers, so
+ *  scrolling, output and resizes keep it glued to the right buffer line. xterm's
+ *  native selection is left alone for the mouse.
  *--------------------------------------------------------------------------------------------*/
 
 import type { Terminal } from '@xterm/xterm'
@@ -14,13 +14,11 @@ import type { TerminalTextModel } from './terminalTextModel.js'
 
 export interface TerminalVimColors {
   readonly cursor: string
-  readonly line: string
   readonly selection: string
 }
 
 const DEFAULT_COLORS: TerminalVimColors = {
   cursor: 'rgba(128, 128, 128, 0.55)',
-  line: 'rgba(128, 128, 128, 0.16)',
   selection: 'rgba(96, 144, 224, 0.45)',
 }
 
@@ -76,14 +74,14 @@ export function createTerminalVimOverlay(
 
   const addDecoration = (
     anchor: ReturnType<Terminal['registerMarker']>,
-    options: { x: number; width: number; layer: 'bottom' | 'top'; color: string },
+    options: { x: number; width: number; color: string },
   ): void => {
     const width = Math.max(1, options.width)
     const decoration = term.registerDecoration({
       marker: anchor,
       x: Math.max(0, options.x),
       width,
-      layer: options.layer,
+      layer: 'bottom',
       backgroundColor: options.color,
     })
     if (decoration !== undefined) decorations.push(decoration)
@@ -103,21 +101,11 @@ export function createTerminalVimOverlay(
     if (current === null) return
     marker = current
 
-    // The current-line band sits under the text; the block cursor overlays the
-    // character itself. Both are anchored to the same marker.
-    addDecoration(current, {
-      x: 0,
-      width: term.cols,
-      layer: 'bottom',
-      color: colors.line,
-    })
-
     const cell = model.cellForColumn(cursor.line, cursor.column) ?? 0
     const width = model.charWidth(cursor.line, cursor.column)
     addDecoration(current, {
       x: cell,
       width,
-      layer: 'bottom',
       color: mode === 'normal' ? colors.cursor : colors.selection,
     })
 
@@ -143,7 +131,6 @@ export function createTerminalVimOverlay(
       addDecoration(anchor, {
         x: startCell,
         width: Math.max(1, endCell - startCell),
-        layer: 'bottom',
         color: colors.selection,
       })
     }
