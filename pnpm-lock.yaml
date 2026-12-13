@@ -253,7 +253,7 @@ overrides:
 pnpmfileChecksum: sha256-f82UpNmTbduyUZTUqjsXVcD8M46KMgQ0oaUAQGcsEco=
 
 patchedDependencies:
-  monaco-editor@0.55.1: 491ec3cfaf33b0e96f50861a9dc13f2cf4fb13f879446619b6133f555f191e6d
+  monaco-editor@0.55.1: 88fb50ad3fb0f940bb71edfaad53c15b9f0516fc7c9a050be8f0acc24b39a315
   playwright-core@1.62.1: fbbc098f61fe4063f66941a5dec787f34e85ebe62743c185ffda0820239b4325
   vscode-markdown-languageservice@0.5.0-alpha.13: a88c1e5a1870db5ba3ef3a1a7d86451ca10e11f47f0d9dc9623dfc15f8d18cbe
 
@@ -516,7 +516,7 @@ importers:
         version: 11.15.0
       monaco-editor:
         specifier: 'catalog:'
-        version: 0.55.1(patch_hash=491ec3cfaf33b0e96f50861a9dc13f2cf4fb13f879446619b6133f555f191e6d)
+        version: 0.55.1(patch_hash=88fb50ad3fb0f940bb71edfaad53c15b9f0516fc7c9a050be8f0acc24b39a315)
       pixelmatch:
         specifier: 'catalog:'
         version: 5.3.0
@@ -9346,7 +9346,7 @@ snapshots:
     dependencies:
       minimist: 1.2.8
 
-  monaco-editor@0.55.1(patch_hash=491ec3cfaf33b0e96f50861a9dc13f2cf4fb13f879446619b6133f555f191e6d):
+  monaco-editor@0.55.1(patch_hash=88fb50ad3fb0f940bb71edfaad53c15b9f0516fc7c9a050be8f0acc24b39a315):
     dependencies:
       dompurify: 3.2.7
       marked: 14.0.0

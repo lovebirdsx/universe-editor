@@ -166,6 +166,17 @@ declare module 'monaco-editor/esm/vs/platform/configuration/common/configuration
   export const IConfigurationService: unknown
 }
 
+// The global context-key service maintains `inputFocus`; the multi-window
+// regression test constructs it directly so it can control whether a window is
+// registered before or after the service exists (see contextKeyServiceMultiWindow).
+declare module 'monaco-editor/esm/vs/platform/contextkey/browser/contextKeyService.js' {
+  export class ContextKeyService {
+    constructor(configurationService: unknown)
+    getContextKeyValue(key: string): unknown
+    dispose(): void
+  }
+}
+
 // IStandaloneThemeService decorator + lookup key for StandaloneServices.get. The
 // E2E semantic-token probe resolves a foreground color-id to its hex through the
 // active theme's token color map.

@@ -28,6 +28,7 @@ const hoverStub = fileURLToPath(new URL('./test-stubs/monaco-hover.ts', import.m
 // 会在 node 环境直接 fail loud，不会静默劣化。
 const rendererDomTests = [
   'src/renderer/workbench/editor/monaco/__tests__/overrideServicesInit.test.ts',
+  'src/renderer/workbench/editor/monaco/__tests__/contextKeyServiceMultiWindow.test.ts',
   'src/renderer/workbench/panel/terminal/__tests__/terminalClipboard.test.ts',
   'src/renderer/actions/__tests__/agentActions.test.ts',
   'src/renderer/actions/__tests__/agentPromptActions.test.ts',
