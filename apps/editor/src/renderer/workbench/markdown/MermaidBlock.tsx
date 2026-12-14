@@ -40,6 +40,7 @@ export function MermaidBlock({
   openFileLink,
   openSymbolLink,
   linksEnabled = true,
+  line,
 }: {
   readonly code: string
   readonly openFileLink?: MarkdownFileLinkHandler
@@ -47,6 +48,8 @@ export function MermaidBlock({
   readonly openSymbolLink?: OpenMarkdownSymbol
   /** False when the host owns link resolution (e.g. release notes). */
   readonly linksEnabled?: boolean
+  /** Source line of the fence, rendered as `data-line` for preview↔source mapping. */
+  readonly line?: number
 }) {
   const isDark = useIsDarkTheme()
   const streaming = useMarkdownStreaming()
@@ -93,7 +96,14 @@ export function MermaidBlock({
   }, [code, isDark, streaming])
 
   if (streaming || failed || svg === null) {
-    return <CodeBlock code={code} lang="mermaid" />
+    return <CodeBlock code={code} lang="mermaid" {...(line !== undefined ? { line } : {})} />
   }
-  return <MermaidDiagram svg={svg} symbolLabels={symbolLabels} links={links} />
+  return (
+    <MermaidDiagram
+      svg={svg}
+      symbolLabels={symbolLabels}
+      links={links}
+      {...(line !== undefined ? { line } : {})}
+    />
+  )
 }

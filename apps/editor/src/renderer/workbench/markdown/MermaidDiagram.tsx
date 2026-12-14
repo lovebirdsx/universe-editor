@@ -19,10 +19,13 @@ export function MermaidDiagram({
   svg,
   symbolLabels,
   links,
+  line,
 }: {
   readonly svg: string
   readonly symbolLabels: ReadonlySet<string>
   readonly links: MermaidLinkActions | undefined
+  /** Source line of the fence, rendered as `data-line` for preview↔source mapping. */
+  readonly line?: number
 }) {
   const maxHeight = useMermaidMaxHeight()
   const viewportRef = useRef<HTMLDivElement | null>(null)
@@ -39,7 +42,13 @@ export function MermaidDiagram({
   })
 
   return (
-    <div className={styles['mermaidBlock']} data-testid="mermaid-diagram" data-hint-group="">
+    <div
+      className={styles['mermaidBlock']}
+      data-testid="mermaid-diagram"
+      data-hint-group=""
+      data-md-block-click-ignore=""
+      {...(line !== undefined ? { 'data-line': line } : {})}
+    >
       <div
         ref={viewportRef}
         className={styles['mermaidViewport']}

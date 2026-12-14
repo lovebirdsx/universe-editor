@@ -39,8 +39,10 @@ import { MarkdownPreviewInput } from '../services/editor/MarkdownPreviewInput.js
 import { MarkdownPreviewRegistry } from '../services/editor/MarkdownPreviewRegistry.js'
 import { MarkdownPreviewViewStateCache } from '../services/editor/MarkdownPreviewViewStateCache.js'
 import { openPreviewToSide, togglePreviewInGroup } from '../services/editor/openPreviewInGroup.js'
+import { applyEditorSelection } from '../services/editor/revealEditorPosition.js'
 import { invocationOpenTarget } from '../services/editor/openTarget.js'
 import { openSingletonEditor, openTargetServicesFrom } from '../services/editor/openWithTarget.js'
+import { MARKDOWN_SHOW_SOURCE_COMMAND } from '../services/editor/markdownCommands.js'
 import { IWindowFocusService } from '../services/windows/windowFocusService.js'
 import { MonacoModelRegistry } from '../workbench/editor/monaco/MonacoModelRegistry.js'
 import type { IMarkdownPreviewController } from '../services/editor/MarkdownPreviewRegistry.js'
@@ -62,6 +64,18 @@ const MARKDOWN_PREVIEW_MENU_WHEN = `activeEditorType == '${MarkdownPreviewInput.
 // its Find/Help stay keyboard / command-palette only. (Open Source is
 // preview-only; docs have no backing file, so it keeps MARKDOWN_PREVIEW_MENU_WHEN.)
 const MARKDOWN_READER_MENU_WHEN = `activeEditorType == '${MarkdownPreviewInput.TYPE_ID}' || activeEditorType == '${DocEditorInput.TYPE_ID}' || activeEditorType == '${ReleaseNotesInput.TYPE_ID}'`
+
+function requestedSourceLine(arg: unknown): number | undefined {
+  if (typeof arg !== 'object' || arg === null || !('line' in arg)) return undefined
+  const line = (arg as { line?: unknown }).line
+  if (typeof line !== 'number' || !Number.isFinite(line)) return undefined
+  const normalized = Math.floor(line)
+  return normalized >= 1 ? normalized : undefined
+}
+
+function revealSourceLine(editor: Parameters<typeof applyEditorSelection>[0], line: number): void {
+  applyEditorSelection(editor, { startLineNumber: line, startColumn: 1 })
+}
 
 function openPreview(accessor: ServicesAccessor, toSide: boolean, arg?: unknown): void {
   const groups = accessor.get(IEditorGroupsService)
@@ -160,7 +174,7 @@ export class OpenMarkdownPreviewToSideAction extends Action2 {
 }
 
 export class OpenMarkdownSourceAction extends Action2 {
-  static readonly ID = 'workbench.action.markdown.showSource'
+  static readonly ID = MARKDOWN_SHOW_SOURCE_COMMAND
   constructor() {
     super({
       id: OpenMarkdownSourceAction.ID,
@@ -188,6 +202,7 @@ export class OpenMarkdownSourceAction extends Action2 {
     const previewIndex = group.indexOf(active)
     const pinned = group.isPinned(active)
     const sourceUri = active.sourceUri
+    const explicitLine = requestedSourceLine(arg)
     // The source line to bring to the top of the (re)mounted source editor, to
     // carry the preview's scroll position back. In toggle mode the source editor
     // was detached, so its own scroll sync never ran and its saved scroll is
@@ -197,12 +212,19 @@ export class OpenMarkdownSourceAction extends Action2 {
     // The preview renders denser than the source, so at the very bottom the
     // top-visible line still maps above the source's end — reveal the LAST line so
     // the FileEditor clamps it flush at the viewport bottom (matches VSCode).
-    const revealLine = controller?.isScrolledToBottom()
-      ? (MonacoModelRegistry.peek(sourceUri)?.getLineCount() ?? controller.getTopVisibleLine())
-      : controller?.getTopVisibleLine()
-    const stashRevealLine = (): void => {
-      if (revealLine !== undefined && group.id !== undefined) {
-        EditorViewStateCache.saveRevealLine(group.id, sourceUri.toString(), revealLine)
+    const revealLine =
+      explicitLine ??
+      (controller?.isScrolledToBottom()
+        ? (MonacoModelRegistry.peek(sourceUri)?.getLineCount() ?? controller.getTopVisibleLine())
+        : controller?.getTopVisibleLine())
+    const stashRevealInGroup = (groupId: number | undefined): void => {
+      if (groupId === undefined || revealLine === undefined) return
+      EditorViewStateCache.saveRevealLine(groupId, sourceUri.toString(), revealLine)
+      if (explicitLine !== undefined) {
+        EditorViewStateCache.saveCursor(groupId, sourceUri.toString(), {
+          lineNumber: revealLine,
+          column: 1,
+        })
       }
     }
     const sourceInput = active.releaseSource()
@@ -213,7 +235,7 @@ export class OpenMarkdownSourceAction extends Action2 {
       // the previewReplace branch and replaces it in place (the close below is a
       // no-op); the preview's dispose() no longer touches the source since
       // releaseSource() cleared _sourceInput.
-      stashRevealLine()
+      stashRevealInGroup(group.id)
       group.openEditor(sourceInput, { activate: true, pinned, index: previewIndex })
       group.closeEditor(active)
       if (group !== groups.openTargetGroup) {
@@ -229,6 +251,20 @@ export class OpenMarkdownSourceAction extends Action2 {
     // clicked group so a same-file tab in another split is not stolen.
     const sourceInGroup = group.editors.find((e) => e.resource?.toString() === sourceUri.toString())
     if (sourceInGroup) {
+      if (explicitLine !== undefined) {
+        const mounted =
+          group.id !== undefined ? FileEditorRegistry.get(sourceInGroup, group.id) : undefined
+        if (mounted) {
+          group.setActive(sourceInGroup)
+          if (group !== groups.openTargetGroup) {
+            groups.activateGroup(group)
+            windowFocus.focusGroup(group)
+          }
+          revealSourceLine(mounted, explicitLine)
+          return
+        }
+        stashRevealInGroup(group.id)
+      }
       // An already-mounted source (side-by-side) kept its scroll synced live; no
       // reveal request — activating the existing tab must not jump it.
       group.setActive(sourceInGroup)
@@ -238,20 +274,42 @@ export class OpenMarkdownSourceAction extends Action2 {
       }
       return
     }
-    for (const g of groups.getGroups()) {
+    // Search only the preview's editor part (other splits of the same window),
+    // preferring a group whose active tab is the source; an auxiliary window has
+    // its own part and must not steal focus.
+    let foundElsewhere: { group: typeof group; editor: (typeof group.editors)[number] } | undefined
+    for (const g of group.part?.groups ?? groups.getGroups()) {
       if (g === group) continue
       const found = g.editors.find((e) => e.resource?.toString() === sourceUri.toString())
-      if (found) {
-        groups.activateGroup(g)
-        g.setActive(found)
-        windowFocus.focusGroup(g)
-        return
+      if (!found) continue
+      if (g.activeEditor === found) {
+        foundElsewhere = { group: g, editor: found }
+        break
       }
+      foundElsewhere ??= { group: g, editor: found }
+    }
+    if (foundElsewhere) {
+      const { group: g, editor: found } = foundElsewhere
+      if (explicitLine !== undefined) {
+        const mounted = g.id !== undefined ? FileEditorRegistry.get(found, g.id) : undefined
+        if (mounted) {
+          groups.activateGroup(g)
+          g.setActive(found)
+          windowFocus.focusGroup(g)
+          revealSourceLine(mounted, explicitLine)
+          return
+        }
+        stashRevealInGroup(g.id)
+      }
+      groups.activateGroup(g)
+      g.setActive(found)
+      windowFocus.focusGroup(g)
+      return
     }
 
     const inst = accessor.get(IInstantiationService)
     const source = inst.createInstance(FileEditorInput, sourceUri)
-    stashRevealLine()
+    stashRevealInGroup(group.id)
     group.openEditor(source, { activate: true, pinned, index: previewIndex })
     group.closeEditor(active)
     if (group !== groups.openTargetGroup) {

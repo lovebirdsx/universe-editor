@@ -26,6 +26,8 @@ import { MonacoLoader } from './monaco/MonacoLoader.js'
 import { MarkdownView } from '../markdown/MarkdownView.js'
 import { useMarkdownLinkContextMenu } from '../markdown/linkContextMenu/useMarkdownLinkContextMenu.js'
 import { useMarkdownSyncScroll } from './useMarkdownSyncScroll.js'
+import { useMarkdownSourceBlockHighlight } from './useMarkdownSourceBlockHighlight.js'
+import { useMarkdownPreviewClickToSource } from './useMarkdownPreviewClickToSource.js'
 import { useMarkdownReaderNav } from './useMarkdownReaderNav.js'
 import { useMarkdownPreviewScrollRestore } from './useMarkdownPreviewScrollRestore.js'
 import { MarkdownPreviewHelp } from './MarkdownPreviewHelp.js'
@@ -59,7 +61,14 @@ export function MarkdownPreviewEditor({ input }: { input: IEditorInput }) {
   // with; syncing would instead grab an unrelated split of the same file in another
   // group and scroll it. Gate it off in toggle mode.
   const syncEnabled = (input as MarkdownPreviewInput).sourceInput === undefined
-  useMarkdownSyncScroll(rootRef, sourceUri, syncEnabled)
+  const previewGroup = group ?? undefined
+  useMarkdownSyncScroll(rootRef, sourceUri, syncEnabled, previewGroup)
+  useMarkdownSourceBlockHighlight(rootRef, sourceUri, syncEnabled, previewGroup)
+  useMarkdownPreviewClickToSource({
+    rootRef,
+    input: input as MarkdownPreviewInput,
+    group: previewGroup,
+  })
   useMarkdownPreviewScrollRestore(rootRef, stateKey)
 
   useEffect(() => {

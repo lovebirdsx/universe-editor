@@ -15,11 +15,12 @@ import {
   IEditorGroupsService,
   IUriIdentityService,
   markAsSingleton,
+  type IEditorGroup,
   type IDisposable,
   type URI,
 } from '@universe-editor/platform'
-import { FileEditorInput } from '../../services/editor/FileEditorInput.js'
 import { FileEditorRegistry } from '../../services/editor/FileEditorRegistry.js'
+import { findMountedMarkdownSourceEditor } from './markdownSourceEditor.js'
 import type { monaco } from './monaco/MonacoLoader.js'
 import {
   collectEntries,
@@ -90,6 +91,7 @@ export function useMarkdownSyncScroll(
   previewRootRef: RefObject<HTMLElement | null>,
   sourceUri: URI,
   enabled = true,
+  previewGroup?: IEditorGroup | null,
 ): void {
   const groupsService = useService(IEditorGroupsService)
   const uriIdentity = useService(IUriIdentityService)
@@ -108,20 +110,8 @@ export function useMarkdownSyncScroll(
     let suppressPreviewUntil = 0
     let suppressEditorUntil = 0
 
-    const findEditor = (): monaco.editor.IStandaloneCodeEditor | undefined => {
-      for (const group of groupsService.groups) {
-        for (const editor of group.editors) {
-          if (
-            editor instanceof FileEditorInput &&
-            uriIdentity.isEqual(editor.resource, sourceUri)
-          ) {
-            const inst = FileEditorRegistry.get(editor)
-            if (inst) return inst
-          }
-        }
-      }
-      return undefined
-    }
+    const findEditor = (): monaco.editor.IStandaloneCodeEditor | undefined =>
+      findMountedMarkdownSourceEditor(groupsService, uriIdentity, sourceUri, previewGroup)
 
     const onEditorScroll = () => {
       if (!currentEditor || performance.now() < suppressEditorUntil) return
@@ -157,5 +147,5 @@ export function useMarkdownSyncScroll(
       editorScrollSub?.dispose()
       regSub.dispose()
     }
-  }, [groupsService, sourceUri, previewRootRef, uriIdentity, enabled])
+  }, [groupsService, sourceUri, previewRootRef, uriIdentity, enabled, previewGroup])
 }

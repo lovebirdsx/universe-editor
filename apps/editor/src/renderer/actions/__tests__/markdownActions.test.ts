@@ -158,6 +158,86 @@ describe('OpenMarkdownSourceAction — link-navigated preview', () => {
   })
 })
 
+// Clicking a preview block passes the block's source line in the command arg;
+// the action must land the source cursor there instead of using the preview's
+// top-visible line (or leaving the source untouched in side-by-side mode).
+describe('OpenMarkdownSourceAction — explicit line from preview click', () => {
+  const disposables: IDisposable[] = []
+
+  afterEach(() => {
+    while (disposables.length > 0) disposables.pop()?.dispose()
+    FileEditorRegistry._resetForTests()
+    EditorViewStateCache._resetForTests()
+  })
+
+  it('stashes the clicked line as a reveal request in toggle mode', async () => {
+    const { groups, inst } = setup()
+    const sourceUri = URI.file('/repo/doc.md')
+    const groupId = groups.activeGroup.id
+
+    const source = inst.createInstance(FileEditorInput, sourceUri)
+    const preview = new MarkdownPreviewInput(source)
+    groups.activeGroup.openEditor(preview, { activate: true, pinned: true })
+
+    await runCommand(inst, OpenMarkdownSourceAction, disposables, { line: 12 })
+
+    expect(groups.activeGroup.activeEditor).toBe(source)
+    expect(EditorViewStateCache.takeRevealLine(groupId, sourceUri.toString())).toBe(12)
+    expect(EditorViewStateCache.loadCursor(groupId, sourceUri.toString())).toEqual({
+      lineNumber: 12,
+      column: 1,
+    })
+  })
+
+  it('reveals and focuses the clicked line in a mounted side-by-side source editor', async () => {
+    const { groups, inst } = setup()
+    const sourceUri = URI.file('/repo/doc.md')
+    const source = inst.createInstance(FileEditorInput, sourceUri)
+    const sourceGroup = groups.activeGroup
+    sourceGroup.openEditor(source, { activate: true, pinned: true })
+
+    const preview = new MarkdownPreviewInput(sourceUri)
+    const previewGroup = groups.addGroup(sourceGroup, GroupDirection.Right)
+    previewGroup.openEditor(preview, { activate: true, pinned: true })
+    groups.activateGroup(previewGroup)
+
+    const setSelection = vi.fn()
+    const reveal = vi.fn()
+    const focus = vi.fn()
+    FileEditorRegistry.register(
+      source,
+      {
+        setSelection,
+        revealRangeInCenterIfOutsideViewport: reveal,
+        focus,
+      } as never,
+      sourceGroup.id,
+    )
+
+    await runCommand(inst, OpenMarkdownSourceAction, disposables, {
+      groupId: previewGroup.id,
+      editorId: preview.id,
+      resource: preview.resource.toJSON(),
+      line: 9,
+    })
+
+    expect(groups.activeGroup).toBe(sourceGroup)
+    expect(setSelection).toHaveBeenCalledWith({
+      startLineNumber: 9,
+      startColumn: 1,
+      endLineNumber: 9,
+      endColumn: 1,
+    })
+    expect(reveal).toHaveBeenCalledWith({
+      startLineNumber: 9,
+      startColumn: 1,
+      endLineNumber: 9,
+      endColumn: 1,
+    })
+    expect(focus).toHaveBeenCalled()
+  })
+})
+
 // Regression: after scrolling a preview (Ctrl+Shift+V toggle mode), switching
 // back to the source must land the source editor at the same place. In toggle
 // mode the source editor is detached, so its own preview↔source scroll sync

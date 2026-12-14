@@ -582,6 +582,7 @@ function MermaidFenceBlock({ node }: { node: Extract<MdNode, { type: 'code_fence
       openFileLink={openFileLink}
       {...(openSymbolLink !== undefined ? { openSymbolLink } : {})}
       linksEnabled={!handlerOwnsLinks}
+      {...(node.line !== undefined ? { line: node.line } : {})}
     />
   )
 }

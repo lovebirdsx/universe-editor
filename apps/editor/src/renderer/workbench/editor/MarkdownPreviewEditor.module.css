@@ -21,6 +21,12 @@
   gap: 8px;
 }
 
+/* The block holding the source cursor while previewing side-by-side. */
+[data-md-active-source-block] {
+  background-color: var(--vscode-editor-lineHighlightBackground, rgba(127, 127, 127, 0.12));
+  box-shadow: inset 2px 0 0 var(--vscode-focusBorder, var(--vscode-badge-progressBackground, #4fa6e2));
+}
+
 /* Shown at the top of a guide document when its content is a fallback from
    another locale (the active display language isn't translated yet). */
 .fallbackNotice {

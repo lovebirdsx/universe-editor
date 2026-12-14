@@ -40,16 +40,56 @@ export interface LineEntry {
   readonly top: number
 }
 
+/**
+ * Rendered source blocks carry their 0-based source line in `data-line`. Link
+ * anchors reuse `data-line` for a *target file's 1-based line*, so every block
+ * lookup must exclude anchors.
+ */
+export const MARKDOWN_SOURCE_BLOCK_SELECTOR = '[data-line]:not(a)'
+
+/** 1-based source line of a rendered block, or undefined when it has no valid `data-line`. */
+export function sourceLineForBlock(block: Element): number | undefined {
+  if (block.matches('a')) return undefined
+  const raw = block.getAttribute('data-line')
+  if (raw === null) return undefined
+  const line = Number(raw)
+  return Number.isFinite(line) ? line + 1 : undefined
+}
+
+/**
+ * The rendered block whose source range contains `line` (1-based): the block with
+ * the greatest `data-line` not after `line`. DOM order puts containers before
+ * their children, so equal starts keep the outer block. Blank lines between
+ * blocks resolve to the preceding block, matching outline tracking.
+ */
+export function findBlockForSourceLine(
+  blocks: Iterable<HTMLElement>,
+  line: number,
+): HTMLElement | undefined {
+  if (!Number.isFinite(line)) return undefined
+  let active: HTMLElement | undefined
+  let bestLine = -Infinity
+  for (const block of blocks) {
+    const blockLine = sourceLineForBlock(block)
+    if (blockLine === undefined || blockLine > line) continue
+    if (blockLine > bestLine) {
+      active = block
+      bestLine = blockLine
+    }
+  }
+  return active
+}
+
 /** Collect every `data-line` block's source line (1-based) and pixel top within `root`. */
 export function collectEntries(root: HTMLElement): LineEntry[] {
   const rootRect = root.getBoundingClientRect()
   const out: LineEntry[] = []
-  for (const el of root.querySelectorAll<HTMLElement>('[data-line]')) {
+  for (const el of root.querySelectorAll<HTMLElement>(MARKDOWN_SOURCE_BLOCK_SELECTOR)) {
     // `data-line` is the 0-based source line (= monaco lineNumber - 1); store it
     // 1-based so it lines up with DocumentSymbol ranges and editor line numbers.
-    const raw = Number(el.dataset['line'])
-    if (Number.isNaN(raw)) continue
-    out.push({ line: raw + 1, top: el.getBoundingClientRect().top - rootRect.top + root.scrollTop })
+    const line = sourceLineForBlock(el)
+    if (line === undefined) continue
+    out.push({ line, top: el.getBoundingClientRect().top - rootRect.top + root.scrollTop })
   }
   return out
 }

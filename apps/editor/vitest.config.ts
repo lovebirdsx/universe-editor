@@ -79,6 +79,7 @@ const rendererDomTests = [
   'src/renderer/services/search/__tests__/openEditorSearch.test.ts',
   'src/renderer/services/usage/__tests__/SubscriptionUsageService.test.ts',
   'src/renderer/workbench/markdown/__tests__/markdownAnchors.test.ts',
+  'src/renderer/workbench/editor/__tests__/previewBlockMapping.test.ts',
   'src/renderer/workbench/markdown/linkContextMenu/__tests__/markdownLinkContext.test.ts',
   'src/renderer/workbench/agents/__tests__/messageImage.test.ts',
   'src/renderer/workbench/agents/__tests__/messageImageCopy.test.ts',
