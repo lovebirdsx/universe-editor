@@ -269,6 +269,51 @@ describe('ReleaseNotesEditor — markdown reader keyboard', () => {
     act(() => controller.closeFind())
   })
 
+  it('publishes find visibility when a title-bar button opens it (focus outside the reader)', async () => {
+    const harness = renderEditor()
+    const root = screen.getByTestId('release-notes')
+    await waitFor(() => expect(document.activeElement).toBe(root))
+
+    // A title-bar button takes focus before running the action, so the reader
+    // no longer holds the element even though its window is still active.
+    const titleButton = document.createElement('button')
+    harness.container.appendChild(titleButton)
+    titleButton.focus()
+    expect(root.contains(document.activeElement)).toBe(false)
+
+    const controller = MarkdownPreviewRegistry.get(harness.input.resource)
+    expect(controller).toBeDefined()
+    act(() => controller!.openFind())
+    expect(harness.contextKeys.get('markdownPreviewFindVisible')).toBe(true)
+
+    act(() => controller!.closeFind())
+    expect(harness.contextKeys.get('markdownPreviewFindVisible')).toBe(false)
+  })
+
+  it('does not publish find visibility opened by a background-window reader', async () => {
+    const harness = renderEditor()
+    const root = screen.getByTestId('release-notes')
+    await waitFor(() => expect(document.activeElement).toBe(root))
+
+    const auxDocument = document.implementation.createHTMLDocument('aux')
+    const mainRegistration = registerWorkbenchDocument(document)
+    const auxRegistration = registerWorkbenchDocument(auxDocument)
+    try {
+      act(() => setActiveWorkbenchDocument(auxDocument))
+      const controller = MarkdownPreviewRegistry.get(harness.input.resource)!
+      act(() => controller.openFind())
+      expect(harness.contextKeys.get('markdownPreviewFindVisible')).toBe(false)
+
+      // Find stayed open in the background window; its key is restored when
+      // that window becomes active again.
+      act(() => setActiveWorkbenchDocument(document))
+      expect(harness.contextKeys.get('markdownPreviewFindVisible')).toBe(true)
+    } finally {
+      auxRegistration.dispose()
+      mainRegistration.dispose()
+    }
+  })
+
   it('registers one reader controller for the whole surface, with find and help', async () => {
     const harness = renderEditor([
       NOTE,

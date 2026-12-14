@@ -23,6 +23,7 @@ import {
 } from '../../services/editor/MarkdownPreviewRegistry.js'
 import {
   isElementFocusedInActiveDocument,
+  isWorkbenchDocumentActive,
   onDidChangeActiveWorkbenchDocument,
 } from '../../services/windows/workbenchDocuments.js'
 import { createExclusiveBooleanContextKey } from '../contextKeyOwnership.js'
@@ -137,8 +138,10 @@ export function useMarkdownReaderNav<T extends HTMLElement>({
     { hlAll: 'md-find-match', hlCurrent: 'md-find-match-current' },
     (open) => {
       // A find opened/closed in a background window must not re-enable the
-      // shared keys for the window the user is actually looking at.
-      if (isElementFocusedInActiveDocument(rootRef.current)) findVisibleKey.setOwned(open)
+      // shared keys for the window the user is actually looking at. Scope by
+      // document rather than element focus: a title-bar button takes focus
+      // before its action runs, yet the find still belongs to the active window.
+      if (isWorkbenchDocumentActive(rootRef.current?.ownerDocument)) findVisibleKey.setOwned(open)
     },
   )
   // Stable handle for the controller's find methods so registering the controller
