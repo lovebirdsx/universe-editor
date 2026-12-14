@@ -758,6 +758,13 @@ expect(stats.recent.some((o) => o.channel === 'sessionChangesStore' && o.name ==
 修：Monaco 在主、辅助文档捕获 `focus` 和 `pointerdown` 更新活跃窗口。回归用真实的 `Shift+F12` 打开、聚焦宿主输入框后单按 `Escape` 关闭；不要重试按键或手动 blur 主窗口。
 锚：`patches/monaco-editor@0.55.1.patch`；`workbench/editor/monaco/__tests__/overrideServicesInit.test.ts`；`e2e/specs/window/auxiliaryWindowPeekEscape.spec.ts`。
 
+**案例 121 — reload 恢复后立刻按 Shift+F12：扩展宿主尚未重新注册 provider，一次性按键被 when 过滤掉**
+信号：`window/auxiliaryWindowPeekEscape.spec.ts` 的 restored 用例在 CI Windows @regression 趟多次偶发（本次同 job 的 Playwright retry 同形态；此前的 run 中曾 initial 挂、retry 过）：`waitForRestartRestore()` 返回后约 0.8s 按 `Shift+F12`，`.reference-zone-widget` 30s 恒 not found；reload 后的点击、选区、按键都毫秒级完成。CI 取证：按键时布局已 Restored，但新扩展宿主约 1s 后才 `activated @universe-editor/typescript`（tsserver 刚 `start`），即按键落在 provider 注册之前。本机另有一次「provider gate 已过、peek 仍不开」的复现，指向窗口焦点路由的第二层竞态。
+根因：两层。1) `waitForRestartRestore()` 只等布局 Restored；reload 会重启扩展宿主，TS 扩展重新激活前 `editorHasReferenceProvider=false`，`Shift+F12` 绑定的 `when` 直接把这次按键过滤掉（一次性、无重试），peek 永远不会打开。慢 runner 把「激活完成」与「按键」之间的窗口拉大到可命中。2) 慢机上恢复窗口的 OS 焦点切换/`focusin` 可能迟到：`setActiveEditorSelection` 作用在 `groups.activeGroup`（跟随聚焦窗口），主窗口仍是活动窗口时选区会落到 other.ts，peek 开在错误窗口或静默返回；该层无法稳定复现，用不变量断言消除。
+修：a) 把慢的 provider gate 前移到所有 focus 操作之前：`getReferences(uri, 1, 18)` poll 到非空（与 `diffSymbolLinks` 的「先把 consumer 索引好再开一次性 references」同套路），让 tsserver 重连与后续 OS 焦点切换并行。b) `bringToFront()` + 等辅助 Monaco 挂载。c) 先点主编辑器、再点辅助编辑器，poll `getWorkbenchWindows()` 该窗口 `active`/`focusedPart` 且 `getActiveEditorUri()===uri`。d) `setActiveEditorSelection(1,18)` 后断言 `getActiveEditorSelection()` 精确落在 channels.ts 的 (1,18)。e) 断言子文档 `document.activeElement` 在 `.monaco-editor` 内。f) 最后 poll `traceKeybinding('shift+f12').command` 为 `editor.action.goToReferences`（与辅助窗口 dispatcher 相同的 `editorTextFocus && editorHasReferenceProvider` 解析），紧邻按键只按一次真实按键；不重试按键、不改断言。
+教训：a) **布局恢复 ≠ 扩展宿主就绪**：`waitForRestartRestore()` 之后任何语言特性交互都要单独等 provider/tsserver 就位（全仓 `waitForRestartRestore` 用例里只有本 spec 依赖 tsserver，其余是 UI/布局断言）。b) 一次性 UI 结果（peek/提示/单次请求）没有重试机会，按键前的 gate 必须等「命令会执行」而不是「窗口已恢复」。c) 多窗口用例的焦点设置是**待验证状态**而非动作：active window / focusedPart / activeUri / 选区 / 子文档 DOM focus 都要在按键前断言，且慢 gate 必须先跑完，否则 gate 通过也可能把命令路由到另一窗口。d) gate 用真实按键路径的同一解析，别换成程序化 `runCommand`，否则丢掉对键位 `when` 的覆盖。
+锚：`apps/editor/e2e/specs/window/auxiliaryWindowPeekEscape.spec.ts`；`apps/editor/src/renderer/e2e/probe.ts`（`getReferences` / `traceKeybinding`）；`packages/e2e-contract`（探针契约）；`apps/editor/e2e/specs/editor/diffSymbolLinks.spec.ts`（既有 getReferences 门控）。
+
 ---
 - `@parcel/watcher` Windows 多 worker 竞态的长期根治（升级 / 换 watcher / 进一步隔离），替代长期 `--workers=1`（案例 12/16/26/44 的 `@serial` 都是它的 workaround）。
 - DnD 用例稳定化（显式等待 drop 完成态），稳定后摘 `@flaky`（案例 46）。

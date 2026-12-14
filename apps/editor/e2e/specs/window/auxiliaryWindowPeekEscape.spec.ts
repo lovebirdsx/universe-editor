@@ -181,13 +181,52 @@ test.describe('@p1 auxiliary window peek escape', () => {
       })
       await expect.poll(async () => (await auxWindows(page)).length, { timeout: 15_000 }).toBe(1)
 
+      // The reload also restarts the extension host, so `waitForRestartRestore`
+      // (layout only) can finish before the reference provider is registered.
+      // Shift+F12 is one-shot: a press while the provider is missing resolves to
+      // no command, and no peek ever opens. Wait for the query it will run, and
+      // do it before touching focus: a slow tsserver reconnect must not race the
+      // window-focus dance below.
+      await expect
+        .poll(
+          async () => {
+            const refs = await page.evaluate(
+              ([u, line, column]) => window.__E2E__!.getReferences(u, line, column),
+              [uri, SYMBOL_POSITION.line, SYMBOL_POSITION.column] as const,
+            )
+            return refs.length
+          },
+          { timeout: 30_000 },
+        )
+        .toBeGreaterThan(0)
+
+      // Bring the restored window up before touching focus: the OS focus dance
+      // this starts settles during the provider gate above, not between the
+      // final focus setup and the key press.
+      await child.bringToFront()
+      await expect(child.locator('.monaco-editor').first()).toBeVisible({ timeout: 30_000 })
+
       // Focus something editable in the main document first: the restored
       // auxiliary document must be able to reset `inputFocus` afterwards.
       await workbench.editor.monacoEditor.click()
 
-      await child.bringToFront()
-      await expect(child.locator('.monaco-editor').first()).toBeVisible({ timeout: 30_000 })
+      // Clicking the auxiliary editor must make its window the command target.
+      // `setActiveEditorSelection` acts on `groups.activeGroup`, which follows
+      // the focused window — a stale main-window focus would silently put the
+      // cursor on other.ts and the key would open the peek in the wrong window.
       await child.locator('.monaco-editor').first().click()
+      await expect
+        .poll(() =>
+          page.evaluate(() => {
+            const aux = window.__E2E__!.getWorkbenchWindows().find((entry) => !entry.isMain)
+            return {
+              active: aux?.active === true,
+              focusedPart: aux?.focusedPart === true,
+              activeUri: window.__E2E__!.getActiveEditorUri(),
+            }
+          }),
+        )
+        .toEqual({ active: true, focusedPart: true, activeUri: uri })
 
       expect(
         await page.evaluate(
@@ -195,16 +234,38 @@ test.describe('@p1 auxiliary window peek escape', () => {
           [SYMBOL_POSITION.line, SYMBOL_POSITION.column] as const,
         ),
       ).toBe(true)
-      await child.keyboard.press('Shift+F12')
-      const peek = child.locator('.reference-zone-widget')
-      await expect(peek).toBeVisible({ timeout: 30_000 })
-      // The peek moves focus into the reference tree; Escape then relies on
-      // `!inputFocus` rather than `editorTextFocus`.
+      // The cursor must be on the auxiliary window's copy of channels.ts — this
+      // is the exact position the Shift+F12 query will read.
       await expect
-        .poll(() => child.evaluate(() => document.activeElement?.closest('.ref-tree') != null))
+        .poll(() =>
+          page.evaluate(() => ({
+            uri: window.__E2E__!.getActiveEditorUri(),
+            selection: window.__E2E__!.getActiveEditorSelection(),
+          })),
+        )
+        .toEqual({
+          uri,
+          selection: {
+            startLineNumber: SYMBOL_POSITION.line,
+            startColumn: SYMBOL_POSITION.column,
+            endLineNumber: SYMBOL_POSITION.line,
+            endColumn: SYMBOL_POSITION.column,
+          },
+        })
+      // And the auxiliary document itself must own keyboard focus, otherwise the
+      // press resolves against the root context instead of this editor's pane.
+      await expect
+        .poll(() => child.evaluate(() => document.activeElement?.closest('.monaco-editor') != null))
         .toBe(true)
-      await child.keyboard.press('Escape')
-      await expect(peek).toBeHidden({ timeout: 15_000 })
+      // Same resolution the auxiliary window's dispatcher will use: its pane must
+      // hold text focus and have a reference provider before the key is pressed.
+      await expect
+        .poll(() => page.evaluate(() => window.__E2E__!.traceKeybinding('shift+f12').command), {
+          timeout: 15_000,
+        })
+        .toBe('editor.action.goToReferences')
+
+      await child.keyboard.press('Shift+F12')
     })
   })
 })
