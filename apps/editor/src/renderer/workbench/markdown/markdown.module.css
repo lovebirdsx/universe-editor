@@ -4,10 +4,12 @@
  *  same markup scales with whatever font-size the host container sets.
  *--------------------------------------------------------------------------------------------*/
 
+@import './markdownTokens.css';
+
 .markdown {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--md-gap);
 }
 
 /* Empty in-document anchor target (`<a id="x"></a>`). Zero footprint so it
@@ -39,72 +41,72 @@
 .markdown h5,
 .markdown h6 {
   margin: 0.4em 0 0.2em;
-  font-weight: 600;
-  line-height: 1.3;
-  color: var(--vscode-workbench-foregroundBright, var(--vscode-editor-foreground, currentColor));
+  font-weight: var(--md-heading-weight);
+  line-height: var(--md-heading-line-height);
+  color: var(--md-heading-color);
 }
 
 .markdown h1 {
-  font-size: 1.6em;
+  font-size: var(--md-h1-size);
   margin: 0.2em 0 0.4em;
   padding-bottom: 0.25em;
-  border-bottom: 1px solid var(--vscode-workbench-border, #333);
+  border-bottom: 1px solid var(--md-border-color);
 }
 .markdown h2 {
-  font-size: 1.35em;
+  font-size: var(--md-h2-size);
   margin-top: 0.6em;
   padding-bottom: 0.2em;
-  border-bottom: 1px solid var(--vscode-workbench-borderSubtle, rgba(127, 127, 127, 0.2));
+  border-bottom: 1px solid var(--md-border-subtle);
 }
 .markdown h3 {
-  font-size: 1.2em;
+  font-size: var(--md-h3-size);
 }
 .markdown h4 {
-  font-size: 1.05em;
+  font-size: var(--md-h4-size);
 }
 .markdown h5 {
-  font-size: 0.95em;
+  font-size: var(--md-h5-size);
 }
 .markdown h6 {
-  font-size: 0.85em;
-  color: var(--vscode-editor-mutedForeground, var(--vscode-descriptionForeground, #8a8a92));
+  font-size: var(--md-h6-size);
+  color: var(--md-heading-muted-color);
 }
 
 .markdown strong {
-  font-weight: 700;
-  color: var(--vscode-workbench-foregroundBright, #ffffff);
+  font-weight: var(--md-strong-weight);
+  color: var(--md-strong-color);
 }
 
 .markdown em {
   font-style: italic;
-  color: var(--vscode-descriptionForeground, #b0b0bc);
+  color: var(--md-em-color);
 }
 
 .markdown strong em,
 .markdown em strong {
-  font-weight: 700;
+  font-weight: var(--md-strong-weight);
   font-style: italic;
-  color: var(--vscode-workbench-foregroundBright, #ffffff);
+  color: var(--md-strong-color);
 }
 
 .markdown ul,
 .markdown ol {
   margin: 0.2em 0;
-  padding-left: 1.6em;
+  padding-left: var(--md-list-padding);
 }
 
 .markdown ol {
-  padding-left: 1.85em;
+  padding-left: var(--md-list-ordered-padding);
 }
 
 .markdown ol > li::marker {
-  color: var(--vscode-badge-progressBackground, #4fa6e2);
-  font-weight: 600;
+  color: var(--md-link-color);
+  font-weight: var(--md-heading-weight);
   font-variant-numeric: tabular-nums;
 }
 
 .markdown li + li {
-  margin-top: 4px;
+  margin-top: var(--md-list-item-gap);
 }
 
 .markdown li {
@@ -130,11 +132,11 @@
 
 .markdown blockquote {
   margin: 0.2em 0;
-  padding: 0.3em 0.8em;
-  border-left: 2px solid var(--vscode-agent-thoughtAccent, #7a7aa3);
-  background: rgba(122, 122, 163, 0.06);
-  border-radius: 0 3px 3px 0;
-  color: var(--vscode-agent-messageRoleForeground, #aaa);
+  padding: var(--md-quote-padding);
+  border-left: 2px solid var(--md-quote-accent);
+  background: var(--md-quote-background);
+  border-radius: var(--md-quote-radius);
+  color: var(--md-quote-color);
 }
 
 /* Blocks inside a quote (paragraphs, lists …) get the same small gap as the
@@ -144,9 +146,9 @@
 }
 
 .markdown hr {
-  margin: 0.6em 0;
+  margin: var(--md-hr-margin);
   border: 0;
-  border-top: 1px solid var(--vscode-workbench-border, #333);
+  border-top: 1px solid var(--md-border-color);
 }
 
 .markdown table {
@@ -165,18 +167,18 @@
 
 .markdown th,
 .markdown td {
-  border: 1px solid var(--vscode-workbench-border, #333);
-  padding: 0.2em 0.7em;
+  border: var(--md-table-border);
+  padding: var(--md-table-cell-padding);
   text-align: left;
 }
 
 .markdown th {
-  font-weight: 600;
-  background: var(--vscode-input-background, #2d2d2d);
+  font-weight: var(--md-heading-weight);
+  background: var(--md-table-head-background);
 }
 
 .markdown tbody tr:nth-child(even) {
-  background: rgba(127, 127, 127, 0.05);
+  background: var(--md-table-stripe-background);
 }
 
 /* YAML frontmatter table: keys as row headers, values monospaced with wrapping
@@ -198,19 +200,19 @@
 }
 
 .inlineCode {
-  font-family: var(--font-mono);
-  font-size: 0.9em;
-  padding: 1px 4px;
-  color: var(--vscode-textInlineCode-foreground, #e0a878);
-  background: var(--vscode-textInlineCode-background, #2a2a2e);
-  border: 1px solid var(--vscode-workbench-borderSubtle, rgba(127, 127, 127, 0.2));
-  border-radius: 3px;
+  font-family: var(--md-inline-code-font);
+  font-size: var(--md-inline-code-size);
+  padding: var(--md-inline-code-padding);
+  color: var(--md-inline-code-color);
+  background: var(--md-inline-code-background);
+  border: var(--md-inline-code-border);
+  border-radius: var(--md-inline-code-radius);
   white-space: pre-wrap;
   word-break: break-word;
 }
 
 .mdLink {
-  color: var(--vscode-badge-progressBackground, #4fa6e2);
+  color: var(--md-link-color);
   text-decoration: none;
 }
 
@@ -221,7 +223,7 @@
 /* Inline code used as a link's text (e.g. [`foo`](foo.md)): keep the pill but
    inherit the link colour + underline so it still reads as clickable. */
 .mdLink .inlineCode {
-  color: var(--vscode-badge-progressBackground, #4fa6e2);
+  color: var(--md-link-color);
 }
 
 .mermaidBlock {
@@ -454,7 +456,7 @@
 
 .markdown del {
   text-decoration: line-through;
-  color: var(--vscode-descriptionForeground, #b0b0bc);
+  color: var(--md-del-color);
 }
 
 .taskList {
@@ -463,7 +465,7 @@
 }
 
 .taskCheckbox {
-  margin-right: 0.4em;
+  margin-right: var(--md-task-checkbox-margin);
   cursor: default;
   vertical-align: middle;
 }
@@ -471,6 +473,6 @@
 .mdImage {
   max-width: 100%;
   height: auto;
-  border-radius: 3px;
+  border-radius: var(--md-image-radius);
   display: block;
 }

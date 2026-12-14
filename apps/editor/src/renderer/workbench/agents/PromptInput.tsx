@@ -18,6 +18,8 @@
  *--------------------------------------------------------------------------------------------*/
 
 import {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useMemo,
@@ -107,6 +109,7 @@ import {
   mentionEntryToRef,
   refCopyText,
   suggestionItemToRef,
+  type PlacedRef,
 } from '../../services/acp/promptRef.js'
 import type { AcpContextMenuTarget } from '../../services/acp/chatContextTarget.js'
 import { IAcpChatWidgetService } from '../../services/acp/session/acpChatWidgetService.js'
@@ -134,6 +137,7 @@ import {
   type PromptChangeSource,
   type PromptChangeKind,
 } from './PromptMonacoEditor.js'
+import { useAcpRichMarkdownEnabled } from './richPrompt/useAcpRichMarkdownEnabled.js'
 import { promptVimSurfaceKey } from '../editor/vim/vimSurfaceKeys.js'
 import { IVimModeService } from '../../services/vim/vimModeService.js'
 import { IVimInputMethodService } from '../../../shared/ipc/vimInputMethodService.js'
@@ -163,6 +167,13 @@ import { UsageIndicator } from './UsageIndicator.js'
 import { CompactionThresholdChip } from './CompactionThresholdChip.js'
 import { SessionCostIndicator } from './SessionCostIndicator.js'
 import styles from './agents.module.css'
+
+// The CM6 composer is opt-in; keeping it behind a lazy import means the default
+// Monaco prompt never pays for the CodeMirror chunk.
+const PromptRichEditor = lazy(async () => {
+  const module = await import('./richPrompt/PromptRichEditor.js')
+  return { default: module.PromptRichEditor }
+})
 
 // Snapshot of the live popover state + accept callbacks, kept in a ref so the
 // WidgetHandle popover methods (bound once) act on current data when a
@@ -389,6 +400,26 @@ export function PromptInput({
           executeCommand: (id: string, args?: unknown) => commandService.executeCommand(id, args),
         }
       : undefined
+  const richMarkdownEnabled = useAcpRichMarkdownEnabled(config)
+  const editorKind = richMarkdownEnabled ? 'rich' : 'monaco'
+  // Switching engines mid-session remounts the editor. Snapshot the live handle
+  // during the render that flips the engine so the new one seeds text, caret and
+  // reference pills instead of the mount-time draft.
+  const lastEditorKindRef = useRef<'rich' | 'monaco'>(editorKind)
+  const switchSeedRef = useRef<{
+    readonly text: string
+    readonly caret: number
+    readonly refs: readonly PlacedRef[]
+  } | null>(null)
+  if (lastEditorKindRef.current !== editorKind) {
+    const handle = editorHandleRef.current
+    switchSeedRef.current =
+      handle === null
+        ? null
+        : { text: handle.getText(), caret: handle.getCaret(), refs: handle.listRefs() }
+    lastEditorKindRef.current = editorKind
+  }
+  const editorSeed = switchSeedRef.current ?? initialDraftRef.current
   const workspaceRoot = workspace.current?.folder
   // A session rooted at a subdirectory suggests only that directory's files and
   // context entries, starts the `@@`/`@#` pickers there, and labels every
@@ -1701,12 +1732,26 @@ export function PromptInput({
   // was still loading.
   const onEditorReady = (): void => {
     setEditorReady(true)
-    const refs = initialDraftRef.current.refs
+    const seed = switchSeedRef.current
+    const refs = seed !== null ? seed.refs : initialDraftRef.current.refs
+    if (seed !== null) {
+      // Undo versions are engine-local; entries recorded against the previous
+      // engine can never line up with the new one's history.
+      imageUndo.reset()
+      syncImageUndoState()
+    }
+    // Restore on every ready call: StrictMode mounts the editor twice in dev,
+    // and the first (discarded) instance must not consume the seed.
     if (refs.length > 0) editorHandleRef.current?.restoreRefs(refs)
+    if (seed !== null) requestFrame(() => editorHandleRef.current?.focus())
     const pending = pendingRemoteDraftRef.current
     if (pending !== undefined) {
-      pendingRemoteDraftRef.current = undefined
       applyRemoteDraft(pending.draft)
+      // Same StrictMode guard: keep the pending draft for the second mount,
+      // then clear it after the mount flush settles.
+      queueMicrotask(() => {
+        if (pendingRemoteDraftRef.current === pending) pendingRemoteDraftRef.current = undefined
+      })
     }
   }
 
@@ -2046,27 +2091,51 @@ export function PromptInput({
           onDragLeave={onPromptDragLeave}
           onDrop={onPromptDrop}
         >
-          <PromptMonacoEditor
-            handleRef={editorHandleRef}
-            configService={config}
-            contextKeyService={contextKeyService}
-            placeholder={localize('acp.prompt.placeholder', 'Ask the agent…')}
-            autoFocus={autoFocus}
-            initialText={initialDraftRef.current.text}
-            initialCaret={initialDraftRef.current.caret}
-            onChange={onEditorChange}
-            onEnter={onEditorEnter}
-            onArrowUp={onEditorArrowUp}
-            onDidResetHistory={() => {
-              // setValue wiped Monaco's history; image entries keyed to the old
-              // alternative versions can never line up again.
-              imageUndo.reset()
-              syncImageUndoState()
-            }}
-            onCompositionChange={onCompositionChange}
-            onEditorReady={onEditorReady}
-            vim={promptVim}
-          />
+          {richMarkdownEnabled ? (
+            <Suspense fallback={<div className={styles['promptEditorInner']} />}>
+              <PromptRichEditor
+                handleRef={editorHandleRef}
+                configService={config}
+                contextKeyService={contextKeyService}
+                placeholder={localize('acp.prompt.placeholder', 'Ask the agent…')}
+                autoFocus={autoFocus}
+                initialText={editorSeed.text}
+                initialCaret={editorSeed.caret}
+                onChange={onEditorChange}
+                onEnter={onEditorEnter}
+                onArrowUp={onEditorArrowUp}
+                onDidResetHistory={() => {
+                  imageUndo.reset()
+                  syncImageUndoState()
+                }}
+                onCompositionChange={onCompositionChange}
+                onEditorReady={onEditorReady}
+                vim={promptVim}
+              />
+            </Suspense>
+          ) : (
+            <PromptMonacoEditor
+              handleRef={editorHandleRef}
+              configService={config}
+              contextKeyService={contextKeyService}
+              placeholder={localize('acp.prompt.placeholder', 'Ask the agent…')}
+              autoFocus={autoFocus}
+              initialText={editorSeed.text}
+              initialCaret={editorSeed.caret}
+              onChange={onEditorChange}
+              onEnter={onEditorEnter}
+              onArrowUp={onEditorArrowUp}
+              onDidResetHistory={() => {
+                // setValue wiped Monaco's history; image entries keyed to the old
+                // alternative versions can never line up again.
+                imageUndo.reset()
+                syncImageUndoState()
+              }}
+              onCompositionChange={onCompositionChange}
+              onEditorReady={onEditorReady}
+              vim={promptVim}
+            />
+          )}
         </div>
       </div>
       <div className={styles['promptActions']}>

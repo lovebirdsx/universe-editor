@@ -386,6 +386,14 @@ export class AgentsConfigurationContribution extends Disposable implements IWork
               'Maximum number of images that can be attached to a single prompt.',
             ),
           },
+          'acp.prompt.richMarkdown.enabled': {
+            type: 'boolean',
+            default: false,
+            description: localize(
+              'settings.acp.prompt.richMarkdown.enabled',
+              'Render Markdown in the Agent prompt input and in sent user messages. Off by default: the existing plain-text prompt editor is used when disabled.',
+            ),
+          },
           'acp.projectRoots': {
             type: 'array',
             default: [],

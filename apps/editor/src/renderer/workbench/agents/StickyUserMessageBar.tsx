@@ -20,8 +20,12 @@ import {
   type MouseEvent as ReactMouseEvent,
   type MutableRefObject,
 } from 'react'
-import { ICommandService, IContextKeyService } from '@universe-editor/platform'
-import { useObservable, useService } from '../useService.js'
+import {
+  ICommandService,
+  IConfigurationService,
+  IContextKeyService,
+} from '@universe-editor/platform'
+import { useObservable, useOptionalService, useService } from '../useService.js'
 import type { IAcpSession, TimelineItem } from '../../services/acp/session/acpSessionService.js'
 import { IAcpChatWidgetService } from '../../services/acp/session/acpChatWidgetService.js'
 import { resolveChatContextTarget } from '../../services/acp/chatContextTarget.js'
@@ -33,6 +37,7 @@ import {
   isKeyupContextMenuSupplement,
 } from '@universe-editor/workbench-ui'
 import { MessageContent } from './MessageContent.js'
+import { useAcpRichMarkdownEnabled } from './richPrompt/useAcpRichMarkdownEnabled.js'
 import { describeAcpChatSlot } from './chatContextSlot.js'
 import { SelectionContextChips, useSelectionContextReveal } from './SelectionContextChips.js'
 import { roleIcon } from './timelineIcons.js'
@@ -74,6 +79,8 @@ export function StickyUserMessageBar({
   const commandService = useService(ICommandService)
   const contextKeyService = useService(IContextKeyService)
   const widgetService = useService(IAcpChatWidgetService)
+  const config = useOptionalService(IConfigurationService)
+  const richMarkdown = useAcpRichMarkdownEnabled(config)
   const revealSelection = useSelectionContextReveal()
 
   const item = firstUserItem(timeline)
@@ -210,7 +217,7 @@ export function StickyUserMessageBar({
             contexts={message.selectionContexts ?? []}
             onReveal={revealSelection}
           />
-          <MessageContent blocks={message.blocks} variant="plain" />
+          <MessageContent blocks={message.blocks} variant={richMarkdown ? 'markdown' : 'plain'} />
         </div>
       </CollapsibleSlot>
       {menu && (

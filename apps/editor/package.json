@@ -56,6 +56,11 @@
   },
   "devDependencies": {
     "@agentclientprotocol/sdk": "catalog:",
+    "@codemirror/commands": "catalog:",
+    "@codemirror/lang-markdown": "catalog:",
+    "@codemirror/language": "catalog:",
+    "@codemirror/state": "catalog:",
+    "@codemirror/view": "catalog:",
     "@floating-ui/react": "catalog:",
     "@fontsource/roboto": "catalog:",
     "@modelcontextprotocol/sdk": "catalog:",

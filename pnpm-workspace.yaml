@@ -80,6 +80,13 @@ catalog:
   material-icon-theme: ^5.36.1
   '@fontsource/roboto': ^5.1.0
   monaco-editor: ^0.55.0
+  # CodeMirror 6 — opt-in rich Markdown composer for the ACP session input.
+  # Default off; the Monaco prompt path must stay untouched.
+  '@codemirror/commands': ^6.11.2
+  '@codemirror/lang-markdown': ^6.5.3
+  '@codemirror/language': ^6.13.1
+  '@codemirror/state': ^6.7.6
+  '@codemirror/view': ^6.44.3
   # TextMate tokenization engine + oniguruma regex (wasm), aligned with VSCode.
   vscode-textmate: ^9.3.2
   vscode-oniguruma: ^2.0.1

@@ -1,0 +1,317 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Universe Editor Authors. All rights reserved.
+ *
+ *  CodeMirror shell + live-preview paint for the opt-in rich prompt. Global
+ *  `acp-prompt-md-*` classes are applied by promptLivePreview.ts to `.cm-line`
+ *  and inline spans, so they live outside the CSS-module local scope. Visual
+ *  values come from markdownTokens.css — the same tokens MarkdownView uses.
+ *--------------------------------------------------------------------------------------------*/
+
+@import '../../markdown/markdownTokens.css';
+
+.richPromptEditor {
+  width: 100%;
+  overflow: hidden;
+  /* The line under the caret shows its raw marker; use a tighter gutter there
+     while rendered list lines keep the shared preview indentation. */
+  --acp-prompt-list-indent: calc(var(--md-list-padding) / 3);
+}
+
+/* CM6 mounts its own base-theme style module after the app stylesheet, so every
+   shell override below carries more specificity than `.ͼ1 .cm-*` (0,2,0). */
+.richPromptEditor :global(.cm-editor.cm-editor) {
+  height: 100%;
+  background: transparent;
+  color: inherit;
+  font-family: inherit;
+  font-size: inherit;
+  line-height: 1.5;
+}
+
+.richPromptEditor :global(.cm-editor.cm-editor.cm-focused) {
+  outline: none;
+}
+
+.richPromptEditor :global(.cm-editor) :global(.cm-scroller) {
+  font-family: inherit;
+  line-height: inherit;
+  overflow-y: auto;
+}
+
+/* Horizontal padding gives the leftmost caret room inside the scroller: CM6
+   draws it with a negative half-width margin, so at x=0 it is clipped away on
+   an empty document. */
+.richPromptEditor :global(.cm-editor) :global(.cm-content) {
+  padding: 4px 2px;
+  font-family: inherit;
+  caret-color: var(--vscode-input-foreground, #ccc);
+}
+
+.richPromptEditor :global(.cm-editor) :global(.cm-line) {
+  padding: 0;
+}
+
+.richPromptEditor :global(.cm-editor) :global(.cm-placeholder) {
+  color: var(--vscode-input-placeholderForeground, #888);
+  font-style: normal;
+}
+
+/* CM6's default selection paint is tuned for light themes; use the workbench
+   selection color so the prompt matches the rest of the app. */
+.richPromptEditor :global(.cm-editor) :global(.cm-selectionBackground),
+.richPromptEditor :global(.cm-editor.cm-focused) :global(.cm-selectionBackground) {
+  background: var(--vscode-list-activeSelectionBackground, #094771) !important;
+}
+
+/* Match Monaco's 2px line cursor (CM6 defaults to a hairline 1.2px). */
+.richPromptEditor :global(.cm-editor.cm-editor) :global(.cm-cursor),
+.richPromptEditor :global(.cm-editor.cm-editor) :global(.cm-dropCursor) {
+  border-left-width: 2px;
+  margin-left: -1px;
+  border-left-color: var(--vscode-input-foreground, #ccc);
+}
+
+/* Normal/Visual mode block cursor (adapts updateOptions({cursorStyle:'block'})). */
+.richPromptEditor :global(.cm-editor.acp-prompt-vim-cursor-block) :global(.cm-cursor) {
+  width: 0.6em;
+  margin-left: 0;
+  border-left-width: 0;
+  background: var(--vscode-input-foreground, #ccc);
+  opacity: 0.75;
+}
+
+/* Absolute layer for the Vim search box, matching Monaco's overlay widget. */
+:global(.acp-prompt-overlay-layer) {
+  position: absolute;
+  inset: 0;
+  z-index: 35;
+  pointer-events: none;
+}
+
+:global(.acp-prompt-overlay-layer) > * {
+  pointer-events: auto;
+}
+
+/* Headings: hidden `#` markers + in-place typography matching MarkdownView. */
+.richPromptEditor :global(.cm-editor) :global(.cm-line.acp-prompt-md-h1) {
+  font-size: var(--md-h1-size);
+  font-weight: var(--md-heading-weight);
+  line-height: var(--md-heading-line-height);
+  color: var(--md-heading-color);
+  padding: 0.2em 0 0.35em;
+  border-bottom: 1px solid var(--md-border-color);
+}
+
+.richPromptEditor :global(.cm-editor) :global(.cm-line.acp-prompt-md-h2) {
+  font-size: var(--md-h2-size);
+  font-weight: var(--md-heading-weight);
+  line-height: var(--md-heading-line-height);
+  color: var(--md-heading-color);
+  padding: 0.5em 0 0.2em;
+  border-bottom: 1px solid var(--md-border-subtle);
+}
+
+.richPromptEditor :global(.cm-editor) :global(.cm-line.acp-prompt-md-h3) {
+  font-size: var(--md-h3-size);
+  font-weight: var(--md-heading-weight);
+  line-height: var(--md-heading-line-height);
+  color: var(--md-heading-color);
+}
+
+.richPromptEditor :global(.cm-editor) :global(.cm-line.acp-prompt-md-h4) {
+  font-size: var(--md-h4-size);
+  font-weight: var(--md-heading-weight);
+  line-height: var(--md-heading-line-height);
+  color: var(--md-heading-color);
+}
+
+.richPromptEditor :global(.cm-editor) :global(.cm-line.acp-prompt-md-h5) {
+  font-size: var(--md-h5-size);
+  font-weight: var(--md-heading-weight);
+  line-height: var(--md-heading-line-height);
+  color: var(--md-heading-color);
+}
+
+.richPromptEditor :global(.cm-editor) :global(.cm-line.acp-prompt-md-h6) {
+  font-size: var(--md-h6-size);
+  font-weight: var(--md-heading-weight);
+  line-height: var(--md-heading-line-height);
+  color: var(--md-heading-muted-color);
+}
+
+/* Inline emphasis. */
+:global(.acp-prompt-md-strong) {
+  font-weight: var(--md-strong-weight);
+  color: var(--md-strong-color);
+}
+
+:global(.acp-prompt-md-em) {
+  font-style: italic;
+  color: var(--md-em-color);
+}
+
+:global(.acp-prompt-md-strike) {
+  text-decoration: line-through;
+  color: var(--md-del-color);
+}
+
+:global(.acp-prompt-md-inline-code) {
+  font-family: var(--md-inline-code-font);
+  font-size: var(--md-inline-code-size);
+  padding: var(--md-inline-code-padding);
+  color: var(--md-inline-code-color);
+  background: var(--md-inline-code-background);
+  border: var(--md-inline-code-border);
+  border-radius: var(--md-inline-code-radius);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+:global(.acp-prompt-md-link) {
+  color: var(--md-link-color);
+  text-decoration: none;
+}
+
+:global(.acp-prompt-md-link):hover {
+  text-decoration: underline;
+}
+
+:global(.acp-prompt-md-image-alt) {
+  color: var(--md-em-color);
+  font-style: italic;
+}
+
+/* Lists: the raw `- ` is hidden by the preview; nested levels get hanging
+   indentation while the bullet is painted by the line class. */
+.richPromptEditor :global(.cm-editor) :global(.cm-line.acp-prompt-md-list-1) {
+  padding-left: calc(var(--md-list-padding) * 1);
+}
+
+.richPromptEditor :global(.cm-editor) :global(.cm-line.acp-prompt-md-list-2) {
+  padding-left: calc(var(--md-list-padding) * 2);
+}
+
+.richPromptEditor :global(.cm-editor) :global(.cm-line.acp-prompt-md-list-3) {
+  padding-left: calc(var(--md-list-padding) * 3);
+}
+
+.richPromptEditor :global(.cm-editor) :global(.cm-line.acp-prompt-md-list-4) {
+  padding-left: calc(var(--md-list-padding) * 4);
+}
+
+.richPromptEditor :global(.cm-editor) :global(.cm-line.acp-prompt-md-list-5) {
+  padding-left: calc(var(--md-list-padding) * 5);
+}
+
+.richPromptEditor :global(.cm-editor) :global(.cm-line.acp-prompt-md-list-6) {
+  padding-left: calc(var(--md-list-padding) * 6);
+}
+
+.richPromptEditor :global(.cm-editor) :global(.cm-line.acp-prompt-md-list-editing) {
+  padding-left: calc(var(--acp-prompt-list-indent) * var(--acp-prompt-list-depth, 1));
+}
+
+.richPromptEditor :global(.cm-editor) :global(.cm-line.acp-prompt-md-bullet)::before {
+  content: '•';
+  display: inline-block;
+  width: var(--md-list-padding);
+  margin-left: calc(var(--md-list-padding) * -1);
+  color: inherit;
+}
+
+:global(.acp-prompt-md-ol-marker) {
+  color: var(--md-link-color);
+  font-weight: var(--md-heading-weight);
+  font-variant-numeric: tabular-nums;
+}
+
+.richPromptEditor :global(.cm-editor) :global(.cm-line.acp-prompt-md-task-todo)::before {
+  content: '☐';
+  display: inline-block;
+  width: var(--md-list-padding);
+  margin-left: calc(var(--md-list-padding) * -1);
+  color: inherit;
+}
+
+.richPromptEditor :global(.cm-editor) :global(.cm-line.acp-prompt-md-task-done)::before {
+  content: '☑';
+  display: inline-block;
+  width: var(--md-list-padding);
+  margin-left: calc(var(--md-list-padding) * -1);
+  color: var(--md-link-color);
+}
+
+/* Blockquote: hidden `>` markers + indentation rail. */
+.richPromptEditor :global(.cm-editor) :global(.cm-line.acp-prompt-md-blockquote) {
+  padding-left: 0.8em;
+  border-left: 2px solid var(--md-quote-accent);
+  background: var(--md-quote-background);
+  color: var(--md-quote-color);
+}
+
+/* Source lines of blocks that are currently revealed for editing. */
+.richPromptEditor :global(.cm-editor) :global(.cm-line.acp-prompt-md-code-line) {
+  padding-left: 0.6em;
+  padding-right: 0.6em;
+  background: var(--md-code-background);
+  font-family: var(--font-mono);
+  font-size: var(--md-inline-code-size);
+}
+
+.richPromptEditor :global(.cm-editor) :global(.cm-line.acp-prompt-md-code-first) {
+  padding-top: 2px;
+  border-top-left-radius: 4px;
+  border-top-right-radius: 4px;
+}
+
+.richPromptEditor :global(.cm-editor) :global(.cm-line.acp-prompt-md-code-last) {
+  padding-bottom: 2px;
+  border-bottom-left-radius: 4px;
+  border-bottom-right-radius: 4px;
+}
+
+.richPromptEditor :global(.cm-editor) :global(.cm-line.acp-prompt-md-table-line) {
+  background: var(--md-code-background);
+  font-family: var(--font-mono);
+  font-size: var(--md-inline-code-size);
+}
+
+.richPromptEditor :global(.cm-editor) :global(.cm-line.acp-prompt-md-math-line) {
+  background: var(--md-quote-background);
+  font-family: var(--font-mono);
+  font-size: var(--md-inline-code-size);
+}
+
+.richPromptEditor :global(.cm-editor) :global(.cm-line.acp-prompt-md-hr)::after {
+  content: '';
+  display: block;
+  margin: var(--md-hr-margin);
+  border-top: 1px solid var(--md-border-color);
+}
+
+/* Block widgets render their block through MarkdownView; keep the host free of
+   vertical margins (CM6 measures widget height from the DOM) and allow shrink. */
+:global(.acp-prompt-md-block) {
+  display: flow-root;
+  min-width: 0;
+  padding: 2px 0;
+}
+
+:global(.acp-prompt-md-inline-image) {
+  display: inline-block;
+  max-width: 100%;
+  vertical-align: middle;
+  cursor: text;
+}
+
+:global(.acp-prompt-md-block-fallback) {
+  margin: 0;
+  padding: 6px 8px;
+  overflow-x: auto;
+  background: var(--md-code-background);
+  border: 1px solid var(--md-border-color);
+  border-radius: 4px;
+  font-family: var(--font-mono);
+  font-size: var(--md-inline-code-size);
+  white-space: pre;
+}

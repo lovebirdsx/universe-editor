@@ -9,12 +9,16 @@
 
 import { memo, useLayoutEffect, useRef, useState } from 'react'
 import { ChevronDown, ChevronUp, GitBranch, Undo2 } from 'lucide-react'
-import { localize, runWithInvocationModifiers } from '@universe-editor/platform'
+import {
+  IConfigurationService,
+  localize,
+  runWithInvocationModifiers,
+} from '@universe-editor/platform'
 import { getOwnerResizeObserver } from '@universe-editor/workbench-ui'
 import type { ContentBlock } from '@agentclientprotocol/sdk'
 import { MessageContent } from './MessageContent.js'
 import { useContentExpansion, useRevealOnCollapse } from './chatContentExpansion.js'
-import { useExecuteCommand, useObservable } from '../useService.js'
+import { useExecuteCommand, useObservable, useOptionalService } from '../useService.js'
 import type { IAcpSession, SelectionContext } from '../../services/acp/session/acpSessionService.js'
 import {
   RewindAgentSessionAction,
@@ -27,6 +31,7 @@ import {
   rememberMeasuredOverflow,
 } from './contentOverflow.js'
 import { SelectionContextChips, useSelectionContextReveal } from './SelectionContextChips.js'
+import { useAcpRichMarkdownEnabled } from './richPrompt/useAcpRichMarkdownEnabled.js'
 import styles from './agents.module.css'
 
 export const UserMessageItem = memo(function UserMessageItem({
@@ -43,6 +48,8 @@ export const UserMessageItem = memo(function UserMessageItem({
   selectionContexts?: readonly SelectionContext[]
 }) {
   const revealSelection = useSelectionContextReveal()
+  const config = useOptionalService(IConfigurationService)
+  const richMarkdown = useAcpRichMarkdownEnabled(config)
   const innerRef = useRef<HTMLDivElement | null>(null)
   const wrapRef = useRef<HTMLDivElement | null>(null)
   // Seed from the last measured state / a synchronous estimate (never a bare
@@ -104,7 +111,7 @@ export const UserMessageItem = memo(function UserMessageItem({
         >
           <div ref={innerRef} className={styles['userMessageContent']}>
             <SelectionContextChips contexts={selectionContexts ?? []} onReveal={revealSelection} />
-            <MessageContent blocks={blocks} variant="plain" />
+            <MessageContent blocks={blocks} variant={richMarkdown ? 'markdown' : 'plain'} />
           </div>
         </div>
         {session !== undefined && messageId !== undefined && (

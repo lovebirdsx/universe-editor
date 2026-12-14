@@ -23,15 +23,25 @@ import { createWorkbenchEditor } from '../editor/monaco/workbenchEditorFactory.j
 import { attachVim, type VimAttachment } from '../editor/vim/attachVim.js'
 import { syncEditorFocusContext } from '../../services/editor/editorFocus.js'
 import { PromptRefTracker } from '../../services/acp/promptRefTracker.js'
-import type { PlacedRef, PromptRef } from '../../services/acp/promptRef.js'
-import type { IVimModeService } from '../../services/vim/vimModeService.js'
 import {
   currentWorkbenchDocumentOrUndefined,
   isElementFocusedInActiveDocument,
 } from '../../services/windows/workbenchDocuments.js'
-import type { IVimInputMethodService } from '../../../shared/ipc/vimInputMethodService.js'
 import { isAcpPromptInputFocused } from './acpPromptSurface.js'
+import type {
+  PromptChangeKind,
+  PromptChangeSource,
+  PromptEditorHandle,
+  PromptVimOptions,
+} from './promptEditorTypes.js'
 import styles from './agents.module.css'
+
+export type {
+  PromptChangeKind,
+  PromptChangeSource,
+  PromptEditorHandle,
+  PromptVimOptions,
+} from './promptEditorTypes.js'
 
 /** Global CSS class Monaco paints on the inline reference-pill decoration. */
 const PILL_CLASS_NAME = 'acp-prompt-ref-pill'
@@ -81,100 +91,6 @@ function isInlineSuggestionVisible(ed: monaco.editor.IStandaloneCodeEditor): boo
   const ghost = controller?.model.get()?.inlineCompletionState.get()?.primaryGhostText
   return !!ghost && !ghost.isEmpty()
 }
-
-/**
- * Everything the prompt needs to become a Vim surface. Passed in by PromptInput
- * (rather than read via `useService`) so tests that render this component
- * without a workbench keep working as a plain editor.
- */
-export interface PromptVimOptions {
-  readonly surfaceKey: string
-  readonly vimModeService: IVimModeService
-  readonly inputMethodService: IVimInputMethodService
-  readonly executeCommand: (id: string, args?: unknown) => unknown
-}
-
-/** Imperative surface <PromptInput> uses in place of a textarea DOM node. */
-export interface PromptEditorHandle {
-  focus(): boolean
-  getText(): string
-  /** Replace the whole buffer and place the caret (default: end). */
-  setText(text: string, caret?: number): void
-  /**
-   * Replace the whole buffer as ONE undoable edit. Unlike `setText`, Monaco's
-   * undo/redo stack survives: Ctrl+Z restores the previous text and Ctrl+Y
-   * reapplies this one. Does NOT fire `onDidResetHistory` (image-undo versions
-   * stay valid). No-op when the text is unchanged — Monaco would otherwise push
-   * a dead undo element.
-   */
-  setTextUndoable(text: string, caret?: number): void
-  /**
-   * Drop Monaco's undo/redo history and every tracked pill, keeping the current
-   * text. `setText` is a no-op when the text is unchanged, so callers that need
-   * a guaranteed hard reset (submit) use this.
-   */
-  clearHistory(): void
-  getCaret(): number
-  setCaret(offset: number): void
-  /** Textarea-compatible collapsed/selection caret set (start===end → caret). */
-  setSelectionRange(start: number, end: number): void
-  /** Replace `[start, end)` with `insert`, leaving the caret after the insert. */
-  replaceRange(start: number, end: number, insert: string): void
-  /** True when the caret sits on the first visual line (history ↑ gating). */
-  isCaretOnFirstLine(): boolean
-  /**
-   * Replace `[start, end)` with `ref`'s display text, painted as a tracked pill,
-   * then append a trailing space if `trailingSpace` and none follows. Leaves the
-   * caret after the inserted text (past the space). No-op before the editor mounts.
-   */
-  insertRef(ref: PromptRef, start: number, end: number, trailingSpace?: boolean): void
-  /**
-   * Insert several refs at `at` as ONE undo step (a multi-file drop). Each pill
-   * gets its own trailing space; the caret lands after the last one.
-   */
-  insertRefs(refs: readonly PromptRef[], at?: number): void
-  /** Live placed refs (range-tracked), ordered by start offset. */
-  listRefs(): PlacedRef[]
-  /**
-   * The ref whose tracked pill range contains the given viewport point
-   * (context-menu hit test), or undefined when the point hits no pill.
-   */
-  refAtClientPoint(x: number, y: number): PromptRef | undefined
-  /** Rebuild pills over already-present display text (draft restore). */
-  restoreRefs(placed: readonly PlacedRef[]): void
-  /** Drop all pills + tracking (after submit clears the buffer). */
-  clearRefs(): void
-  /** The live Monaco editor + monaco namespace, for the ref tracker (M2). Null pre-init. */
-  peek(): { editor: monaco.editor.IStandaloneCodeEditor; ns: typeof monaco } | null
-  /**
-   * The model's alternative version id — a monotonic counter that only text
-   * edits move (and `setValue` bumps too). Undo/redo walk it back and forth, so
-   * it interleaves text history with the image-undo stack (see promptImageUndo).
-   */
-  getAlternativeVersionId(): number | undefined
-}
-
-/**
- * Origin of a content/caret change. `user` = a keystroke/IME/paste inside the
- * editor; `program` = an imperative `setText`/`replaceRange`/caret call from the
- * host; `undo`/`redo` = Monaco's own history. The old controlled textarea only
- * fired onChange for user input, so the host relies on this to keep programmatic
- * writes (history nav, accept-pick, draft restore) from being mistaken for
- * typing — and to keep undo/redo from re-triggering `@@`/`@#` pickers.
- */
-export type PromptChangeSource = 'user' | 'program' | 'undo' | 'redo'
-
-/**
- * Whether a change event carried a genuine text edit (`content`) or was only a
- * caret/selection move (`cursor`). Real Monaco fires a deferred cursor-position
- * event *after* a programmatic `setText` settles — outside the `runProgrammatic`
- * window, so it arrives as `source: 'user'` even though the user typed nothing.
- * The host must not run content-dependent side effects (history close, `@@`
- * picker, popover dismissal resets) for a bare cursor move, or that stray event
- * would close a just-opened history popover. Mirrors the old textarea, where
- * caret moves went through a separate handler that never touched those effects.
- */
-export type PromptChangeKind = 'content' | 'cursor'
 
 export interface PromptMonacoEditorProps {
   readonly handleRef: Ref<PromptEditorHandle>
@@ -229,7 +145,6 @@ export function PromptMonacoEditor({
   const containerRef = useRef<HTMLDivElement>(null)
   const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | null>(null)
   const modelRef = useRef<monaco.editor.ITextModel | null>(null)
-  const monacoRef = useRef<typeof monaco | null>(null)
   const trackerRef = useRef<PromptRefTracker | null>(null)
 
   // Keep callbacks in refs so the create-once effect reads the latest without
@@ -354,10 +269,21 @@ export function PromptMonacoEditor({
         runProgrammatic(() => {
           const ed = editorRef.current
           const model = modelRef.current
-          const m = monacoRef.current
-          if (!ed || !model || !m) return
-          const range = m.Range.fromPositions(model.getPositionAt(start), model.getPositionAt(end))
-          model.applyEdits([{ range, text: insert, forceMoveMarkers: true }])
+          if (!ed || !model) return
+          const startPos = model.getPositionAt(start)
+          const endPos = model.getPositionAt(end)
+          model.applyEdits([
+            {
+              range: {
+                startLineNumber: startPos.lineNumber,
+                startColumn: startPos.column,
+                endLineNumber: endPos.lineNumber,
+                endColumn: endPos.column,
+              },
+              text: insert,
+              forceMoveMarkers: true,
+            },
+          ])
           ed.setPosition(model.getPositionAt(start + insert.length))
         }),
       isCaretOnFirstLine: () => {
@@ -419,11 +345,6 @@ export function PromptMonacoEditor({
       },
       restoreRefs: (placed) => runProgrammatic(() => trackerRef.current?.restore(placed)),
       clearRefs: () => runProgrammatic(() => trackerRef.current?.clear()),
-      peek: () => {
-        const editor = editorRef.current
-        const ns = monacoRef.current
-        return editor && ns ? { editor, ns } : null
-      },
       getAlternativeVersionId: () => modelRef.current?.getAlternativeVersionId(),
     }),
     [],
@@ -436,7 +357,6 @@ export function PromptMonacoEditor({
     const disposables: monaco.IDisposable[] = []
     const mount = (m: typeof monaco): void => {
       if (disposed || !containerRef.current) return
-      monacoRef.current = m
       // Give the prompt model a dedicated inmemory URI so IInlineCompletionService
       // can scope it ('session') apart from real file editors ('editor').
       const model = m.editor.createModel(
@@ -680,7 +600,6 @@ export function PromptMonacoEditor({
       trackerRef.current = null
       editorRef.current = null
       modelRef.current = null
-      monacoRef.current = null
       // onDidBlurEditorText may not fire before dispose, leaving
       // acpPromptInputFocused stuck true (see docs/development/commands-and-context-keys.md,
       // 「焦点类上下文键」). Clear it unless another prompt input in the active

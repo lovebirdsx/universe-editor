@@ -12,13 +12,14 @@ import { isElementLike } from '@universe-editor/workbench-ui'
 export const PROMPT_SURFACE_SELECTOR = '[data-testid="acp-prompt"]'
 
 /**
- * Whether `active` is the prompt's Monaco text surface. The prompt surface also
- * contains buttons and chips; only real text focus should reserve native
- * editing keys (Delete/Backspace) or count as `acpPromptInputFocused`.
- * `.native-edit-context` is Monaco's EditContext focus host.
+ * Whether `active` is a prompt text surface. The prompt surface also contains
+ * buttons and chips; only real text focus should reserve native editing keys
+ * (Delete/Backspace) or count as `acpPromptInputFocused`. `.native-edit-context`
+ * is Monaco's EditContext focus host; `.cm-editor` is the opt-in CodeMirror
+ * composer.
  */
 export function isAcpPromptInputFocused(active: Element | null): boolean {
   if (!isElementLike(active)) return false
   if (!active.closest(PROMPT_SURFACE_SELECTOR)) return false
-  return active.closest('.monaco-editor, .native-edit-context') !== null
+  return active.closest('.monaco-editor, .native-edit-context, .cm-editor') !== null
 }

@@ -1,0 +1,58 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Universe Editor Authors. All rights reserved.
+ *
+ *  Shared typography tokens for the static markdown renderer (MarkdownView) and the
+ *  opt-in rich prompt live preview, so both paint the same headings, emphasis,
+ *  inline code, lists, quotes, rules and tables. `:root` values resolve against
+ *  the runtime `--vscode-*` theme variables (also emitted on `:root`).
+ *--------------------------------------------------------------------------------------------*/
+
+:root {
+  --md-gap: 4px;
+  --md-heading-weight: 600;
+  --md-heading-line-height: 1.3;
+  --md-heading-color: var(
+    --vscode-workbench-foregroundBright,
+    var(--vscode-editor-foreground, currentColor)
+  );
+  --md-heading-muted-color: var(
+    --vscode-editor-mutedForeground,
+    var(--vscode-descriptionForeground, #8a8a92)
+  );
+  --md-h1-size: 1.6em;
+  --md-h2-size: 1.35em;
+  --md-h3-size: 1.2em;
+  --md-h4-size: 1.05em;
+  --md-h5-size: 0.95em;
+  --md-h6-size: 0.85em;
+  --md-strong-weight: 700;
+  --md-strong-color: var(--vscode-workbench-foregroundBright, #ffffff);
+  --md-em-color: var(--vscode-descriptionForeground, #b0b0bc);
+  --md-del-color: var(--vscode-descriptionForeground, #b0b0bc);
+  --md-border-color: var(--vscode-workbench-border, #333);
+  --md-border-subtle: var(--vscode-workbench-borderSubtle, rgba(127, 127, 127, 0.2));
+  --md-inline-code-font: var(--font-mono);
+  --md-inline-code-size: 0.9em;
+  --md-inline-code-padding: 1px 4px;
+  --md-inline-code-color: var(--vscode-textInlineCode-foreground, #e0a878);
+  --md-inline-code-background: var(--vscode-textInlineCode-background, #2a2a2e);
+  --md-inline-code-border: 1px solid var(--vscode-workbench-borderSubtle, rgba(127, 127, 127, 0.2));
+  --md-inline-code-radius: 3px;
+  --md-link-color: var(--vscode-badge-progressBackground, #4fa6e2);
+  --md-list-padding: 1.6em;
+  --md-list-ordered-padding: 1.85em;
+  --md-list-item-gap: 4px;
+  --md-quote-accent: var(--vscode-agent-thoughtAccent, #7a7aa3);
+  --md-quote-background: rgba(122, 122, 163, 0.06);
+  --md-quote-color: var(--vscode-agent-messageRoleForeground, #aaa);
+  --md-quote-padding: 0.3em 0.8em;
+  --md-quote-radius: 0 3px 3px 0;
+  --md-hr-margin: 0.6em 0;
+  --md-table-border: 1px solid var(--vscode-workbench-border, #333);
+  --md-table-cell-padding: 0.2em 0.7em;
+  --md-table-head-background: var(--vscode-input-background, #2d2d2d);
+  --md-table-stripe-background: rgba(127, 127, 127, 0.05);
+  --md-code-background: var(--vscode-textCodeBlock-background, #1a1a1a);
+  --md-task-checkbox-margin: 0.4em;
+  --md-image-radius: 3px;
+}

@@ -1583,6 +1583,8 @@ export const ZH_CN_MESSAGES: MessageMap = {
   'settings.acp.prompt.image.maxCount': '单条提示词可附加的图片数量上限。',
   'settings.acp.prompt.image.maxSizeMB':
     '粘贴、拖放或附加到提示词的单张图片大小上限（MB）。超过的图片会被拒绝。',
+  'settings.acp.prompt.richMarkdown.enabled':
+    '在 Agent 输入框和已发送的用户消息中渲染 Markdown。默认关闭；关闭时使用现有的纯文本输入框。',
   'settings.acp.sessions.confirmDelete': '删除会话前是否请求确认。',
   'settings.acp.sessions.historyScope.all': '全部',
   'settings.acp.sessions.historyScope.description':
