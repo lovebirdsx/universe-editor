@@ -19,6 +19,11 @@ import {
   MarkdownPreviewRegistry,
   type IMarkdownPreviewController,
 } from '../../../services/editor/MarkdownPreviewRegistry.js'
+import {
+  isElementFocusedInActiveDocument,
+  onDidChangeActiveWorkbenchDocument,
+} from '../../../services/windows/workbenchDocuments.js'
+import { createExclusiveBooleanContextKey } from '../../contextKeyOwnership.js'
 import { useService } from '../../useService.js'
 import { useMarkdownLinkHints, type MarkdownLinkHintsState } from './useMarkdownLinkHints.js'
 
@@ -47,31 +52,41 @@ export function useMarkdownLinkHintsHost<T extends HTMLElement>({
   // Create without a default: passing one sets the key during render, whose
   // change event can trigger a setState in another component mid-render.
   const availableKey = useMemo(
-    () => contextKeyService.createKey<boolean>('markdownLinkHintsAvailable', undefined),
+    () => createExclusiveBooleanContextKey(contextKeyService, 'markdownLinkHintsAvailable'),
     [contextKeyService],
   )
   // Suppresses the `f` / `F` commands while hints are up so their letters reach
   // the hint filter instead of re-opening (or, for `f`, being consumed twice).
   const visibleKey = useMemo(
-    () => contextKeyService.createKey<boolean>('markdownPreviewLinkHintsVisible', undefined),
+    () => createExclusiveBooleanContextKey(contextKeyService, 'markdownPreviewLinkHintsVisible'),
     [contextKeyService],
   )
   useEffect(() => {
-    availableKey.set(false)
-    visibleKey.set(false)
+    availableKey.seed(false)
+    visibleKey.seed(false)
+    return () => {
+      availableKey.dispose()
+      visibleKey.dispose()
+    }
   }, [availableKey, visibleKey])
 
   const linkHints = useMarkdownLinkHints(rootRef, contentSignature)
   const linkHintsRef = useRef(linkHints)
   linkHintsRef.current = linkHints
   useEffect(() => {
-    visibleKey.set(linkHints.active)
+    visibleKey.setOwned(linkHints.active)
   }, [linkHints.active, visibleKey])
 
   const keyStr = registryUri.toString()
+  // The effect must stay keyed on the string form, not the URI instance:
+  // callers may rebuild the URI each render, and re-running the registration
+  // would release (hide) live hints. The ref still sees the latest instance.
+  const registryUriRef = useRef(registryUri)
+  registryUriRef.current = registryUri
   useEffect(() => {
     const el = rootRef.current
     if (!el) return
+    const uri = registryUriRef.current
     const controller: IMarkdownPreviewController = {
       scrollToLine: () => {},
       scrollToAnchor: () => {},
@@ -87,42 +102,56 @@ export function useMarkdownLinkHintsHost<T extends HTMLElement>({
       hideLinkHints: () => linkHintsRef.current.hide(),
       toggleHelp: () => {},
     }
-    const onFocusIn = () => {
-      availableKey.set(true)
-      MarkdownPreviewRegistry.setActive(controller)
+    const release = (): void => {
+      if (linkHintsRef.current.active) linkHintsRef.current.hide()
+      availableKey.setOwned(false)
+      visibleKey.setOwned(false)
+      MarkdownPreviewRegistry.clearActive(controller)
     }
-    const onFocusOut = (e: FocusEvent) => {
+    const syncActive = (): void => {
+      if (isElementFocusedInActiveDocument(el)) {
+        availableKey.setOwned(true)
+        MarkdownPreviewRegistry.setActive(controller, el.ownerDocument)
+      } else {
+        release()
+      }
+    }
+    const onFocusIn = (): void => {
+      // Focus events also fire for programmatic focus in a background window;
+      // only the active document may publish keybinding-visible state.
+      if (!isElementFocusedInActiveDocument(el)) return
+      availableKey.setOwned(true)
+      MarkdownPreviewRegistry.setActive(controller, el.ownerDocument)
+    }
+    const onFocusOut = (e: FocusEvent): void => {
       const next = e.relatedTarget
       if (isElementLike(next) && el.contains(next)) return
       // A portal (expanded Mermaid viewer) moves focus outside the reader;
       // release the keyboard before that dialog handles it.
-      if (linkHintsRef.current.active) linkHintsRef.current.hide()
-      availableKey.set(false)
-      MarkdownPreviewRegistry.clearActive(controller)
+      release()
     }
     el.addEventListener('focusin', onFocusIn)
     el.addEventListener('focusout', onFocusOut)
+    const activeSub = onDidChangeActiveWorkbenchDocument(syncActive)
 
     // The ref may already hold focus on mount (activation focus runs first), so
     // the focusin listener would miss it. Reconcile once.
-    if (el.contains(el.ownerDocument.activeElement)) {
-      availableKey.set(true)
-      MarkdownPreviewRegistry.setActive(controller)
-    }
+    syncActive()
 
-    MarkdownPreviewRegistry.register(registryUri, controller, {
+    MarkdownPreviewRegistry.register(uri, controller, {
       ownerDocument: el.ownerDocument,
     })
     return () => {
       el.removeEventListener('focusin', onFocusIn)
       el.removeEventListener('focusout', onFocusOut)
-      availableKey.set(false)
-      visibleKey.set(false)
-      MarkdownPreviewRegistry.clearActive(controller)
-      MarkdownPreviewRegistry.unregister(registryUri, controller)
+      activeSub.dispose()
+      release()
+      MarkdownPreviewRegistry.unregister(uri, controller)
     }
-    // `keyStr` keeps the effect stable across URI instances that stringify equal.
-  }, [keyStr, availableKey, visibleKey, rootRef, registryUri])
+    // `keyStr` keeps the effect stable across URI instances that stringify equal;
+    // depending on `registryUri` itself would re-register (and now release the
+    // hints) on every parent render.
+  }, [keyStr, availableKey, visibleKey, rootRef])
 
   return { linkHints }
 }

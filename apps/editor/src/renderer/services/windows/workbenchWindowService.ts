@@ -191,10 +191,12 @@ export class WorkbenchWindowService extends Disposable implements IWorkbenchWind
   }
 
   private _setActive(entry: WindowEntry): void {
-    setActiveWorkbenchDocument(entry.document)
-    if (this._active === entry) return
+    const changed = this._active !== entry
+    // Publish the window before the active-document event: listeners of the
+    // latter read `activeWindow` to decide whether they belong to this window.
     this._active = entry
-    this._onDidChangeActiveWindow.fire(entry)
+    setActiveWorkbenchDocument(entry.document)
+    if (changed) this._onDidChangeActiveWindow.fire(entry)
   }
 
   private _disposeEntryListeners(entry: WindowEntry): void {

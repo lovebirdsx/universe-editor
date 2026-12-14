@@ -36,6 +36,10 @@ import { ReleaseNotesInput } from '../../../services/editor/ReleaseNotesInput.js
 import { MarkdownPreviewRegistry } from '../../../services/editor/MarkdownPreviewRegistry.js'
 import { DocEditorInput } from '../../../services/editor/DocEditorInput.js'
 import { initUserDocsForTests } from '../../../services/editor/docRegistry.js'
+import {
+  registerWorkbenchDocument,
+  setActiveWorkbenchDocument,
+} from '../../../services/windows/workbenchDocuments.js'
 import type { IReleaseNote } from '../../../../shared/ipc/releaseNotesService.js'
 import mergedRuntime from '../../../../shared/releaseNotes/__tests__/fixtures/mergedRuntimeEntries.json'
 import { ServicesContext } from '../../useService.js'
@@ -230,6 +234,39 @@ describe('ReleaseNotesEditor — markdown reader keyboard', () => {
 
     fireEvent.keyDown(root, { key: 'k' })
     expect(scrollBy).toHaveBeenLastCalledWith({ top: -60, behavior: 'smooth' })
+  })
+
+  it('scopes reader keys to the active document and restores them on return', async () => {
+    const harness = renderEditor()
+    const root = screen.getByTestId('release-notes')
+    await waitFor(() => expect(document.activeElement).toBe(root))
+    expect(harness.contextKeys.get('markdownPreviewFocused')).toBe(true)
+
+    const controller = MarkdownPreviewRegistry.getActive()!
+    act(() => controller.openFind())
+    expect(harness.contextKeys.get('markdownPreviewFindVisible')).toBe(true)
+
+    const auxDocument = document.implementation.createHTMLDocument('aux')
+    const mainRegistration = registerWorkbenchDocument(document)
+    const auxRegistration = registerWorkbenchDocument(auxDocument)
+    try {
+      act(() => setActiveWorkbenchDocument(auxDocument))
+      expect(harness.contextKeys.get('markdownPreviewFocused')).toBe(false)
+      expect(harness.contextKeys.get('markdownLinkHintsAvailable')).toBe(false)
+      expect(harness.contextKeys.get('markdownPreviewFindVisible')).toBe(false)
+      expect(MarkdownPreviewRegistry.getActive()).toBeUndefined()
+
+      act(() => setActiveWorkbenchDocument(document))
+      expect(harness.contextKeys.get('markdownPreviewFocused')).toBe(true)
+      expect(harness.contextKeys.get('markdownLinkHintsAvailable')).toBe(true)
+      // Find stayed open; its key is restored from the hook's real state.
+      expect(harness.contextKeys.get('markdownPreviewFindVisible')).toBe(true)
+      expect(MarkdownPreviewRegistry.getActive()).toBe(controller)
+    } finally {
+      auxRegistration.dispose()
+      mainRegistration.dispose()
+    }
+    act(() => controller.closeFind())
   })
 
   it('registers one reader controller for the whole surface, with find and help', async () => {

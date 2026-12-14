@@ -88,6 +88,12 @@ React 列表 / 菜单 / 浮层的唯一入口是 `packages/workbench-ui/src/keyb
 
 **多窗口下的「聚焦」还要限定文档**：辅助编辑器窗口有独立 Document，而失去 OS 焦点的文档会保留最后的 `activeElement`。逐 Part 布尔键因此不能只问 `part.isFocused()`（它读容器自己的 `ownerDocument`），还必须要求该文档就是当前 active workbench document——`services/focus/partFocus.ts` 的 `isPartFocusedInActiveDocument` 是唯一入口，toggle 类命令（`Ctrl+Shift+E` 等）与 `FocusContextKeyContribution` 都走它。只读主文档或只看 `isFocused()` 都会在辅助窗口操作时把后台主窗口的侧栏误判为"仍聚焦"。
 
+**变化来源有三种，缺一都会残留**：元素级 `focusin`/`focusout`、Part 的 intent 写入（`part.onDidFocus`），以及 **active workbench document 切换**。第三种的坑在于 OS 切窗不给旧 document 派发 `focusout`：主文档 `activeElement` 仍停在时间线/输入框，root context 又跨窗口共享，辅助窗口里的按键会按旧值命中（如 Alt+F 把 link hints 画回主窗口的 chat）。`services/windows/workbenchDocuments.ts` 的 `onDidChangeActiveWorkbenchDocument` 是唯一事件源，`isElementFocusedInActiveDocument(el)` 是「此刻真的聚焦」的唯一判据（`document.hasFocus()` 对辅助文档恒 true，不能用）；`services/focus/documentFocusReconcile.ts` 已订阅它统一重算逐 Part 键与 `editorFocus`。
+
+**并非所有焦点键都归 reconcile 集中写**：`acpPromptInputFocused` 在 `FocusContextKeyContribution.reconcile()` 里从 active document 的 `activeElement` 派生（多个 prompt editor 各写会时序竞争）；`quickInputVisible` 由 `QuickInputService` 按「面板存在且面板 owner document 是 active document」维护，切走后为 false 但面板本身不迁移、不关闭。新增「焦点态全局键」时先确认它由哪种变化来源驱动，别只挂 focus 监听。
+
+**多 host 共享同一布尔键必须仲裁 owner**：多个 markdown 阅读面（chat / preview / release notes）共写 `markdownLinkHintsAvailable`、`markdownPreviewFindVisible` 等键，后台实例的 cleanup 不得清掉前台实例刚写入的 true。统一入口是 `workbench/contextKeyOwnership.ts` 的 `createExclusiveBooleanContextKey`：`setOwned(true)` 转移所有权，`setOwned(false)` 只由当前 owner 生效，`seed` 仅在无 owner 时写默认值，`dispose` 只清自己的所有权（可重入，兼容 StrictMode 二次挂载）。
+
 **嵌入 Monaco 的键要选对**：可编辑 standalone Monaco（Monaco 0.55 起 `editContext` **默认 true**，没显式设也命中）必须把焦点桥到文本面 key，否则全局 Delete/Backspace/裸字符绑定会被守卫吞——MergeEditor 的 Result 面板曾按 Delete 弹删文件确认框，ACP 输入框（`PromptMonacoEditor.tsx`）曾 Delete 无反应。但**文件编辑器 / MergeResult 用 `editorTextFocus`，嵌入输入框一律用专用键**（ACP prompt = `acpPromptInputFocused`，**绝不冒充 `editorTextFocus`**，否则 VSCode 导入的 User 级绑定会偷键）。只读实例（DiffEditor / LogOutputView / InlineDirtyDiff）不受影响。详见 `docs/development/monaco-embedding.md`。
 
 ## `ScopedContextKeyService` 的静默 dispose

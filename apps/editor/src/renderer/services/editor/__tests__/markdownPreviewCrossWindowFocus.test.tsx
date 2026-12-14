@@ -156,6 +156,26 @@ describe('MarkdownPreviewRegistry — group/document resolution', () => {
     expect(MarkdownPreviewRegistry.get(source)).toBe(second)
   })
 
+  it('never resolves getActive to a preview mounted in another document', () => {
+    const controller = makeController(() => undefined)
+    const auxDocument = document.implementation.createHTMLDocument('aux')
+    documentRegistrations.push(registerWorkbenchDocument(auxDocument))
+    setActiveWorkbenchDocument(auxDocument)
+
+    // The controller still holds focus in the main document, which the user left.
+    MarkdownPreviewRegistry.setActive(controller, document)
+    expect(MarkdownPreviewRegistry.getActive()).toBeUndefined()
+
+    MarkdownPreviewRegistry.setActive(controller, auxDocument)
+    expect(MarkdownPreviewRegistry.getActive()).toBe(controller)
+  })
+
+  it('keeps legacy getActive behavior when no owner document was recorded', () => {
+    const controller = makeController(() => undefined)
+    MarkdownPreviewRegistry.setActive(controller)
+    expect(MarkdownPreviewRegistry.getActive()).toBe(controller)
+  })
+
   it('never resolves a focus request to another group’s controller', () => {
     const source = URI.file('/workspace/doc.md')
     const main = makeController(() => undefined)

@@ -21,6 +21,11 @@ import {
   MarkdownPreviewRegistry,
   type IMarkdownPreviewController,
 } from '../../services/editor/MarkdownPreviewRegistry.js'
+import {
+  isElementFocusedInActiveDocument,
+  onDidChangeActiveWorkbenchDocument,
+} from '../../services/windows/workbenchDocuments.js'
+import { createExclusiveBooleanContextKey } from '../contextKeyOwnership.js'
 import { findMarkdownAnchor } from '../markdown/markdownAnchors.js'
 import { collectEntries, lineForPreviewTop, previewTopForLine } from './previewScrollMap.js'
 import { useFindInContainer, type FindInContainerState } from './useFindInContainer.js'
@@ -71,15 +76,15 @@ export function useMarkdownReaderNav<T extends HTMLElement>({
   // the key during render, whose onDidChangeContext fire would trigger a setState
   // in menu components while this one is rendering. Initialize in the mount effect.
   const findVisibleKey = useMemo(
-    () => contextKeyService.createKey<boolean>('markdownPreviewFindVisible', undefined),
+    () => createExclusiveBooleanContextKey(contextKeyService, 'markdownPreviewFindVisible'),
     [contextKeyService],
   )
   const focusedKey = useMemo(
-    () => contextKeyService.createKey<boolean>('markdownPreviewFocused', undefined),
+    () => createExclusiveBooleanContextKey(contextKeyService, 'markdownPreviewFocused'),
     [contextKeyService],
   )
   const linkHintsVisibleKey = useMemo(
-    () => contextKeyService.createKey<boolean>('markdownPreviewLinkHintsVisible', undefined),
+    () => createExclusiveBooleanContextKey(contextKeyService, 'markdownPreviewLinkHintsVisible'),
     [contextKeyService],
   )
   // Generic availability key for the `f` / `F` link-hint commands. The reader
@@ -87,21 +92,27 @@ export function useMarkdownReaderNav<T extends HTMLElement>({
   // any markdown host — preview, doc center, trigger report, chat, extension
   // README — opts in the same way.
   const linkHintsAvailableKey = useMemo(
-    () => contextKeyService.createKey<boolean>('markdownLinkHintsAvailable', undefined),
+    () => createExclusiveBooleanContextKey(contextKeyService, 'markdownLinkHintsAvailable'),
     [contextKeyService],
   )
   useEffect(() => {
-    findVisibleKey.set(false)
-    focusedKey.set(false)
-    linkHintsVisibleKey.set(false)
-    linkHintsAvailableKey.set(false)
+    findVisibleKey.seed(false)
+    focusedKey.seed(false)
+    linkHintsVisibleKey.seed(false)
+    linkHintsAvailableKey.seed(false)
+    return () => {
+      findVisibleKey.dispose()
+      focusedKey.dispose()
+      linkHintsVisibleKey.dispose()
+      linkHintsAvailableKey.dispose()
+    }
   }, [findVisibleKey, focusedKey, linkHintsVisibleKey, linkHintsAvailableKey])
 
   const linkHints = useMarkdownLinkHints(rootRef)
   const linkHintsRef = useRef(linkHints)
   linkHintsRef.current = linkHints
   useEffect(() => {
-    linkHintsVisibleKey.set(linkHints.active)
+    linkHintsVisibleKey.setOwned(linkHints.active)
   }, [linkHints.active, linkHintsVisibleKey])
 
   const [helpVisible, setHelpVisible] = useState(false)
@@ -124,7 +135,11 @@ export function useMarkdownReaderNav<T extends HTMLElement>({
     rootRef,
     contentSignature,
     { hlAll: 'md-find-match', hlCurrent: 'md-find-match-current' },
-    (open) => findVisibleKey.set(open),
+    (open) => {
+      // A find opened/closed in a background window must not re-enable the
+      // shared keys for the window the user is actually looking at.
+      if (isElementFocusedInActiveDocument(rootRef.current)) findVisibleKey.setOwned(open)
+    },
   )
   // Stable handle for the controller's find methods so registering the controller
   // (keyed on the URI) doesn't churn on every find state change.
@@ -176,32 +191,55 @@ export function useMarkdownReaderNav<T extends HTMLElement>({
     const fire = () => onDidScroll.fire()
     el.addEventListener('scroll', fire, { passive: true })
 
-    const onFocusIn = () => {
-      focusedKey.set(true)
-      linkHintsAvailableKey.set(true)
-      MarkdownPreviewRegistry.setActive(controller)
+    const release = (): void => {
+      if (linkHintsRef.current.active) linkHintsRef.current.hide()
+      focusedKey.setOwned(false)
+      linkHintsAvailableKey.setOwned(false)
+      linkHintsVisibleKey.setOwned(false)
+      findVisibleKey.setOwned(false)
+      MarkdownPreviewRegistry.clearActive(controller)
     }
-    const onFocusOut = (e: FocusEvent) => {
+    const syncActive = (): void => {
+      if (isElementFocusedInActiveDocument(el)) {
+        focusedKey.setOwned(true)
+        linkHintsAvailableKey.setOwned(true)
+        // Find can stay open without keyboard focus in the same window; when
+        // this window becomes active again, restore the key from real state.
+        findVisibleKey.setOwned(findRef.current.visible)
+        MarkdownPreviewRegistry.setActive(controller, el.ownerDocument)
+      } else {
+        release()
+      }
+    }
+    const onFocusIn = (): void => {
+      // Focus events also fire for programmatic focus in a background window;
+      // only the active document may publish keybinding-visible state.
+      if (!isElementFocusedInActiveDocument(el)) return
+      focusedKey.setOwned(true)
+      linkHintsAvailableKey.setOwned(true)
+      MarkdownPreviewRegistry.setActive(controller, el.ownerDocument)
+    }
+    const onFocusOut = (e: FocusEvent): void => {
       const next = e.relatedTarget
       if (isElementLike(next) && el.contains(next)) return
       // Focus entering a portal (the expanded Mermaid viewer) leaves the
       // reader; hints must stop owning the keyboard before that dialog reads it.
       if (linkHintsRef.current.active) linkHintsRef.current.hide()
-      focusedKey.set(false)
-      linkHintsAvailableKey.set(false)
+      // Find deliberately survives focus leaving the reader (F3 / Escape still
+      // target it), so do not clear findVisible here.
+      focusedKey.setOwned(false)
+      linkHintsAvailableKey.setOwned(false)
+      linkHintsVisibleKey.setOwned(false)
       MarkdownPreviewRegistry.clearActive(controller)
     }
     el.addEventListener('focusin', onFocusIn)
     el.addEventListener('focusout', onFocusOut)
+    const activeSub = onDidChangeActiveWorkbenchDocument(syncActive)
 
     // The auto-focus effect above runs before this one on mount, so its
     // el.focus() fires `focusin` before this listener exists. Reconcile once: if
     // the container already holds focus, mark it active immediately.
-    if (el.contains(el.ownerDocument.activeElement)) {
-      focusedKey.set(true)
-      linkHintsAvailableKey.set(true)
-      MarkdownPreviewRegistry.setActive(controller)
-    }
+    syncActive()
 
     MarkdownPreviewRegistry.register(registryUri, controller, {
       groupId,
@@ -211,15 +249,22 @@ export function useMarkdownReaderNav<T extends HTMLElement>({
       el.removeEventListener('scroll', fire)
       el.removeEventListener('focusin', onFocusIn)
       el.removeEventListener('focusout', onFocusOut)
-      focusedKey.set(false)
-      linkHintsAvailableKey.set(false)
-      MarkdownPreviewRegistry.clearActive(controller)
+      activeSub.dispose()
+      release()
       MarkdownPreviewRegistry.unregister(registryUri, controller)
       onDidScroll.dispose()
     }
     // registryUri is addressed by its string form; keyStr keeps the effect stable
     // across URI instances that stringify equal.
-  }, [keyStr, focusedKey, linkHintsAvailableKey, rootRef, groupId])
+  }, [
+    keyStr,
+    focusedKey,
+    findVisibleKey,
+    linkHintsAvailableKey,
+    linkHintsVisibleKey,
+    rootRef,
+    groupId,
+  ])
 
   return { find, linkHints, helpVisible, closeHelp: () => setHelpVisible(false) }
 }

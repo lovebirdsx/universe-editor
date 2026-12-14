@@ -312,6 +312,37 @@ describe('QuickInputService — document origin', () => {
     svc.dispose()
   })
 
+  it('scopes quickInputVisible to the window the panel is portalled into', async () => {
+    const auxDocument = { name: 'aux' } as unknown as Document
+    const mainDocument = { name: 'main' } as unknown as Document
+    const auxRegistration = registerWorkbenchDocument(auxDocument)
+    const mainRegistration = registerWorkbenchDocument(mainDocument)
+    setActiveWorkbenchDocument(auxDocument)
+    const { svc, ctx } = createService()
+
+    try {
+      const promise = svc.pick([{ id: 'a', label: 'A' }])
+      await vi.waitFor(() => expect(svc.currentState).not.toBeNull())
+      expect(ctx.get('quickInputVisible')).toBe(true)
+
+      setActiveWorkbenchDocument(mainDocument)
+      expect(ctx.get('quickInputVisible')).toBe(false)
+      // The panel is not migrated or dismissed; only its key visibility is scoped.
+      expect(svc.currentState).not.toBeNull()
+      expect(svc.currentDocument).toBe(auxDocument)
+
+      setActiveWorkbenchDocument(auxDocument)
+      expect(ctx.get('quickInputVisible')).toBe(true)
+
+      svc.hide()
+      await expect(promise).resolves.toBeUndefined()
+    } finally {
+      svc.dispose()
+      mainRegistration.dispose()
+      auxRegistration.dispose()
+    }
+  })
+
   it('keeps the invoking window when the active document changes during the storage read', async () => {
     const auxDocument = { name: 'aux' } as unknown as Document
     const mainDocument = { name: 'main' } as unknown as Document

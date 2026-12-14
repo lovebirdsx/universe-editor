@@ -25,6 +25,7 @@ import { markAsSingleton, toDisposable, type IDisposable } from '@universe-edito
 import {
   getWorkbenchDocuments,
   onDidAddWorkbenchDocument,
+  onDidChangeActiveWorkbenchDocument,
   onDidRemoveWorkbenchDocument,
 } from '../windows/workbenchDocuments.js'
 
@@ -57,9 +58,13 @@ export function installDocumentFocusReconcile(reconcile: () => void): IDisposabl
   for (const doc of getWorkbenchDocuments()) attach(doc)
   const addSub = markAsSingleton(onDidAddWorkbenchDocument(attach))
   const removeSub = markAsSingleton(onDidRemoveWorkbenchDocument(detach))
+  // Switching OS windows never fires focusout in the old document, so drag the
+  // derived keys onto the new window's activeElement synchronously.
+  const activeSub = markAsSingleton(onDidChangeActiveWorkbenchDocument(reconcile))
   return toDisposable(() => {
     addSub.dispose()
     removeSub.dispose()
+    activeSub.dispose()
     for (const doc of attached) detach(doc)
     if (timer !== undefined) clearTimeout(timer)
     timer = undefined

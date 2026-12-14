@@ -12,13 +12,14 @@ import { isElementLike } from '@universe-editor/workbench-ui'
 import type { AcpChatSlot } from '../../services/acp/chatContextTarget.js'
 import type { AcpChildItem, TimelineItem } from '../../services/acp/session/acpSession.js'
 import { isPreviewablePath } from '../../services/resourcePreview/resourcePreviewSupport.js'
+import { PROMPT_SURFACE_SELECTOR } from './acpPromptSurface.js'
 import { createdFilePath } from './toolCallDisplay.js'
 import { isAutoRetryMessage } from './timelineCollapse.js'
 
 /** The prompt input's root element (PromptInput's `<form>`): DOM focus inside it
  *  means the session input is the focused surface, anything else inside the chat
  *  counts as the timeline. */
-export const PROMPT_SURFACE_SELECTOR = '[data-testid="acp-prompt"]'
+export { PROMPT_SURFACE_SELECTOR }
 
 /**
  * Which chat surface owns the focus event. Uses the shared shape check because

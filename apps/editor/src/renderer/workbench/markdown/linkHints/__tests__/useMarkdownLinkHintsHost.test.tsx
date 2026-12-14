@@ -18,6 +18,10 @@ import {
 import { ServicesContext } from '../../../useService.js'
 import { MarkdownPreviewRegistry } from '../../../../services/editor/MarkdownPreviewRegistry.js'
 import {
+  registerWorkbenchDocument,
+  setActiveWorkbenchDocument,
+} from '../../../../services/windows/workbenchDocuments.js'
+import {
   useMarkdownLinkHintsHost,
   type MarkdownLinkHintsHostState,
 } from '../useMarkdownLinkHintsHost.js'
@@ -92,6 +96,8 @@ function setup(initialSignature = 0) {
 
 function focusIn(el: HTMLElement): void {
   act(() => {
+    // The host now derives focus from activeElement, not from the event alone.
+    el.focus()
     el.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
   })
 }
@@ -139,5 +145,28 @@ describe('useMarkdownLinkHintsHost', () => {
 
     rerender(1)
     expect(state().linkHints.active).toBe(false)
+  })
+
+  it('clears and restores availability when another document becomes active', () => {
+    const { contextKeys, root } = setup()
+    focusIn(root)
+    expect(contextKeys.get('markdownLinkHintsAvailable')).toBe(true)
+
+    const auxDocument = document.implementation.createHTMLDocument('aux')
+    const mainRegistration = registerWorkbenchDocument(document)
+    const auxRegistration = registerWorkbenchDocument(auxDocument)
+    try {
+      setActiveWorkbenchDocument(auxDocument)
+      expect(contextKeys.get('markdownLinkHintsAvailable')).toBe(false)
+      expect(MarkdownPreviewRegistry.getActive()).toBeUndefined()
+
+      setActiveWorkbenchDocument(document)
+      // The main document kept focus on the reader root.
+      expect(contextKeys.get('markdownLinkHintsAvailable')).toBe(true)
+      expect(MarkdownPreviewRegistry.getActive()).toBeDefined()
+    } finally {
+      auxRegistration.dispose()
+      mainRegistration.dispose()
+    }
   })
 })

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { Window } from 'happy-dom'
 import {
   ContextKeyService,
   Emitter,
@@ -22,6 +23,10 @@ import {
   MarkdownPreviewRegistry,
   type IMarkdownPreviewController,
 } from '../MarkdownPreviewRegistry.js'
+import {
+  registerWorkbenchDocument,
+  setActiveWorkbenchDocument,
+} from '../../windows/workbenchDocuments.js'
 import type { monaco } from '../../../workbench/editor/monaco/MonacoLoader.js'
 
 class NonMonacoInput extends EditorInput {
@@ -307,6 +312,37 @@ describe('installEditorFocusDerivation', () => {
 
     host.focus()
     expect(cks.get('editorFocus')).toBe(true)
+  })
+
+  it('re-derives editorFocus on active document changes without a focus event', () => {
+    const cks = new ContextKeyService()
+    derivation = installEditorFocusDerivation(cks)
+    const host = mountMonacoFocusHost()
+    host.focus()
+    expect(cks.get('editorFocus')).toBe(true)
+
+    const win = new Window()
+    const auxDoc = win.document
+    const mainRegistration = registerWorkbenchDocument(document)
+    const registration = registerWorkbenchDocument(auxDoc as unknown as Document)
+    try {
+      const auxButton = auxDoc.createElement('button')
+      auxDoc.body.appendChild(auxButton)
+      auxButton.focus()
+      setActiveWorkbenchDocument(auxDoc as unknown as Document)
+      // The aux document's focus is a button, not a Monaco widget.
+      expect(cks.get('editorFocus')).toBe(false)
+
+      setActiveWorkbenchDocument(document)
+      // The main document still points at the prompt's Monaco host.
+      expect(cks.get('editorFocus')).toBe(true)
+    } finally {
+      setActiveWorkbenchDocument(document)
+      registration.dispose()
+      mainRegistration.dispose()
+      derivation.dispose()
+      derivation = undefined
+    }
   })
 
   it('clears a stuck editorTextFocus once focus moves outside Monaco', () => {

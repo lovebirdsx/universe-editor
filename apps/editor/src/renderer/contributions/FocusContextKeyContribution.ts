@@ -16,6 +16,8 @@
  *    statusBarFocus             — focus is inside StatusBar
  *    terminalFocus              — focus is inside an xterm host, and not a
  *                                 hidden panel terminal (see below)
+ *    acpPromptInputFocused      — the active document's focus is on the ACP
+ *                                 prompt's Monaco text surface
  *    editorFocus                — a Monaco widget holds DOM focus (derived)
  *    editorTextFocus            — cleared while no Monaco editor holds focus
  *
@@ -85,6 +87,7 @@ import { closestAttr, closestPartId } from '../services/focus/FocusStackService.
 import { installDocumentFocusReconcile } from '../services/focus/documentFocusReconcile.js'
 import { isPartFocusedInActiveDocument } from '../services/focus/partFocus.js'
 import { getActiveWorkbenchDocument } from '../services/windows/workbenchDocuments.js'
+import { isAcpPromptInputFocused } from '../workbench/agents/acpPromptSurface.js'
 import { isWebviewElement } from '../workbench/vim/webviewFocus.js'
 
 const PART_KEY_BY_ID: Readonly<Record<PartId, string>> = {
@@ -107,6 +110,12 @@ export class FocusContextKeyContribution extends Disposable implements IWorkbenc
     const focusedView = contextKeyService.createKey<string>('focusedView', '')
     const focusedViewPane = contextKeyService.createKey<string>('focusedViewPane', '')
     const terminalFocus = contextKeyService.createKey<boolean>('terminalFocus', false)
+    // Derived centrally (not per prompt editor): a background window's Monaco
+    // blur must not clear the foreground prompt's reservation of native keys.
+    const acpPromptInputFocused = contextKeyService.createKey<boolean>(
+      'acpPromptInputFocused',
+      false,
+    )
     // Webview focus is DOM-derived and shares its definition with the Vim
     // dispatcher (`isWebviewElement`): Vim must stay out of an iframe / marked host.
     const webviewFocus = contextKeyService.createKey<boolean>('webviewFocus', false)
@@ -161,6 +170,7 @@ export class FocusContextKeyContribution extends Disposable implements IWorkbenc
       focusedViewPane.set(closestAttr(active, 'data-view-pane') ?? '')
       updateTerminalFocus(active)
       updateWebviewFocus(active)
+      acpPromptInputFocused.set(isAcpPromptInputFocused(active))
     }
 
     // Parts register after this contribution (blockStartup.ts orders us before

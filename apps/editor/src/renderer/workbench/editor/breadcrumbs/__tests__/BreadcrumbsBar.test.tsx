@@ -29,6 +29,11 @@ import {
 import { EditorGroupContext } from '../../EditorGroupContext.js'
 import { Breadcrumbs } from '../../Breadcrumbs.js'
 import { DEFAULT_BREADCRUMBS_CONFIG } from '../../../../services/breadcrumbs/breadcrumbsConfig.js'
+import { IBreadcrumbsService } from '../../../../services/breadcrumbs/BreadcrumbsService.js'
+import {
+  registerWorkbenchDocument,
+  setActiveWorkbenchDocument,
+} from '../../../../services/windows/workbenchDocuments.js'
 
 const uriIdentity = {
   isEqual: (a: URI, b: URI) => a.toString() === b.toString(),
@@ -116,7 +121,16 @@ function renderBar(
 ) {
   const config = makeConfig(initialConfig)
   const scope = makeScope(symbolName)
+  const breadcrumbsService = {
+    _serviceBrand: undefined,
+    activeController: undefined,
+    register: vi.fn(() => ({ dispose: () => {} })),
+    get: vi.fn(() => undefined),
+    activate: vi.fn(),
+    deactivate: vi.fn(),
+  } as unknown as IBreadcrumbsService
   const services = new ServiceCollection()
+  services.set(IBreadcrumbsService, breadcrumbsService as never)
   services.set(IOutlineService, {
     _serviceBrand: undefined,
     forGroup: () => scope,
@@ -134,7 +148,7 @@ function renderBar(
       </EditorGroupContext.Provider>
     </ServicesContext.Provider>,
   )
-  return { config }
+  return { config, breadcrumbsService }
 }
 
 describe('BreadcrumbsBar', () => {
@@ -192,9 +206,33 @@ describe('BreadcrumbsBar', () => {
     expect(segments[2]!.getAttribute('tabindex')).toBe('0')
     expect(segments[2]!.getAttribute('data-breadcrumb-active')).toBe('true')
 
-    fireEvent.focus(segments[2]!)
+    act(() => segments[2]!.focus())
     expect(segments[2]!.getAttribute('data-breadcrumb-focused')).toBe('true')
     expect(segments[1]!.getAttribute('data-breadcrumb-focused')).toBeNull()
+  })
+
+  it('releases and restores keyboard ownership when the active document changes', () => {
+    const { breadcrumbsService } = renderBar()
+    const bar = screen.getByTestId('editor-breadcrumbs')
+    const segments = within(bar).getAllByRole('button')
+
+    act(() => segments[2]!.focus())
+    expect(breadcrumbsService.activate).toHaveBeenCalledTimes(1)
+
+    const auxDocument = document.implementation.createHTMLDocument('aux')
+    const mainRegistration = registerWorkbenchDocument(document)
+    const auxRegistration = registerWorkbenchDocument(auxDocument)
+    try {
+      act(() => setActiveWorkbenchDocument(auxDocument))
+      expect(breadcrumbsService.deactivate).toHaveBeenCalled()
+
+      act(() => setActiveWorkbenchDocument(document))
+      // Focus is still on the segment, so the main window may claim keys again.
+      expect(breadcrumbsService.activate).toHaveBeenCalledTimes(2)
+    } finally {
+      auxRegistration.dispose()
+      mainRegistration.dispose()
+    }
   })
 
   it('closes the picker when focus leaves the portal', async () => {

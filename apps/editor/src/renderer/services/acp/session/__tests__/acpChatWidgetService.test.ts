@@ -17,6 +17,10 @@ import {
 import { AcpChatWidgetService, type AcpChatWidget } from '../acpChatWidgetService.js'
 import { AcpChatViewStateCache, type AcpFocusSurface } from '../acpChatViewStateCache.js'
 import { makeFakeAcpChatWidget } from '../../../../__tests__/_helpers/fakeAcpChatWidget.js'
+import {
+  registerWorkbenchDocument,
+  setActiveWorkbenchDocument,
+} from '../../../windows/workbenchDocuments.js'
 
 /** Minimal IEditorGroupsService stub — only `activeGroup.id` is read (split tie-break). */
 function makeGroupsStub(activeGroupId = 0): {
@@ -71,6 +75,10 @@ function makeWidget(
 }
 
 function fireFocusIn(target: HTMLElement, relatedTarget: EventTarget | null = null): void {
+  // The service now derives focus from the active document's activeElement, so
+  // tests must move real DOM focus (a dispatched FocusEvent alone leaves
+  // activeElement untouched).
+  target.focus()
   const e = new FocusEvent('focusin', { bubbles: true, relatedTarget })
   target.dispatchEvent(e)
 }
@@ -172,6 +180,48 @@ describe('AcpChatWidgetService', () => {
     fireFocusIn(b.child, a.child)
     expect(cks.get('acpChatFocused')).toBe(true)
     expect(svc.lastFocusedWidget).toBe(b.widget)
+  })
+
+  it('re-derives focus and gated keys when the active document changes', () => {
+    const a = makeWidget('a')
+    svc.register(a.widget)
+    fireFocusIn(a.child)
+    svc.setTurnRunning(a.widget, true)
+    svc.setFindVisible(a.widget, true)
+    svc.setImageUndoState(a.widget, { canUndo: true, canRedo: false })
+    expect(cks.get('acpChatFocused')).toBe(true)
+    expect(cks.get('acpChatTurnRunning')).toBe(true)
+    expect(cks.get('acpChatFindVisible')).toBe(true)
+    expect(cks.get('acpPromptImageUndoAvailable')).toBe(true)
+    expect(svc.lastFocusedWidget).toBe(a.widget)
+
+    const auxDocument = document.implementation.createHTMLDocument('aux')
+    const mainRegistration = registerWorkbenchDocument(document)
+    const auxRegistration = registerWorkbenchDocument(auxDocument)
+    try {
+      const auxInput = auxDocument.createElement('input')
+      auxDocument.body.appendChild(auxInput)
+      auxInput.focus()
+      setActiveWorkbenchDocument(auxDocument)
+
+      expect(cks.get('acpChatFocused')).toBe(false)
+      expect(cks.get('acpChatTurnRunning')).toBe(false)
+      expect(cks.get('acpChatFindVisible')).toBe(false)
+      expect(cks.get('acpPromptImageUndoAvailable')).toBe(false)
+      // The MRU is remembered but must not be reachable from another window.
+      expect(svc.lastFocusedWidget).toBeUndefined()
+
+      setActiveWorkbenchDocument(document)
+      // Main's activeElement still sits in the widget's container.
+      expect(cks.get('acpChatFocused')).toBe(true)
+      expect(cks.get('acpChatTurnRunning')).toBe(true)
+      expect(cks.get('acpChatFindVisible')).toBe(true)
+      expect(cks.get('acpPromptImageUndoAvailable')).toBe(true)
+      expect(svc.lastFocusedWidget).toBe(a.widget)
+    } finally {
+      auxRegistration.dispose()
+      mainRegistration.dispose()
+    }
   })
 
   it('unregistering the focused widget drops key to false', () => {
@@ -494,12 +544,16 @@ describe('AcpChatWidgetService', () => {
   function makeForeignContainer(seedActive: boolean): {
     container: HTMLElement
     node: Node
+    ownerDocument: Document
     listeners: Map<string, EventListener>
   } {
     const listeners = new Map<string, EventListener>()
     const node = { nodeType: 1, tagName: 'DIV' } as unknown as Node
+    const ownerDocument = {
+      activeElement: seedActive ? node : null,
+    } as unknown as Document
     const container = {
-      ownerDocument: { activeElement: seedActive ? node : null },
+      ownerDocument,
       addEventListener: (type: string, listener: EventListener) => {
         listeners.set(type, listener)
       },
@@ -508,30 +562,45 @@ describe('AcpChatWidgetService', () => {
       },
       contains: (candidate: Node | null) => candidate === node,
     } as unknown as HTMLElement
-    return { container, node, listeners }
+    return { container, node, ownerDocument, listeners }
+  }
+
+  function withActiveDocument<T>(doc: Document, run: () => T): T {
+    const registration = registerWorkbenchDocument(doc)
+    setActiveWorkbenchDocument(doc)
+    try {
+      return run()
+    } finally {
+      registration.dispose()
+    }
   }
 
   it('seeds focused state from a foreign-realm activeElement at registration', () => {
-    const { container, node } = makeForeignContainer(true)
-    svc.register(makeFakeAcpChatWidget({ container }))
-    // The container's ownerDocument.activeElement is the shape-only node.
-    expect(container.ownerDocument.activeElement).toBe(node)
-    expect(cks.get('acpChatFocused')).toBe(true)
+    const { container, node, ownerDocument } = makeForeignContainer(true)
+    withActiveDocument(ownerDocument, () => {
+      svc.register(makeFakeAcpChatWidget({ container }))
+      // The container's ownerDocument.activeElement is the shape-only node.
+      expect(container.ownerDocument.activeElement).toBe(node)
+      expect(cks.get('acpChatFocused')).toBe(true)
+    })
   })
 
   it('keeps focused state when focusout moves to a foreign-realm descendant', () => {
-    const { container, node, listeners } = makeForeignContainer(false)
-    svc.register(makeFakeAcpChatWidget({ container }))
-    listeners.get('focusin')!(new FocusEvent('focusin'))
-    expect(cks.get('acpChatFocused')).toBe(true)
+    const { container, node, ownerDocument, listeners } = makeForeignContainer(false)
+    withActiveDocument(ownerDocument, () => {
+      svc.register(makeFakeAcpChatWidget({ container }))
+      ;(ownerDocument as unknown as { activeElement: Node | null }).activeElement = node
+      listeners.get('focusin')!(new FocusEvent('focusin'))
+      expect(cks.get('acpChatFocused')).toBe(true)
 
-    listeners.get('focusout')!(
-      new FocusEvent('focusout', { relatedTarget: node as unknown as EventTarget }),
-    )
-    expect(cks.get('acpChatFocused')).toBe(true)
+      listeners.get('focusout')!(
+        new FocusEvent('focusout', { relatedTarget: node as unknown as EventTarget }),
+      )
+      expect(cks.get('acpChatFocused')).toBe(true)
 
-    listeners.get('focusout')!(new FocusEvent('focusout', { relatedTarget: null }))
-    expect(cks.get('acpChatFocused')).toBe(false)
+      listeners.get('focusout')!(new FocusEvent('focusout', { relatedTarget: null }))
+      expect(cks.get('acpChatFocused')).toBe(false)
+    })
   })
 
   it('disposing the service detaches listeners', () => {

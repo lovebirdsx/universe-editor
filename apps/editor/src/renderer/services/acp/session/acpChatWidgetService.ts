@@ -52,6 +52,11 @@ import {
 } from '@universe-editor/platform'
 import { isElementLike } from '@universe-editor/workbench-ui'
 import type { AcpChatSlot } from '../chatContextTarget.js'
+import {
+  currentWorkbenchDocumentOrUndefined,
+  isElementFocusedInActiveDocument,
+  onDidChangeActiveWorkbenchDocument,
+} from '../../windows/workbenchDocuments.js'
 import { AcpChatViewStateCache, type AcpFocusSurface } from './acpChatViewStateCache.js'
 
 export type AcpTimelineMoveDirection = 'next' | 'prev' | 'first' | 'last'
@@ -337,10 +342,22 @@ export class AcpChatWidgetService extends Disposable implements IAcpChatWidgetSe
       'acpPromptContextChipText',
       false,
     )
+    // Switching OS windows never fires focusout in the old document; re-derive
+    // every widget's focus (and the keys aggregated from it) from the new
+    // active document's activeElement.
+    this._register(onDidChangeActiveWorkbenchDocument(() => this._syncFocusFromActiveDocument()))
   }
 
   get lastFocusedWidget(): AcpChatWidget | undefined {
-    return this._lastFocusedWidget
+    const widget = this._lastFocusedWidget
+    if (!widget) return undefined
+    // Commands run in the active window must not target a chat that lives in
+    // another one (background documents keep their last activeElement).
+    const activeDocument = currentWorkbenchDocumentOrUndefined()
+    if (activeDocument !== undefined && widget.container.ownerDocument !== activeDocument) {
+      return undefined
+    }
+    return widget
   }
 
   register(widget: AcpChatWidget): IDisposable {
@@ -348,6 +365,9 @@ export class AcpChatWidgetService extends Disposable implements IAcpChatWidgetSe
       throw new Error('AcpChatWidget already registered')
     }
     const onFocusIn = (_e: FocusEvent): void => {
+      // Programmatic focus in a background window still fires focusin; only the
+      // active document may claim the keybinding-visible focus state.
+      if (!isElementFocusedInActiveDocument(widget.container)) return
       this._setFocused(widget, true)
     }
     const onFocusOut = (e: FocusEvent): void => {
@@ -371,11 +391,10 @@ export class AcpChatWidgetService extends Disposable implements IAcpChatWidgetSe
     widget.container.addEventListener('focusin', onFocusIn)
     widget.container.addEventListener('focusout', onFocusOut)
     this._entries.set(widget, entry)
-    // If the container already contains the active element (e.g. registered
-    // mid-stream after PromptInput auto-focused), seed the focused state.
-    const doc = widget.container.ownerDocument
-    const active = doc?.activeElement
-    if (isElementLike(active) && widget.container.contains(active)) {
+    // If the container already contains the active element in the active
+    // document (e.g. registered mid-stream after PromptInput auto-focused), seed
+    // the focused state. A background window's stale activeElement must not.
+    if (isElementFocusedInActiveDocument(widget.container)) {
       this._setFocused(widget, true)
     }
     const sub = toDisposable(() => {
@@ -504,6 +523,19 @@ export class AcpChatWidgetService extends Disposable implements IAcpChatWidgetSe
     this._promptContextChipTextKey.set(kind === 'text')
   }
 
+  private _syncFocusFromActiveDocument(): void {
+    let focusedWidget: AcpChatWidget | undefined
+    for (const entry of this._entries.values()) {
+      const focused = isElementFocusedInActiveDocument(entry.widget.container)
+      entry.focused = focused
+      if (focused) focusedWidget = entry.widget
+    }
+    // No focused widget (the new window holds focus somewhere else) keeps the
+    // previous MRU; the getter filters it out when it belongs to another window.
+    if (focusedWidget) this._lastFocusedWidget = focusedWidget
+    this._recomputeAll()
+  }
+
   private _unregister(widget: AcpChatWidget): void {
     const entry = this._entries.get(widget)
     if (!entry) return
@@ -513,11 +545,7 @@ export class AcpChatWidgetService extends Disposable implements IAcpChatWidgetSe
     if (this._lastFocusedWidget === widget) {
       this._lastFocusedWidget = undefined
     }
-    this._recomputeKey()
-    this._recomputePopupKey()
-    this._recomputeFindKey()
-    this._recomputeRunningKey()
-    this._recomputeImageUndoKeys()
+    this._recomputeAll()
   }
 
   private _setFocused(widget: AcpChatWidget, focused: boolean): void {
@@ -528,6 +556,10 @@ export class AcpChatWidgetService extends Disposable implements IAcpChatWidgetSe
     if (focused) {
       this._lastFocusedWidget = widget
     }
+    this._recomputeAll()
+  }
+
+  private _recomputeAll(): void {
     this._recomputeKey()
     this._recomputePopupKey()
     this._recomputeFindKey()

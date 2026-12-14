@@ -5,7 +5,10 @@ import {
   getActiveWorkbenchDocument,
   getDocumentForNode,
   getWorkbenchDocuments,
+  isElementFocusedInActiveDocument,
+  isWorkbenchDocumentActive,
   onDidAddWorkbenchDocument,
+  onDidChangeActiveWorkbenchDocument,
   onDidRemoveWorkbenchDocument,
   registerWorkbenchDocument,
   setActiveWorkbenchDocument,
@@ -146,6 +149,73 @@ describe('document fallbacks', () => {
 
     expect(getDocumentForNode({ ownerDocument: aux } as unknown as Node)).toBe(aux)
     expect(getDocumentForNode(null)).toBe(aux)
+  })
+})
+
+describe('active document changes', () => {
+  it('announces first registration, switches, duplicates and removal fallback', () => {
+    const changes: Array<Document | undefined> = []
+    extraDisposables.push(onDidChangeActiveWorkbenchDocument((doc) => changes.push(doc)))
+
+    const first = register(fakeDocument('first'))
+    const second = register(fakeDocument('second'))
+    expect(changes).toEqual([first])
+
+    setActiveWorkbenchDocument(second)
+    setActiveWorkbenchDocument(second)
+    expect(changes).toEqual([first, second])
+
+    unregister(second)
+    expect(changes).toEqual([first, second, first])
+  })
+
+  it('does not announce adding or removing a background document', () => {
+    const changes: Array<Document | undefined> = []
+    extraDisposables.push(onDidChangeActiveWorkbenchDocument((doc) => changes.push(doc)))
+
+    const first = register(fakeDocument('first'))
+    const second = register(fakeDocument('second'))
+    unregister(second)
+
+    expect(changes).toEqual([first])
+    expect(currentWorkbenchDocumentOrUndefined()).toBe(first)
+  })
+})
+
+describe('active-document focus helpers', () => {
+  it('requires both the active document and containment of its activeElement', () => {
+    const activeNode = { nodeType: 1 }
+    const doc = {
+      name: 'aux',
+      activeElement: activeNode,
+    } as unknown as Document
+    const main = fakeDocument('main')
+    vi.stubGlobal('document', main)
+    register(doc)
+    setActiveWorkbenchDocument(doc)
+
+    const focused = {
+      ownerDocument: doc,
+      contains: (node: unknown) => node === activeNode,
+    } as unknown as Element
+    const unfocused = {
+      ownerDocument: doc,
+      contains: () => false,
+    } as unknown as Element
+
+    expect(isWorkbenchDocumentActive(doc)).toBe(true)
+    expect(isElementFocusedInActiveDocument(focused)).toBe(true)
+    expect(isElementFocusedInActiveDocument(unfocused)).toBe(false)
+    expect(isElementFocusedInActiveDocument(null)).toBe(false)
+
+    register(main)
+    setActiveWorkbenchDocument(main)
+    expect(isWorkbenchDocumentActive(doc)).toBe(false)
+    expect(isElementFocusedInActiveDocument(focused)).toBe(false)
+  })
+
+  it('treats undefined as the active document in a DOM-less environment', () => {
+    expect(isWorkbenchDocumentActive(undefined)).toBe(true)
   })
 })
 

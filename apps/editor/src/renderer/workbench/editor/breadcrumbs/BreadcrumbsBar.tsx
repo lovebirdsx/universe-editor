@@ -43,6 +43,11 @@ import {
   type FileBreadcrumbSegment,
 } from '../../../services/breadcrumbs/breadcrumbsModel.js'
 import { focusEditorInput } from '../../../services/editor/editorFocus.js'
+import {
+  isElementFocusedInActiveDocument,
+  isWorkbenchDocumentActive,
+  onDidChangeActiveWorkbenchDocument,
+} from '../../../services/windows/workbenchDocuments.js'
 import { useEditorGroup } from '../EditorGroupContext.js'
 import { FileIcon } from '../../files/fileIconTheme.js'
 import { SymbolIcon } from '../../symbols/symbolIcon.js'
@@ -404,6 +409,7 @@ export function BreadcrumbsBar({ input }: { input: EditorInput }) {
   }, [workspace, closePicker])
 
   const handleFocusCapture = useCallback(() => {
+    if (!isElementFocusedInActiveDocument(barRef.current)) return
     setBarHasFocus(true)
     breadcrumbsService?.activate(controller)
   }, [breadcrumbsService, controller])
@@ -412,6 +418,7 @@ export function BreadcrumbsBar({ input }: { input: EditorInput }) {
   // focusing another bar segment. Keep `breadcrumbsActive` true while the
   // picker owns focus, otherwise closing it leaves the key in a dead state.
   const activateFromPicker = useCallback(() => {
+    if (!barRef.current || !isWorkbenchDocumentActive(barRef.current.ownerDocument)) return
     breadcrumbsService?.activate(controller)
   }, [breadcrumbsService, controller])
 
@@ -467,6 +474,22 @@ export function BreadcrumbsBar({ input }: { input: EditorInput }) {
     const registration = breadcrumbsService.register(group.id, controller)
     return () => registration.dispose()
   }, [breadcrumbsService, group, config.enabled, controller])
+
+  // OS window switches never fire focusout in the old document. Re-derive
+  // keyboard ownership from the active document instead of waiting for a blur.
+  useEffect(() => {
+    const syncActive = (): void => {
+      const bar = barRef.current
+      if (!bar) return
+      const owned = isWorkbenchDocumentActive(bar.ownerDocument) && isWithinBreadcrumbs()
+      setBarHasFocus(owned)
+      if (owned) breadcrumbsService?.activate(controller)
+      else breadcrumbsService?.deactivate(controller)
+    }
+    const subscription = onDidChangeActiveWorkbenchDocument(syncActive)
+    syncActive()
+    return () => subscription.dispose()
+  }, [breadcrumbsService, controller, isWithinBreadcrumbs])
 
   controllerApiRef.current = {
     focusLast: () => {

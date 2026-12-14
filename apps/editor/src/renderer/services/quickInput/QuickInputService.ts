@@ -29,6 +29,8 @@ import type {
 import type { QuickPickState } from '@universe-editor/workbench-ui'
 import {
   currentWorkbenchDocumentOrUndefined,
+  isWorkbenchDocumentActive,
+  onDidChangeActiveWorkbenchDocument,
   onDidRemoveWorkbenchDocument,
   workbenchDocumentOrMain,
 } from '../windows/workbenchDocuments.js'
@@ -70,6 +72,10 @@ export class QuickInputService extends Disposable implements IQuickInputService 
         if (this._currentDocument === doc) this.hide()
       }),
     )
+    // The panel stays in the document that opened it, but `quickInputVisible`
+    // gates every window's keymap. Only the window the panel is portalled into
+    // may see it as visible; elsewhere Escape/arrows must keep their own meaning.
+    this._register(onDidChangeActiveWorkbenchDocument(() => this._syncVisibleKey()))
   }
 
   get currentState(): QuickPickState | null {
@@ -95,8 +101,15 @@ export class QuickInputService extends Disposable implements IQuickInputService 
       this._currentDocument = undefined
     }
     this._currentState = state
-    this._visibleKey.set(state !== null)
+    this._syncVisibleKey()
     this._onDidChangeState.fire(state)
+  }
+
+  private _syncVisibleKey(): void {
+    const visible =
+      this._currentState !== null &&
+      (this._currentDocument === undefined || isWorkbenchDocumentActive(this._currentDocument))
+    this._visibleKey.set(visible)
   }
 
   /**

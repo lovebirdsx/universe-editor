@@ -305,6 +305,83 @@ describe('FocusContextKeyContribution — per-part keys', () => {
     }
   })
 
+  it('re-derives focused keys on active document changes without a focus event', () => {
+    const { layout } = makeLayout()
+    const { contribution, context } = makeContribution(layout)
+    const part = new TestPart(PartId.SideBar, 'sidebar', layout)
+    const trigger = document.createElement('button')
+    mountPart(part, partRoot('part-sidebar', trigger))
+    trigger.focus()
+    expect(context.get('sideBarFocus')).toBe(true)
+
+    const win = new Window()
+    const auxDoc = win.document
+    const mainRegistration = registerWorkbenchDocument(document)
+    const registration = registerWorkbenchDocument(auxDoc as unknown as Document)
+    try {
+      const auxButton = auxDoc.createElement('button')
+      auxDoc.body.appendChild(auxButton)
+      auxButton.focus()
+      // No focusin dispatch: the active-document event alone must reconcile.
+      setActiveWorkbenchDocument(auxDoc as unknown as Document)
+      expect(context.get('sideBarFocus')).toBe(false)
+      expect(context.get('focusedPart')).toBe('')
+
+      setActiveWorkbenchDocument(document)
+      // The main document kept its stale activeElement; the sidebar owns it again.
+      expect(context.get('sideBarFocus')).toBe(true)
+      expect(context.get('focusedPart')).toBe('sideBar')
+    } finally {
+      setActiveWorkbenchDocument(document)
+      registration.dispose()
+      mainRegistration.dispose()
+      contribution.dispose()
+    }
+  })
+
+  it('derives acpPromptInputFocused from the active document prompt Monaco', () => {
+    const { layout } = makeLayout()
+    const { contribution, context } = makeContribution(layout)
+    const part = new TestPart(PartId.EditorArea, 'editor', layout)
+    const prompt = document.createElement('form')
+    prompt.setAttribute('data-testid', 'acp-prompt')
+    const editor = document.createElement('div')
+    editor.className = 'monaco-editor'
+    const input = document.createElement('textarea')
+    editor.appendChild(input)
+    prompt.appendChild(editor)
+    mountPart(part, partRoot('part-editorArea', prompt))
+
+    input.focus()
+    expect(context.get('acpPromptInputFocused')).toBe(true)
+
+    const outside = document.createElement('button')
+    document.body.appendChild(outside)
+    outside.focus()
+    expect(context.get('acpPromptInputFocused')).toBe(false)
+
+    input.focus()
+    const win = new Window()
+    const auxDoc = win.document
+    const mainRegistration = registerWorkbenchDocument(document)
+    const registration = registerWorkbenchDocument(auxDoc as unknown as Document)
+    try {
+      const auxButton = auxDoc.createElement('button')
+      auxDoc.body.appendChild(auxButton)
+      auxButton.focus()
+      setActiveWorkbenchDocument(auxDoc as unknown as Document)
+      expect(context.get('acpPromptInputFocused')).toBe(false)
+
+      setActiveWorkbenchDocument(document)
+      expect(context.get('acpPromptInputFocused')).toBe(true)
+    } finally {
+      setActiveWorkbenchDocument(document)
+      registration.dispose()
+      mainRegistration.dispose()
+      contribution.dispose()
+    }
+  })
+
   it('derives editorAreaFocus and focusedPart from an auxiliary editor-area root', () => {
     // 辅助窗口只渲染编辑区，这个编辑区没有注册成主窗口的 Part，因此不能走
     // getPart/isFocused；按活动 document 里的 part-* 根标记正向识别。

@@ -19,15 +19,34 @@ const documents = new Set<Document>()
 let activeDocument: Document | undefined
 const onDidAddDocumentEmitter = new Emitter<Document>()
 const onDidRemoveDocumentEmitter = new Emitter<Document>()
+const onDidChangeActiveDocumentEmitter = new Emitter<Document | undefined>()
 
 /** Fires for every registered workbench document (main first, then aux). */
 export const onDidAddWorkbenchDocument: Event<Document> = onDidAddDocumentEmitter.event
 export const onDidRemoveWorkbenchDocument: Event<Document> = onDidRemoveDocumentEmitter.event
+/**
+ * Fires when the document that owns keyboard input changes (OS window switch,
+ * pointerdown/focusin in another window, aux close falling back to main).
+ * Focus-derived global state must re-derive from this, because switching OS
+ * windows never delivers a `focusout` to the old document.
+ */
+export const onDidChangeActiveWorkbenchDocument: Event<Document | undefined> =
+  onDidChangeActiveDocumentEmitter.event
+
+function assignActiveDocument(next: Document | undefined): void {
+  // Compare the *effective* active document: before the registry boots (and in
+  // DOM-less tests) `currentWorkbenchDocumentOrUndefined()` falls back to the
+  // global document, so re-assigning it must not fire a spurious change.
+  const previous = currentWorkbenchDocumentOrUndefined()
+  activeDocument = next
+  const current = currentWorkbenchDocumentOrUndefined()
+  if (previous !== current) onDidChangeActiveDocumentEmitter.fire(current)
+}
 
 export function registerWorkbenchDocument(doc: Document): IDisposable {
   const added = !documents.has(doc)
   documents.add(doc)
-  if (documents.size === 1) activeDocument = doc
+  if (documents.size === 1) assignActiveDocument(doc)
   if (added) onDidAddDocumentEmitter.fire(doc)
   // The registration outlives React unmount (windows close with the service),
   // so tell the leak tracker it is intentionally rooted at module scope.
@@ -39,7 +58,7 @@ export function registerWorkbenchDocument(doc: Document): IDisposable {
       documents.delete(doc)
       if (wasActive) {
         const first = documents.values().next()
-        activeDocument = first.done ? undefined : first.value
+        assignActiveDocument(first.done ? undefined : first.value)
       }
       onDidRemoveDocumentEmitter.fire(doc)
     }),
@@ -48,7 +67,7 @@ export function registerWorkbenchDocument(doc: Document): IDisposable {
 
 export function setActiveWorkbenchDocument(doc: Document): void {
   if (!documents.has(doc)) return
-  activeDocument = doc
+  assignActiveDocument(doc)
 }
 
 /**
@@ -57,6 +76,23 @@ export function setActiveWorkbenchDocument(doc: Document): void {
  */
 export function currentWorkbenchDocumentOrUndefined(): Document | undefined {
   return activeDocument ?? (typeof document === 'undefined' ? undefined : document)
+}
+
+/** Whether `doc` is the document that currently owns keyboard input. */
+export function isWorkbenchDocumentActive(doc: Document | undefined): boolean {
+  return doc === currentWorkbenchDocumentOrUndefined()
+}
+
+/**
+ * Whether `el` is focused in the active workbench document. Background windows
+ * keep their last `activeElement`, so element-level focus alone is stale after
+ * an OS window switch.
+ */
+export function isElementFocusedInActiveDocument(el: Element | null | undefined): boolean {
+  if (!el) return false
+  const doc = el.ownerDocument
+  if (!doc) return false
+  return isWorkbenchDocumentActive(doc) && el.contains(doc.activeElement)
 }
 
 /** Focused workbench document, falling back to the main document. */

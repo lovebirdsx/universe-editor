@@ -25,7 +25,12 @@ import { syncEditorFocusContext } from '../../services/editor/editorFocus.js'
 import { PromptRefTracker } from '../../services/acp/promptRefTracker.js'
 import type { PlacedRef, PromptRef } from '../../services/acp/promptRef.js'
 import type { IVimModeService } from '../../services/vim/vimModeService.js'
+import {
+  currentWorkbenchDocumentOrUndefined,
+  isElementFocusedInActiveDocument,
+} from '../../services/windows/workbenchDocuments.js'
 import type { IVimInputMethodService } from '../../../shared/ipc/vimInputMethodService.js'
+import { isAcpPromptInputFocused } from './acpPromptSurface.js'
 import styles from './agents.module.css'
 
 /** Global CSS class Monaco paints on the inline reference-pill decoration. */
@@ -547,13 +552,24 @@ export function PromptMonacoEditor({
       // VSCode-imported User-weight keys — steal keystrokes here while doing nothing.
       // With editContext: true the focus host is not a DOM-editable element, so the
       // global keybinding handler relies on this key to reserve native editing keys
-      // (Delete/Backspace) for the prompt. Clear on blur; also re-clear on unmount
-      // so a lingering true (blur can lag dispose) doesn't leak.
+      // (Delete/Backspace) for the prompt. The central derivation in
+      // FocusContextKeyContribution also writes this key on every focus/active-window
+      // change; these handlers are the fast path and must not clobber another
+      // prompt (in this or another window) that still holds focus.
+      const promptInputFocused = (): boolean =>
+        isAcpPromptInputFocused(currentWorkbenchDocumentOrUndefined()?.activeElement ?? null)
       disposables.push(
-        ed.onDidFocusEditorText(() => contextKeyService.set('acpPromptInputFocused', true)),
+        ed.onDidFocusEditorText(() => {
+          if (isElementFocusedInActiveDocument(containerRef.current)) {
+            contextKeyService.set('acpPromptInputFocused', true)
+          }
+        }),
       )
       disposables.push(
-        ed.onDidBlurEditorText(() => contextKeyService.set('acpPromptInputFocused', false)),
+        ed.onDidBlurEditorText(() => {
+          if (promptInputFocused()) return
+          contextKeyService.set('acpPromptInputFocused', false)
+        }),
       )
 
       // Deliberately no `editorFocus` bridge here, unlike FileEditor / LogOutputView:
@@ -646,6 +662,9 @@ export function PromptMonacoEditor({
     if (loaded) mount(loaded)
     else void MonacoLoader.ensureInitialized().then(mount)
 
+    // Capture the DOM node for the cleanup closure; this effect owns the editor
+    // for the component's lifetime, so the ref cannot change underneath it.
+    const ownContainer = containerRef.current
     return () => {
       disposed = true
       // The surface must stop routing strokes before its editor disappears;
@@ -664,10 +683,14 @@ export function PromptMonacoEditor({
       monacoRef.current = null
       // onDidBlurEditorText may not fire before dispose, leaving
       // acpPromptInputFocused stuck true (see docs/development/commands-and-context-keys.md,
-      // 「焦点类上下文键」).
-      // Clear it so the key never lingers past unmount; also reconcile editorFocus
-      // against actual DOM focus now that the prompt's Monaco editor is gone.
-      contextKeyService.set('acpPromptInputFocused', false)
+      // 「焦点类上下文键」). Clear it unless another prompt input in the active
+      // document owns focus; also reconcile editorFocus against actual DOM focus
+      // now that this prompt's Monaco editor is gone.
+      const active = currentWorkbenchDocumentOrUndefined()?.activeElement ?? null
+      const activeInOwnPrompt = ownContainer?.contains(active) ?? false
+      if (!isAcpPromptInputFocused(active) || activeInOwnPrompt) {
+        contextKeyService.set('acpPromptInputFocused', false)
+      }
       queueMicrotask(() => syncEditorFocusContext(contextKeyService))
     }
     // Create once; theme/font live-updates handled by the effect below.

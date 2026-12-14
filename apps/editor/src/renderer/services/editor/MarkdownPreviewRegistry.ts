@@ -70,6 +70,11 @@ interface MarkdownPreviewRegistration {
   readonly ownerDocument: Document | undefined
 }
 
+interface ActiveMarkdownPreview {
+  readonly controller: IMarkdownPreviewController
+  readonly ownerDocument: Document | undefined
+}
+
 class MarkdownPreviewRegistryImpl {
   private readonly _map = new Map<string, MarkdownPreviewRegistration[]>()
   private readonly _onDidChange = new Emitter<URI>()
@@ -77,7 +82,10 @@ class MarkdownPreviewRegistryImpl {
 
   // The preview that currently holds keyboard focus, so find commands (Ctrl+F /
   // F3 / Escape) target the one the user is looking at rather than broadcasting.
-  private _activeController: IMarkdownPreviewController | undefined
+  // The owning document is part of the identity: after an OS window switch the
+  // old document keeps its activeElement, and resolving to that stale preview
+  // would draw link hints in the window the user just left.
+  private _activeController: ActiveMarkdownPreview | undefined
 
   register(
     sourceUri: URI,
@@ -163,16 +171,23 @@ class MarkdownPreviewRegistryImpl {
     MarkdownPreviewViewStateCache.saveRevealAnchor(sourceUri.toString(), anchor)
   }
 
-  setActive(controller: IMarkdownPreviewController): void {
-    this._activeController = controller
+  setActive(controller: IMarkdownPreviewController, ownerDocument?: Document): void {
+    this._activeController = { controller, ownerDocument }
   }
 
   clearActive(controller: IMarkdownPreviewController): void {
-    if (this._activeController === controller) this._activeController = undefined
+    if (this._activeController?.controller === controller) this._activeController = undefined
   }
 
   getActive(): IMarkdownPreviewController | undefined {
-    return this._activeController
+    const active = this._activeController
+    if (!active) return undefined
+    if (active.ownerDocument !== undefined) {
+      const currentDocument = currentWorkbenchDocumentOrUndefined()
+      if (currentDocument !== undefined && currentDocument !== active.ownerDocument)
+        return undefined
+    }
+    return active.controller
   }
 
   _resetForTests(): void {
