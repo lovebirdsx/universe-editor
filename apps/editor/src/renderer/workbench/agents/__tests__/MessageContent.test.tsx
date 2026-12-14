@@ -150,6 +150,13 @@ describe('MessageContent', () => {
     expect(code?.textContent).toBe('npm install')
   })
 
+  it('renders identifier-shaped inline code as a workspace symbol link', () => {
+    renderContent([{ type: 'text', text: 'see `EditorService.open`' }])
+    const link = screen.getByTestId('md-symbol')
+    expect(link.tagName).toBe('A')
+    expect(link.textContent).toBe('EditorService.open')
+  })
+
   it('renders an image block as a data URI', () => {
     renderContent([{ type: 'image', mimeType: 'image/png', data: 'YWJjZA==' }])
     const img = screen.getByTestId('acp-image-block') as HTMLImageElement

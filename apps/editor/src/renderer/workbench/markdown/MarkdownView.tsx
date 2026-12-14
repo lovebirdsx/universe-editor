@@ -79,8 +79,8 @@ interface MarkdownViewProps {
   /**
    * Treat identifier-shaped inline code (`Foo`, `Foo.bar()`, `snake_case`) as
    * workspace symbol references: render it as a link, then navigate to the
-   * symbol's definition on click / F12. Enabled by the markdown preview
-   * readers; ACP chat and release notes keep plain code spans.
+   * symbol's definition on click / F12. Enabled by the markdown preview readers
+   * and the ACP chat; release notes keep plain code spans.
    */
   readonly symbolLinks?: boolean
   /**
@@ -386,7 +386,8 @@ const AnchorScrollContext = createContext<(id: string) => void>(() => {})
 const InlineCodeMarkdownLinkContext = createContext(false)
 
 // Workspace-symbol navigation for identifier-shaped inline code and Mermaid
-// labels. Undefined in consumers that keep them plain (ACP chat, release notes).
+// labels. Undefined in consumers that keep them plain (release notes, extension
+// READMEs, help pages).
 export const SymbolLinkContext = createContext<OpenMarkdownSymbol | undefined>(undefined)
 
 /**

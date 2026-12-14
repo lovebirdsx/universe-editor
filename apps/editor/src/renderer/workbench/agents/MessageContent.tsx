@@ -389,6 +389,7 @@ function MarkdownBlock({ text, streaming }: { text: string; streaming: boolean }
       text={text}
       testId="acp-markdown"
       streaming={streaming}
+      symbolLinks
       renderImage={renderChatImage}
       {...(baseUri ? { baseUri } : {})}
     />
