@@ -19,7 +19,7 @@ export interface SdkVersions {
 }
 
 export const SDK_VERSIONS: SdkVersions = {
-  extensionApi: '0.26.0',
+  extensionApi: '0.27.0',
   uex: '0.3.4',
   esbuild: '^0.25.0',
   typescript: '^5.8.0',
