@@ -39,6 +39,7 @@ import type { IVimInputMethodService } from '../../../../shared/ipc/vimInputMeth
 import { affectsBridgedEditorOption } from '../monaco/editorOptionsFromConfig.js'
 import { dismissContentHover, isShowHoverCommand } from './vimEditorHover.js'
 import { createVimEdits, visualStartPosition } from './vimEdits.js'
+import { createVimYankHighlight } from './vimYankHighlight.js'
 import { createFlashSession } from './flash/flashSession.js'
 import type { FlashConfig, FlashSessionSpec, FlashTarget } from './flash/flashTypes.js'
 import type { FlashEditorEntry } from './flash/flashHost.js'
@@ -677,6 +678,7 @@ export function createVimEditorController(
   // ── collaborators ──────────────────────────────────────────────────────────
 
   const viewport = createVimViewport({ editor, getLineHeight, getCursor })
+  const yankHighlight = createVimYankHighlight(editor)
   const edits = createVimEdits({
     editor,
     getCursor,
@@ -684,6 +686,17 @@ export function createVimEditorController(
     setCursors,
     setMode,
     onRegisterWrite: writeToClipboard,
+    onYank: (event) => {
+      if (configService.get<boolean>('vim.yankFeedback') === false) return
+      yankHighlight.show(event)
+      vimModeService.reportYank({
+        text: event.text,
+        register: event.register,
+        lineCount: event.lineCount,
+        charCount: event.charCount,
+        surfaceKey: currentSurfaceKey,
+      })
+    },
     closedFoldAt: viewport.closedFoldAt,
     createScreenOps: viewport.createScreenOps,
   })
@@ -1835,6 +1848,7 @@ export function createVimEditorController(
       pasteGeneration++
       for (const disposable of disposables) disposable.dispose()
       disposables.length = 0
+      yankHighlight.dispose()
       flash.dispose()
       search.dispose()
       if (cursorStyleApplied === 'block') {

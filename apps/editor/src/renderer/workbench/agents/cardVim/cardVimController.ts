@@ -46,6 +46,8 @@ import {
   visualOperatorRange,
   type VimVisualSelection,
 } from '../../editor/vim/vimVisual.js'
+import { createVimYankEvent } from '../../editor/vim/vimYank.js'
+import type { IVimYankSummary } from '../../../services/vim/vimYankFeedback.js'
 import {
   createCardFlashSession,
   type CardFlashConfig,
@@ -72,6 +74,10 @@ export interface CardVimControllerOptions {
   readonly readFlashConfig: () => CardFlashConfig
   readonly readUseSystemClipboard?: () => boolean
   readonly writeClipboard: (text: string) => void | Promise<void>
+  /** A yank actually wrote a register; the host forwards it to `IVimModeService.reportYank`. */
+  readonly onYank?: (summary: IVimYankSummary) => void
+  /** Reads `vim.yankFeedback`; defaults to enabled when omitted. */
+  readonly readYankFeedback?: () => boolean
   readonly onPendingKeysChange?: (keys: string) => void
   readonly onUnsupportedKey?: (key: string) => void
   readonly onSubModeChange?: (mode: VimMode, surfaceKey: string) => void
@@ -121,6 +127,7 @@ export function createCardVimController(options: CardVimControllerOptions): Card
   let cursor: VimPosition = { line: 1, column: 1 }
   let desiredColumn: { readonly at: VimPosition; readonly column: number } | null = null
   let visual: VimVisualSelection | null = null
+  let pendingYankTarget: VimOperatorRange | null = null
   let lastFind: { readonly motion: VimFindMotion; readonly char: string } | null = null
   let lastReportedPending = ''
   let preservedMenuRange: Range | null = null
@@ -218,16 +225,21 @@ export function createCardVimController(options: CardVimControllerOptions): Card
 
   const renderState = (): void => {
     if (!isActive() || model === null) {
+      pendingYankTarget = null
       overlay.hideAll()
       reportPending()
       return
     }
+    overlay.clearYankHighlight()
     const activePos = getActiveCursor()
     if (activeCardKey !== null) {
       lastCursorByCard.set(activeCardKey, activePos)
     }
     syncDomSelection()
     overlay.renderCursor(model, activePos, state.mode)
+    const pending = pendingYankTarget
+    pendingYankTarget = null
+    if (pending !== null) overlay.renderYankHighlight(model, pending)
     reportPending()
     reportSubMode()
   }
@@ -281,6 +293,16 @@ export function createCardVimController(options: CardVimControllerOptions): Card
         /* clipboard errors are handled by caller */
       })
     }
+    if (options.readYankFeedback?.() === false) return
+    const yank = createVimYankEvent(stored, register, [target])
+    options.onYank?.({
+      text: yank.text,
+      register: yank.register,
+      lineCount: yank.lineCount,
+      charCount: yank.charCount,
+      surfaceKey: options.surfaceKey(),
+    })
+    pendingYankTarget = target
   }
 
   function handleFlashPick(target: FlashTarget, picked: CardFlashSpec): void {

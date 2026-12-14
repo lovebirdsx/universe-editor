@@ -9,6 +9,7 @@
 
 import type { Terminal } from '@xterm/xterm'
 import type { VimMode, VimPosition } from '../../editor/vim/vimTypes.js'
+import type { VimOperatorRange } from '../../editor/vim/vimOperators.js'
 import { visualOperatorRange, type VimVisualSelection } from '../../editor/vim/vimVisual.js'
 import type { TerminalTextModel } from './terminalTextModel.js'
 
@@ -22,6 +23,9 @@ const DEFAULT_COLORS: TerminalVimColors = {
   selection: 'rgba(96, 144, 224, 0.45)',
 }
 
+/** xterm decorations have no CSS fade; the highlight is a plain timed block. */
+const YANK_CLEAR_MS = 300
+
 export interface TerminalVimOverlay {
   render(
     cursor: VimPosition,
@@ -29,6 +33,8 @@ export interface TerminalVimOverlay {
     visual: VimVisualSelection | null,
     model: TerminalTextModel,
   ): void
+  /** Briefly mark the range a yank copied; the next render clears it. */
+  flashYank(target: VimOperatorRange, model: TerminalTextModel): void
   clear(): void
   dispose(): void
 }
@@ -43,11 +49,22 @@ export function createTerminalVimOverlay(
 ): TerminalVimOverlay {
   let marker: ReturnType<Terminal['registerMarker']> | null = null
   let decorations: DecorationHandle[] = []
+  let yankDecorations: DecorationHandle[] = []
+  let yankTimer: ReturnType<typeof setTimeout> | undefined
   let disposed = false
 
   const clearDecorations = (): void => {
     for (const decoration of decorations) decoration.dispose()
     decorations = []
+  }
+
+  const clearYankDecorations = (): void => {
+    if (yankTimer !== undefined) {
+      clearTimeout(yankTimer)
+      yankTimer = undefined
+    }
+    for (const decoration of yankDecorations) decoration.dispose()
+    yankDecorations = []
   }
 
   const clearMarker = (): void => {
@@ -57,6 +74,7 @@ export function createTerminalVimOverlay(
 
   const clear = (): void => {
     clearDecorations()
+    clearYankDecorations()
     clearMarker()
   }
 
@@ -75,6 +93,7 @@ export function createTerminalVimOverlay(
   const addDecoration = (
     anchor: ReturnType<Terminal['registerMarker']>,
     options: { x: number; width: number; color: string },
+    sink: DecorationHandle[] = decorations,
   ): void => {
     const width = Math.max(1, options.width)
     const decoration = term.registerDecoration({
@@ -84,7 +103,40 @@ export function createTerminalVimOverlay(
       layer: 'bottom',
       backgroundColor: options.color,
     })
-    if (decoration !== undefined) decorations.push(decoration)
+    if (decoration !== undefined) sink.push(decoration)
+  }
+
+  const paintRange = (
+    target: VimOperatorRange,
+    model: TerminalTextModel,
+    color: string,
+    sink: DecorationHandle[],
+  ): void => {
+    for (let line = target.startLine; line <= target.endLine; line++) {
+      const anchor = markerFor(model.lineIndex(line))
+      if (anchor === null) continue
+      let startCell = 0
+      let endCell = term.cols
+      if (!target.linewise) {
+        if (line === target.range.startLineNumber) {
+          startCell = model.cellForColumn(line, target.range.startColumn) ?? 0
+        }
+        if (line === target.range.endLineNumber) {
+          endCell =
+            model.cellForColumn(line, target.range.endColumn, 'exclusiveEnd') ??
+            model.renderedLength(line)
+        }
+      }
+      addDecoration(
+        anchor,
+        {
+          x: startCell,
+          width: Math.max(1, endCell - startCell),
+          color,
+        },
+        sink,
+      )
+    }
   }
 
   const render = (
@@ -110,34 +162,23 @@ export function createTerminalVimOverlay(
     })
 
     if (visual === null) return
-    const target = visualOperatorRange(model, visual)
-    const startLine = target.startLine
-    const endLine = target.endLine
-    for (let line = startLine; line <= endLine; line++) {
-      const anchor = markerFor(model.lineIndex(line))
-      if (anchor === null) continue
-      let startCell = 0
-      let endCell = term.cols
-      if (!target.linewise) {
-        if (line === target.range.startLineNumber) {
-          startCell = model.cellForColumn(line, target.range.startColumn) ?? 0
-        }
-        if (line === target.range.endLineNumber) {
-          endCell =
-            model.cellForColumn(line, target.range.endColumn, 'exclusiveEnd') ??
-            model.renderedLength(line)
-        }
-      }
-      addDecoration(anchor, {
-        x: startCell,
-        width: Math.max(1, endCell - startCell),
-        color: colors.selection,
-      })
-    }
+    paintRange(visualOperatorRange(model, visual), model, colors.selection, decorations)
+  }
+
+  const flashYank = (target: VimOperatorRange, model: TerminalTextModel): void => {
+    if (disposed) return
+    clearYankDecorations()
+    paintRange(target, model, readColors().selection, yankDecorations)
+    yankTimer = setTimeout(() => {
+      yankTimer = undefined
+      for (const decoration of yankDecorations) decoration.dispose()
+      yankDecorations = []
+    }, YANK_CLEAR_MS)
   }
 
   return {
     render,
+    flashYank,
     clear,
     dispose: () => {
       if (disposed) return

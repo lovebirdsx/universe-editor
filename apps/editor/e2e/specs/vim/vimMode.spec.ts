@@ -26,6 +26,7 @@ import {
   statusIcon,
   text,
   visibleLineCount,
+  yankText,
 } from '../../pages/vimHelpers.js'
 
 /** 5 lines including the trailing empty one; word boundaries are predictable. */
@@ -159,6 +160,19 @@ test.describe('@p1 vim mode', () => {
       await expect.poll(() => text(page)).toBe('one\nthree\ntwo\n')
       await page.keyboard.press('u')
       await expect.poll(() => text(page)).toBe('one\nthree\n')
+    })
+
+    await test.step('yy reports the yank summary in the status bar', async () => {
+      await setText(page, 'one\ntwo\nthree\n')
+      await page.evaluate(() => window.__E2E__!.setActiveEditorCursor(1, 1))
+      await page.keyboard.press('y')
+      await page.keyboard.press('y')
+      // The entry auto-dismisses after 1.5s, so read it immediately; the format
+      // itself is covered by unit tests.
+      const summary = await yankText(page)
+      expect(summary).toContain('1 line')
+      expect(summary).toContain('3 chars')
+      expect(summary).toContain('"0')
     })
 
     await test.step('Ctrl+F and PageUp/PageDown page the editor instead of opening find', async () => {

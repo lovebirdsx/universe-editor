@@ -170,6 +170,10 @@ describe('multi-cursor operators', () => {
       { line: 1, column: 1 },
       { line: 2, column: 1 },
     ])
+    expect(h.vim.reportYank).toHaveBeenCalledTimes(1)
+    expect(h.vim.reportYank).toHaveBeenCalledWith(
+      expect.objectContaining({ lineCount: 2, charCount: 10, surfaceKey: 'editor:test' }),
+    )
   })
 })
 
@@ -204,6 +208,10 @@ describe('selections d / c / y', () => {
       { line: 1, column: 1 },
       { line: 1, column: 5 },
     ])
+    expect(h.vim.reportYank).toHaveBeenCalledTimes(1)
+    expect(h.vim.reportYank).toHaveBeenCalledWith(
+      expect.objectContaining({ lineCount: 1, charCount: 4 }),
+    )
   })
 
   it('yanks overlapping linewise targets once in document order', () => {

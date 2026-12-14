@@ -1,0 +1,15 @@
+.vim-yank-highlight {
+  border-radius: 2px;
+  background-color: var(--vscode-editor-findMatchHighlightBackground, rgb(234 92 0 / 33%));
+  animation: vim-yank-highlight-fade 300ms ease-out forwards;
+}
+
+@keyframes vim-yank-highlight-fade {
+  from {
+    background-color: var(--vscode-editor-findMatchHighlightBackground, rgb(234 92 0 / 33%));
+  }
+
+  to {
+    background-color: transparent;
+  }
+}

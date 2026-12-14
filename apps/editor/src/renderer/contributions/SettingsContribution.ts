@@ -400,6 +400,14 @@ export class SettingsContribution extends Disposable implements IWorkbenchContri
               'Sync the editor Vim unnamed register with the system clipboard: y/d/c write to it, p/P paste from it.',
             ),
           },
+          'vim.yankFeedback': {
+            type: 'boolean',
+            default: true,
+            description: localize(
+              'settings.vim.yankFeedback.description',
+              'After a Vim yank, briefly show the copied line / character count and target register in the status bar (hover for a truncated preview) and highlight the yanked range. The status summary also requires vim.showStatusBar.',
+            ),
+          },
           'vim.deleteCharToBlackHole': {
             type: 'boolean',
             default: false,

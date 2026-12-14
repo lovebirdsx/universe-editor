@@ -10,11 +10,14 @@
 import { localize } from '@universe-editor/platform'
 import { getOwnerWindow } from '@universe-editor/workbench-ui'
 import type { FlashTarget } from '../../editor/vim/flash/flashTypes.js'
+import type { VimOperatorRange } from '../../editor/vim/vimOperators.js'
 import type { VimMode, VimPosition } from '../../editor/vim/vimTypes.js'
 import type { DomCardTextModel } from './domCardTextModel.js'
 import './cardVim.css'
 
 const FLASH_HIGHLIGHT_NAME = 'acp-card-vim-flash-match'
+const YANK_HIGHLIGHT_NAME = 'acp-card-vim-yank'
+const YANK_CLEAR_MS = 300
 const DEFAULT_LABEL_HEIGHT_PX = 18
 
 interface HighlightLike {
@@ -74,6 +77,9 @@ export interface CardVimOverlay {
     typed: string,
   ): void
   clearFlashTargets(): void
+  /** Briefly mark the range a yank copied; the next `renderState` clears it. */
+  renderYankHighlight(model: DomCardTextModel, target: VimOperatorRange): void
+  clearYankHighlight(): void
   showPrompt(prefixText: string, hintText: string): void
   setPromptHint(hintText: string): void
   focusPrompt(): void
@@ -130,6 +136,7 @@ export function createCardVimOverlay(
   let composing = false
   let suppressingBlur = false
   let disposed = false
+  let yankTimer: ReturnType<typeof setTimeout> | undefined
 
   inputEl.addEventListener('compositionstart', () => {
     composing = true
@@ -196,6 +203,37 @@ export function createCardVimOverlay(
   const clearHighlightRegistry = (): void => {
     const api = resolveHighlightApi(scrollContainer)
     api?.registry.delete(FLASH_HIGHLIGHT_NAME)
+  }
+
+  const clearYankHighlight = (): void => {
+    if (yankTimer !== undefined) {
+      clearTimeout(yankTimer)
+      yankTimer = undefined
+    }
+    const api = resolveHighlightApi(scrollContainer)
+    api?.registry.delete(YANK_HIGHLIGHT_NAME)
+  }
+
+  const renderYankHighlight = (model: DomCardTextModel, target: VimOperatorRange): void => {
+    if (disposed) return
+    clearYankHighlight()
+    const api = resolveHighlightApi(scrollContainer)
+    if (api === null) return
+    const highlight = new api.Highlight()
+    let count = 0
+    for (const range of target.blocks ?? [target.range]) {
+      const domRange = model.toDomRange(range)
+      if (domRange !== null) {
+        highlight.add(domRange)
+        count += 1
+      }
+    }
+    if (count === 0) return
+    api.registry.set(YANK_HIGHLIGHT_NAME, highlight)
+    yankTimer = setTimeout(() => {
+      yankTimer = undefined
+      api.registry.delete(YANK_HIGHLIGHT_NAME)
+    }, YANK_CLEAR_MS)
   }
 
   const renderCursor = (
@@ -348,6 +386,7 @@ export function createCardVimOverlay(
       cursorEl.hidden = true
       labelsEl.replaceChildren()
       clearHighlightRegistry()
+      clearYankHighlight()
       delete overlayEl.dataset.mode
       delete overlayEl.dataset.cursorLine
       delete overlayEl.dataset.cursorColumn
@@ -373,6 +412,8 @@ export function createCardVimOverlay(
     renderCursor,
     renderFlashTargets,
     clearFlashTargets,
+    renderYankHighlight,
+    clearYankHighlight,
     showPrompt,
     setPromptHint,
     focusPrompt,

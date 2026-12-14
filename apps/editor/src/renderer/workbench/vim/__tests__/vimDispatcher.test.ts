@@ -78,6 +78,7 @@ function createVim(overrides: Partial<FakeVim> = {}): FakeVim {
       fake.unsupported.push(key)
     },
     unsupportedKey: undefined,
+    reportYank: () => undefined,
     reportCapsLock: (open) => {
       fake.capsReports.push(open)
     },

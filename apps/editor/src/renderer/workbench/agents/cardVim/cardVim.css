@@ -51,3 +51,7 @@
 ::highlight(acp-card-vim-flash-match) {
   background-color: var(--vscode-editor-findMatchHighlightBackground, rgb(234 179 8 / 35%));
 }
+
+::highlight(acp-card-vim-yank) {
+  background-color: var(--vscode-editor-findMatchHighlightBackground, rgb(234 92 0 / 33%));
+}

@@ -69,6 +69,7 @@ import {
   visualOperatorRange,
   type VimVisualSelection,
 } from '../../editor/vim/vimVisual.js'
+import { createVimYankEvent, createVimYankEventFromRanges } from '../../editor/vim/vimYank.js'
 import { TerminalTextModel, type TerminalBufferLike } from './terminalTextModel.js'
 import type { TerminalVimOverlay } from './terminalVimOverlay.js'
 
@@ -120,7 +121,12 @@ export interface TerminalNormalModeOptions {
   readonly getElement?: (() => HTMLElement | null) | undefined
   readonly vimModeService: Pick<
     IVimModeService,
-    'getEnabled' | 'getMode' | 'setMode' | 'isSurfaceEnabled' | 'reportUnsupportedKey'
+    | 'getEnabled'
+    | 'getMode'
+    | 'setMode'
+    | 'isSurfaceEnabled'
+    | 'reportUnsupportedKey'
+    | 'reportYank'
   >
   readonly inputMethodService?: IVimInputMethodService | undefined
   /** Reads `vim.autoSwitchInputMethod`; defaults to enabled when omitted. */
@@ -132,6 +138,8 @@ export interface TerminalNormalModeOptions {
   readonly writeClipboard?: ((text: string) => void | Promise<void>) | undefined
   /** Reads `vim.useSystemClipboard`; terminal yanks default to the clipboard. */
   readonly readUseSystemClipboard?: (() => boolean) | undefined
+  /** Reads `vim.yankFeedback`; defaults to enabled when omitted. */
+  readonly readYankFeedback?: (() => boolean) | undefined
   /** Reads `vim.terminal.escapeToNormal`; defaults to `auto`. */
   readonly escapeToNormal?: (() => TerminalEscapeToNormal) | undefined
   readonly overlay?: TerminalVimOverlay | undefined
@@ -236,6 +244,7 @@ export class TerminalNormalModeController {
   private _state: VimState = INITIAL_VIM_STATE
   private _cursor: VimPosition = { line: 1, column: 1 }
   private _visual: VimVisualSelection | null = null
+  private _pendingYankTarget: VimOperatorRange | null = null
   private _lastVisual: VimVisualSelection | null = null
   private _desiredColumn: { at: VimPosition; column: number } | null = null
   private _lastFind: { motion: VimFindMotion; char: string } | null = null
@@ -1077,6 +1086,16 @@ export class TerminalNormalModeController {
     if (isVimClipboardRegister(register) || (register === null && useClipboard)) {
       void Promise.resolve(this._options.writeClipboard?.(stored.text)).catch(() => {})
     }
+    if (this._options.readYankFeedback?.() === false) return
+    const yank = createVimYankEvent(stored, register, [target])
+    this._options.vimModeService.reportYank({
+      text: yank.text,
+      register: yank.register,
+      lineCount: yank.lineCount,
+      charCount: yank.charCount,
+      surfaceKey: this._options.surfaceKey,
+    })
+    this._pendingYankTarget = target
   }
 
   private async copyMouseSelection(): Promise<void> {
@@ -1084,6 +1103,18 @@ export class TerminalNormalModeController {
     if (!target.hasSelection()) return
     const text = target.getSelection()
     if (text.length === 0) return
+    if (this._options.readYankFeedback?.() !== false) {
+      // The native selection is gone, so there is no highlight range; the text went
+      // straight to the system clipboard, which is Vim's `"*` register.
+      const yank = createVimYankEventFromRanges({ text, linewise: false }, '*', [])
+      this._options.vimModeService.reportYank({
+        text: yank.text,
+        register: yank.register,
+        lineCount: yank.lineCount,
+        charCount: yank.charCount,
+        surfaceKey: this._options.surfaceKey,
+      })
+    }
     await Promise.resolve(this._options.writeClipboard?.(text)).catch(() => {})
     target.clearSelection()
     this.render()
@@ -1166,6 +1197,7 @@ export class TerminalNormalModeController {
 
   private render(): void {
     if (!this.isNormalMode()) {
+      this._pendingYankTarget = null
       this._options.overlay?.clear()
       this.reportPending()
       return
@@ -1176,6 +1208,9 @@ export class TerminalNormalModeController {
     const atBottom = active.viewportY + Math.max(1, this._options.target.rows) >= length
     this._followOutput = this.getCursor().line >= length && atBottom
     this._options.overlay?.render(this.getCursor(), this._state.mode, this._visual, model)
+    const pendingYank = this._pendingYankTarget
+    this._pendingYankTarget = null
+    if (pendingYank !== null) this._options.overlay?.flashYank?.(pendingYank, model)
     this.reportPending()
     this._options.onSubModeChange?.(this._state.mode)
   }

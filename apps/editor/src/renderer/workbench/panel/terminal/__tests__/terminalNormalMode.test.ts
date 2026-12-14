@@ -74,6 +74,7 @@ function fakeVimService(enabled = true) {
       modes.set(key, mode)
     }),
     reportUnsupportedKey: vi.fn(),
+    reportYank: vi.fn(),
   }
 }
 
@@ -110,6 +111,7 @@ function makeController(
     escapeToNormal?: () => TerminalEscapeToNormal
     search?: TerminalSearchActions
     useClipboard?: () => boolean
+    readYankFeedback?: () => boolean
     onSubModeChange?: (mode: VimMode) => void
   } = {},
 ) {
@@ -141,6 +143,9 @@ function makeController(
     writeClipboard,
     ...(overrides.useClipboard !== undefined
       ? { readUseSystemClipboard: overrides.useClipboard }
+      : {}),
+    ...(overrides.readYankFeedback !== undefined
+      ? { readYankFeedback: overrides.readYankFeedback }
       : {}),
     ...(overrides.onSubModeChange !== undefined
       ? { onSubModeChange: overrides.onSubModeChange }
@@ -447,14 +452,37 @@ describe('TerminalNormalModeController yank', () => {
 
     expect(writeClipboard).toHaveBeenCalledWith('alpha beta\n')
     expect(vim.modes.get('terminal:t1')).toBe('terminal-normal')
+    expect(vim.reportYank).toHaveBeenCalledWith({
+      text: 'alpha beta\n',
+      register: null,
+      lineCount: 1,
+      charCount: 10,
+      surfaceKey: 'terminal:t1',
+    })
   })
 
   it('yw yanks from the cursor to the next word', () => {
-    const { controller, writeClipboard } = setup()
+    const { controller, vim, writeClipboard } = setup()
 
     press(controller, ['y', 'w'])
 
     expect(writeClipboard).toHaveBeenCalledWith('alpha ')
+    expect(vim.reportYank).toHaveBeenCalledWith(
+      expect.objectContaining({ text: 'alpha ', lineCount: 1, charCount: 6 }),
+    )
+  })
+
+  it('skips the yank summary when vim.yankFeedback is off', () => {
+    const terminal = terminalWith(LINES)
+    const { controller, vim } = makeController({
+      terminal,
+      readYankFeedback: () => false,
+    })
+    controller.enterNormalMode()
+
+    press(controller, ['y', 'y'])
+
+    expect(vim.reportYank).not.toHaveBeenCalled()
   })
 
   it('keeps yank respects vim.useSystemClipboard=false for the unnamed register', () => {
@@ -474,6 +502,7 @@ describe('TerminalNormalModeController yank', () => {
 
     expect(vim.reportUnsupportedKey).toHaveBeenCalledWith('dd')
     expect(writeClipboard).not.toHaveBeenCalled()
+    expect(vim.reportYank).not.toHaveBeenCalled()
     expect(controller.getMode()).toBe('normal')
   })
 
@@ -499,12 +528,19 @@ describe('TerminalNormalModeController yank', () => {
   })
 
   it('copies a mouse selection on y when nothing is pending', () => {
-    const { controller, terminal, writeClipboard } = setup()
+    const { controller, terminal, vim, writeClipboard } = setup()
     terminal.select('gamma')
 
     press(controller, 'y')
 
     expect(writeClipboard).toHaveBeenCalledWith('gamma')
+    expect(vim.reportYank).toHaveBeenCalledWith({
+      text: 'gamma',
+      register: '*',
+      lineCount: 1,
+      charCount: 5,
+      surfaceKey: 'terminal:t1',
+    })
   })
 })
 
@@ -538,6 +574,9 @@ describe('TerminalNormalModeController Visual', () => {
     press(controller, ['v', 'e', 'y'])
 
     expect(writeClipboard).toHaveBeenCalledWith('alpha')
+    expect(vim.reportYank).toHaveBeenCalledWith(
+      expect.objectContaining({ text: 'alpha', lineCount: 1, charCount: 5 }),
+    )
     expect(controller.getMode()).toBe('normal')
     expect(controller.getVisual()).toBeNull()
     expect(vim.modes.get('terminal:t1')).toBe('terminal-normal')

@@ -380,6 +380,108 @@ describe('VimModeService', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 
+  it('shows a yank summary for ~1.5s and resets the timer on repeated yanks', () => {
+    vi.useFakeTimers()
+    cleanups.push(() => vi.useRealTimers())
+    const { service, status } = create()
+    service.activateSurface(EDITOR)
+    const yank = () => status.records.filter((record) => record.entry['id'] === 'vim-yank')
+
+    service.reportYank({
+      text: 'alpha\n',
+      register: null,
+      lineCount: 1,
+      charCount: 5,
+      surfaceKey: EDITOR.surfaceKey,
+    })
+    expect(yank()[0]?.entry).toMatchObject({
+      text: 'Yanked 1 line · 5 chars · "0',
+      tooltip: 'alpha',
+    })
+
+    vi.advanceTimersByTime(1000)
+    service.reportYank({
+      text: 'beta\ngamma\n',
+      register: 'a',
+      lineCount: 2,
+      charCount: 9,
+      surfaceKey: EDITOR.surfaceKey,
+    })
+    expect(yank().at(-1)?.entry).toMatchObject({ text: 'Yanked 2 lines · 9 chars · "a' })
+    vi.advanceTimersByTime(1499)
+    expect(yank().at(-1)?.disposed).toBe(false)
+    vi.advanceTimersByTime(1)
+    expect(yank().at(-1)?.disposed).toBe(true)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('ignores yank summaries when hidden, disabled or for another surface', () => {
+    const yankOf = (status: ReturnType<typeof createStatusBar>) =>
+      status.records.find((record) => record.entry['id'] === 'vim-yank')
+
+    const hidden = create({ 'vim.enabled': true, 'vim.showStatusBar': false })
+    hidden.service.activateSurface(EDITOR)
+    hidden.service.reportYank({
+      text: 'a',
+      register: null,
+      lineCount: 1,
+      charCount: 1,
+      surfaceKey: EDITOR.surfaceKey,
+    })
+    expect(hidden.status.records).toHaveLength(0)
+
+    const disabled = create({ 'vim.enabled': true, 'vim.yankFeedback': false })
+    disabled.service.activateSurface(EDITOR)
+    disabled.service.reportYank({
+      text: 'a',
+      register: null,
+      lineCount: 1,
+      charCount: 1,
+      surfaceKey: EDITOR.surfaceKey,
+    })
+    expect(yankOf(disabled.status)).toBeUndefined()
+
+    const otherSurface = create()
+    otherSurface.service.activateSurface(EDITOR)
+    otherSurface.service.reportYank({
+      text: 'a',
+      register: null,
+      lineCount: 1,
+      charCount: 1,
+      surfaceKey: 'terminal:1',
+    })
+    expect(yankOf(otherSurface.status)).toBeUndefined()
+  })
+
+  it('clears the yank summary when the active surface changes or the config turns it off', () => {
+    const { service, status, config } = create()
+    service.activateSurface(EDITOR)
+    const yank = () => status.records.find((record) => record.entry['id'] === 'vim-yank')
+    service.reportYank({
+      text: 'alpha\n',
+      register: null,
+      lineCount: 1,
+      charCount: 5,
+      surfaceKey: EDITOR.surfaceKey,
+    })
+    expect(yank()?.disposed).toBe(false)
+
+    service.activateSurface({ ...EDITOR, surfaceKey: 'editor:2:1', id: 'editor:2:1' })
+    expect(yank()?.disposed).toBe(true)
+
+    service.activateSurface(EDITOR)
+    service.reportYank({
+      text: 'alpha\n',
+      register: null,
+      lineCount: 1,
+      charCount: 5,
+      surfaceKey: EDITOR.surfaceKey,
+    })
+    config.set('vim.yankFeedback', false)
+    config.fire('vim.yankFeedback')
+    expect(yank()?.disposed).toBe(true)
+  })
+
   it('clears feedback and which-key when the active surface changes', () => {
     const { service } = create()
     service.activateSurface(EDITOR)

@@ -175,7 +175,7 @@
 - 命令面板执行「切换 Vim 模式」（命令 id `workbench.action.toggleVimMode`）；
 - 点击状态栏右侧的模式图标（悬停显示当前模式，点击即切换开关）。
 
-任一窗口有 Vim surface 持有焦点时，状态栏显示当前模式文字：`NORMAL` / `INSERT` / `VISUAL` / `V-LINE` / `V-BLOCK`，终端 Normal 显示 `NORMAL`（Visual 子模式显示 `VISUAL` / `V-LINE`）。Caps Lock 开启且当前不是 Insert 模式时，模式文字旁还会显示 `CAPS`：普通模式命令不受 Caps Lock 影响，要输入大写命令用 `Shift`（例如 CapsLock 下 `Shift+J` 仍是合并行）；Insert 模式仍按系统大小写输入。紧挨着有一个反馈条目：显示已输入但尚未完成的按键（如 `"a2d`、`g`、`3gg`、`<Space>w`），以及按下没有映射的键时短暂出现的 `Unsupported: <键>`。不需要这些可把 `vim.showStatusBar` 设为 `false`。关闭 `vim.enabled` 会立即恢复所有界面的普通键位。
+任一窗口有 Vim surface 持有焦点时，状态栏显示当前模式文字：`NORMAL` / `INSERT` / `VISUAL` / `V-LINE` / `V-BLOCK`，终端 Normal 显示 `NORMAL`（Visual 子模式显示 `VISUAL` / `V-LINE`）。Caps Lock 开启且当前不是 Insert 模式时，模式文字旁还会显示 `CAPS`：普通模式命令不受 Caps Lock 影响，要输入大写命令用 `Shift`（例如 CapsLock 下 `Shift+J` 仍是合并行）；Insert 模式仍按系统大小写输入。紧挨着有一个反馈条目：显示已输入但尚未完成的按键（如 `"a2d`、`g`、`3gg`、`<Space>w`），以及按下没有映射的键时短暂出现的 `Unsupported: <键>`。完成一次复制（`y` / `yy` / `yw` / Visual `y` 等）后，状态栏还会短暂显示 `已复制 N 行 · M 字符 · "0` 这类摘要，悬停可预览复制内容（最多 8 行 / 240 字符），同时编辑器、终端或 Chat 卡片会短暂高亮刚复制的范围。不需要这些可把 `vim.showStatusBar` 设为 `false`；只想关掉复制反馈可设 `vim.yankFeedback: false`。关闭 `vim.enabled` 会立即恢复所有界面的普通键位。
 
 可以按界面单独关闭：`vim.surfaces.lists`（树 / 列表 / Markdown 预览 / 文档中心 / 发行说明 / 扩展详情 README）、`vim.surfaces.menus`（菜单）、`vim.surfaces.overlays`（浮层 / 选择器 / 通知中心）、`vim.surfaces.tabs`（编辑器标签栏）、`vim.surfaces.activityBar`（ActivityBar 与视图容器标题）、`vim.surfaces.terminalNormalMode`（终端 Normal Mode）、`vim.surfaces.editor`（编辑器文本、Chat 输入框、Output 面板与空白编辑区）、`vim.surfaces.fallback`（工作台兜底：图片预览等没有专属界面的焦点位置仍可用 leader 与 `Ctrl+O` / `Ctrl+I` 前进后退，局部键位不受影响）。
 
@@ -245,7 +245,7 @@
 
 **文本对象**（跟在 `d` `y` `c` `>` `<` `g~` `gu` `gU` 或 Visual 之后）：`i` 取内部、`a` 取包含分隔符 / 空白的外部——`w` `W`（词）、`"` `'` `` ` ``（引号）、`(` `)` `b`（圆括号）、`[` `]`、`{` `}` `B`（花括号）、`<` `>`、`p`（段落）、`t`（HTML / XML 标签块）。例如 `ci(`、`da"`、`yip`、`vi{`。引号对象与 Vim 一致：光标在两个引号串之间时取「光标前最近的引号」开头的那一段；光标前没有引号时取其后第一对；行内的 `\"` 转义引号不算。
 
-**寄存器**：`"{名字}` 放在 `d` / `y` / `c` / `p` 之前选择寄存器。`""` 是默认寄存器，`"0` 是最近一次复制（删除不会覆盖它），`"a`–`"z` 是具名寄存器（大写 `"A` 表示追加），`"_` 是黑洞（丢弃），`"+` / `"*` 是系统剪贴板。不指定寄存器的删除 / 修改若跨行（或删整行），内容进编号寄存器 `"1`–`"9`（`"1` 最新，旧的依次后移）；不跨行的小删除进 `"-`。（Vim 里 `d%` `d/` `dn` `d{` 等恒用 `"1` 的特例未实现。）`vim.useSystemClipboard` 设为 `true` 后，默认寄存器与系统剪贴板互通。开启 `vim.deleteCharToBlackHole` 后，Normal 模式下未显式选择寄存器的 `x` / `X` / `Delete` 等价于使用黑洞寄存器 `"_`，不会覆盖无名、编号或小删除寄存器；`"a`、`"+` 等显式寄存器仍照常写入。从系统剪贴板粘贴是异步的：等待期间如果光标移动或内容变了，这次粘贴会被放弃，不会粘到错误位置。
+**寄存器**：`"{名字}` 放在 `d` / `y` / `c` / `p` 之前选择寄存器。`""` 是默认寄存器，`"0` 是最近一次复制（删除不会覆盖它），`"a`–`"z` 是具名寄存器（大写 `"A` 表示追加），`"_` 是黑洞（丢弃），`"+` / `"*` 是系统剪贴板。不指定寄存器的删除 / 修改若跨行（或删整行），内容进编号寄存器 `"1`–`"9`（`"1` 最新，旧的依次后移）；不跨行的小删除进 `"-`。（Vim 里 `d%` `d/` `dn` `d{` 等恒用 `"1` 的特例未实现。）`vim.useSystemClipboard` 设为 `true` 后，默认寄存器与系统剪贴板互通。开启 `vim.deleteCharToBlackHole` 后，Normal 模式下未显式选择寄存器的 `x` / `X` / `Delete` 等价于使用黑洞寄存器 `"_`，不会覆盖无名、编号或小删除寄存器；`"a`、`"+` 等显式寄存器仍照常写入。从系统剪贴板粘贴是异步的：等待期间如果光标移动或内容变了，这次粘贴会被放弃，不会粘到错误位置。复制成功后会短暂显示反馈：状态栏摘要（行数 / 字符数 / 目标寄存器，悬停可预览内容）与拷贝范围高亮；`vim.yankFeedback` 设为 `false` 可关闭。
 
 **折叠**：
 
@@ -362,7 +362,7 @@ Markdown 预览、文档中心、发行说明、扩展详情 README 与 AI 聊�
 
 Chat 时间线（焦点在时间线而非输入框时）：`j` / `k` 上下滚动时间线（只移动视图、不改变选中卡片；选行用 `Alt+J` / `Alt+K`）、`h` / `l` 折叠层级出 / 入、`gg` / `G` 首 / 末（忽略数字）、`Ctrl+D` / `Ctrl+U` 翻页、`Ctrl+E` / `Ctrl+Y` 细滚一行、`zo` / `zc` / `za` 或 `Enter` / `o` 展开折叠、`m` 打开当前卡片右键菜单、`yy` 复制当前行文本；`i` 把焦点送回输入框，`a` / `e` 跳到时间线顶部 / 底部。输入框本身保持普通输入，且没有通用右键菜单：Normal 下按 `m` 会提示 `Unsupported: m`。
 
-**卡片内 Vim（在聚焦卡片上按 `n` / `s` / `v` / `V` 切入）**：`n` 直接进入卡片光标态（Normal），不打开 Flash；按 `s` 切入当前卡片并立即打开 Flash 搜索（输入字符 → `Tab` 冻结标签 → 敲标签直达，或 `Enter` 跳第 `count` 个；`Backspace` 回退输入、`Esc` 取消）；`v` 直接进入字符级 Visual、`V` 进入行级 Visual 并立即开始选择。卡片内支持 `h` / `j` / `k` / `l`、`w` / `b` / `e`、`0` / `^` / `$`、`gg` / `G`、`f` / `F` / `t` / `T` + `;` / `,`、`{` / `}`、`%`、`H` / `M` / `L`、翻页、文本对象（`iw`、`` i` ``、`i"`、`i(`、`ip` 等）、`o` 换端、`gv` 重选；Visual 下再按 `s` 用标签扩展选区。`y` / `Y`（或 Normal 下 `y{motion}` / `yiw` / `yy` / `yr`）复制到剪贴板与 Vim 寄存器后**留在卡片光标态**（停在选区起点），再按 `Esc` 退回时间线列表；`m`（或 `Shift+F10` / `ContextMenu`）在选区处打开右键菜单并保持选区，`Esc` 逐层回退：Flash → Visual → 卡片光标态 → 时间线列表。写命令（`d` / `c` / `p` / `i` 等）在卡片内不可用，会提示 `Unsupported` 且不改动消息内容。
+**卡片内 Vim（在聚焦卡片上按 `n` / `s` / `v` / `V` 切入）**：`n` 直接进入卡片光标态（Normal），不打开 Flash；按 `s` 切入当前卡片并立即打开 Flash 搜索（输入字符 → `Tab` 冻结标签 → 敲标签直达，或 `Enter` 跳第 `count` 个；`Backspace` 回退输入、`Esc` 取消）；`v` 直接进入字符级 Visual、`V` 进入行级 Visual 并立即开始选择。卡片内支持 `h` / `j` / `k` / `l`、`w` / `b` / `e`、`0` / `^` / `$`、`gg` / `G`、`f` / `F` / `t` / `T` + `;` / `,`、`{` / `}`、`%`、`H` / `M` / `L`、翻页、文本对象（`iw`、`` i` ``、`i"`、`i(`、`ip` 等）、`o` 换端、`gv` 重选；Visual 下再按 `s` 用标签扩展选区。`y` / `Y`（或 Normal 下 `y{motion}` / `yiw` / `yy` / `yr`）复制到剪贴板与 Vim 寄存器后**留在卡片光标态**（停在选区起点），状态栏短暂显示复制摘要并高亮刚复制的范围，再按 `Esc` 退回时间线列表；`m`（或 `Shift+F10` / `ContextMenu`）在选区处打开右键菜单并保持选区，`Esc` 逐层回退：Flash → Visual → 卡片光标态 → 时间线列表。写命令（`d` / `c` / `p` / `i` 等）在卡片内不可用，会提示 `Unsupported` 且不改动消息内容。
 
 ### 输出面板（Output）
 
@@ -456,12 +456,12 @@ Panel / 辅助侧边栏的**标签式**容器标题聚焦时：`h` / `l` 切换�
 | 当前行置顶 / 居中 / 置底 | `zt` / `zz` / `zb` |
 | 跳到第 N 行 | `NG`（或 `Ngg`） |
 | 字符级 / 行级选择 | `v` / `V`（`o` 换端、`gv` 重选） |
-| 复制 | `y`（`yy`、`yw`、`y$`、`yiw`、`yap`、选择中 `y`）；复制后留在 Normal |
+| 复制 | `y`（`yy`、`yw`、`y$`、`yiw`、`yap`、选择中 `y`）；复制后留在 Normal，状态栏短暂显示摘要并高亮刚复制的范围 |
 | 搜索 | `/` 向下、`?` 向上、`n` / `N` 继续、`*` / `#` 搜索光标下单词 |
 | 打开右键菜单 | `m`（终端左上角的 Copy / Paste 菜单，方向键选择、`Enter` 执行、`Esc` 关闭） |
 | 退出 Normal 回到 shell | `i`、`a`、`q` |
 
-Normal Mode 是只读的：写命令（`d`、`c`、`p`、`x` 等）会提示不支持，不会发给 shell；未映射的控制组合与功能键（如 `Ctrl+C`）仍照常发给 shell。鼠标单击终端内容会把光标定位到点击处；拖动仍走终端原生选择，按 `y` 复制选中文本。
+Normal Mode 是只读的：写命令（`d`、`c`、`p`、`x` 等）会提示不支持，不会发给 shell；未映射的控制组合与功能键（如 `Ctrl+C`）仍照常发给 shell。鼠标单击终端内容会把光标定位到点击处；拖动仍走终端原生选择，按 `y` 复制选中文本（同样显示状态栏摘要）。
 
 搜索框在终端右上角打开，输入时实时预览并定位（从光标位置向后 / 向前开始），`Enter` 接受并关闭、`Esc` 取消并回到原光标。关闭搜索框会清除匹配高亮与内部选区，之后仍可用 `n` / `N` 继续；`*` / `#` 搜索光标下的**整词**（与编辑器一致）。搜索框失焦（点击终端或其它界面）会自动取消搜索。
 
@@ -498,7 +498,8 @@ Normal Mode 是只读的：写命令（`d`、`c`、`p`、`x` 等）会提示不�
 | 配置 | 默认值 | 说明 |
 | --- | --- | --- |
 | `vim.enabled` | `false` | 全局开关。关闭后所有 Vim surface 恢复普通键位 |
-| `vim.showStatusBar` | `true` | 状态栏显示当前 surface 的模式文字与待定键反馈 |
+| `vim.showStatusBar` | `true` | 状态栏显示当前 surface 的模式文字、待定键反馈与 yank 摘要 |
+| `vim.yankFeedback` | `true` | Vim 复制（yank）成功后短暂显示状态栏摘要（行数 / 字符数 / 目标寄存器，悬停预览内容）并高亮拷贝范围；摘要仍受 `vim.showStatusBar` 控制 |
 | `vim.autoSwitchInputMethod` | `true` | Normal / 终端 Normal 时切英文输入法，Insert 恢复（终端另有聚焦与 Normal→Insert 的一次性切换）；仅 Windows 生效 |
 | `vim.flash.englishInputMethod` | `true` | 在 `vim.autoSwitchInputMethod` 开启时，flash pattern 框（`s` / 操作符后 `r`）进入时默认英文输入法；框内可手动切换，但选择不会被记住。关闭后框内恢复进入 Normal 前的输入法；修改只影响之后打开的框 |
 | `vim.searchCaseSensitivity` | `smart` | 编辑器 `/` 与 `?` 搜索的大小写策略：`smart` / `sensitive` / `insensitive` |

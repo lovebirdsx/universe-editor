@@ -576,6 +576,7 @@ export function createVimModeServiceFake() {
     },
     setPendingKeys: vi.fn(),
     reportUnsupportedKey: vi.fn(),
+    reportYank: vi.fn(),
     setEditorSubMode: vi.fn(),
     isSurfaceEnabled: () => true,
     getUserKeymap: () => [],

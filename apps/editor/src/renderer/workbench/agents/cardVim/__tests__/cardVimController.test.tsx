@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render } from '@testing-library/react'
 import { getVimRegister, resetVimRegisterForTests } from '../../../editor/vim/vimRegisters.js'
 import {
@@ -38,7 +38,7 @@ describe('createCardVimController', () => {
     window.getSelection()?.removeAllRanges()
   })
 
-  function mountFixture() {
+  function mountFixture(options: { readYankFeedback?: () => boolean } = {}) {
     const { container } = render(
       <div data-testid="scroll-host" tabIndex={-1}>
         <article data-timeline-key="m:1">
@@ -61,6 +61,13 @@ describe('createCardVimController', () => {
     const unsupportedKeys: string[] = []
     const subModes: string[] = []
     const anchors: CardContextMenuAnchor[] = []
+    const yankSummaries: {
+      text: string
+      register: string | null
+      lineCount: number
+      charCount: number
+      surfaceKey?: string
+    }[] = []
 
     const controller = createCardVimController({
       scrollContainer,
@@ -73,6 +80,12 @@ describe('createCardVimController', () => {
       writeClipboard: (text) => {
         clipboardWrites.push(text)
       },
+      onYank: (summary) => {
+        yankSummaries.push(summary)
+      },
+      ...(options.readYankFeedback === undefined
+        ? {}
+        : { readYankFeedback: options.readYankFeedback }),
       onUnsupportedKey: (key) => {
         unsupportedKeys.push(key)
       },
@@ -93,6 +106,7 @@ describe('createCardVimController', () => {
       unsupportedKeys,
       subModes,
       anchors,
+      yankSummaries,
     }
   }
 
@@ -150,8 +164,69 @@ describe('createCardVimController', () => {
     controller.dispose()
   })
 
+  it('does not report a yank when vim.yankFeedback is off', () => {
+    const { cardBody, controller, yankSummaries, clipboardWrites } = mountFixture({
+      readYankFeedback: () => false,
+    })
+
+    controller.enter('m:1', cardBody, 'normal')
+    sendKeys(controller, 'yy')
+
+    expect(clipboardWrites).toEqual(['Alpha targetOne middle targetTwo omega\n'])
+    expect(yankSummaries).toEqual([])
+    controller.dispose()
+  })
+
+  it('does not report refused write commands', () => {
+    const { cardBody, controller, unsupportedKeys, yankSummaries } = mountFixture()
+
+    controller.enter('m:1', cardBody, 'normal')
+    sendKeys(controller, 'dd')
+
+    expect(unsupportedKeys).toEqual(['dd'])
+    expect(yankSummaries).toEqual([])
+    controller.dispose()
+  })
+
+  it('paints and clears the yank highlight through CSS.highlights', () => {
+    vi.useFakeTimers()
+    const registry = { set: vi.fn(), delete: vi.fn() }
+    class FakeHighlight {
+      readonly ranges: Range[] = []
+      add(range: Range): void {
+        this.ranges.push(range)
+      }
+    }
+    const cssDescriptor = Object.getOwnPropertyDescriptor(window, 'CSS')
+    const highlightDescriptor = Object.getOwnPropertyDescriptor(window, 'Highlight')
+    Object.defineProperty(window, 'CSS', {
+      value: { ...(window.CSS ?? {}), highlights: registry },
+      configurable: true,
+    })
+    Object.defineProperty(window, 'Highlight', { value: FakeHighlight, configurable: true })
+    try {
+      const { cardBody, controller } = mountFixture()
+      controller.enter('m:1', cardBody, 'normal')
+      sendKeys(controller, 'yy')
+
+      expect(registry.set).toHaveBeenCalledWith('acp-card-vim-yank', expect.any(FakeHighlight))
+      const highlight = registry.set.mock.calls[0]?.[1] as FakeHighlight
+      expect(highlight.ranges.length).toBeGreaterThan(0)
+
+      vi.advanceTimersByTime(300)
+      expect(registry.delete).toHaveBeenCalledWith('acp-card-vim-yank')
+      controller.dispose()
+    } finally {
+      if (cssDescriptor === undefined) delete (window as { CSS?: unknown }).CSS
+      else Object.defineProperty(window, 'CSS', cssDescriptor)
+      if (highlightDescriptor === undefined) delete (window as { Highlight?: unknown }).Highlight
+      else Object.defineProperty(window, 'Highlight', highlightDescriptor)
+      vi.useRealTimers()
+    }
+  })
+
   it('selects text with motions, text objects, `o` swap, Flash `s` in Visual, yanks to clipboard staying in card Normal, and supports `gv`', () => {
-    const { scrollContainer, cardBody, controller, clipboardWrites } = mountFixture()
+    const { scrollContainer, cardBody, controller, clipboardWrites, yankSummaries } = mountFixture()
 
     controller.enter('m:1', cardBody, 'normal')
     // Move to `targetOne` (word 2 on line 1) and select inner word.
@@ -183,6 +258,15 @@ describe('createCardVimController', () => {
     sendKey(controller, 'y')
     expect(clipboardWrites).toEqual(['targetOne middle t'])
     expect(getVimRegister()?.text).toBe('targetOne middle t')
+    expect(yankSummaries).toEqual([
+      {
+        text: 'targetOne middle t',
+        register: null,
+        lineCount: 1,
+        charCount: 18,
+        surfaceKey: 'editor:chat-card:s1',
+      },
+    ])
     expect(controller.active).toBe(true)
     expect(controller.mode).toBe('normal')
     expect(controller.cursor).toEqual({ line: 1, column: 7 })

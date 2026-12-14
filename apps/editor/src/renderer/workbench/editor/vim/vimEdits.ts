@@ -32,7 +32,7 @@ import {
   type VimOperatorHost,
   type VimOperatorRange,
 } from './vimOperators.js'
-import { setVimRegister, type VimRegisterContent } from './vimRegisters.js'
+import { setVimRegister, type VimRegisterContent, type VimRegisterOrigin } from './vimRegisters.js'
 import {
   caretSelection,
   dedupePositions,
@@ -65,6 +65,7 @@ import {
 } from './vimTypes.js'
 import { blockInsertPositions, orderedEnds, visualOperatorRange } from './vimVisual.js'
 import type { VimVisualSelection } from './vimVisual.js'
+import { createVimYankEvent, createVimYankEventFromRanges, type VimYankEvent } from './vimYank.js'
 
 export interface VimEditsOptions {
   readonly editor: VimEditor
@@ -76,6 +77,8 @@ export interface VimEditsOptions {
   readonly setMode: (mode: VimMode) => void
   /** A register was written; `register` is the `"x` the user chose (null = none). Mirrors it to the clipboard. */
   readonly onRegisterWrite?: (content: VimRegisterContent, register: string | null) => void
+  /** A yank actually wrote a register (not a delete/change, black hole, or empty range). */
+  readonly onYank?: (event: VimYankEvent) => void
   /** The outermost closed fold covering a line: line-wise commands take it whole (`dd` on a fold header). */
   readonly closedFoldAt?: (line: number) => { readonly start: number; readonly end: number } | null
   /** Fold-aware row counting, so `3dd` / `dj` count a closed fold as one row. */
@@ -255,6 +258,7 @@ export function createVimEdits(options: VimEditsOptions): VimEdits {
     setCursors,
     setMode,
     onRegisterWrite,
+    onYank,
     closedFoldAt,
     createScreenOps,
   } = options
@@ -276,10 +280,11 @@ export function createVimEdits(options: VimEditsOptions): VimEdits {
   function writeRegister(
     content: VimRegisterContent,
     register: string | null,
-    origin: 'yank' | 'delete',
-  ): void {
+    origin: VimRegisterOrigin,
+  ): VimRegisterContent | null {
     const stored = setVimRegister(content, register, origin)
     if (stored !== null) onRegisterWrite?.(stored, register)
+    return stored
   }
 
   /** Rewrite each range through `fn` in one undo step. */
@@ -302,10 +307,17 @@ export function createVimEdits(options: VimEditsOptions): VimEdits {
     if (cursorAt !== null) editor.setPosition(toMonaco(clampNormalPosition(model, cursorAt)), 'vim')
   }
 
-  function createHost(model: VimTextModel, register: string | null): VimOperatorHost {
+  function createHost(
+    model: VimTextModel,
+    register: string | null,
+    onWrite?: (content: VimRegisterContent, origin: VimRegisterOrigin) => void,
+  ): VimOperatorHost {
     return {
       model,
-      yank: (content, origin) => writeRegister(content, register, origin),
+      yank: (content, origin) => {
+        const stored = writeRegister(content, register, origin)
+        if (stored !== null) onWrite?.(stored, origin)
+      },
       deleteRange(range, { enterInsert }) {
         if (!isEmptyRange(range)) replaceRange(range, '', enterInsert)
         const start = { line: range.startLineNumber, column: range.startColumn }
@@ -407,9 +419,20 @@ export function createVimEdits(options: VimEditsOptions): VimEdits {
     if (target === null) return false
     const expanded = expandFolds(model, target)
     const origin = getCursor()
-    getVimOperator(operator).apply(createHost(model, register), expanded)
-    if (operator === 'y') landAfterYank(model, expanded, origin)
-    else if (operator === 'd') landAfterLinewiseDelete(model, expanded)
+    const yanked: VimRegisterContent[] = []
+    getVimOperator(operator).apply(
+      createHost(model, register, (stored, writeOrigin) => {
+        if (writeOrigin === 'yank') yanked.push(stored)
+      }),
+      expanded,
+    )
+    if (operator === 'y') {
+      landAfterYank(model, expanded, origin)
+      const stored = yanked[0]
+      if (stored !== undefined) onYank?.(createVimYankEvent(stored, register, [expanded]))
+    } else if (operator === 'd') {
+      landAfterLinewiseDelete(model, expanded)
+    }
     return true
   }
 
@@ -575,9 +598,10 @@ export function createVimEdits(options: VimEditsOptions): VimEdits {
     })
     const content = targets.length > 0 ? multiOperatorContent(model, targets) : null
     if (operator === 'y') {
-      if (content !== null && (content.text !== '' || content.linewise)) {
-        writeRegister(content, register, 'yank')
-      }
+      const stored =
+        content !== null && (content.text !== '' || content.linewise)
+          ? writeRegister(content, register, 'yank')
+          : null
       setCursors(
         scoped.map(({ target, origin }) => ({
           line: target.startLine,
@@ -588,6 +612,7 @@ export function createVimEdits(options: VimEditsOptions): VimEdits {
               : target.range.startColumn,
         })),
       )
+      if (stored !== null) onYank?.(createVimYankEvent(stored, register, targets))
       return true
     }
     if (content !== null && (content.text !== '' || content.linewise)) {
@@ -684,10 +709,11 @@ export function createVimEdits(options: VimEditsOptions): VimEdits {
       linewise: false,
     }
     if (operator === 'y') {
-      writeRegister(content, register, 'yank')
+      const stored = writeRegister(content, register, 'yank')
       setCursors(
         ranges.map((range) => ({ line: range.startLineNumber, column: range.startColumn })),
       )
+      if (stored !== null) onYank?.(createVimYankEventFromRanges(stored, register, ranges))
       return true
     }
     writeRegister(content, register, 'delete')
@@ -1336,7 +1362,10 @@ export function createVimEdits(options: VimEditsOptions): VimEdits {
   ): boolean {
     const model = editor.getModel()
     if (model === null) return false
-    const host = createHost(model, opts.register)
+    const yanked: VimRegisterContent[] = []
+    const host = createHost(model, opts.register, (stored, origin) => {
+      if (origin === 'yank') yanked.push(stored)
+    })
     const target = visualOperatorRange(model, selection, {
       linewise: opts.linewise === true,
       toEol: opts.toEol === true,
@@ -1350,10 +1379,15 @@ export function createVimEdits(options: VimEditsOptions): VimEdits {
         getVimOperator('d').apply(host, target)
         landAfterLinewiseDelete(model, target)
         return true
-      case 'yank':
+      case 'yank': {
         getVimOperator('y').apply(host, target)
         moveCursor(clampNormalPosition(model, startPos))
+        const stored = yanked[0]
+        if (stored !== undefined) {
+          onYank?.(createVimYankEvent(stored, opts.register, [target]))
+        }
         return true
+      }
       case 'change':
         getVimOperator('c').apply(host, target)
         if (target.blocks !== undefined) {

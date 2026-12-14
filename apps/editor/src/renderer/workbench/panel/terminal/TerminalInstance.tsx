@@ -329,6 +329,7 @@ export function TerminalInstance({
             // terminal has no other paste surface, so vim.useSystemClipboard
             // does not gate it.
             readUseSystemClipboard: () => true,
+            readYankFeedback: () => configService?.get<boolean>('vim.yankFeedback') !== false,
             overlay,
             search: searchActions,
             isSearchFocused: () => searchFocusedRef.current,

@@ -6,7 +6,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import type { Terminal } from '@xterm/xterm'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { createTerminalVimOverlay, type TerminalVimColors } from '../terminalVimOverlay.js'
 import { TerminalTextModel } from '../terminalTextModel.js'
 import { FakeTerminal } from './fakeTerminal.js'
@@ -143,6 +143,56 @@ describe('terminal vim overlay', () => {
       width: 3,
       backgroundColor: 'selection-color',
     })
+  })
+
+  it('flashes a yanked row and clears it after 300ms', () => {
+    vi.useFakeTimers()
+    try {
+      const { term, overlay, model } = setup(['alpha', 'beta'])
+      overlay.render({ line: 1, column: 1 }, 'normal', null, model)
+      overlay.flashYank(
+        {
+          range: { startLineNumber: 1, startColumn: 1, endLineNumber: 2, endColumn: 1 },
+          linewise: true,
+          startLine: 1,
+          endLine: 1,
+        },
+        model,
+      )
+
+      const yanked = term.decorations.filter(
+        (decoration) => decoration.backgroundColor === 'selection-color',
+      )
+      expect(yanked).toHaveLength(1)
+      expect(yanked[0]).toMatchObject({ x: 0, width: term.cols })
+      expect(yanked[0]?.disposed).toBe(false)
+
+      vi.advanceTimersByTime(300)
+      expect(yanked[0]?.disposed).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('clears a yank flash on the next render', () => {
+    const { term, overlay, model } = setup(['alpha'])
+    overlay.render({ line: 1, column: 1 }, 'normal', null, model)
+    overlay.flashYank(
+      {
+        range: { startLineNumber: 1, startColumn: 1, endLineNumber: 2, endColumn: 1 },
+        linewise: true,
+        startLine: 1,
+        endLine: 1,
+      },
+      model,
+    )
+    const flashed = term.decorations.find(
+      (decoration) => decoration.backgroundColor === 'selection-color',
+    )
+
+    overlay.render({ line: 1, column: 2 }, 'normal', null, model)
+
+    expect(flashed?.disposed).toBe(true)
   })
 
   it('disposes decorations and ignores render after dispose', () => {

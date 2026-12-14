@@ -579,6 +579,12 @@ export const ZH_CN_MESSAGES: MessageMap = {
   'vim.status.unsupportedTooltip': 'Vim 未绑定该按键',
   'vim.status.pendingTooltip': 'Vim 正在等待后续按键',
   'vim.status.capsLockTooltip': 'Caps Lock 已开启。普通模式命令不受影响；插入模式会输入大写。',
+  'vim.status.yanked': '已复制 {lines} · {chars} · {register}',
+  'vim.status.yankLine': '1 行',
+  'vim.status.yankLines': '{count} 行',
+  'vim.status.yankChar': '1 字符',
+  'vim.status.yankChars': '{count} 字符',
+  'vim.status.yankTooltipEmpty': 'Vim：复制内容为空',
   'vim.whichKey.more': '+{count} 项',
   'vim.whichKey.linewise': '{action}（整行）',
   'vim.whichKey.innerTextObject': '内部文本对象',
@@ -1603,6 +1609,8 @@ export const ZH_CN_MESSAGES: MessageMap = {
     '输入 leader 或编辑器内核的多键前缀（g / z / [ / ]、操作符、i/a 文本对象）后停顿片刻，在屏幕底部列出可继续输入的按键。补全弹窗可见时不显示。',
   'settings.vim.useSystemClipboard.description':
     '编辑器 Vim 的无名寄存器与系统剪贴板同步：y/d/c 写入剪贴板，p/P 从剪贴板粘贴。',
+  'settings.vim.yankFeedback.description':
+    'Vim 复制（yank）成功后，在状态栏短暂显示复制的行数 / 字符数与目标寄存器（悬停可预览内容），并在编辑器中短暂高亮复制的范围。状态栏摘要还受 `vim.showStatusBar` 控制。',
   'settings.vim.deleteCharToBlackHole.description':
     '未显式选择寄存器时，Normal 模式的 `x` / `X`（以及 `Delete`）删除的内容写入黑洞寄存器，不再覆盖无名寄存器、编号寄存器和小删除寄存器；显式指定的寄存器（如 `"a`、`"+`）仍然生效。',
   'settings.vim.flash.enabled.description':

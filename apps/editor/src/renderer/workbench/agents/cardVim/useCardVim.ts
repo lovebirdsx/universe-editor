@@ -146,7 +146,11 @@ export function useCardVim(options: UseCardVimOptions): UseCardVimResult {
       readFlashConfig,
       readUseSystemClipboard: () =>
         configServiceRef.current?.get<boolean>('vim.useSystemClipboard') !== false,
+      readYankFeedback: () => configServiceRef.current?.get<boolean>('vim.yankFeedback') !== false,
       writeClipboard: (text) => writeClipboardText(text),
+      onYank: (summary) => {
+        vimModeServiceRef.current?.reportYank(summary)
+      },
       onPendingKeysChange: (keys) => {
         vimModeServiceRef.current?.setPendingKeys(keys)
       },

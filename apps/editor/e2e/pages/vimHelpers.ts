@@ -60,6 +60,12 @@ export async function feedbackText(page: Page): Promise<string | undefined> {
   return entries.find((entry) => entry.entryId === 'vim-feedback')?.text
 }
 
+/** Text of the transient `vim-yank` entry (line / character count and register). */
+export async function yankText(page: Page): Promise<string | undefined> {
+  const entries = await page.evaluate(() => window.__E2E__!.getStatusBarEntries())
+  return entries.find((entry) => entry.entryId === 'vim-yank')?.text
+}
+
 /** Open `body` as a plain-text file through a real workspace so Monaco's text focus lands. */
 export async function openTextEditor(
   page: Page,

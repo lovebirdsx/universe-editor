@@ -225,6 +225,7 @@ function createVimModeService() {
     getLeader: () => 'space',
     getShowStatusBar: () => true,
     isSurfaceEnabled: () => true,
+    reportYank: vi.fn(),
   }
 }
 
@@ -853,6 +854,78 @@ describe('createVimEditorController', () => {
         text: 'one\n',
       },
     ])
+    controller.dispose()
+  })
+
+  it('reports a linewise yank and briefly highlights the copied range', () => {
+    const { fake, vim, controller } = createNormalHarness(['one', 'two'])
+    vi.useFakeTimers()
+    try {
+      controller.handleKeyDown(key('y'))
+      controller.handleKeyDown(key('y'))
+
+      expect(vim.reportYank).toHaveBeenCalledWith({
+        text: 'one\n',
+        register: null,
+        lineCount: 1,
+        charCount: 3,
+        surfaceKey: 'editor:test',
+      })
+      expect(fake.decorationSets()[0]).toEqual([
+        {
+          range: { startLineNumber: 1, startColumn: 1, endLineNumber: 2, endColumn: 1 },
+          options: { inlineClassName: 'vim-yank-highlight' },
+        },
+      ])
+
+      vi.advanceTimersByTime(320)
+      expect(fake.decorationClears()).toBe(1)
+    } finally {
+      vi.useRealTimers()
+      controller.dispose()
+    }
+  })
+
+  it('reports a charwise yank with its target register', () => {
+    const { vim, controller } = createNormalHarness(['alpha beta'])
+    controller.handleKeyDown(key('"'))
+    controller.handleKeyDown(key('a'))
+    controller.handleKeyDown(key('y'))
+    controller.handleKeyDown(key('w'))
+
+    expect(vim.reportYank).toHaveBeenCalledWith(
+      expect.objectContaining({ text: 'alpha ', register: 'a', lineCount: 1, charCount: 6 }),
+    )
+    controller.dispose()
+  })
+
+  it('does not report deletes, black-hole yanks or empty charwise yanks', () => {
+    const { vim, controller } = createNormalHarness(['one', 'two'])
+    controller.handleKeyDown(key('d'))
+    controller.handleKeyDown(key('d'))
+    controller.handleKeyDown(key('"'))
+    controller.handleKeyDown(key('_'))
+    controller.handleKeyDown(key('y'))
+    controller.handleKeyDown(key('y'))
+    controller.handleKeyDown(key('y'))
+    controller.handleKeyDown(key('0'))
+
+    expect(vim.reportYank).not.toHaveBeenCalled()
+    controller.dispose()
+  })
+
+  it('honours vim.yankFeedback = false', () => {
+    const { fake, vim, controller } = createNormalHarness(['one'], {
+      configService: createFakeConfig({
+        'vim.enabled': true,
+        'vim.yankFeedback': false,
+      }) as never,
+    })
+    controller.handleKeyDown(key('y'))
+    controller.handleKeyDown(key('y'))
+
+    expect(vim.reportYank).not.toHaveBeenCalled()
+    expect(fake.decorationSets()).toEqual([])
     controller.dispose()
   })
 

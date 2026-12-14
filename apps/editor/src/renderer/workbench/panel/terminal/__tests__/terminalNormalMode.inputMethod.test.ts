@@ -42,6 +42,7 @@ function setup() {
       modes.set(key, mode)
     },
     reportUnsupportedKey: vi.fn(),
+    reportYank: vi.fn(),
   }
   const inputMethod = {
     _serviceBrand: undefined,

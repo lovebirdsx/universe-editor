@@ -46,6 +46,12 @@ import {
   replaceLeader,
   type IVimUserKeymapItem,
 } from './vimKeymapMerge.js'
+import {
+  formatVimYankStatus,
+  formatVimYankTooltip,
+  VIM_YANK_DISPLAY_MS,
+  type IVimYankSummary,
+} from './vimYankFeedback.js'
 
 export interface IVimActiveSurface {
   readonly surfaceKey: string
@@ -134,6 +140,12 @@ export interface IVimModeService {
   reportUnsupportedKey(key: string): void
   /** The key currently shown as unsupported-key feedback, or undefined. */
   readonly unsupportedKey: string | undefined
+  /**
+   * Briefly show the result of a yank (line / character count and target register) next to
+   * the mode label. Ignored when Vim, the status bar or `vim.yankFeedback` is off, and when
+   * `surfaceKey` does not match the active surface.
+   */
+  reportYank(summary: IVimYankSummary): void
   /** Caps Lock state reported by the dispatcher; drives the `CAPS` status entry. */
   reportCapsLock(open: boolean): void
   /**
@@ -163,6 +175,7 @@ const VIM_STATUS_ENTRY_ID = 'vim-mode'
 const VIM_STATUS_PRIORITY = 5000
 const VIM_FEEDBACK_ENTRY_ID = 'vim-feedback'
 const VIM_CAPS_ENTRY_ID = 'vim-caps'
+const VIM_YANK_ENTRY_ID = 'vim-yank'
 const UNSUPPORTED_DISPLAY_MS = 1500
 const UNSUPPORTED_THROTTLE_MS = 100
 const DEFAULT_LEADER = 'space'
@@ -194,6 +207,7 @@ const EDITOR_MODE_LABELS: Readonly<Record<VimEditorMode, string>> = {
 export const VIM_SERVICE_CONFIG_KEYS = [
   'vim.enabled',
   'vim.showStatusBar',
+  'vim.yankFeedback',
   'vim.autoSwitchInputMethod',
   'vim.leader',
   'vim.sequenceTimeoutMs',
@@ -324,6 +338,7 @@ export class VimModeService extends Disposable implements IVimModeService {
 
   private _enabled: boolean
   private _showStatusBar = true
+  private _yankFeedbackEnabled = true
   private _leader = DEFAULT_LEADER
   private _sequenceTimeoutMs = DEFAULT_SEQUENCE_TIMEOUT_MS
   private _reservedKeys: readonly string[] = DEFAULT_RESERVED_KEYS
@@ -362,6 +377,9 @@ export class VimModeService extends Disposable implements IVimModeService {
   private _statusEntry: IStatusBarEntryAccessor | undefined
   private _feedbackEntry: IStatusBarEntryAccessor | undefined
   private _capsEntry: IStatusBarEntryAccessor | undefined
+  private _yankSummary: IVimYankSummary | undefined
+  private _yankTimer: ReturnType<typeof setTimeout> | undefined
+  private _yankEntry: IStatusBarEntryAccessor | undefined
 
   constructor(
     @IConfigurationService private readonly _configurationService: IConfigurationService,
@@ -542,6 +560,27 @@ export class VimModeService extends Disposable implements IVimModeService {
     this.syncFeedback()
   }
 
+  reportYank(summary: IVimYankSummary): void {
+    if (!this._enabled || !this._showStatusBar || !this._yankFeedbackEnabled) return
+    const surface = this._activeSurface
+    if (surface === undefined) return
+    if (summary.surfaceKey !== undefined && summary.surfaceKey !== surface.surfaceKey) return
+    if (this._yankTimer !== undefined) clearTimeout(this._yankTimer)
+    this._yankSummary = summary
+    this._yankTimer = setTimeout(() => this.clearYank(), VIM_YANK_DISPLAY_MS)
+    this.syncYankFeedback()
+  }
+
+  private clearYank(): void {
+    if (this._yankTimer !== undefined) {
+      clearTimeout(this._yankTimer)
+      this._yankTimer = undefined
+    }
+    if (this._yankSummary === undefined) return
+    this._yankSummary = undefined
+    this.syncYankFeedback()
+  }
+
   private clearUnsupported(): void {
     if (this._unsupportedTimer !== undefined) clearTimeout(this._unsupportedTimer)
     this._unsupportedTimer = undefined
@@ -554,6 +593,7 @@ export class VimModeService extends Disposable implements IVimModeService {
     this._editorPending = ''
     this._enginePending = ''
     this.clearUnsupported()
+    this.clearYank()
     this.setWhichKey(undefined)
     this.syncFeedback()
   }
@@ -672,6 +712,8 @@ export class VimModeService extends Disposable implements IVimModeService {
     const config = this._configurationService
     this._enabled = config.get<boolean>('vim.enabled') === true
     this._showStatusBar = config.get<boolean>('vim.showStatusBar') !== false
+    this._yankFeedbackEnabled = config.get<boolean>('vim.yankFeedback') !== false
+    if (!this._yankFeedbackEnabled) this.clearYank()
     this._leader = this.readLeader(config.get<unknown>('vim.leader'))
     const timeout = config.get<number>('vim.sequenceTimeoutMs')
     this._sequenceTimeoutMs =
@@ -843,6 +885,33 @@ export class VimModeService extends Disposable implements IVimModeService {
     return this.getMode(surface.surfaceKey, surface.defaultMode) === 'insert'
   }
 
+  private syncYankFeedback(): void {
+    const surface = this._activeSurface
+    const summary = this._yankSummary
+    const visible =
+      this._enabled &&
+      this._showStatusBar &&
+      this._yankFeedbackEnabled &&
+      summary !== undefined &&
+      surface !== undefined &&
+      this.isSurfaceEnabled(surface.kind) &&
+      (summary.surfaceKey === undefined || summary.surfaceKey === surface.surfaceKey)
+    if (!visible) {
+      this._yankEntry?.dispose()
+      this._yankEntry = undefined
+      return
+    }
+    const entry: IStatusBarEntry = {
+      id: VIM_YANK_ENTRY_ID,
+      text: formatVimYankStatus(summary),
+      tooltip: formatVimYankTooltip(summary),
+      alignment: StatusBarAlignment.Right,
+      priority: VIM_STATUS_PRIORITY - 3,
+    }
+    if (this._yankEntry === undefined) this._yankEntry = this._statusBarService.addEntry(entry)
+    else this._yankEntry.update(entry)
+  }
+
   private syncFeedback(): void {
     const text =
       this._unsupported !== undefined
@@ -882,6 +951,7 @@ export class VimModeService extends Disposable implements IVimModeService {
       this._statusEntry = undefined
       this.syncFeedback()
       this.syncCapsIndicator()
+      this.syncYankFeedback()
       return
     }
     const entry = this.statusEntry(surface, this.getMode(surface.surfaceKey, surface.defaultMode))
@@ -889,17 +959,22 @@ export class VimModeService extends Disposable implements IVimModeService {
     else this._statusEntry.update(entry)
     this.syncFeedback()
     this.syncCapsIndicator()
+    this.syncYankFeedback()
   }
 
   override dispose(): void {
     if (this._unsupportedTimer !== undefined) clearTimeout(this._unsupportedTimer)
     this._unsupportedTimer = undefined
+    if (this._yankTimer !== undefined) clearTimeout(this._yankTimer)
+    this._yankTimer = undefined
     this._statusEntry?.dispose()
     this._statusEntry = undefined
     this._feedbackEntry?.dispose()
     this._feedbackEntry = undefined
     this._capsEntry?.dispose()
     this._capsEntry = undefined
+    this._yankEntry?.dispose()
+    this._yankEntry = undefined
     super.dispose()
   }
 }
