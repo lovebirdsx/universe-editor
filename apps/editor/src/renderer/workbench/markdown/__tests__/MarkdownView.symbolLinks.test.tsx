@@ -111,15 +111,30 @@ describe('MarkdownView symbol links', () => {
     expect(container.querySelector('code')?.textContent).toBe('Foo.bar')
   })
 
-  it('keeps prose snippets and bare file names as plain code', () => {
+  it('keeps prose snippets as plain code while bare file names become file links', () => {
     const { container } = renderSymbol('run `pnpm check` then open `package.json`', {
       symbolLinks: true,
     })
     expect(screen.queryByTestId('md-symbol')).toBeNull()
+    expect(screen.getByTestId('md-filepath').textContent).toBe('package.json')
     expect([...container.querySelectorAll('code')].map((el) => el.textContent)).toEqual([
       'pnpm check',
-      'package.json',
     ])
+  })
+
+  it('renders whole-span bare filenames in backticks as file links', () => {
+    renderSymbol('open `a.ts` then `a.ts:196`', { symbolLinks: true })
+    expect([...screen.getAllByTestId('md-filepath')].map((el) => el.textContent)).toEqual([
+      'a.ts',
+      'a.ts:196',
+    ])
+    expect(screen.queryByTestId('md-symbol')).toBeNull()
+  })
+
+  it('still leaves spaced prose in backticks as plain code', () => {
+    const { container } = renderSymbol('open `my file.md`', { symbolLinks: true })
+    expect(screen.queryByTestId('md-filepath')).toBeNull()
+    expect(container.querySelector('code')?.textContent).toBe('my file.md')
   })
 
   it('prefers a directory file path over the symbol branch', () => {

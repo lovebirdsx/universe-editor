@@ -374,6 +374,11 @@ describe('MessageContent', () => {
     expect(container.textContent).toBe(input)
   })
 
+  it('linkifies a bare filename with a line range in agent markdown', () => {
+    renderContent([{ type: 'text', text: 'see StructCodec.ts:166-186 now' }])
+    expect(screen.getByTestId('md-filepath').textContent).toBe('StructCodec.ts:166-186')
+  })
+
   describe('variant="plain" (user messages)', () => {
     it('renders markdown syntax verbatim without inline formatting', () => {
       const { container } = renderPlain([{ type: 'text', text: 'a **bold** and *em* text' }])
@@ -553,6 +558,13 @@ describe('MessageContent', () => {
       expect(plain.textContent).toBe('check /home/user/src/foo.ts:10:5 please')
       const link = screen.getByTestId('md-filepath')
       expect(link.textContent).toBe('/home/user/src/foo.ts:10:5')
+    })
+
+    it('linkifies a bare filename with a line range', () => {
+      renderPlain([{ type: 'text', text: 'see StructCodec.ts:166-186 now' }])
+      const plain = screen.getByTestId('acp-plaintext')
+      expect(plain.textContent).toBe('see StructCodec.ts:166-186 now')
+      expect(screen.getByTestId('md-filepath').textContent).toBe('StructCodec.ts:166-186')
     })
 
     it('keeps XML closing tags literal while linking the embedded path', () => {

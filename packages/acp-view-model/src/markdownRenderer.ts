@@ -101,6 +101,12 @@ export type MdInline =
   | { readonly type: 'link'; readonly href: string; readonly children: readonly MdInline[] }
   | {
       readonly type: 'filepath'
+      /**
+       * Original matched text, including an `@` prefix or a parenthesized
+       * location (`a.ts(12,5)`). Inert contexts render this verbatim instead of
+       * rebuilding it from path/line/col, which would drop those forms.
+       */
+      readonly full: string
       readonly path: string
       readonly line?: number
       readonly col?: number
@@ -920,6 +926,7 @@ export function parseInline(text: string, options?: ParseMarkdownOptions): reado
       flush()
       out.push({
         type: 'filepath',
+        full: fp.full,
         path: fp.path,
         ...(fp.line !== undefined ? { line: fp.line } : {}),
         ...(fp.col !== undefined ? { col: fp.col } : {}),

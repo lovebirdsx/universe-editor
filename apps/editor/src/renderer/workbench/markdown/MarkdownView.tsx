@@ -652,6 +652,7 @@ function InlineNode({ node }: { node: MdInline }): ReactNode {
     case 'filepath':
       return (
         <FilePathLink
+          full={node.full}
           path={node.path}
           {...(node.line !== undefined ? { line: node.line } : {})}
           {...(node.col !== undefined ? { col: node.col } : {})}
@@ -682,9 +683,10 @@ function InlineImage({ src, alt }: { src: string; alt: string }) {
 
 // In preview surfaces, inline code that is exactly `[label](href)` renders as
 // the same safe link the normal markdown parser would emit. Inline code that is
-// exactly one file path also becomes a clickable monospace link (the common
-// case: agents/docs wrap paths in backticks). Anything else stays a plain
-// `<code>` so prose and snippets are unaffected.
+// exactly one file path (or a whole-span bare filename such as `package.json`)
+// also becomes a clickable monospace link (the common case: agents/docs wrap
+// paths in backticks). Anything else stays a plain `<code>` so prose and
+// snippets are unaffected.
 function InlineCode({ text }: { text: string }) {
   const openFileLink = useContext(FileLinkContext)
   const openSymbolLink = useContext(SymbolLinkContext)
@@ -700,8 +702,8 @@ function InlineCode({ text }: { text: string }) {
   const match = matchFullFilePath(text)
   if (!match || insideLink || handlerOwnsLinks) {
     // Identifier-shaped code spans are workspace symbol references. File-name
-    // shaped spans (`package.json`, `foo.ts`) are excluded by isSymbolReference
-    // so they keep rendering as plain code instead of becoming dead links.
+    // shaped spans are handled by the file branch above; only insideLink or a
+    // host-owned link handler keep them as plain code.
     if (openSymbolLink && !insideLink && !handlerOwnsLinks && isSymbolReference(text)) {
       const onClick = (e: React.MouseEvent<HTMLAnchorElement>): void => {
         e.preventDefault()
@@ -869,11 +871,14 @@ function SafeLink({ href, children }: { href: string; children: ReactNode }) {
 }
 
 function FilePathLink({
+  full,
   path,
   line,
   col,
   endLine,
 }: {
+  /** Original matched text — rendered verbatim, so `@`/paren forms survive. */
+  full: string
   path: string
   line?: number
   col?: number
@@ -882,14 +887,10 @@ function FilePathLink({
   const openFileLink = useContext(FileLinkContext)
   const insideLink = useContext(InsideLinkContext)
   const handlerOwnsLinks = useContext(LinkHandlerContext) !== undefined
-  const label =
-    line !== undefined
-      ? `${path}:${line}${col !== undefined ? `:${col}` : endLine !== undefined ? `-${endLine}` : ''}`
-      : path
   // Inside another anchor the outer link already owns the click; a nested <a>
   // would be invalid HTML, so render as plain text. Same when a link handler owns
   // resolution: it decides what is clickable, not the renderer.
-  if (insideLink || handlerOwnsLinks) return <Fragment>{label}</Fragment>
+  if (insideLink || handlerOwnsLinks) return <Fragment>{full}</Fragment>
   const onClick = (e: React.MouseEvent<HTMLAnchorElement>): void => {
     e.preventDefault()
     openFileLink(path, line, col, endLine, { target: resolveOpenTarget(e) })
@@ -901,13 +902,13 @@ function FilePathLink({
   }
   return (
     <a
-      href={label}
+      href={full}
       onClick={onClick}
       onKeyDown={onKeyDown}
       className={styles['mdLink']}
       data-testid="md-filepath"
     >
-      {label}
+      {full}
     </a>
   )
 }

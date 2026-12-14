@@ -153,9 +153,47 @@ describe('matchFilePathAt', () => {
     expect(matchFilePathAt('/summary', 0)?.path).toBe('/summary')
   })
 
-  it('does NOT match a bare filename without a dir separator', () => {
+  it('does NOT match a bare filename without a dir separator or location', () => {
     expect(matchFilePathAt('package.json', 0)).toBeNull()
     expect(matchFilePathAt('index.ts', 0)).toBeNull()
+    expect(matchFilePathAt('StructCodec.ts', 0)).toBeNull()
+  })
+
+  it('matches a bare filename that carries a location suffix', () => {
+    expect(matchFilePathAt('StructCodec.ts:166-186', 0)).toEqual({
+      full: 'StructCodec.ts:166-186',
+      path: 'StructCodec.ts',
+      line: 166,
+      col: undefined,
+      endLine: 186,
+    })
+    expect(matchFilePathAt('a.ts:12', 0)?.line).toBe(12)
+    expect(matchFilePathAt('a.ts:12:5', 0)).toMatchObject({ line: 12, col: 5 })
+    expect(matchFilePathAt('a.ts(12,5)', 0)).toMatchObject({ line: 12, col: 5 })
+    expect(matchFilePathAt('foo.test.ts:9-17', 0)).toMatchObject({
+      path: 'foo.test.ts',
+      line: 9,
+      endLine: 17,
+    })
+  })
+
+  it('matches an @-prefixed bare filename with a location', () => {
+    expect(matchFilePathAt('@Foo.ts:12', 0)).toEqual({
+      full: '@Foo.ts:12',
+      path: 'Foo.ts',
+      line: 12,
+      col: undefined,
+      endLine: undefined,
+    })
+  })
+
+  it('does not start a bare filename inside CJK prose or a URL', () => {
+    // The bare-filename branch requires an ASCII first character and the normal
+    // preceding-word guards, so a CJK prefix is never swallowed.
+    expect(matchFilePathAt('见StructCodec.ts:12', 0)).toBeNull()
+    expect(matchFilePathAt('见StructCodec.ts:12', 1)).toBeNull()
+    expect(matchFilePathAt('https://host/Foo.ts:12', 0)).toBeNull()
+    expect(matchFilePathAt('https://host/Foo.ts:12', 'https://host/'.length)).toBeNull()
   })
 
   it('does NOT match an unknown extension', () => {
@@ -255,6 +293,16 @@ describe('matchFilePathAt', () => {
     // timeout. A generous ceiling avoids CI-machine flakiness.
     expect(Date.now() - start).toBeLessThan(1000)
   })
+
+  it('bounds the bare-filename probe on dot-dense tokens', () => {
+    // Every `.` is a token start that passes the preceding-word guard, so the
+    // bare-filename branch is probed ~n times. The 255-char stem cap keeps each
+    // probe bounded instead of scanning to the end of the token.
+    const text = 'a.'.repeat(4096)
+    const start = Date.now()
+    for (let i = 0; i < text.length; i++) matchFilePathAt(text, i)
+    expect(Date.now() - start).toBeLessThan(1000)
+  })
 })
 
 describe('matchFilePathAt — conservative spaces', () => {
@@ -329,12 +377,22 @@ describe('matchFullFilePath', () => {
     expect(matchFullFilePath('see src/a.ts here')).toBeNull()
   })
 
-  it('returns null for a bare filename (no dir separator)', () => {
-    expect(matchFullFilePath('package.json')).toBeNull()
+  it('matches a whole-span bare filename with a known extension', () => {
+    expect(matchFullFilePath('package.json')?.path).toBe('package.json')
+    expect(matchFullFilePath('a.ts')?.path).toBe('a.ts')
+    expect(matchFullFilePath('a.ts:196')).toEqual({
+      full: 'a.ts:196',
+      path: 'a.ts',
+      line: 196,
+      col: undefined,
+      endLine: undefined,
+    })
   })
 
-  it('still requires a dir separator for a bare filename with a location', () => {
-    expect(matchFullFilePath('a.ts:196')).toBeNull()
+  it('rejects prose and unknown extensions even when whole-span', () => {
+    expect(matchFullFilePath('my file.md')).toBeNull()
+    expect(matchFullFilePath('a.exe')).toBeNull()
+    expect(matchFullFilePath('README')).toBeNull()
   })
 
   it('accepts bounded paths with spaces and parens', () => {
@@ -535,6 +593,38 @@ describe('findFilePaths', () => {
       { full: 'Foo.ts:12:5', line: 12, col: 5, endLine: undefined },
       { full: 'Foo.ts:12-34', line: 12, col: undefined, endLine: 34 },
     ])
+  })
+
+  it('applies the prose bare-filename boundaries when opted in', () => {
+    // Same ASCII-first / word-boundary rules as matchFilePathAt, so a scanner
+    // surface never links a different path than rendered prose.
+    expect(findFilePaths('见StructCodec.ts:12', { allowBareFileLocation: true })).toEqual([])
+    expect(
+      findFilePaths('+StructCodec.ts:12', { allowBareFileLocation: true }).map((m) => ({
+        full: m.full,
+        path: m.path,
+      })),
+    ).toEqual([{ full: 'StructCodec.ts:12', path: 'StructCodec.ts' }])
+    expect(
+      findFilePaths('@Foo.ts:12', { allowBareFileLocation: true }).map((m) => ({
+        full: m.full,
+        path: m.path,
+      })),
+    ).toEqual([{ full: 'Foo.ts:12', path: 'Foo.ts' }])
+    expect(findFilePaths(`${'a'.repeat(300)}.ts:12`, { allowBareFileLocation: true })).toEqual([])
+  })
+
+  it('stays fast on long tokens with and without bare-filename scanning', () => {
+    // The scanner's start guard must gate the regex itself: with bare names
+    // enabled, an unbounded retry from every character of a 64KB tool/MCP text
+    // used to take tens of seconds.
+    const token = 'a'.repeat(65536)
+    const defaultStart = Date.now()
+    expect(findFilePaths(token)).toEqual([])
+    expect(Date.now() - defaultStart).toBeLessThan(1000)
+    const bareStart = Date.now()
+    expect(findFilePaths(token, { allowBareFileLocation: true })).toEqual([])
+    expect(Date.now() - bareStart).toBeLessThan(1000)
   })
 
   it('does not recognize a location-bearing bare name without the location opt-in', () => {

@@ -1,17 +1,19 @@
 import type { Terminal, ILinkProvider, ILink } from '@xterm/xterm'
 import { expandHomeDir, type URI, normalizeFsPath } from '@universe-editor/platform'
-import { findFilePaths } from '../../../services/acp/filePathLink.js'
+import { findFilePaths, type FindFilePathsOptions } from '../../../services/acp/filePathLink.js'
 import { mapStringIndexToCell, readWrappedWindow } from './terminalBufferText.js'
 import { resolveOpenTarget, type OpenTarget } from '../../../services/editor/openTarget.js'
 
 // Reuse the same space-aware path scanner as rendered markdown so terminal and
 // markdown links recognize exactly the same set of files (extensions, location
-// suffixes, conservative spaces). The scanner also applies the parser's
-// mid-word / URL-tail guards, which the old raw regex did not. The path grammar
-// can still match the tail of a URL (`https://aka.ms/pscore6` in the PowerShell
-// banner); the token leading up to the match decides. Two+ letter schemes only,
-// so `C:/x` drive paths stay links.
+// suffixes, conservative spaces), including a location-bearing bare filename
+// (`StructCodec.ts:166-186`). A bare filename without a location stays plain.
+// The scanner also applies the parser's mid-word / URL-tail guards, which the
+// old raw regex did not. The path grammar can still match the tail of a URL
+// (`https://aka.ms/pscore6` in the PowerShell banner); the token leading up to
+// the match decides. Two+ letter schemes only, so `C:/x` drive paths stay links.
 const URL_PREFIX_RE = /[A-Za-z][\w+.-]+:\/\S*$/
+const TERMINAL_PATH_OPTIONS: FindFilePathsOptions = { allowBareFileLocation: true }
 
 /**
  * `search: false` (hover) may only stat the exact path; the workspace-wide file
@@ -55,7 +57,7 @@ export function createFileLinkProvider(
       }
 
       const matches: MatchInfo[] = []
-      for (const match of findFilePaths(win.text)) {
+      for (const match of findFilePaths(win.text, TERMINAL_PATH_OPTIONS)) {
         const full = match.full
         const tokenStart = Math.max(
           win.text.lastIndexOf(' ', match.index - 1),

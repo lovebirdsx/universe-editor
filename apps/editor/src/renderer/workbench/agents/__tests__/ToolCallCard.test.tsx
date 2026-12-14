@@ -926,6 +926,31 @@ describe('ToolCallCard', () => {
     expect(screen.getByTestId('acp-mcp-output')).toBeTruthy()
   })
 
+  it('linkifies file paths inside MCP input/output code blocks', async () => {
+    const { view } = renderCard(
+      makeCall({
+        kind: 'read',
+        mcpServer: 'fs',
+        mcpTool: 'read_file',
+        rawInput: { path: 'StructCodec.ts:166-186' },
+        text: '{"file":"a.ts:12"}',
+        blocks: [],
+      }),
+    )
+    await vi.waitFor(() => {
+      expect(
+        view.container.querySelectorAll('[data-testid="md-codeblock-filepath"]').length,
+      ).toBeGreaterThanOrEqual(2)
+    })
+    const links = Array.from(
+      view.container.querySelectorAll<HTMLAnchorElement>('[data-testid="md-codeblock-filepath"]'),
+    )
+    expect(
+      links.some((a) => a.dataset['path'] === 'StructCodec.ts' && a.dataset['endline'] === '186'),
+    ).toBe(true)
+    expect(links.some((a) => a.dataset['path'] === 'a.ts' && a.dataset['line'] === '12')).toBe(true)
+  })
+
   it('collapses MCP sections when configured to none', () => {
     renderCard(
       makeCall({

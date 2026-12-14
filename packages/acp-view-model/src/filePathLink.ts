@@ -20,10 +20,15 @@
  *
  *  The grammar mirrors the terminal's link provider: Windows/Unix absolute
  *  paths, relative paths that carry at least one directory separator, and an
- *  optional `:line:col` / `(line,col)` location suffix. The directory-separator
- *  rule is deliberate — it keeps bare words like `package.json` or `index.ts`
- *  from being mistaken for links. Explicit markdown links (`[x](index.ts)`)
- *  bypass this and are always treated as paths, since they signal intent.
+ *  optional `:line:col` / `(line,col)` location suffix. A bare filename (no
+ *  directory separator) is accepted only when it carries a location suffix
+ *  (`StructCodec.ts:166-186`) — that makes it unambiguous enough for prose. The
+ *  directory-separator rule otherwise keeps bare words like `package.json` or
+ *  `index.ts` from being mistaken for links. Backtick-bounded inline code is a
+ *  delimited context, so `matchFullFilePath` may accept a whole-span bare
+ *  filename with a known extension even without a location. Explicit markdown
+ *  links (`[x](index.ts)`) bypass this and are always treated as paths, since
+ *  they signal intent.
  *--------------------------------------------------------------------------------------------*/
 
 // Known file extensions, alphabetical. Order is irrelevant because EXT_TAIL
@@ -160,13 +165,15 @@ const WIN_ABS = `[A-Za-z]:[/\\\\](?:${CJK_SEG}+[/\\\\])*${CJK_SEG}+${EXT}`
 // Unix absolute or relative dot-slash:  /path/file.ts  ./path/file.ts  ../path/file.ts
 const UNIX_ABS = `\\.{0,2}/(?:${CJK_SEG}+/)*${CJK_SEG}+${EXT}`
 // Relative with at least one dir component:  src/foo/bar.ts  项目文档/2026q1.md
-const REL = `(?:${CJK_REL_SEG}+[/\\\\])+${CJK_REL_SEG}+${EXT}`
+// Segment caps bound the scanner's retry cost on dot-dense tokens; a filesystem
+// segment is limited to 255 bytes anyway.
+const REL = `(?:${CJK_REL_SEG}{1,255}[/\\\\])+${CJK_REL_SEG}{1,255}${EXT}`
 // Extension-less variants. `@` mentions are explicit file references so they may
 // omit a known extension; bare non-`@` relative paths still require a known
 // extension to avoid turning prose like `中文/中文/中文` into links.
 const WIN_ABS_NO_EXT = `[A-Za-z]:[/\\\\](?:${CJK_SEG}+[/\\\\])*${CJK_SEG}+`
 const UNIX_ABS_NO_EXT = `\\.{0,2}/(?:${CJK_SEG}+/)*${CJK_SEG}+`
-const REL_NO_EXT = `(?:${CJK_REL_SEG}+[/\\\\])+${CJK_REL_SEG}+`
+const REL_NO_EXT = `(?:${CJK_REL_SEG}{1,255}[/\\\\])+${CJK_REL_SEG}{1,255}`
 
 // Absolute directory paths WITHOUT the known-extension requirement: a drive
 // prefix / leading slash is unambiguous filesystem intent and the target may be
@@ -216,18 +223,38 @@ const LOC_AT_RE = new RegExp(LOC_BODY, 'uy')
 // A bare filename with a known extension (no directory separator). It is only
 // accepted when the caller opts in via FindFilePathsOptions: prose mentions of
 // `package.json` / `index.ts` are common, so the default grammar keeps the
-// directory-separator rule.
+// directory-separator rule. This CJK-aware form is for delimited contexts
+// (whole-span inline code, a Mermaid label); the prose/scanner form below is
+// ASCII-first and length-capped for linear-time probing.
 const BARE_FILE = `${CJK_REL_SEG}+${EXT}`
 const BARE_FILE_ONLY_RE = new RegExp(`^${BARE_FILE}$`, 'u')
+// Inline prose accepts a bare filename only when it carries a location, which
+// makes `StructCodec.ts:166-186` a deliberate reference rather than a passing
+// mention. The ASCII-first character keeps `见StructCodec.ts:12` from swallowing
+// the CJK prefix (the previous-character guard already rejects the mid-word
+// start), and the 255-char stem cap keeps the per-character probe linear on
+// dot-dense tokens such as `a.` repeated thousands of times.
+const BARE_FILE_START_RE = /[A-Za-z0-9_]/
+const BARE_PROSE_FILE = `[A-Za-z0-9_]${CJK_REL_SEG}{0,254}${EXT}`
+const BARE_PROSE_FILE_AT_RE = new RegExp(`(${BARE_PROSE_FILE})${LOC_BODY}`, 'uy')
+const AT_BARE_PROSE_FILE_AT_RE = new RegExp(`@(${BARE_PROSE_FILE})${LOC_BODY}`, 'uy')
+const BARE_FILE_LOCATION_OPTIONS: FindFilePathsOptions = { allowBareFileLocation: true }
 // Candidate discovery for findFilePaths: REL_NO_EXT is a superset of REL, so a
 // single global pass sees both strict and space-extendable starts. The bare
 // variant is only used when the caller opts into location-bearing bare names;
 // keeping it out of the default grammar avoids the extra backtracking cost for
-// every plain-text scan. BARE_FILE is last so a real directory path wins at the
-// same index.
-const SCAN_PREFIX = `(${WIN_ABS_DIR}|${UNIX_ABS_DIR}|${WIN_ABS}|${UNIX_ABS}|${REL_NO_EXT}`
+// every plain-text scan. BARE_PROSE_FILE is last so a real directory path wins
+// at the same index and matches prose's ASCII-first/255-char bare grammar.
+//
+// SCAN_START_GUARD mirrors passesStartGuards inside the regex. Without it the
+// global scanner retries from every character of a long token; with the bare
+// branch reachable from large tool/MCP text that was enough to freeze the
+// renderer (a 64KB minified/base64 token took tens of seconds). The relative
+// segment caps likewise bound the retry cost on dot-dense tokens.
+const SCAN_START_GUARD = '(?<![A-Za-z0-9_\\p{L}\\p{N}/])'
+const SCAN_PREFIX = `${SCAN_START_GUARD}(${WIN_ABS_DIR}|${UNIX_ABS_DIR}|${WIN_ABS}|${UNIX_ABS}|${REL_NO_EXT}`
 const SCAN_RE = new RegExp(`${SCAN_PREFIX})${LOC}`, 'gu')
-const SCAN_BARE_RE = new RegExp(`${SCAN_PREFIX}|${BARE_FILE})${LOC}`, 'gu')
+const SCAN_BARE_RE = new RegExp(`${SCAN_PREFIX}|${SCAN_START_GUARD}${BARE_PROSE_FILE})${LOC}`, 'gu')
 
 // Preceding-char guard: a CJK letter/number just before the match means we're
 // mid-word (`我的读/写` must not start a path at `读`). ASCII word chars are
@@ -254,6 +281,8 @@ export interface FilePathScanMatch extends FilePathMatch {
  * Opt-in relaxations for {@link findFilePaths}. The default grammar requires a
  * directory separator on relative paths to keep prose words like `package.json`
  * plain; structured surfaces can allow the two bare-filename forms below.
+ * {@link matchFilePathAt} already accepts a location-bearing bare filename in
+ * prose regardless of these options.
  */
 export interface FindFilePathsOptions {
   /**
@@ -341,29 +370,45 @@ export function isWindowsDrivePath(p: string): boolean {
 
 /**
  * Try to match a file path anchored at index {@link i} of {@link text}. Returns
- * `null` when no path starts there. Mirrors the inline parser's left-to-right
- * scan so it runs once per character at most.
+ * `null` when no path starts there. Bare filenames are accepted only when they
+ * carry a location suffix, so `StructCodec.ts:166-186` links while a standalone
+ * `package.json` stays prose. Mirrors the inline parser's left-to-right scan so
+ * it runs once per character at most.
  */
 export function matchFilePathAt(text: string, i: number): FilePathMatch | null {
   if (!passesStartGuards(text, i)) return null
   const atPrefixed = text[i] === '@'
   const strict = execAt(atPrefixed ? AT_FILE_PATH_AT_RE : FILE_PATH_AT_RE, text, i)
   if (strict) return buildMatch(text, i, atPrefixed, strict)
-  if (atPrefixed) return null
+  if (atPrefixed) {
+    if (!BARE_FILE_START_RE.test(text[i + 1] ?? '')) return null
+    const bare = execAt(AT_BARE_PROSE_FILE_AT_RE, text, i)
+    return bare ? buildMatch(text, i, true, bare, BARE_FILE_LOCATION_OPTIONS) : null
+  }
   const relaxed = execAt(RELAXED_PATH_AT_RE, text, i)
-  return relaxed ? buildMatch(text, i, false, relaxed) : null
+  if (relaxed) {
+    const match = buildMatch(text, i, false, relaxed)
+    if (match) return match
+  }
+  if (!BARE_FILE_START_RE.test(text[i] ?? '')) return null
+  const bare = execAt(BARE_PROSE_FILE_AT_RE, text, i)
+  return bare ? buildMatch(text, i, false, bare, BARE_FILE_LOCATION_OPTIONS) : null
 }
 
 /**
  * Match when the *entire* string is exactly one file path (plus optional
- * location). Used for backtick-wrapped inline code like `` `src/a.ts` `` — the
- * directory-separator rule still applies, so a bare `` `package.json` `` is not
- * treated as a link. Because the whole string is already bounded, this form
- * allows spaces and ASCII parens inside segments (`./my file.md`,
+ * location). Used for backtick-wrapped inline code like `` `src/a.ts` ``. The
+ * span is delimited, so a whole-span bare filename with a known extension
+ * (`` `package.json` ``, `` `a.ts:196` ``) also counts; a bare filename inside
+ * surrounding prose still does not. Because the whole string is bounded, this
+ * form allows spaces and ASCII parens inside segments (`./my file.md`,
  * `C:\Program Files (x86)`).
  */
 export function matchFullFilePath(text: string): FilePathMatch | null {
-  return parseBoundedPath(text, { requireCleanFirstSegment: true })
+  return parseBoundedPath(text, {
+    requireCleanFirstSegment: true,
+    allowBareFileName: true,
+  })
 }
 
 /**
@@ -710,6 +755,12 @@ interface BoundedPathOptions {
   readonly splitFragment?: boolean
   /** Inline code may be prose: reject a first segment that itself contains a space. */
   readonly requireCleanFirstSegment?: boolean
+  /**
+   * Accept a whole-span bare filename with a known extension (with or without a
+   * location). Inline code is delimited, so `` `package.json` `` is intentional;
+   * a bare word inside prose still requires the directory-separator grammar.
+   */
+  readonly allowBareFileName?: boolean
 }
 
 /**
@@ -717,7 +768,8 @@ interface BoundedPathOptions {
  * inline code). Spaces and ASCII parens are allowed inside segments; absolute
  * paths may omit an extension (directory), relative paths still need a directory
  * separator (except an explicit href naming a spaced same-directory file with a
- * known extension) and — unless they are `@` mentions — a known extension.
+ * known extension, or a whole-span bare filename the caller opted into) and —
+ * unless they are `@` mentions — a known extension.
  */
 function parseBoundedPath(input: string, options?: BoundedPathOptions): FilePathMatch | null {
   const target = unwrapAngleDestination(input)
@@ -728,7 +780,9 @@ function parseBoundedPath(input: string, options?: BoundedPathOptions): FilePath
     body = splitFilePathFragment(body).pathWithLocation
   }
   const { path, line, col, endLine } = splitFilePathLocation(body)
-  if (!isBoundedPathBody(path, atPrefixed, options?.requireCleanFirstSegment === true)) {
+  const cleanFirstSegment = options?.requireCleanFirstSegment === true
+  const allowBareFileName = options?.allowBareFileName === true
+  if (!isBoundedPathBody(path, atPrefixed, cleanFirstSegment, allowBareFileName)) {
     return null
   }
   return { full: target, path, line, col, endLine }
@@ -738,6 +792,7 @@ function isBoundedPathBody(
   path: string,
   atPrefixed: boolean,
   requireCleanFirstSegment: boolean,
+  allowBareFileName: boolean,
 ): boolean {
   if (path.length === 0) return false
   const drive = isWindowsDrivePath(path)
@@ -769,9 +824,10 @@ function isBoundedPathBody(
   if (!rooted) {
     const hasSeparator = path.includes('/') || path.includes('\\')
     if (!hasSeparator) {
-      // A delimited explicit href may name a same-directory file with a space
-      // (`[x](<my doc.md>)`, what paste/drop emits). Inline code stays stricter:
-      // its whole span can be prose, so only its clean-first-segment form passes.
+      // Delimited whole-span inline code may name a file in the same directory
+      // (`` `package.json` ``, `` `a.ts:196` ``). A spaced name still only passes
+      // for an explicit href: inline code can be prose.
+      if (allowBareFileName && BARE_FILE_ONLY_RE.test(path)) return true
       return !requireCleanFirstSegment && path.includes(' ') && endsWithKnownExtension(path)
     }
     if (!atPrefixed && !endsWithKnownExtension(path)) return false

@@ -75,8 +75,8 @@ interface CodeBlockProps {
   readonly lang?: string
   readonly line?: number
   /**
-   * Open a bare file path clicked inside the block. When omitted, paths still
-   * render as links but clicking them is a no-op (static consumers). The signature
+   * Open a bare file path clicked inside the block. When omitted, the linkifier
+   * is skipped so paths never look clickable (static consumers). The signature
    * matches useMarkdownFileLink's opener.
    */
   readonly onOpenFilePath?: (

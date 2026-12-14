@@ -294,7 +294,7 @@ export const ToolCallCard = memo(function ToolCallCard({
               defaultExpanded={expand.input}
               testId="acp-mcp-input"
             >
-              <CodeBlock code={inputJson} lang="json" />
+              <CodeBlock code={inputJson} lang="json" onOpenFilePath={openFilePath} />
             </ToolCallSection>
           )}
           {hasOutput && (
@@ -304,7 +304,7 @@ export const ToolCallCard = memo(function ToolCallCard({
               testId="acp-mcp-output"
             >
               {outputJson !== undefined ? (
-                <CodeBlock code={outputJson} lang="json" />
+                <CodeBlock code={outputJson} lang="json" onOpenFilePath={openFilePath} />
               ) : (
                 <MessageContent blocks={call.blocks} />
               )}

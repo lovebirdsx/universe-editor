@@ -176,13 +176,8 @@ function InlineNode({ node }: { node: MdInline }): ReactNode {
         return <span className="md-link md-link--inert">{renderInline(node.children)}</span>
       }
       return <MarkdownLink href={node.href}>{renderInline(node.children)}</MarkdownLink>
-    case 'filepath': {
-      const label =
-        node.line !== undefined
-          ? `${node.path}:${node.line}${node.col !== undefined ? `:${node.col}` : node.endLine !== undefined ? `-${node.endLine}` : ''}`
-          : node.path
-      return <span className="md-filepath">{label}</span>
-    }
+    case 'filepath':
+      return <span className="md-filepath">{node.full}</span>
     case 'image': {
       const source = resolveMarkdownImageSource(node.src)
       // Without a gateway-backed loader keep the inert placeholder; markdown

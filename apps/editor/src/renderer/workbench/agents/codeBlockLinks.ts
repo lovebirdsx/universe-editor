@@ -5,7 +5,9 @@
  *  escaped text or Monaco's colorized HTML), so paths become links without
  *  disturbing the surrounding syntax highlighting. Reuses the same grammar and
  *  space-aware scanner as rendered prose and the terminal link provider
- *  (findFilePaths), so exactly the same set of paths is recognized everywhere.
+ *  (findFilePaths), and opts into location-bearing bare filenames
+ *  (`StructCodec.ts:166-186`) just like prose; a bare filename without a location
+ *  stays plain.
  *
  *  A bare, unquoted path tokenized into differently styled spans (e.g. TS
  *  identifiers vs delimiters) stays plain because matching is per text node and
@@ -16,9 +18,14 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { isElementLike } from '@universe-editor/workbench-ui'
-import { findFilePaths, type FilePathScanMatch } from '../../services/acp/filePathLink.js'
+import {
+  findFilePaths,
+  type FilePathScanMatch,
+  type FindFilePathsOptions,
+} from '../../services/acp/filePathLink.js'
 
 const LINK_MARKER = 'codelink'
+const CODE_BLOCK_PATH_OPTIONS: FindFilePathsOptions = { allowBareFileLocation: true }
 
 /** Escape a raw string for safe use as HTML text content (no attributes). */
 export function escapeHtmlText(s: string): string {
@@ -116,7 +123,7 @@ function absorbSpan(target: Element, source: Element): void {
 
 function replaceTextNode(textNode: Text, linkClass: string, doc: Document): void {
   const text = textNode.data
-  const matches = findFilePaths(text)
+  const matches = findFilePaths(text, CODE_BLOCK_PATH_OPTIONS)
   if (matches.length === 0) return
   const frag = doc.createDocumentFragment()
   let lastIndex = 0

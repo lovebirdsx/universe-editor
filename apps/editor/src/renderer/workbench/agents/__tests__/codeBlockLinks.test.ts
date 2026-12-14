@@ -53,6 +53,28 @@ describe('linkifyFilePathsInCode', () => {
     expect(el.querySelector('a')).toBeNull()
   })
 
+  it('links a bare filename that carries a location suffix', () => {
+    const el = makeCode(escapeHtmlText('see StructCodec.ts:166-186 now'))
+    linkifyFilePathsInCode(el, 'lnk')
+    const a = el.querySelector('a')
+    expect(a?.textContent).toBe('StructCodec.ts:166-186')
+    expect(a?.dataset['path']).toBe('StructCodec.ts')
+    expect(a?.dataset['line']).toBe('166')
+    expect(a?.dataset['endline']).toBe('186')
+  })
+
+  it('does not link a bare filename without a location suffix', () => {
+    const el = makeCode(escapeHtmlText('open a.ts now'))
+    linkifyFilePathsInCode(el, 'lnk')
+    expect(el.querySelector('a')).toBeNull()
+  })
+
+  it('does not link a bare filename at a URL tail', () => {
+    const el = makeCode(escapeHtmlText('see https://host/Foo.ts:12 now'))
+    linkifyFilePathsInCode(el, 'lnk')
+    expect(el.querySelector('a')).toBeNull()
+  })
+
   it('links paths inside colorized token spans without disturbing them', () => {
     // Simulate Monaco output: a path sitting inside one string-literal span.
     const el = makeCode('<span class="mtk5">"src/app/main.ts"</span>')

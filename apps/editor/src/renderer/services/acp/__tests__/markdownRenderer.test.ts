@@ -683,8 +683,41 @@ describe('parseInline — inline layer', () => {
   it('detects a bare file path with a dir separator and location', () => {
     expect(parseInline('see src/foo/bar.ts:10:5 now')).toEqual<readonly MdInline[]>([
       text('see '),
-      { type: 'filepath', path: 'src/foo/bar.ts', line: 10, col: 5 },
+      { type: 'filepath', full: 'src/foo/bar.ts:10:5', path: 'src/foo/bar.ts', line: 10, col: 5 },
       text(' now'),
+    ])
+  })
+
+  it('detects a bare filename with a location but no dir separator', () => {
+    expect(parseInline('see StructCodec.ts:166-186 now')).toEqual<readonly MdInline[]>([
+      text('see '),
+      {
+        type: 'filepath',
+        full: 'StructCodec.ts:166-186',
+        path: 'StructCodec.ts',
+        line: 166,
+        endLine: 186,
+      },
+      text(' now'),
+    ])
+  })
+
+  it('does not start a bare filename inside CJK prose', () => {
+    expect(parseInline('见StructCodec.ts:12')).toEqual<readonly MdInline[]>([
+      text('见StructCodec.ts:12'),
+    ])
+  })
+
+  it('keeps the matched text for @ and parenthesized location forms', () => {
+    // Inert consumers (link labels, release notes, mobile) render `full` rather
+    // than rebuilding from path/line, which would drop the `@` or the parens.
+    expect(parseInline('see @Foo.ts:12')).toEqual<readonly MdInline[]>([
+      text('see '),
+      { type: 'filepath', full: '@Foo.ts:12', path: 'Foo.ts', line: 12 },
+    ])
+    expect(parseInline('see a.ts(12,5)')).toEqual<readonly MdInline[]>([
+      text('see '),
+      { type: 'filepath', full: 'a.ts(12,5)', path: 'a.ts', line: 12, col: 5 },
     ])
   })
 
@@ -702,7 +735,7 @@ describe('parseInline — inline layer', () => {
       '<task-notification><summary>build failed: src/foo.ts:10:5</summary></task-notification>'
     expect(parseInline(input)).toEqual<readonly MdInline[]>([
       text('<task-notification><summary>build failed: '),
-      { type: 'filepath', path: 'src/foo.ts', line: 10, col: 5 },
+      { type: 'filepath', full: 'src/foo.ts:10:5', path: 'src/foo.ts', line: 10, col: 5 },
       text('</summary></task-notification>'),
     ])
     // Note: inlineToText drops the location suffix of filepath nodes (the same
@@ -758,19 +791,19 @@ describe('parseInline — inline layer', () => {
     const path = String.raw`C:\Users\testuser\AppData\Roaming\Universe Editor\triggers\runs\dbe01ea7-5ea8-4e72-840b-96872a4fa6bd`
     expect(parseInline(`运行目录：${path}`)).toEqual<readonly MdInline[]>([
       text('运行目录：'),
-      { type: 'filepath', path },
+      { type: 'filepath', full: path, path },
     ])
   })
 
   it('links Program Files paths whole but stops before trailing prose', () => {
     const path = String.raw`C:\Program Files\Universe Editor\resources\a.md`
-    expect(parseInline(path)).toEqual<readonly MdInline[]>([{ type: 'filepath', path }])
+    expect(parseInline(path)).toEqual<readonly MdInline[]>([{ type: 'filepath', full: path, path }])
     expect(parseInline(String.raw`E:\repo\release 目录`)).toEqual<readonly MdInline[]>([
-      { type: 'filepath', path: String.raw`E:\repo\release` },
+      { type: 'filepath', full: String.raw`E:\repo\release`, path: String.raw`E:\repo\release` },
       text(' 目录'),
     ])
     expect(parseInline(String.raw`C:\repo is great`)).toEqual<readonly MdInline[]>([
-      { type: 'filepath', path: String.raw`C:\repo` },
+      { type: 'filepath', full: String.raw`C:\repo`, path: String.raw`C:\repo` },
       text(' is great'),
     ])
   })
@@ -895,11 +928,17 @@ describe('parseInline — inline layer', () => {
 
   it('detects a bare Windows directory path (no extension) up to full-width punctuation', () => {
     const dir = String.raw`E:\workspace\universe-editor.worktrees\task1\apps\editor\release`
-    expect(parseInline(dir)).toEqual<readonly MdInline[]>([{ type: 'filepath', path: dir }])
+    expect(parseInline(dir)).toEqual<readonly MdInline[]>([
+      { type: 'filepath', full: dir, path: dir },
+    ])
     expect(
       parseInline(String.raw`E:\workspace\task1\apps\editor\auth（publish API；token）`),
     ).toEqual<readonly MdInline[]>([
-      { type: 'filepath', path: String.raw`E:\workspace\task1\apps\editor\auth` },
+      {
+        type: 'filepath',
+        full: String.raw`E:\workspace\task1\apps\editor\auth`,
+        path: String.raw`E:\workspace\task1\apps\editor\auth`,
+      },
       text('（publish API；token）'),
     ])
   })

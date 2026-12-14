@@ -396,6 +396,16 @@ describe('MarkdownView', () => {
     expect(resolverOpen.mock.calls[0]?.[0]?.path).toBe('/repo/docs/my file.md')
   })
 
+  it('renders a whole-span bare filename in backticks as a clickable file link', async () => {
+    const { resolverOpen } = renderFileLink('打开 `package.json`', ['/repo/docs/package.json'])
+
+    const link = screen.getByTestId('md-filepath')
+    expect(link.textContent).toBe('package.json')
+    link.click()
+    await waitFor(() => expect(resolverOpen).toHaveBeenCalledTimes(1))
+    expect(resolverOpen.mock.calls[0]?.[0]?.path).toBe('/repo/docs/package.json')
+  })
+
   it('opens the inner path of an angle-wrapped backticked Windows path', async () => {
     const winPath = String.raw`C:\Program Files\a.md`
     const { resolverOpen } = renderFileLink(`\`<${winPath}>\``, ['/C:/Program Files/a.md'])
@@ -1073,10 +1083,16 @@ describe('linkHandler + extraHrefSchemes', () => {
     // Without a handler these become md-filepath links (covered above); with one, the
     // host decides every clickable target, so the renderer must not invent file links.
     const handler = vi.fn(() => true)
-    renderWithHandler('改 apps/editor/src/main.ts 里的解析', handler)
+    renderWithHandler(
+      '改 apps/editor/src/main.ts 里的解析，见 StructCodec.ts:166-186、@Foo.ts:12 和 `package.json`',
+      handler,
+    )
     expect(screen.queryByTestId('md-filepath')).toBeNull()
     expect(screen.queryByRole('link')).toBeNull()
     expect(screen.getByText(/apps\/editor\/src\/main\.ts/)).toBeTruthy()
+    expect(screen.getByText(/StructCodec\.ts:166-186/)).toBeTruthy()
+    expect(screen.getByText(/@Foo\.ts:12/)).toBeTruthy()
+    expect(screen.getByText(/package\.json/)).toBeTruthy()
   })
 
   it('renders inline-code and fenced paths as plain text while the host owns links', () => {
@@ -1126,6 +1142,30 @@ describe('MarkdownView file link locations', () => {
     await waitFor(() => expect(setSelection).toHaveBeenCalledTimes(1))
     expect(setSelection.mock.calls[0]?.[0]).toMatchObject({ startLineNumber: 196 })
     expect(resolverOpen).not.toHaveBeenCalled()
+  })
+
+  it('reveals a bare filename line range in prose', async () => {
+    const { setSelection, resolverOpen } = renderFileLink('see StructCodec.ts:166-186', [
+      '/repo/docs/StructCodec.ts',
+    ])
+
+    screen.getByTestId('md-filepath').click()
+
+    await waitFor(() => expect(setSelection).toHaveBeenCalledTimes(1))
+    expect(setSelection.mock.calls[0]?.[0]).toMatchObject({
+      startLineNumber: 166,
+      endLineNumber: 186,
+    })
+    expect(resolverOpen).not.toHaveBeenCalled()
+  })
+
+  it('reveals a line for a whole-span bare filename in backticks', async () => {
+    const { setSelection } = renderFileLink('see `a.ts:196`', ['/repo/docs/a.ts'])
+
+    screen.getByTestId('md-filepath').click()
+
+    await waitFor(() => expect(setSelection).toHaveBeenCalledTimes(1))
+    expect(setSelection.mock.calls[0]?.[0]).toMatchObject({ startLineNumber: 196 })
   })
 
   it('does not turn an image fragment into a text editor selection', async () => {

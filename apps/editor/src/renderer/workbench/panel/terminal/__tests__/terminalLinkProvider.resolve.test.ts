@@ -73,6 +73,28 @@ describe('terminal file-link resolution', () => {
     expect(links.map((l) => l.text)).toEqual(['C:/repo/src/a.ts:12'])
   })
 
+  it('links a bare filename with a location suffix and opens its line range', async () => {
+    const uri = URI.file('/workspace/StructCodec.ts')
+    const resolveFile = vi.fn<ResolveTerminalFile>(async () => uri)
+    const openFile = vi.fn()
+
+    const links = provideLinks('error in StructCodec.ts:166-186', resolveFile, openFile)
+    expect(links.map((l) => l.text)).toEqual(['StructCodec.ts:166-186'])
+    expect(resolveFile).toHaveBeenCalledWith('/workspace/StructCodec.ts')
+
+    links[0]!.activate({ button: 0 } as MouseEvent, '')
+    await vi.waitFor(() =>
+      expect(openFile).toHaveBeenCalledWith(uri, 166, undefined, 186, 'default'),
+    )
+  })
+
+  it('does not link a bare filename without a location or a URL tail', () => {
+    const resolveFile = vi.fn<ResolveTerminalFile>(async () => null)
+    expect(provideLinks('open package.json now', resolveFile)).toHaveLength(0)
+    expect(provideLinks('see https://host/Foo.ts:12', resolveFile)).toHaveLength(0)
+    expect(resolveFile).not.toHaveBeenCalled()
+  })
+
   it('links a Windows path with a space in an intermediate segment whole', () => {
     const resolveFile = vi.fn<ResolveTerminalFile>(async () => null)
     const links = provideLinks(String.raw`at C:\repo\Universe Editor\src\a.ts:10`, resolveFile)
