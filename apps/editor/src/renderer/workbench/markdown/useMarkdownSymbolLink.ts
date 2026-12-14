@@ -65,7 +65,9 @@ export function useMarkdownSymbolLink(): OpenMarkdownSymbol {
           }
           if (entries.length > 1) {
             const reference = parseSymbolReference(text)
-            void quickAccess?.show(`#${reference?.name ?? text}`)
+            // Prefill the full qualifier, not just the leaf: the picker filters by
+            // container, so a bare `bar` would list unrelated same-named symbols.
+            void quickAccess?.show(`#${reference?.full ?? text}`)
             return
           }
           notificationService?.notify({

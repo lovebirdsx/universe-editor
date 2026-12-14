@@ -23,14 +23,45 @@ export function patchCodeAction(source) {
   return source.replace(before, after)
 }
 
+const workspaceSymbolAnchor = '      kind: toSymbolKind(item.kind),\n      name: item.name'
+const workspaceSymbolAfter =
+  '      kind: toSymbolKind(item.kind),\n      name: item.name,\n' +
+  '      ...(item.containerName ? { containerName: item.containerName } : {})'
+
+export function patchWorkspaceSymbol(source) {
+  const start = source.indexOf('  async workspaceSymbol(params, token) {')
+  const end = source.indexOf('  async foldingRanges(params, token) {', start)
+  if (start < 0 || end < 0) {
+    throw new Error('TSLS workspaceSymbol 补丁锚点不唯一或已变化，请检查上游实现')
+  }
+  const handler = source.slice(start, end)
+  if (handler.includes(workspaceSymbolAfter)) return source
+  // 别的补丁/上游已经在这个 handler 里写过 containerName：不叠加，要求重装。
+  if (handler.includes('containerName')) {
+    throw new Error('TSLS workspaceSymbol 已有不同版本补丁，请重新运行 npm ci')
+  }
+  if (handler.split(workspaceSymbolAnchor).length !== 2) {
+    throw new Error('TSLS workspaceSymbol 补丁锚点不唯一或已变化，请检查上游实现')
+  }
+  return (
+    source.slice(0, start) +
+    handler.replace(workspaceSymbolAnchor, workspaceSymbolAfter) +
+    source.slice(end)
+  )
+}
+
 export function applyPatch() {
   const cli = new URL('./node_modules/typescript-language-server/lib/cli.mjs', import.meta.url)
   const source = readFileSync(cli, 'utf8')
-  const patched = patchCodeAction(source)
-  if (patched !== source) {
-    writeFileSync(cli, patched)
+  const withCodeAction = patchCodeAction(source)
+  if (withCodeAction !== source) {
     console.log('[tsls-patch] 已添加 codeAction 文档版本守卫')
   }
+  const patched = patchWorkspaceSymbol(withCodeAction)
+  if (patched !== withCodeAction) {
+    console.log('[tsls-patch] 已透传 workspaceSymbol 的 containerName')
+  }
+  if (patched !== source) writeFileSync(cli, patched)
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) applyPatch()

@@ -31,23 +31,18 @@ export interface ActiveHashQuery {
  * `#` and the cursor), return the substring after `#` plus the token range so
  * callers can replace it on pick. Otherwise null — collapse the popover.
  *
- * The `#` must be at the start of `text` or preceded by whitespace, mirroring
- * {@link extractMentionQuery} in promptMentions.ts.
+ * The token must start with `#` (at the start of `text` or after whitespace),
+ * mirroring {@link extractMentionQuery}. Further `#` characters inside the token
+ * are allowed so qualified names like `UiRenderServiceAdapter#DispatchEvent`
+ * keep the popover open.
  */
 export function extractHashQuery(text: string, caret: number): ActiveHashQuery | null {
   if (caret < 0 || caret > text.length) return null
-  let i = caret - 1
-  while (i >= 0) {
-    const ch = text[i]!
-    if (/\s/.test(ch)) return null
-    if (ch === '#') {
-      if (i > 0 && !/\s/.test(text[i - 1]!)) return null
-      let end = i + 1
-      while (end < text.length && !/\s/.test(text[end]!)) end++
-      if (caret > end) return null
-      return { query: text.slice(i + 1, end), startIndex: i, endIndex: end }
-    }
-    i--
-  }
-  return null
+  let start = caret
+  while (start > 0 && !/\s/.test(text[start - 1]!)) start--
+  let end = caret
+  while (end < text.length && !/\s/.test(text[end]!)) end++
+  if (text[start] !== '#') return null
+  if (caret > end) return null
+  return { query: text.slice(start + 1, end), startIndex: start, endIndex: end }
 }

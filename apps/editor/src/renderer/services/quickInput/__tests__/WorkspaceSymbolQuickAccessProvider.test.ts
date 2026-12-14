@@ -127,9 +127,15 @@ class FakeQuickPick<T extends IQuickPickItem> implements IQuickPick<T> {
   }
 }
 
-function entry(name: string, uri = 'file:///ws/a.ts', line = 1): WorkspaceSymbolEntry {
+function entry(
+  name: string,
+  containerName = '',
+  uri = 'file:///ws/a.ts',
+  line = 1,
+): WorkspaceSymbolEntry {
   return {
     name,
+    containerName,
     kind: 11,
     uri: URI.parse(uri),
     range: { startLineNumber: line, startColumn: 1, endLineNumber: line, endColumn: 1 },
@@ -435,6 +441,74 @@ describe('WorkspaceSymbolQuickAccessProvider', () => {
     picker.value = '#TestValue'
     await vi.advanceTimersByTimeAsync(DEBOUNCE_MS)
     expect(calls.map((c) => c.query)).toEqual(['TestValue'])
+  })
+
+  it('queries providers with the last segment of a qualified filter', async () => {
+    const { provider, calls } = setup([entry('DispatchEvent', 'UiRenderServiceAdapter')])
+    const picker = new FakeQuickPick<IQuickPickItem>()
+    picker.value = '#UiRenderServiceAdapter.Dis'
+    run(provider, picker)
+    await vi.advanceTimersByTimeAsync(DEBOUNCE_MS)
+    expect(calls.map((c) => c.query)).toEqual(['Dis'])
+    await vi.advanceTimersByTimeAsync(0)
+    expect(picker.items.map((i) => (i as IQuickPickItem).label)).toEqual(['DispatchEvent'])
+  })
+
+  it('filters qualified results by container and shows the container in the description', async () => {
+    const { provider } = setup([
+      entry('DispatchEvent', 'UiRenderServiceAdapter'),
+      entry('DispatchEvent', 'OtherAdapter'),
+      entry('bar', 'UiRenderServiceAdapter'),
+    ])
+    const picker = new FakeQuickPick<IQuickPickItem>()
+    picker.value = '#UiRenderServiceAdapter.DispatchEvent'
+    run(provider, picker)
+    await vi.advanceTimersByTimeAsync(DEBOUNCE_MS)
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(picker.items).toHaveLength(1)
+    const item = picker.items[0] as IQuickPickItem
+    expect(item.label).toBe('DispatchEvent')
+    expect(item.description).toContain('UiRenderServiceAdapter')
+    expect(item.description).toContain('a.ts')
+  })
+
+  it('keeps markdown headings self-qualified by matching the full entry name', async () => {
+    const { provider } = setup([entry('# Foo.DispatchEvent', '', 'file:///ws/readme.md')])
+    const picker = new FakeQuickPick<IQuickPickItem>()
+    picker.value = '#Foo.Dis'
+    run(provider, picker)
+    await vi.advanceTimersByTimeAsync(DEBOUNCE_MS)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(picker.items.map((i) => (i as IQuickPickItem).label)).toEqual(['# Foo.DispatchEvent'])
+  })
+
+  it('does not query or spin on a trailing separator, and cancels the in-flight query', async () => {
+    const { provider, calls } = setup([entry('foo')], { pending: true })
+    const picker = new FakeQuickPick<IQuickPickItem>()
+    picker.value = '#'
+    run(provider, picker)
+    await vi.advanceTimersByTimeAsync(0)
+
+    picker.fireValue('#foo')
+    await vi.advanceTimersByTimeAsync(DEBOUNCE_MS)
+    expect(calls).toHaveLength(1)
+
+    picker.fireValue('#Foo.')
+    await vi.advanceTimersByTimeAsync(DEBOUNCE_MS * 2)
+    expect(calls).toHaveLength(1)
+    expect(calls[0]!.token.isCancellationRequested).toBe(true)
+    expect(picker.busy).toBe(false)
+    expect(picker.items).toEqual([])
+  })
+
+  it('keeps sending non-identifier filters unchanged', async () => {
+    const { provider, calls } = setup([entry('foo-bar')])
+    const picker = new FakeQuickPick<IQuickPickItem>()
+    picker.value = '#foo-bar'
+    run(provider, picker)
+    await vi.advanceTimersByTimeAsync(DEBOUNCE_MS)
+    expect(calls.map((c) => c.query)).toEqual(['foo-bar'])
   })
 })
 

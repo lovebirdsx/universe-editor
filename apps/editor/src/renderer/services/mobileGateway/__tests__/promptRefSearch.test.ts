@@ -87,6 +87,7 @@ function makeSearch(options: {
   scmSourceControls?: readonly unknown[]
   editorGroups?: readonly { editors: readonly unknown[] }[]
   symbolEntries?: readonly unknown[]
+  symbolQueries?: string[]
   docsRoot?: string
   docsFail?: boolean
   chatProviders?: readonly { handle: number; provider: unknown }[]
@@ -94,7 +95,12 @@ function makeSearch(options: {
   const workspace = { current: { folder: URI.file('/workspace'), name: 'workspace' } }
   const langFeatures = {
     getWorkspaceSymbolProviders: () => [
-      { provideWorkspaceSymbols: async () => options.symbolEntries ?? [] },
+      {
+        provideWorkspaceSymbols: async (query: string) => {
+          options.symbolQueries?.push(query)
+          return options.symbolEntries ?? []
+        },
+      },
     ],
   }
   const scm = { sourceControls: observableValue('test.scm', options.scmSourceControls ?? []) }
@@ -333,6 +339,42 @@ describe('MobilePromptRefSearch # context', () => {
     const entries = await search.search(scope('/workspace/sub', true), '#', 'in', 20)
 
     expect(entries.map((entry) => entry.label)).toEqual(['inA'])
+  })
+
+  it('sends only the last segment of a qualified query and filters by container', async () => {
+    const symbolQueries: string[] = []
+    const search = makeSearch({
+      fileSearch: makeFileSearch({}),
+      symbolQueries,
+      symbolEntries: [
+        {
+          name: 'DispatchEvent',
+          kind: 11,
+          containerName: 'UiRenderServiceAdapter',
+          uri: URI.file('/workspace/src/a.ts'),
+          range: { startLineNumber: 4, startColumn: 3, endLineNumber: 4, endColumn: 16 },
+        },
+        {
+          name: 'DispatchEvent',
+          kind: 11,
+          containerName: 'OtherAdapter',
+          uri: URI.file('/workspace/src/b.ts'),
+          range: { startLineNumber: 7, startColumn: 3, endLineNumber: 7, endColumn: 16 },
+        },
+      ],
+    })
+
+    const entries = await search.search(scope(), '#', 'UiRenderServiceAdapter.Dis', 20)
+
+    expect(symbolQueries).toEqual(['Dis'])
+    expect(entries).toEqual([
+      expect.objectContaining({
+        kind: 'symbol',
+        label: 'DispatchEvent',
+        uri: 'file:///workspace/src/a.ts',
+        line: 4,
+      }),
+    ])
   })
 
   it('drops only the failing provider group', async () => {

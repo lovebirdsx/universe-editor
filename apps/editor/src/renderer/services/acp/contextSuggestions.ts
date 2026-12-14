@@ -33,6 +33,12 @@ import {
   workspaceSymbolsToEntries,
   type WorkspaceSymbolEntry,
 } from '../languageFeatures/typescript/lspMonacoConvert.js'
+import {
+  entryMatchesContainer,
+  entryNameMatchesFullQuery,
+  symbolQueryForProviders,
+  type ProviderSymbolQuery,
+} from '../languageFeatures/symbolReference.js'
 import { resourceIconId } from '../quickInput/quickPickResourceIcon.js'
 import { badgeLetter } from '../scm/ScmDecorationsService.js'
 import type { PromptContextRefKind } from './promptContextRef.js'
@@ -99,11 +105,12 @@ function toItem(
   const line = entry.range.startLineNumber
   const column = entry.range.startColumn
   const languageId = uri.path.endsWith('.md') ? 'markdown' : undefined
+  const path = `${relativePath(root, uri, uriIdentity)}:${line}`
   return {
     kind: 'symbol',
     label: entry.name,
     uri: uri.toString(),
-    description: `${relativePath(root, uri, uriIdentity)}:${line}`,
+    description: entry.containerName ? `${entry.containerName} · ${path}` : path,
     iconId: symbolIconId(entry.kind, languageId),
     meta: { line, column, symbolKind: entry.kind },
   }
@@ -126,8 +133,12 @@ export class WorkspaceSymbolContextProvider {
     const root = this._workspace.current?.folder
     const trimmed = query.trim()
     if (!trimmed) return []
-    const flat = await this._fetchEntries(trimmed)
-    return this._rank(flat, trimmed, root)
+    const request = symbolQueryForProviders(trimmed)
+    // Trailing separator (`Foo.`): nothing to search yet. An empty provider query
+    // is match-all on tsserver, so do not send it.
+    if (request.query === '') return []
+    const flat = await this._fetchEntries(request.query)
+    return this._rank(flat, request, root)
   }
 
   private async _fetchEntries(query: string): Promise<readonly WorkspaceSymbolEntry[]> {
@@ -146,13 +157,19 @@ export class WorkspaceSymbolContextProvider {
 
   private _rank(
     entries: readonly WorkspaceSymbolEntry[],
-    query: string,
+    request: ProviderSymbolQuery,
     root: URI | undefined,
   ): readonly ContextSuggestionItem[] {
     return entries
       .filter(isNavigableSymbol)
+      .filter(
+        (entry) =>
+          request.container.length === 0 ||
+          entryMatchesContainer(entry, request.container) ||
+          entryNameMatchesFullQuery(entry, request.full),
+      )
       .map((entry) => {
-        const res = fuzzyScore(entry.name, query)
+        const res = fuzzyScore(entry.name, request.filterText)
         return res ? { entry, score: res.score } : undefined
       })
       .filter((x): x is { entry: WorkspaceSymbolEntry; score: number } => x !== undefined)

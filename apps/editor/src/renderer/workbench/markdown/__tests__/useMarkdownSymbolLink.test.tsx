@@ -84,11 +84,12 @@ beforeEach(() => {
   mocks.parseSymbolReference.mockReset()
   mocks.openSymbolLocation.mockReset()
   mocks.openSymbolLocation.mockResolvedValue(undefined)
-  mocks.parseSymbolReference.mockImplementation((text: string) => ({
-    name: text.split(/\.|::|#/).pop() ?? text,
-    container: [],
-    full: text,
-  }))
+  mocks.parseSymbolReference.mockImplementation((text: string) => {
+    const full = text.replace(/\(\)$/, '')
+    const parts = full.split(/\.|::|#/)
+    const name = parts.pop() ?? full
+    return { name, container: parts, full }
+  })
 })
 
 afterEach(() => {
@@ -127,7 +128,7 @@ describe('useMarkdownSymbolLink', () => {
     expect(mocks.openSymbolLocation.mock.calls[0]?.[2]).toBe('side')
   })
 
-  it('opens the symbol picker prefilled with the bare name for several matches', async () => {
+  it('opens the symbol picker prefilled with the full qualified name for several matches', async () => {
     mocks.resolveSymbolReference.mockResolvedValue([
       entry('file:///ws/a.ts', 1, 1),
       entry('file:///ws/b.ts', 2, 1),
@@ -136,9 +137,21 @@ describe('useMarkdownSymbolLink', () => {
 
     click('Foo.bar')
 
-    await waitFor(() => expect(show).toHaveBeenCalledWith('#bar'))
+    await waitFor(() => expect(show).toHaveBeenCalledWith('#Foo.bar'))
     expect(mocks.openSymbolLocation).not.toHaveBeenCalled()
     expect(notify).not.toHaveBeenCalled()
+  })
+
+  it('drops the call suffix from the prefilled qualified name', async () => {
+    mocks.resolveSymbolReference.mockResolvedValue([
+      entry('file:///ws/a.ts', 1, 1),
+      entry('file:///ws/b.ts', 2, 1),
+    ])
+    const { click, show } = mount()
+
+    click('Foo.bar()')
+
+    await waitFor(() => expect(show).toHaveBeenCalledWith('#Foo.bar'))
   })
 
   it('warns when no provider knows the symbol', async () => {

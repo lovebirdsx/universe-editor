@@ -19,6 +19,8 @@ const SYMBOL = 'TargetSymbol'
 const DEF_LINE = 3
 const DOC_SYMBOL_LINE = 3
 const SYMBOL_COLUMN = 8
+const QUALIFIED = 'UiRenderServiceAdapter.DispatchEvent'
+const QUALIFIED_LINE = 8
 const POLL = { timeout: 30_000, intervals: [250, 500, 1000, 2000] }
 
 const DEFS = [
@@ -28,9 +30,14 @@ const DEFS = [
   '  value: number',
   '}',
   '',
+  'export class UiRenderServiceAdapter {',
+  '  DispatchEvent(): void {}',
+  '}',
+  '',
 ].join('\n')
 
 const DOC = ['# Symbol Doc', '', `See \`${SYMBOL}\` for details.`, ''].join('\n')
+const QUALIFIED_DOC = ['# Qualified Doc', '', `See \`${QUALIFIED}\` for details.`, ''].join('\n')
 
 function defsIsActive(page: Page): Promise<boolean> {
   return page.evaluate(() => window.__E2E__!.getActiveEditorUri()?.endsWith('/defs.ts') ?? false)
@@ -41,6 +48,7 @@ test.use({
     seed(dir) {
       writeFileSync(join(dir, 'defs.ts'), DEFS)
       writeFileSync(join(dir, 'doc.md'), DOC)
+      writeFileSync(join(dir, 'qualified.md'), QUALIFIED_DOC)
       writeFileSync(
         join(dir, 'tsconfig.json'),
         JSON.stringify({ compilerOptions: { strict: true }, include: ['*.ts'] }, null, 2),
@@ -49,18 +57,19 @@ test.use({
   },
 })
 
-/** Open defs.ts to activate tsserver, then doc.md and its preview. */
+/** Open defs.ts to activate tsserver, then a doc and its preview. */
 async function openDocPreview(
   page: Page,
   workbench: WorkbenchPO,
   launchWorkspace: LaunchWorkspace,
+  docName = 'doc.md',
 ): Promise<void> {
   await page.evaluate((p) => window.__E2E__!.openFileUri(p), launchWorkspace.file('defs.ts'))
   await expect
     .poll(() => workbench.getContextKey<string>('activeEditorLanguageId'), POLL)
     .toBe('typescript')
 
-  await page.evaluate((p) => window.__E2E__!.openFileUri(p), launchWorkspace.file('doc.md'))
+  await page.evaluate((p) => window.__E2E__!.openFileUri(p), launchWorkspace.file(docName))
   await expect
     .poll(() => workbench.getContextKey<string>('activeEditorLanguageId'), POLL)
     .toBe('markdown')
@@ -103,6 +112,39 @@ test.describe('@p1 markdown preview — inline-code symbol navigation', () => {
         POLL,
       )
       .toBe(DEF_LINE)
+  })
+
+  test('clicking a container-qualified backticked symbol jumps to the member', async ({
+    page,
+    workbench,
+    launchWorkspace,
+  }) => {
+    if (!launchWorkspace) throw new Error('workspaceSeeder must provide launchWorkspace')
+    await workbench.waitForRestored()
+    await openDocPreview(page, workbench, launchWorkspace, 'qualified.md')
+    // tsserver indexes asynchronously; wait until navto reports the leaf. The
+    // probe returns names only — the container re-application is proven by the
+    // cursor landing on the containing member's line below.
+    await expect
+      .poll(
+        () =>
+          page.evaluate(
+            (query) => window.__E2E__!.queryMarkdownWorkspaceSymbols(query),
+            'DispatchEvent',
+          ),
+        POLL,
+      )
+      .toContain('DispatchEvent')
+
+    await page.locator('[data-testid="md-symbol"]', { hasText: QUALIFIED }).click()
+
+    await expect.poll(() => defsIsActive(page), POLL).toBe(true)
+    await expect
+      .poll(
+        () => page.evaluate(() => window.__E2E__!.getActiveEditorCursor()?.lineNumber ?? -1),
+        POLL,
+      )
+      .toBe(QUALIFIED_LINE)
   })
 
   test('ctrl-clicking a backticked symbol opens it in the side group', async ({

@@ -17,10 +17,13 @@ vi.mock('../typescript/lspMonacoConvert.js', () => ({
 
 const {
   _resetSymbolReferenceCacheForTests,
+  entryMatchesContainer,
+  entryNameMatchesFullQuery,
   isSymbolReference,
   matchSymbolEntries,
   parseSymbolReference,
   resolveSymbolReference,
+  symbolQueryForProviders,
   SYMBOL_PROVIDER_TIMEOUT_MS,
 } = await import('../symbolReference.js')
 
@@ -62,6 +65,8 @@ describe('parseSymbolReference / isSymbolReference', () => {
     ['Foo#bar', 'bar', ['Foo']],
     ['foo()', 'foo', []],
     ['Foo.bar()', 'bar', ['Foo']],
+    ['Response.json()', 'json', ['Response']],
+    ['foo.ts()', 'ts', ['foo']],
     ['价格计算', '价格计算', []],
   ])('parses %s', (text, name, container) => {
     expect(parseSymbolReference(text)).toEqual({ name, container, full: text.replace(/\(\)$/, '') })
@@ -118,9 +123,89 @@ describe('matchSymbolEntries', () => {
     expect(matchSymbolEntries(entries, 'alpha')).toHaveLength(0)
   })
 
+  it('matches qualified refs against the server-reported direct container', () => {
+    expect(
+      matchSymbolEntries(
+        [entry('DispatchEvent', 'UiRenderServiceAdapter')],
+        'UiRenderServiceAdapter.DispatchEvent',
+      ),
+    ).toHaveLength(1)
+  })
+
+  it('does not fall back to the immediate container for multi-level qualifiers', () => {
+    expect(matchSymbolEntries([entry('bar', 'Foo')], 'App.Foo.bar')).toHaveLength(0)
+  })
+
   it('dedupes identical results from two providers', () => {
     const shared = entry('foo')
     expect(matchSymbolEntries([shared, { ...shared }], 'foo')).toHaveLength(1)
+  })
+})
+
+describe('symbolQueryForProviders', () => {
+  it.each([
+    ['DispatchEvent', 'DispatchEvent', 'DispatchEvent', []],
+    ['Foo.bar', 'bar', 'bar', ['Foo']],
+    ['Foo::bar', 'bar', 'bar', ['Foo']],
+    ['Foo#bar', 'bar', 'bar', ['Foo']],
+    ['Foo.Dis', 'Dis', 'Dis', ['Foo']],
+    ['Foo.bar()', 'bar', 'bar', ['Foo']],
+    ['Response.json()', 'json', 'json', ['Response']],
+    ['foo.ts()', 'ts', 'ts', ['foo']],
+    ['  Foo.bar  ', 'bar', 'bar', ['Foo']],
+  ])('splits %s into the last segment', (text, query, filterText, container) => {
+    expect(symbolQueryForProviders(text)).toEqual({
+      query,
+      filterText,
+      container,
+      full: text.trim().replace(/\(\)$/, ''),
+    })
+  })
+
+  it.each(['Foo.', 'Foo::', 'Foo#'])('exposes %s as an empty query with a container', (text) => {
+    expect(symbolQueryForProviders(text)).toEqual({
+      query: '',
+      filterText: '',
+      container: ['Foo'],
+      full: text,
+    })
+  })
+
+  it.each(['', 'pnpm build', 'foo-bar', 'src/foo.ts'])(
+    'keeps the raw query for non-identifier %s',
+    (text) => {
+      expect(symbolQueryForProviders(text)).toEqual({
+        query: text,
+        filterText: text,
+        container: [],
+        full: text,
+      })
+    },
+  )
+})
+
+describe('entryMatchesContainer / entryNameMatchesFullQuery', () => {
+  it('treats an empty container as a wildcard', () => {
+    expect(entryMatchesContainer(entry('bar', ''), [])).toBe(true)
+    expect(entryMatchesContainer(entry('bar', 'Foo'), [])).toBe(true)
+  })
+
+  it('matches the container suffix only', () => {
+    expect(entryMatchesContainer(entry('bar', 'Foo'), ['Foo'])).toBe(true)
+    expect(entryMatchesContainer(entry('bar', 'App.Foo'), ['Foo'])).toBe(true)
+    expect(entryMatchesContainer(entry('bar', 'Foo'), ['App'])).toBe(false)
+    expect(entryMatchesContainer(entry('bar', 'App.Foo'), ['App.Foo'])).toBe(false)
+    expect(entryMatchesContainer(entry('bar', 'App.Foo'), ['App', 'Foo'])).toBe(true)
+    expect(entryMatchesContainer(entry('bar', ''), ['Foo'])).toBe(false)
+  })
+
+  it('matches qualified entry names by prefix without the heading marker', () => {
+    expect(entryNameMatchesFullQuery(entry('Foo.DispatchEvent'), 'Foo.Dis')).toBe(true)
+    expect(
+      entryNameMatchesFullQuery(entry('# Foo.DispatchEvent', '', 'file:///ws/a.md'), 'Foo.Dis'),
+    ).toBe(true)
+    expect(entryNameMatchesFullQuery(entry('Other.Foo.DispatchEvent'), 'Foo.Dis')).toBe(false)
+    expect(entryNameMatchesFullQuery(entry('Foo.DispatchEvent'), '')).toBe(false)
   })
 })
 

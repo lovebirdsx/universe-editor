@@ -42,6 +42,12 @@ import {
   workspaceSymbolsToEntries,
   type WorkspaceSymbolEntry,
 } from '../../languageFeatures/typescript/lspMonacoConvert.js'
+import {
+  entryMatchesContainer,
+  entryNameMatchesFullQuery,
+  symbolQueryForProviders,
+  type ProviderSymbolQuery,
+} from '../../languageFeatures/symbolReference.js'
 import { symbolIconId } from '../../../workbench/symbols/symbolIcon.js'
 import { MonacoLoader } from '../../../workbench/editor/monaco/MonacoLoader.js'
 import { fuzzyScore } from '@universe-editor/workbench-ui'
@@ -77,7 +83,7 @@ interface UnifiedWorkspaceSymbol {
   readonly uri: URI
   readonly lineNumber: number
   readonly column: number
-  /** Workspace-relative path shown as the item description. */
+  /** `Container · workspace-relative path`, or just the path when uncontained. */
   readonly description: string
 }
 
@@ -87,6 +93,7 @@ function tsEntryToUnified(
   uriIdentity: IUriIdentityService,
 ): UnifiedWorkspaceSymbol {
   const uri = URI.parse(entry.uri.toString())
+  const path = relativePath(root, uri, uriIdentity)
   return {
     name: entry.name,
     // workspaceSymbolsToEntries already maps kind to Monaco 0-based.
@@ -94,7 +101,7 @@ function tsEntryToUnified(
     uri,
     lineNumber: entry.range.startLineNumber,
     column: entry.range.startColumn,
-    description: relativePath(root, uri, uriIdentity),
+    description: entry.containerName ? `${entry.containerName} · ${path}` : path,
   }
 }
 
@@ -168,15 +175,28 @@ export class WorkspaceSymbolQuickAccessProvider implements IQuickAccessProvider 
     /** Per-provider deadline timers of the in-flight query, cleared with it. */
     const providerTimers: ReturnType<typeof setTimeout>[] = []
 
-    const render = (entries: readonly WorkspaceSymbolEntry[], query: string): void => {
+    const render = (
+      entries: readonly WorkspaceSymbolEntry[],
+      request: ProviderSymbolQuery,
+    ): void => {
       byId.clear()
-      const merged = entries.map((e) => tsEntryToUnified(e, root, this._uriIdentity))
+      // Providers are queried by the last segment only (tsserver's navto returns
+      // nothing for a dotted query), so re-apply the qualifier here.
+      const scoped =
+        request.container.length === 0
+          ? entries
+          : entries.filter(
+              (e) =>
+                entryMatchesContainer(e, request.container) ||
+                entryNameMatchesFullQuery(e, request.full),
+            )
+      const merged = scoped.map((e) => tsEntryToUnified(e, root, this._uriIdentity))
       // Fuzzy-score against the name and re-sort by relevance (each server's own
       // ranking mixes poorly across providers), reusing the matched ranges as
       // highlights. Mirrors VSCode's symbols quick access.
       const ranked = merged
         .map((symbol) => {
-          const res = fuzzyScore(symbol.name, query)
+          const res = fuzzyScore(symbol.name, request.filterText)
           return res ? { symbol, score: res.score, matches: res.matches } : undefined
         })
         .filter(
@@ -227,16 +247,26 @@ export class WorkspaceSymbolQuickAccessProvider implements IQuickAccessProvider 
         lastResults && root && this._uriIdentity.isEqual(lastResults.root, root)
           ? lastResults.entries
           : []
-      render(cached, '')
+      render(cached, symbolQueryForProviders(''))
     }
 
     const refresh = (): void => {
       if (disposed || !monacoNs) return
       const ns = monacoNs
-      const query = currentValue.trim()
+      const rawQuery = currentValue.trim()
       cancelInFlight()
-      if (!query) {
+      if (!rawQuery) {
         showCachedResults()
+        return
+      }
+      const request = symbolQueryForProviders(rawQuery)
+      // A trailing separator (`Foo.`) has no name segment to search for. Keep the
+      // list empty rather than send an empty query, which tsserver treats as
+      // match-all; the next typed character starts a real query.
+      if (request.query === '') {
+        seq++
+        picker.busy = false
+        render([], request)
         return
       }
       const mySeq = ++seq
@@ -255,7 +285,7 @@ export class WorkspaceSymbolQuickAccessProvider implements IQuickAccessProvider 
       const finishQuery = (flat: readonly WorkspaceSymbolEntry[]): void => {
         picker.busy = false
         this._logger.debug(
-          `workspace symbol query "${query}" → ${flat.length} results in ${Date.now() - startedAt}ms`,
+          `workspace symbol query "${rawQuery}" → ${request.query} → ${flat.length} results in ${Date.now() - startedAt}ms`,
         )
         // Cache the raw results so a later empty query can reuse them.
         if (root) lastResults = { root, entries: [...flat] }
@@ -271,11 +301,11 @@ export class WorkspaceSymbolQuickAccessProvider implements IQuickAccessProvider 
         outstanding--
         const flat = collected.flat()
         if (outstanding === 0) finishQuery(flat)
-        render(flat, query)
+        render(flat, request)
       }
       if (outstanding === 0) {
         finishQuery([])
-        render([], query)
+        render([], request)
         return
       }
       wsProviders.forEach((p, index) => {
@@ -297,14 +327,14 @@ export class WorkspaceSymbolQuickAccessProvider implements IQuickAccessProvider 
           if (done || isStale()) return
           this._logger.warn(
             `workspace symbol provider #${index} exceeded ` +
-              `${WORKSPACE_SYMBOL_PROVIDER_TIMEOUT_MS}ms for "${query}"; dropping its results`,
+              `${WORKSPACE_SYMBOL_PROVIDER_TIMEOUT_MS}ms for "${request.query}"; dropping its results`,
           )
           perProvider.cancel()
           finish([])
         }, WORKSPACE_SYMBOL_PROVIDER_TIMEOUT_MS)
         providerTimers.push(timer)
         void p
-          .provideWorkspaceSymbols(query, perProvider.token)
+          .provideWorkspaceSymbols(request.query, perProvider.token)
           .then((symbols) => finish(workspaceSymbolsToEntries(symbols, ns)))
           .catch(() => finish([]))
       })

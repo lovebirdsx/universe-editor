@@ -61,6 +61,21 @@ function entryOfKind(name: string, uri: string, kind: number): WorkspaceSymbolEn
   }
 }
 
+function containedEntry(
+  name: string,
+  containerName: string,
+  uri: string,
+  line = 1,
+): WorkspaceSymbolEntry {
+  return {
+    name,
+    kind: 11,
+    containerName,
+    uri: uri as unknown as WorkspaceSymbolEntry['uri'],
+    range: { startLineNumber: line, startColumn: 1, endLineNumber: line, endColumn: 1 },
+  }
+}
+
 function makeProvider(provideWorkspaceSymbols: (query: string) => Promise<WorkspaceSymbolEntry[]>) {
   const langFeatures = { getWorkspaceSymbolProviders: () => [{ provideWorkspaceSymbols }] }
   const workspace = { current: { folder: URI.file('/workspace') } }
@@ -138,6 +153,48 @@ describe('WorkspaceSymbolContextProvider', () => {
     ])
     const items = await provider.query('get')
     expect(items.map((i) => i.label)).toEqual(['Getting Started'])
+  })
+
+  it('queries the provider with the last segment of a qualified query', async () => {
+    const fetchSpy = vi.fn(
+      async (_query: string): Promise<WorkspaceSymbolEntry[]> => [
+        containedEntry('DispatchEvent', 'UiRenderServiceAdapter', 'file:///workspace/a.ts'),
+      ],
+    )
+    const provider = makeProvider(fetchSpy)
+    const items = await provider.query('UiRenderServiceAdapter.DispatchEvent')
+    expect(fetchSpy.mock.calls[0]?.[0]).toBe('DispatchEvent')
+    expect(items.map((i) => i.label)).toEqual(['DispatchEvent'])
+    expect(items[0]?.description).toContain('UiRenderServiceAdapter')
+    expect(items[0]?.description).toContain('a.ts:1')
+  })
+
+  it('filters qualified results by container while typing a prefix', async () => {
+    const provider = makeProvider(async () => [
+      containedEntry('DispatchEvent', 'UiRenderServiceAdapter', 'file:///workspace/a.ts'),
+      containedEntry('DispatchEvent', 'OtherAdapter', 'file:///workspace/b.ts'),
+      containedEntry('bar', 'UiRenderServiceAdapter', 'file:///workspace/c.ts'),
+    ])
+    const items = await provider.query('UiRenderServiceAdapter.Dis')
+    expect(items.map((i) => i.label)).toEqual(['DispatchEvent'])
+    expect(items[0]?.uri).toBe('file:///workspace/a.ts')
+  })
+
+  it('matches a self-qualified markdown heading by its full name', async () => {
+    const provider = makeProvider(async () => [
+      entryOfKind('# Foo.DispatchEvent', 'file:///workspace/guide.md', 14),
+    ])
+    const items = await provider.query('Foo.Dis')
+    expect(items.map((i) => i.label)).toEqual(['# Foo.DispatchEvent'])
+  })
+
+  it('returns nothing for a trailing separator without a match-all provider query', async () => {
+    const fetchSpy = vi.fn<(query: string) => Promise<WorkspaceSymbolEntry[]>>()
+    const provider = makeProvider(fetchSpy)
+    expect(await provider.query('Foo.')).toEqual([])
+    expect(await provider.query('Foo::')).toEqual([])
+    expect(await provider.query('Foo#')).toEqual([])
+    expect(fetchSpy).not.toHaveBeenCalled()
   })
 })
 

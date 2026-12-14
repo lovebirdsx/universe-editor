@@ -74,6 +74,49 @@ export function isSymbolReference(text: string): boolean {
   return parseSymbolReference(text) !== undefined
 }
 
+/** Split a live picker query into the provider query and qualifier filter. */
+export interface ProviderSymbolQuery {
+  /** Last name segment; empty means "do not query" (e.g. trailing `Foo.`). */
+  readonly query: string
+  /** Last segment, used for fuzzy scoring / highlight spans. */
+  readonly filterText: string
+  /** Qualifier segments the entry must end with; empty means unqualified. */
+  readonly container: readonly string[]
+  /** Full query without the trailing call suffix. */
+  readonly full: string
+}
+
+const IDENTIFIER_SEGMENT = /^[\p{ID_Start}_$][\p{ID_Continue}$]*$/u
+
+/**
+ * Split a live workspace-symbol query. Unlike {@link parseSymbolReference} this
+ * tolerates a trailing separator (`Foo.` / `Foo::` / `Foo#`) while the user is
+ * typing, resolving to an empty query that callers must not send to a provider
+ * (tsserver treats an empty query as match-all). Anything that is not a
+ * qualified identifier keeps the legacy raw-query behavior.
+ */
+export function symbolQueryForProviders(text: string): ProviderSymbolQuery {
+  const trimmed = text.trim()
+  const parsed = parseSymbolReference(trimmed)
+  if (parsed) {
+    return {
+      query: parsed.name,
+      filterText: parsed.name,
+      container: parsed.container,
+      full: parsed.full,
+    }
+  }
+  const full = trimmed.endsWith('()') ? trimmed.slice(0, -2) : trimmed
+  const segments = full.split(SEPARATOR)
+  if (segments.length > 1) {
+    const name = segments.pop()
+    if (name === '' && segments.every((segment) => IDENTIFIER_SEGMENT.test(segment))) {
+      return { query: '', filterText: '', container: segments, full }
+    }
+  }
+  return { query: trimmed, filterText: trimmed, container: [], full: trimmed }
+}
+
 function stripHeadingPrefix(name: string): string {
   return name.replace(HEADING_PREFIX, '')
 }
@@ -86,6 +129,25 @@ function endsWithSegments(haystack: readonly string[], needle: readonly string[]
   if (needle.length > haystack.length) return false
   const offset = haystack.length - needle.length
   return needle.every((segment, index) => haystack[offset + index] === segment)
+}
+
+/** Whether an entry belongs to the qualifier, matching the container suffix. */
+export function entryMatchesContainer(
+  entry: WorkspaceSymbolEntry,
+  container: readonly string[],
+): boolean {
+  if (container.length === 0) return true
+  return endsWithSegments(containerSegments(entry.containerName), container)
+}
+
+/**
+ * Providers that report a qualified name (e.g. a markdown heading
+ * `# Foo.bar`) carry the qualifier in `name`, not `containerName`. Match those
+ * by prefix so live typing `Foo.Dis` still finds `Foo.DispatchEvent`.
+ */
+export function entryNameMatchesFullQuery(entry: WorkspaceSymbolEntry, full: string): boolean {
+  if (full.length === 0) return false
+  return stripHeadingPrefix(entry.name).startsWith(full)
 }
 
 /**
@@ -110,8 +172,7 @@ export function matchSymbolEntries(
     const matchesName = entry.name === reference.name || displayedName === reference.name
     if (!matchesFull && !matchesName) continue
     if (!matchesFull && reference.container.length > 0) {
-      const container = containerSegments(entry.containerName)
-      if (!endsWithSegments(container, reference.container)) continue
+      if (!entryMatchesContainer(entry, reference.container)) continue
     }
     const key = `${entry.uri.toString()}|${entry.range.startLineNumber}|${entry.range.startColumn}|${entry.containerName}|${entry.name}`
     if (seen.has(key)) continue

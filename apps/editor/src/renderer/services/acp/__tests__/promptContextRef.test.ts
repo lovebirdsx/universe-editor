@@ -34,6 +34,19 @@ describe('extractHashQuery', () => {
     expect(extractHashQuery('mail#host', 9)).toBeNull()
   })
 
+  it('keeps an inner # in the query so qualified names stay open', () => {
+    expect(extractHashQuery('#Foo#bar', 8)).toEqual({
+      query: 'Foo#bar',
+      startIndex: 0,
+      endIndex: 8,
+    })
+    expect(extractHashQuery('hi #Foo::bar', 12)).toEqual({
+      query: 'Foo::bar',
+      startIndex: 3,
+      endIndex: 12,
+    })
+  })
+
   it('returns null when whitespace separates caret from #', () => {
     expect(extractHashQuery('#foo bar', 5)).toBeNull()
   })

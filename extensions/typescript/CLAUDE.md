@@ -50,7 +50,7 @@ TypeScript 语言能力的内置插件（VSCode「选项 B」形态）：插件�
 ### 主进程（唯一 Electron 耦合）`apps/editor/src/main/`
 - `services/extensionHost/tsServerPaths.ts` —— `resolveTsServerSpec(preference, workspaceRoot?)` → `{kind:'tsls'|'native',…}`；preference 链：`UNIVERSE_TSGO_BIN` > `UNIVERSE_TS_SERVER` env > 工作区 `.universe-editor/settings.json` > `.vscode/settings.json` > 用户 `<configDir>/settings.json` > default，每次 spawn 重读、JSONC 解析。dev 下 native 来自 devDep `@typescript/native-preview`（pnpm 先 realpath 再 createRequire）；packaged 用 `runtime-resources.mjs` stage 到 `resources/tsgo/`。
 - `services/extensionHost/extensionHostMainService.ts` —— spawn trusted host 时注入 env：`UNIVERSE_TS_SERVER_KIND` + tsls `UNIVERSE_TSLS_CLI/TSSERVER` 或 native `UNIVERSE_TSGO_BIN`。
-- `vendor/typescript-language-server`（submodule）+ `scripts/release/runtime-resources.mjs` —— server 二进制打包带入 `.runtime-resources`。
+- `vendor/typescript-language-server/`（普通 vendor 目录；patch.mjs 补 workspaceSymbol 的 containerName）+ `scripts/release/runtime-resources.mjs` —— server 二进制打包带入 `.runtime-resources`。
 
 ### tsgo（Go native LSP，实验性）
 - **用法**：默认 tsls（`DEFAULT_TS_SERVER_IMPLEMENTATION` 是 main 回退与 renderer schema default 的同一事实源）；`js/ts.experimental.useTsgo` 由 **main 直读**（spawn 时 renderer ConfigurationService 不存在），分层同上，改配置 reload 生效；`UNIVERSE_TS_SERVER=native|tsls` 覆盖全部层、`UNIVERSE_TSGO_BIN` 最高优先。每次 spawn 打 `[tsServer] kind=… source=…`（source ∈ binary-env/env/workspace/vscode-workspace/user/default），排查「配置没生效」先看这行。探针 `lspParityProbe.mjs` 可脱离 app 对比两 server。

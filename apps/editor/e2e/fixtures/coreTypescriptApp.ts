@@ -12,6 +12,10 @@ export const test = createColdAppTest({
   appRoot: APP_ROOT,
   mainEntry: MAIN_ENTRY,
   extensions: ['@universe-editor/typescript'],
+  // These specs assert vendored-TSLS behavior (definition/reference resolution,
+  // workspace-symbol `containerName`). Dev builds default to the Go native LSP,
+  // so pin tsls rather than inherit UNIVERSE_TS_SERVER from the shell.
+  env: { UNIVERSE_TS_SERVER: 'tsls' },
 })
 
 export { expect, closeApp } from '@universe-editor/e2e-harness'
