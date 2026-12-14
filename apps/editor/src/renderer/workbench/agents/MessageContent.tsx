@@ -52,6 +52,7 @@ import {
 import { FileLinkContext, MarkdownView } from '../markdown/MarkdownView.js'
 import { fileUriLinkTarget } from '../markdown/markdownLinkResolve.js'
 import { useMarkdownFileLink } from '../markdown/useMarkdownFileLink.js'
+import { useMarkdownLinkContextMenu } from '../markdown/linkContextMenu/useMarkdownLinkContextMenu.js'
 import { useOptionalService, useService } from '../useService.js'
 import { CommandInvocationBadge } from './CommandInvocationBadge.js'
 import { ChatImage } from './ChatImage.js'
@@ -384,15 +385,20 @@ function BlockNode({ block }: { block: NonTextBlock }) {
 function MarkdownBlock({ text, streaming }: { text: string; streaming: boolean }) {
   const workspaceService = useOptionalService(IWorkspaceService)
   const baseUri = workspaceService?.current?.folder
+  const linkMenu = useMarkdownLinkContextMenu({ baseUri })
   return (
-    <MarkdownView
-      text={text}
-      testId="acp-markdown"
-      streaming={streaming}
-      symbolLinks
-      renderImage={renderChatImage}
-      {...(baseUri ? { baseUri } : {})}
-    />
+    <>
+      <MarkdownView
+        text={text}
+        testId="acp-markdown"
+        streaming={streaming}
+        symbolLinks
+        renderImage={renderChatImage}
+        {...(baseUri ? { baseUri } : {})}
+        onContextMenu={linkMenu.onContextMenu}
+      />
+      {linkMenu.menu}
+    </>
   )
 }
 

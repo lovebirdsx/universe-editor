@@ -17,6 +17,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type MouseEventHandler,
   type ReactNode,
 } from 'react'
 import { IConfigurationService, IWorkspaceService, URI } from '@universe-editor/platform'
@@ -136,6 +137,11 @@ interface MarkdownViewProps {
    * `window.open` or the file opener by accident.
    */
   readonly linkHandler?: MarkdownLinkHandler
+  /**
+   * Right-click handler for the rendered markdown root. Hosts that provide the
+   * link context menu pass it here; omitting it keeps the surface unchanged.
+   */
+  readonly onContextMenu?: MouseEventHandler<HTMLDivElement>
 }
 
 /** Return true to consume the click; false lets http(s)/anchor links use the defaults. */
@@ -156,6 +162,7 @@ export function MarkdownView({
   mathMacros,
   extraHrefSchemes,
   linkHandler,
+  onContextMenu,
 }: MarkdownViewProps) {
   // Identity of the scheme list drives the parse memo; the array prop itself is
   // usually an inline literal, so comparing references would re-parse forever.
@@ -239,6 +246,7 @@ export function MarkdownView({
                           className ? `${styles['markdown']} ${className}` : styles['markdown']
                         }
                         {...(testId !== undefined ? { 'data-testid': testId } : {})}
+                        onContextMenu={onContextMenu}
                       >
                         {streaming ? (
                           <>

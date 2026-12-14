@@ -1186,6 +1186,43 @@ describe('ChatBody — context menu fragment targets', () => {
       disposable.dispose()
     }
   })
+
+  it('opens the link menu instead of the card menu on a Markdown link', () => {
+    const disposable = registerAction2(CaptureChatContextArgAction)
+    try {
+      const text = '[target](src/a.ts:10)'
+      const items: readonly TimelineItem[] = [
+        {
+          kind: 'message',
+          id: 'a',
+          message: {
+            id: 'a',
+            role: 'agent',
+            text,
+            blocks: [{ type: 'text', text }],
+            streaming: false,
+          },
+        },
+      ]
+      const { container, getByText, queryByText, setContextTarget } = renderWithCapture(
+        makeSession('s-link-menu', items),
+      )
+      const link = container.querySelector<HTMLAnchorElement>('a[href="src/a.ts:10"]')
+      expect(link).not.toBeNull()
+
+      fireEvent.contextMenu(link!, { detail: 1, clientX: 10, clientY: 10 })
+
+      expect(getByText('Open')).toBeDefined()
+      expect(getByText('Copy')).toBeDefined()
+      expect(queryByText('Capture Session Arg')).toBeNull()
+      expect(setContextTarget).not.toHaveBeenCalled()
+
+      fireEvent.contextMenu(slotEl(container, 'm:a'), { detail: 1 })
+      expect(getByText('Capture Session Arg')).toBeDefined()
+    } finally {
+      disposable.dispose()
+    }
+  })
 })
 
 describe('ChatBody — context menu card targets', () => {

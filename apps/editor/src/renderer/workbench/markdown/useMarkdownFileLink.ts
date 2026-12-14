@@ -94,6 +94,8 @@ type Resolution =
   | { readonly kind: 'missing' }
   | { readonly kind: 'unavailable' }
 
+export type MarkdownLinkResolution = Resolution
+
 type CacheEntry = { readonly resolution: Resolution; readonly expiresAt: number }
 
 /** Options carried from the click handler (which mouse modifiers were held). */
@@ -169,33 +171,19 @@ async function findRecentSuffixMatches(
 }
 
 /**
- * Returns `openFileLink(rawPath, line?, col?, endLine?, opts?)` for markdown links. The
- * path may be absolute or relative to {@link baseUri}; resolution is cached for
- * 10s and shares one in-flight promise across concurrent clicks on the same
- * path. When {@link previewLinks} is set (the doc preview), a markdown target
- * without a `:line` location opens as a preview instead of its source.
+ * Resolve a markdown file link without opening it. Shared by the click handler
+ * and the link context menu's "Open Containing Folder".
  */
-export function useMarkdownFileLink(
+export function useMarkdownLinkResolver(
   baseUri: URI | undefined,
-  previewLinks = false,
-): MarkdownFileLinkHandler {
+): (rawPath: string) => Promise<MarkdownLinkResolution> {
   const fileService = useOptionalService(IFileService)
   const fileSearchService = useOptionalService(IFileSearchService)
   const workspaceService = useOptionalService(IWorkspaceService)
-  const editorService = useOptionalService(IEditorService)
-  const editorResolver = useOptionalService(IEditorResolverService)
-  const groupsService = useOptionalService(IEditorGroupsService)
-  const instantiation = useOptionalService(IInstantiationService)
-  const auxService = useOptionalService(IAuxiliaryEditorWindowService)
   const uriIdentityService = useOptionalService(IUriIdentityService)
-  const notificationService = useOptionalService(INotificationService)
-  const windowsService = useOptionalService(IWindowsService)
-  const lifecycleService = useOptionalService(ILifecycleService)
   const excludeService = useOptionalService(IExcludeService)
   const recentFilesService = useOptionalService(IRecentFilesService)
   const focusScopeService = useOptionalService(IFocusScopeService)
-  const quickAccess = useOptionalService(IQuickAccessController)
-  const windowFocus = useOptionalService(IWindowFocusService)
   const cache = useRef(new Map<string, CacheEntry>())
   const inflight = useRef(new Map<string, Promise<Resolution>>())
   // Home for `~` expansion on the host the link lives on. `window.ipc.home` is the
@@ -203,7 +191,7 @@ export function useMarkdownFileLink(
   // remote host, so the home has to come from the workspace's authority.
   const { home: homeDir, resolveHome } = useWorkspaceHome(baseUri)
 
-  const resolve = useCallback(
+  return useCallback(
     (rawPath: string): Promise<Resolution> => {
       if (!fileService) return Promise.resolve<Resolution>({ kind: 'missing' })
       const normalizedRawPath = stripFilePathLinkPrefix(rawPath)
@@ -319,6 +307,33 @@ export function useMarkdownFileLink(
       resolveHome,
     ],
   )
+}
+
+/**
+ * Returns `openFileLink(rawPath, line?, col?, endLine?, opts?)` for markdown links. The
+ * path may be absolute or relative to {@link baseUri}; resolution is cached for
+ * 10s and shares one in-flight promise across concurrent clicks on the same
+ * path. When {@link previewLinks} is set (the doc preview), a markdown target
+ * without a `:line` location opens as a preview instead of its source.
+ */
+export function useMarkdownFileLink(
+  baseUri: URI | undefined,
+  previewLinks = false,
+): MarkdownFileLinkHandler {
+  const fileService = useOptionalService(IFileService)
+  const workspaceService = useOptionalService(IWorkspaceService)
+  const editorService = useOptionalService(IEditorService)
+  const editorResolver = useOptionalService(IEditorResolverService)
+  const groupsService = useOptionalService(IEditorGroupsService)
+  const instantiation = useOptionalService(IInstantiationService)
+  const auxService = useOptionalService(IAuxiliaryEditorWindowService)
+  const uriIdentityService = useOptionalService(IUriIdentityService)
+  const notificationService = useOptionalService(INotificationService)
+  const windowsService = useOptionalService(IWindowsService)
+  const lifecycleService = useOptionalService(ILifecycleService)
+  const quickAccess = useOptionalService(IQuickAccessController)
+  const windowFocus = useOptionalService(IWindowFocusService)
+  const resolve = useMarkdownLinkResolver(baseUri)
 
   return useCallback(
     (
@@ -330,24 +345,8 @@ export function useMarkdownFileLink(
     ) => {
       if (!editorService || !instantiation) return
       void resolve(rawPath).then(async (resolution) => {
-        if (resolution.kind === 'missing') {
-          notificationService?.notify({
-            severity: Severity.Warning,
-            message: localize('markdown.linkFileNotFound', 'File does not exist: {path}', {
-              path: stripFilePathLinkPrefix(rawPath),
-            }),
-          })
-          return
-        }
-        if (resolution.kind === 'unavailable') {
-          notificationService?.notify({
-            severity: Severity.Warning,
-            message: localize(
-              'markdown.linkSearchUnavailable',
-              'Unable to confirm whether the file exists: {path}. Try again.',
-              { path: stripFilePathLinkPrefix(rawPath) },
-            ),
-          })
+        if (resolution.kind === 'missing' || resolution.kind === 'unavailable') {
+          reportUnresolvedMarkdownLink(notificationService, resolution, rawPath)
           return
         }
         if (resolution.kind === 'pick') {
@@ -531,6 +530,33 @@ async function isDirectory(fileService: IFileService | undefined, uri: URI): Pro
     return (await fileService.stat(uri)).isDirectory
   } catch {
     return false
+  }
+}
+
+/** Notify for the two "cannot open" outcomes shared by click and reveal. */
+export function reportUnresolvedMarkdownLink(
+  notificationService: INotificationService | undefined,
+  resolution: MarkdownLinkResolution,
+  rawPath: string,
+): void {
+  if (resolution.kind === 'missing') {
+    notificationService?.notify({
+      severity: Severity.Warning,
+      message: localize('markdown.linkFileNotFound', 'File does not exist: {path}', {
+        path: stripFilePathLinkPrefix(rawPath),
+      }),
+    })
+    return
+  }
+  if (resolution.kind === 'unavailable') {
+    notificationService?.notify({
+      severity: Severity.Warning,
+      message: localize(
+        'markdown.linkSearchUnavailable',
+        'Unable to confirm whether the file exists: {path}. Try again.',
+        { path: stripFilePathLinkPrefix(rawPath) },
+      ),
+    })
   }
 }
 

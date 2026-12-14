@@ -24,6 +24,7 @@ import { MarkdownPreviewInput } from '../../services/editor/MarkdownPreviewInput
 import { MonacoModelRegistry } from './monaco/MonacoModelRegistry.js'
 import { MonacoLoader } from './monaco/MonacoLoader.js'
 import { MarkdownView } from '../markdown/MarkdownView.js'
+import { useMarkdownLinkContextMenu } from '../markdown/linkContextMenu/useMarkdownLinkContextMenu.js'
 import { useMarkdownSyncScroll } from './useMarkdownSyncScroll.js'
 import { useMarkdownReaderNav } from './useMarkdownReaderNav.js'
 import { useMarkdownPreviewScrollRestore } from './useMarkdownPreviewScrollRestore.js'
@@ -39,6 +40,8 @@ export function MarkdownPreviewEditor({ input }: { input: IEditorInput }) {
   const configService = useService(IConfigurationService)
   const group = useContext(EditorGroupContext)
   const sourceUri = (input as MarkdownPreviewInput).sourceUri
+  const baseUri = URI.joinPath(sourceUri, '..')
+  const linkMenu = useMarkdownLinkContextMenu({ baseUri })
   const stateKey = sourceUri.toString()
   const [content, setContent] = useState('')
   const [renderFrontmatter, setRenderFrontmatter] = useState(
@@ -139,12 +142,14 @@ export function MarkdownPreviewEditor({ input }: { input: IEditorInput }) {
       <MarkdownView
         text={content}
         className={styles['previewBody'] ?? ''}
-        baseUri={URI.joinPath(sourceUri, '..')}
+        baseUri={baseUri}
         previewLinks
         symbolLinks
         frontmatter={renderFrontmatter ? 'table' : 'hidden'}
         math={mathEnabled}
+        onContextMenu={linkMenu.onContextMenu}
       />
+      {linkMenu.menu}
       {helpVisible && <MarkdownPreviewHelp onClose={closeHelp} />}
     </div>
   )
