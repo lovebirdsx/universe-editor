@@ -317,6 +317,78 @@ describe('DiffEditorInput', () => {
     })
   })
 
+  describe('remount keeps a mirrored unsaved buffer', () => {
+    // 回归：live diff 修改侧未保存时切走再切回（组件卸载 → 模型引用计数归零被 dispose →
+    // 重挂载以镜像的未保存文本为种子），异步读盘拿到的仍是旧磁盘文本。把种子当成「陈旧快照」
+    // 提升会 setValue 回磁盘内容：用户的未保存编辑丢失，Monaco 的 flush 还会把光标打回 1:1。
+    it('keeps the unsaved text and dirty state when the diff remounts', async () => {
+      fs.store[uri.toString()] = 'disk-v1'
+      const input = inst.createInstance(
+        DiffEditorInput,
+        uri,
+        'head',
+        'disk-v1',
+        undefined,
+        undefined,
+        true,
+      )
+      const first = input.acquireModifiedModel()
+      await flush()
+      expect(input.isDirty).toBe(false)
+
+      first.setValue('unsaved-edit')
+      expect(input.isDirty).toBe(true)
+      // DiffLiveContentSyncContribution mirrors the live buffer into the input.
+      input.update(input.originalContent, first.getValue())
+      input.releaseModifiedModel()
+      expect(first.isDisposed()).toBe(true)
+
+      const second = input.acquireModifiedModel()
+      expect(second.getValue()).toBe('unsaved-edit')
+      await flush()
+
+      expect(second.getValue()).toBe('unsaved-edit')
+      expect(input.isDirty).toBe(true)
+      input.releaseModifiedModel()
+      input.dispose()
+    })
+
+    // 首次读盘的 promise 跨越「卸载 → 重挂载」才返回时，旧回调捕获的种子版本号会与
+    // 新模型的版本号撞车（都从 1 开始）；不认模型实例就会把磁盘文本写进重挂载后的缓冲区。
+    it('ignores a disk read that lands after the model was re-acquired', async () => {
+      let resolveRead: (text: string) => void = () => undefined
+      const pending = new Promise<string>((resolve) => {
+        resolveRead = resolve
+      })
+      const pendingFs = makeFs()
+      pendingFs.readFileText = () => pending
+      const input = makeInstantiation(pendingFs).createInstance(
+        DiffEditorInput,
+        uri,
+        'head',
+        'stale-v1',
+        undefined,
+        undefined,
+        true,
+      )
+      const first = input.acquireModifiedModel()
+      first.setValue('unsaved-edit')
+      input.update(input.originalContent, first.getValue())
+      input.releaseModifiedModel()
+      expect(first.isDisposed()).toBe(true)
+
+      const second = input.acquireModifiedModel()
+      expect(second.getValue()).toBe('unsaved-edit')
+
+      resolveRead('stale-v1')
+      await flush()
+
+      expect(second.getValue()).toBe('unsaved-edit')
+      input.releaseModifiedModel()
+      input.dispose()
+    })
+  })
+
   describe('stale seeded modified content', () => {
     const staleInput = (targetInst = inst) =>
       targetInst.createInstance(
@@ -553,6 +625,95 @@ describe('DiffEditorInput', () => {
       input.releaseModifiedModel()
       expect(MonacoModelRegistry.peek(uri)).toBeUndefined()
       expect(model.isDisposed()).toBe(true)
+      input.dispose()
+    })
+
+    // A rebuilt input (rename / reopened tab) carries unsaved content and a dirty
+    // mark but no disk baseline yet; the first acquire must not adopt disk over it.
+    it('keeps unsaved content when an already-dirty input first acquires a model', async () => {
+      fs.store[uri.toString()] = 'disk-v1'
+      const input = inst.createInstance(
+        DiffEditorInput,
+        uri,
+        'head',
+        'unsaved-edit',
+        undefined,
+        undefined,
+        true,
+      )
+      input.setDirty(true)
+
+      const model = input.acquireModifiedModel()
+      await flush()
+
+      expect(model.getValue()).toBe('unsaved-edit')
+      expect(input.isDirty).toBe(true)
+      input.releaseModifiedModel()
+      input.dispose()
+    })
+
+    // A read started before the editable side went frozen must not touch the
+    // buffer when it lands: the model is still live (the component still holds
+    // it while the flip re-runs its set-model effect), so stale disk text would
+    // overwrite the user's copy the live sync just mirrored into it.
+    it('drops a disk read that lands while the editable side is frozen', async () => {
+      const reads: Array<(text: string) => void> = []
+      const pendingFs = makeFs()
+      pendingFs.readFileText = () => new Promise<string>((resolve) => reads.push(resolve))
+      const input = makeInstantiation(pendingFs).createInstance(
+        DiffEditorInput,
+        uri,
+        'head',
+        'disk-v1',
+        undefined,
+        undefined,
+        true,
+      )
+      const first = input.acquireModifiedModel()
+
+      input.update('head', 'commit-blob', false)
+      reads[0]!('disk-v0')
+      await flush()
+      expect(first.getValue()).toBe('disk-v1')
+
+      input.update('head', 'disk-v1', true)
+      const model = input.acquireModifiedModel()
+      reads[1]!('disk-v1')
+      await flush()
+      expect(model.getValue()).toBe('disk-v1')
+      expect(input.isDirty).toBe(false)
+      input.releaseModifiedModel()
+      input.releaseModifiedModel()
+      input.dispose()
+    })
+
+    // The component rebuilds the models on a flip, so the editable side comes
+    // back as a brand-new seed — it must still adopt the on-disk text.
+    it('re-seeds from disk when the editable side comes back after a flip', async () => {
+      const uri = URI.file('/ws/a.txt')
+      fs.store[uri.toString()] = 'disk-v1'
+      const input = inst.createInstance(
+        DiffEditorInput,
+        uri,
+        'head',
+        'disk-v1',
+        undefined,
+        undefined,
+        true,
+      )
+      input.acquireModifiedModel()
+      await flush()
+      input.update('head', 'commit-blob', false)
+      input.releaseModifiedModel()
+
+      fs.store[uri.toString()] = 'disk-v2'
+      input.update('head', 'disk-v1', true)
+      const model = input.acquireModifiedModel()
+      await flush()
+
+      expect(model.getValue()).toBe('disk-v2')
+      expect(input.isDirty).toBe(false)
+      input.releaseModifiedModel()
       input.dispose()
     })
   })

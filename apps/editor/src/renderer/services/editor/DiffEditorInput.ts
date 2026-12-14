@@ -72,6 +72,9 @@ export class DiffEditorInput extends EditorInput {
    *  async disk read may replace it with the real on-disk text without the tab
    *  ever going dirty — otherwise Save All would write the stale seed back. */
   private _seededModelInitialVersionId: number | undefined
+  /** True once this input has seeded a modified model. After a remount the seed
+   *  is whatever the user left in the buffer, never a stale snapshot to resync. */
+  private _everSeededModifiedModel = false
   /** Dirty-tracking subscriptions for the currently-bound shared model. */
   private readonly _modifiedModelStore = this._register(new DisposableStore())
   private _boundModifiedModel: monaco.editor.ITextModel | undefined
@@ -225,14 +228,21 @@ export class DiffEditorInput extends EditorInput {
   acquireModifiedModel(): monaco.editor.ITextModel {
     const hadExistingModel = MonacoModelRegistry.peek(this.modifiedUri) !== undefined
     const model = MonacoModelRegistry.acquire(this.modifiedUri, this._modifiedContent)
+    // A remounted buffer carries what the user last left there (the live sync
+    // mirrors it back into `_modifiedContent`), even when the first disk read has
+    // not landed yet — so a repeat acquire must never be resynced to disk either.
+    const seedIsDiskTruth =
+      !this._everSeededModifiedModel &&
+      !this.isDirty &&
+      (this._cleanModifiedContent === undefined || model.getValue() === this._cleanModifiedContent)
     // Only a model this input just seeded from its snapshot may be resynced to
     // disk on the async baseline read; a pre-existing shared buffer can hold
     // unsaved edits and must never be clobbered.
-    this._seededModelInitialVersionId = hadExistingModel
-      ? undefined
-      : model.getAlternativeVersionId()
+    this._seededModelInitialVersionId =
+      hadExistingModel || !seedIsDiskTruth ? undefined : model.getAlternativeVersionId()
+    this._everSeededModifiedModel = true
     this._bindModifiedModel(model)
-    void this._refreshCleanBaseline()
+    void this._refreshCleanBaseline(model)
     return model
   }
 
@@ -296,32 +306,38 @@ export class DiffEditorInput extends EditorInput {
     this.setDirty(false)
   }
 
-  private async _refreshCleanBaseline(): Promise<void> {
+  private async _refreshCleanBaseline(acquired: monaco.editor.ITextModel): Promise<void> {
     // Capture before awaiting: a user edit during the read clears the marker, and
     // only a buffer still untouched since acquire may take the disk text.
     const seededVersion = this._seededModelInitialVersionId
     this._seededModelInitialVersionId = undefined
-    let diskText: string
+    let diskText: string | undefined
     try {
       diskText = await this._fileService.readFileText(this.modifiedUri)
     } catch {
+      diskText = undefined
+    }
+    // A read that lands after the component unmounted and re-acquired is stale:
+    // the replacement model restarts its version at 1 too, so the version marker
+    // alone cannot tell them apart and would write the old disk text over the
+    // edits mirrored into the new buffer.
+    if (this.peekModifiedModel() !== acquired) return
+    const model = acquired
+    if (diskText === undefined) {
       // File not on disk (e.g. a session-added file): the current buffer is the
       // baseline, so stay clean.
-      const model = this.peekModifiedModel()
-      this._cleanModifiedContent = model?.getValue()
-      if (model) this._savedAlternativeVersionId = model.getAlternativeVersionId()
+      this._cleanModifiedContent = model.getValue()
+      this._savedAlternativeVersionId = model.getAlternativeVersionId()
       this.setDirty(false)
       return
     }
     const content = splitLeadingBom(diskText)
     this._hasLeadingBom = content.hadBom
-    const model = this.peekModifiedModel()
     // 基线按模型的存储形态存：混写行尾的盘上文本与 getValue() 永不逐字节相等，下面的脏判定会把
     // 未动过的缓冲区报成脏——那同时会让外部变更监听不再刷新它。
-    const cleanText = model ? normalizeToModelEol(content.text, model) : content.text
+    const cleanText = normalizeToModelEol(content.text, model)
     this._cleanModifiedContent = cleanText
     this._savedAlternativeVersionId = undefined
-    if (!model) return
     if (seededVersion !== undefined && model.getAlternativeVersionId() === seededVersion) {
       // Never touched since acquire: promote the (possibly stale) snapshot seed
       // to disk truth so the tab is not dirty and Save All cannot write the seed
@@ -360,6 +376,7 @@ export class DiffEditorInput extends EditorInput {
       this._cleanModifiedContent = undefined
       this._savedAlternativeVersionId = undefined
       this._seededModelInitialVersionId = undefined
+      this._everSeededModifiedModel = false
       this._hasLeadingBom = false
       this.setDirty(false)
     }
