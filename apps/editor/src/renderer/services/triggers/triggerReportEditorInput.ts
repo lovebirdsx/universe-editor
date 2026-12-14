@@ -6,7 +6,7 @@
 
 import { EditorInput, localize, URI } from '@universe-editor/platform'
 import type { TriggerRunOutcome, TriggerVerdictKind } from '../../../shared/triggers/types.js'
-import { MarkdownPreviewRegistry } from '../editor/MarkdownPreviewRegistry.js'
+import { focusMarkdownReaderInput } from '../editor/markdownReaderFocus.js'
 
 const SCHEMA = 1
 
@@ -78,11 +78,8 @@ export class TriggerReportEditorInput extends EditorInput {
    * `markdownPreviewFocused` — silencing f / Ctrl+F. Mirrors DocEditorInput;
    * the shared useMarkdownReaderNav registers the controller keyed on `resource`.
    */
-  override focus(): boolean {
-    const controller = MarkdownPreviewRegistry.get(this.resource)
-    if (!controller) return false
-    controller.focus()
-    return true
+  override focus(groupId?: number): boolean {
+    return focusMarkdownReaderInput(this.resource, groupId)
   }
 
   override serialize(): SerializedTriggerReport {

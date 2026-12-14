@@ -12,7 +12,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react'
-import { type IEditorInput, localize, URI } from '@universe-editor/platform'
+import { IEditorGroupsService, type IEditorInput, localize } from '@universe-editor/platform'
 import { Button, Spinner, cx } from '@universe-editor/workbench-ui'
 import { useService } from '../useService.js'
 import {
@@ -22,8 +22,10 @@ import {
 } from '../../services/extensionsWorkbench/ExtensionsWorkbenchService.js'
 import { ExtensionEditorInput } from '../../services/editor/ExtensionEditorInput.js'
 import { MarkdownView } from '../markdown/MarkdownView.js'
-import { LinkHintsOverlay } from '../markdown/linkHints/LinkHintsOverlay.js'
-import { useMarkdownLinkHintsHost } from '../markdown/linkHints/useMarkdownLinkHintsHost.js'
+import { useEditorGroup } from '../editor/EditorGroupContext.js'
+import { useMarkdownReaderNav } from '../editor/useMarkdownReaderNav.js'
+import { MarkdownReaderOverlays } from '../editor/MarkdownReaderOverlays.js'
+import { MarkdownPreviewHelp } from '../editor/MarkdownPreviewHelp.js'
 import { ExtensionIcon } from './ExtensionIcon.js'
 import { InstallInRemoteButton } from './InstallInRemoteButton.js'
 import styles from './ExtensionEditor.module.css'
@@ -33,6 +35,10 @@ type Tab = 'readme' | 'contributions'
 export function ExtensionEditor({ input }: { input: IEditorInput }) {
   const service = useService(IExtensionsWorkbenchService)
   const extensionId = (input as ExtensionEditorInput).extensionId
+  const group = useEditorGroup()
+  const groups = useService(IEditorGroupsService)
+  const activeGroup = groups.activeGroup
+  const isActiveEditor = activeGroup === group && activeGroup.activeEditor === input
 
   const [tick, setTick] = useState(0)
   useEffect(() => {
@@ -70,9 +76,15 @@ export function ExtensionEditor({ input }: { input: IEditorInput }) {
           {localize('extensions.detail.contributions', 'Contributions')}
         </TabButton>
       </div>
-      <div ref={bodyRef} className={styles.body} tabIndex={0}>
+      <div ref={bodyRef} className={styles.body} data-testid="extension-editor-body" tabIndex={0}>
         {tab === 'readme' ? (
-          <ReadmePanel bodyRef={bodyRef} entry={entry} service={service} />
+          <ReadmePanel
+            bodyRef={bodyRef}
+            input={input as ExtensionEditorInput}
+            isActiveEditor={isActiveEditor}
+            entry={entry}
+            service={service}
+          />
         ) : (
           <ContributionsPanel entry={entry} />
         )}
@@ -244,10 +256,14 @@ function EnablementActions({
 
 function ReadmePanel({
   bodyRef,
+  input,
+  isActiveEditor,
   entry,
   service,
 }: {
   bodyRef: MutableRefObject<HTMLDivElement | null>
+  input: ExtensionEditorInput
+  isActiveEditor: boolean
   entry: IExtensionEntry
   service: IExtensionsWorkbenchService
 }) {
@@ -270,27 +286,38 @@ function ReadmePanel({
       </div>
     )
   }
-  return <ReadmeContent bodyRef={bodyRef} extensionId={entry.id} readme={readme} />
+  return (
+    <ReadmeContent
+      bodyRef={bodyRef}
+      input={input}
+      isActiveEditor={isActiveEditor}
+      readme={readme}
+    />
+  )
 }
 
 function ReadmeContent({
   bodyRef,
-  extensionId,
+  input,
+  isActiveEditor,
   readme,
 }: {
   bodyRef: MutableRefObject<HTMLDivElement | null>
-  extensionId: string
+  input: ExtensionEditorInput
+  isActiveEditor: boolean
   readme: string
 }) {
-  const { linkHints } = useMarkdownLinkHintsHost({
+  const { find, linkHints, helpVisible, closeHelp } = useMarkdownReaderNav({
     rootRef: bodyRef,
-    registryUri: URI.parse(`universe:/extension/${extensionId}`),
+    registryUri: input.resource,
     contentSignature: readme,
+    isActiveEditor,
   })
   return (
     <>
-      <LinkHintsOverlay linkHints={linkHints} />
+      <MarkdownReaderOverlays find={find} linkHints={linkHints} rootRef={bodyRef} />
       <MarkdownView text={readme} />
+      {helpVisible && <MarkdownPreviewHelp onClose={closeHelp} />}
     </>
   )
 }

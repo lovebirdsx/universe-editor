@@ -10,9 +10,13 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import {
+  ContextKeyService,
+  ICommandService,
   IConfigurationService,
+  IContextKeyService,
+  IEditorGroupsService,
   IEditorResolverService,
   IEditorService,
   INotificationService,
@@ -27,7 +31,9 @@ import {
   type IOpenerService as IOpenerServiceType,
 } from '@universe-editor/platform'
 import type { IEditorInput } from '@universe-editor/platform'
+import { __resetVimSurfacesForTests } from '@universe-editor/workbench-ui'
 import { ReleaseNotesInput } from '../../../services/editor/ReleaseNotesInput.js'
+import { MarkdownPreviewRegistry } from '../../../services/editor/MarkdownPreviewRegistry.js'
 import { DocEditorInput } from '../../../services/editor/DocEditorInput.js'
 import { initUserDocsForTests } from '../../../services/editor/docRegistry.js'
 import type { IReleaseNote } from '../../../../shared/ipc/releaseNotesService.js'
@@ -76,6 +82,8 @@ function makeConfig(): IConfigurationService {
 
 interface Harness {
   readonly container: HTMLElement
+  readonly input: ReleaseNotesInput
+  readonly contextKeys: ContextKeyService
   readonly opened: IEditorInput[]
   readonly openerCalls: { target: string; options?: IOpenerOptions }[]
   readonly notices: {
@@ -86,15 +94,20 @@ interface Harness {
 }
 
 function renderEditor(notes: readonly IReleaseNote[] = [NOTE]): Harness {
+  const input = new ReleaseNotesInput(notes, '更新说明', 'all')
+  const contextKeys = new ContextKeyService()
   const opened: IEditorInput[] = []
   const group = {
+    id: 1,
+    activationId: 0,
+    lastActivationPreservedFocus: false,
     get activeEditor() {
-      return opened[opened.length - 1]
+      return input
     },
     indexOf: () => -1,
     closeEditor: () => true,
-    openEditor(input: IEditorInput) {
-      opened.push(input)
+    openEditor(editor: IEditorInput) {
+      opened.push(editor)
     },
   } as unknown as IEditorGroup
 
@@ -141,6 +154,15 @@ function renderEditor(notes: readonly IReleaseNote[] = [NOTE]): Harness {
   services.set(IEditorService, editorService)
   services.set(IOpenerService, opener)
   services.set(INotificationService, notifications)
+  services.set(IContextKeyService, contextKeys)
+  services.set(ICommandService, {
+    _serviceBrand: undefined,
+    executeCommand: async () => undefined,
+  } as unknown as ICommandService)
+  services.set(IEditorGroupsService, {
+    _serviceBrand: undefined,
+    activeGroup: group,
+  } as unknown as IEditorGroupsService)
   const inst = new InstantiationService(services)
 
   const container = document.createElement('div')
@@ -148,16 +170,18 @@ function renderEditor(notes: readonly IReleaseNote[] = [NOTE]): Harness {
   render(
     <ServicesContext.Provider value={inst}>
       <EditorGroupContext.Provider value={group}>
-        <ReleaseNotesEditor input={new ReleaseNotesInput(notes, '更新说明', 'all')} />
+        <ReleaseNotesEditor input={input} />
       </EditorGroupContext.Provider>
     </ServicesContext.Provider>,
     { container },
   )
-  return { container, opened, openerCalls, notices }
+  return { container, input, contextKeys, opened, openerCalls, notices }
 }
 
 afterEach(() => {
   cleanup()
+  MarkdownPreviewRegistry._resetForTests()
+  __resetVimSurfacesForTests()
   vi.restoreAllMocks()
 })
 
@@ -181,6 +205,55 @@ describe('ReleaseNotesEditor — rendering', () => {
     const harness = renderEditor([])
     expect(screen.queryByTestId('release-note-version')).toBeNull()
     expect(harness.container.textContent).toContain('No release notes are available')
+  })
+})
+
+describe('ReleaseNotesEditor — markdown reader keyboard', () => {
+  it('focuses the scroll container and publishes the reader context keys', async () => {
+    const harness = renderEditor()
+    const root = screen.getByTestId('release-notes')
+
+    await waitFor(() => expect(document.activeElement).toBe(root))
+    expect(harness.contextKeys.get('markdownPreviewFocused')).toBe(true)
+    expect(harness.contextKeys.get('markdownLinkHintsAvailable')).toBe(true)
+    expect(MarkdownPreviewRegistry.getActive()).toBeDefined()
+  })
+
+  it('scrolls the whole notes surface with j/k', () => {
+    renderEditor()
+    const root = screen.getByTestId('release-notes')
+    const scrollBy = vi.fn()
+    root.scrollBy = scrollBy as unknown as typeof root.scrollBy
+
+    fireEvent.keyDown(root, { key: 'j' })
+    expect(scrollBy).toHaveBeenCalledWith({ top: 60, behavior: 'smooth' })
+
+    fireEvent.keyDown(root, { key: 'k' })
+    expect(scrollBy).toHaveBeenLastCalledWith({ top: -60, behavior: 'smooth' })
+  })
+
+  it('registers one reader controller for the whole surface, with find and help', async () => {
+    const harness = renderEditor([
+      NOTE,
+      {
+        version: '0.11.0',
+        date: '2026-02-01',
+        title: '旧版本',
+        summary: '',
+        body: '## 旧内容\n\n- 旧版本正文\n',
+      },
+    ])
+
+    const controller = MarkdownPreviewRegistry.get(harness.input.resource)
+    expect(controller).toBeDefined()
+    expect(MarkdownPreviewRegistry.getActive()).toBe(controller)
+
+    act(() => controller!.openFind())
+    expect(await screen.findByTestId('acp-find-input')).toBeTruthy()
+
+    act(() => controller!.closeFind())
+    act(() => controller!.toggleHelp())
+    expect(screen.getByTestId('md-preview-help')).not.toBeNull()
   })
 })
 

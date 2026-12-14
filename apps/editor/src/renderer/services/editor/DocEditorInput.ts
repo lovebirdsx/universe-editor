@@ -9,7 +9,7 @@
 import { EditorInput, URI } from '@universe-editor/platform'
 import type { DocCategory } from '../../../shared/ipc/docsService.js'
 import { getDocTitle, isDocId } from './docRegistry.js'
-import { MarkdownPreviewRegistry } from './MarkdownPreviewRegistry.js'
+import { focusMarkdownReaderInput } from './markdownReaderFocus.js'
 
 interface ISerializedDoc {
   readonly docId: string
@@ -60,10 +60,7 @@ export class DocEditorInput extends EditorInput {
    * shared useMarkdownReaderNav registers the controller keyed on `resource`.
    */
   override focus(groupId?: number): boolean {
-    const controller = MarkdownPreviewRegistry.getForFocus(this.resource, groupId)
-    if (!controller) return false
-    controller.focus()
-    return true
+    return focusMarkdownReaderInput(this.resource, groupId)
   }
 
   override serialize(): ISerializedDoc {

@@ -14,6 +14,7 @@ import { readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { test, expect } from '../../fixtures/sharedApp.js'
+import { setVimEnabled, statusText } from '../../pages/vimHelpers.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const APP_VERSION = (
@@ -92,5 +93,41 @@ test.describe('@p1 release notes', () => {
         return top >= 0 && top < viewportHeight
       })
       .toBe(true)
+  })
+})
+
+test.describe('@p0 release notes reader vim', () => {
+  test('release notes answer the shared reader keys', async ({ page, workbench }) => {
+    await workbench.waitForRestored()
+    await setVimEnabled(page, true)
+    await workbench.runCommand('workbench.action.showReleaseNotes')
+
+    await expect
+      .poll(() => workbench.getContextKey<boolean>('markdownPreviewFocused'), { timeout: 10000 })
+      .toBe(true)
+    const root = page.locator('[data-testid="release-notes"]')
+    await expect(root).toBeFocused()
+
+    // j scrolls the notes root; Vim dispatch resolves this DOM as `reader`
+    // (the legacy local listener alone would also scroll but leave the surface
+    // unresolved, which the vimSurface assertion rules out).
+    await page.keyboard.press('j')
+    await expect.poll(() => root.evaluate((el) => el.scrollTop)).toBeGreaterThan(0)
+    await expect.poll(() => workbench.getContextKey<string>('vimSurface')).toBe('reader')
+    await expect.poll(() => statusText(page)).toBe('NORMAL')
+
+    await page.keyboard.press('g')
+    await page.keyboard.press('g')
+    await expect.poll(() => root.evaluate((el) => el.scrollTop)).toBe(0)
+
+    await page.keyboard.press('?')
+    await expect(page.getByTestId('md-preview-help')).toBeVisible()
+    await page.keyboard.press('?')
+    await expect(page.getByTestId('md-preview-help')).toHaveCount(0)
+
+    // Title-bar Find/Help follow the release-notes editor type.
+    await expect(
+      page.getByTestId('view-title-action-workbench.action.markdownPreview.find'),
+    ).toBeVisible()
   })
 })

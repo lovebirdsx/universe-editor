@@ -39,6 +39,9 @@ import { splitNoteBodySections } from '../../services/releaseNotes/releaseNotes.
 import { useService } from '../useService.js'
 import { MarkdownView, type MarkdownLinkHandler } from '../markdown/MarkdownView.js'
 import { useEditorGroup } from './EditorGroupContext.js'
+import { useMarkdownReaderNav } from './useMarkdownReaderNav.js'
+import { MarkdownReaderOverlays } from './MarkdownReaderOverlays.js'
+import { MarkdownPreviewHelp } from './MarkdownPreviewHelp.js'
 import styles from './ReleaseNotesEditor.module.css'
 
 const MD_LINK_SCHEMES = releaseNoteHrefSchemes()
@@ -202,6 +205,21 @@ export function ReleaseNotesEditor({ input }: { input: IEditorInput }) {
   const notesInput = input as ReleaseNotesInput
   const notes = notesInput.notes
   const rootRef = useRef<HTMLDivElement>(null)
+  const group = useEditorGroup()
+  const groups = useService(IEditorGroupsService)
+  const activeGroup = groups.activeGroup
+  const isActiveEditor = activeGroup === group && activeGroup.activeEditor === input
+  const registryUri = useMemo(() => notesInput.resource, [notesInput])
+  const contentSignature = useMemo(
+    () => ({ title: notesInput.title, notes }),
+    [notesInput.title, notes],
+  )
+  const { find, linkHints, helpVisible, closeHelp } = useMarkdownReaderNav({
+    rootRef,
+    registryUri,
+    contentSignature,
+    isActiveEditor,
+  })
 
   const jumpTo = useCallback((version: string) => {
     const target = rootRef.current?.querySelector(`#${CSS.escape(versionAnchor(version))}`)
@@ -215,7 +233,8 @@ export function ReleaseNotesEditor({ input }: { input: IEditorInput }) {
   )
 
   return (
-    <div className={styles['root']} data-testid="release-notes" ref={rootRef}>
+    <div className={styles['root']} data-testid="release-notes" ref={rootRef} tabIndex={0}>
+      <MarkdownReaderOverlays find={find} linkHints={linkHints} rootRef={rootRef} />
       <div className={styles['banner'] ?? ''}>{notesInput.title}</div>
       {index.length > 0 && (
         <nav className={styles['index'] ?? ''} data-testid="release-notes-index">
@@ -238,6 +257,7 @@ export function ReleaseNotesEditor({ input }: { input: IEditorInput }) {
       ) : (
         notes.map((note, i) => <ReleaseNoteSection key={`${note.version}#${i}`} note={note} />)
       )}
+      {helpVisible && <MarkdownPreviewHelp onClose={closeHelp} />}
     </div>
   )
 }

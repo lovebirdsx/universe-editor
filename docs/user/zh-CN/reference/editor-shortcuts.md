@@ -126,7 +126,7 @@
 
 ## 全局 Vim 模式（可选，默认关闭）
 
-开启后，Vim 键位覆盖**整个工作台**：编辑器文本与 Chat 输入框、列表 / 树、菜单 / 浮层、标签栏、ActivityBar、设置页、通知中心、Chat 时间线、Markdown 预览与文档中心、未打开编辑器时的空白编辑区（欢迎页），以及终端的 Normal Mode。它不依赖扩展，也不修改 Monaco 的原生键位；关闭时本文其余键位表保持原样。
+开启后，Vim 键位覆盖**整个工作台**：编辑器文本与 Chat 输入框、列表 / 树、菜单 / 浮层、标签栏、ActivityBar、设置页、通知中心、Chat 时间线、Markdown 预览与文档中心、发行说明、扩展详情 README、未打开编辑器时的空白编辑区（欢迎页），以及终端的 Normal Mode。它不依赖扩展，也不修改 Monaco 的原生键位；关闭时本文其余键位表保持原样。
 
 ### Vim 快速上手
 
@@ -177,7 +177,7 @@
 
 任一窗口有 Vim surface 持有焦点时，状态栏显示当前模式文字：`NORMAL` / `INSERT` / `VISUAL` / `V-LINE` / `V-BLOCK`，终端 Normal 显示 `NORMAL`（Visual 子模式显示 `VISUAL` / `V-LINE`）。Caps Lock 开启且当前不是 Insert 模式时，模式文字旁还会显示 `CAPS`：普通模式命令不受 Caps Lock 影响，要输入大写命令用 `Shift`（例如 CapsLock 下 `Shift+J` 仍是合并行）；Insert 模式仍按系统大小写输入。紧挨着有一个反馈条目：显示已输入但尚未完成的按键（如 `"a2d`、`g`、`3gg`、`<Space>w`），以及按下没有映射的键时短暂出现的 `Unsupported: <键>`。不需要这些可把 `vim.showStatusBar` 设为 `false`。关闭 `vim.enabled` 会立即恢复所有界面的普通键位。
 
-可以按界面单独关闭：`vim.surfaces.lists`（树 / 列表 / Markdown 预览与文档中心）、`vim.surfaces.menus`（菜单）、`vim.surfaces.overlays`（浮层 / 选择器 / 通知中心）、`vim.surfaces.tabs`（编辑器标签栏）、`vim.surfaces.activityBar`（ActivityBar 与视图容器标题）、`vim.surfaces.terminalNormalMode`（终端 Normal Mode）、`vim.surfaces.editor`（编辑器文本、Chat 输入框、Output 面板与空白编辑区）、`vim.surfaces.fallback`（工作台兜底：图片预览等没有专属界面的焦点位置仍可用 leader 与 `Ctrl+O` / `Ctrl+I` 前进后退，局部键位不受影响）。
+可以按界面单独关闭：`vim.surfaces.lists`（树 / 列表 / Markdown 预览 / 文档中心 / 发行说明 / 扩展详情 README）、`vim.surfaces.menus`（菜单）、`vim.surfaces.overlays`（浮层 / 选择器 / 通知中心）、`vim.surfaces.tabs`（编辑器标签栏）、`vim.surfaces.activityBar`（ActivityBar 与视图容器标题）、`vim.surfaces.terminalNormalMode`（终端 Normal Mode）、`vim.surfaces.editor`（编辑器文本、Chat 输入框、Output 面板与空白编辑区）、`vim.surfaces.fallback`（工作台兜底：图片预览等没有专属界面的焦点位置仍可用 leader 与 `Ctrl+O` / `Ctrl+I` 前进后退，局部键位不受影响）。
 
 ### 模式、记忆与透传
 
@@ -189,7 +189,7 @@
 - **按键序列只认当前可用的**：带 `when` 条件的键位在条件不成立时不会占住前缀——例如不在对比编辑器里时按 `]` 不会进入「等待下一键」，而是直接交回编辑器自己的 `]` 前缀。
 - **未映射键**：Normal 模式下，列表 / 菜单 / 浮层 / 终端 / 空白编辑区里未映射的可打印键会被 Vim 吞掉，不会触发 Quick Open 或输入到别处，并在状态栏短暂提示 `Unsupported: <键>`；功能键和组合键照常交给工作台。把 `vim.passThroughUnmappedKeys` 设为 `true` 可让这些可打印键继续下传。
 - **计数与前缀**：支持数字前缀（如 `3j`、`2dd`）。键位表里的多段序列（leader、列表命令等）在 `vim.sequenceTimeoutMs`（默认 800ms）内等待下一键；编辑器内核的 `g` / `z` / `[` / `]` / `>` / `<` 前缀同 Vim 内置命令，无限等待下一键。`Esc` 会取消待定状态，焦点移出 surface 时计数与前缀重置。
-- **`G` / `gg` 的计数**：所有列表、树、标签栏等 surface 与编辑器一致——不带数字 `gg` 是首项、`G` 是末项；带数字则跳到第 N 项（`3G` / `3gg` 是第 3 项，`1G` 是首项）。终端 Normal 的 `NG` / `Ngg` 跳到第 N 行（buffer 行号），Markdown 预览的 `NG` / `Ngg` 跳到第 N 行**源码**（预览里没有源码行信息时退回首 / 末）。**例外**：Chat 时间线与通知中心的 `G` / `gg` 忽略数字，始终是首 / 末项。
+- **`G` / `gg` 的计数**：所有列表、树、标签栏等 surface 与编辑器一致——不带数字 `gg` 是首项、`G` 是末项；带数字则跳到第 N 项（`3G` / `3gg` 是第 3 项，`1G` 是首项）。终端 Normal 的 `NG` / `Ngg` 跳到第 N 行（buffer 行号），Markdown 预览与扩展详情 README 的 `NG` / `Ngg` 跳到第 N 行**源码**（预览里没有源码行信息时退回首 / 末）；发行说明由多个版本段落组成，源码行号在每个版本内重新计数，`NG` / `Ngg` 只保证命中第一个匹配的段落，版本间跳转请用页面顶部的版本索引。**例外**：Chat 时间线与通知中心的 `G` / `gg` 忽略数字，始终是首 / 末项。
 - **which-key 提示**：leader 等工作台多键序列、以及编辑器内核的 `g` / `z` / `[` / `]`、操作符等待（`d` / `y` / `c` / `>` / `<`）、`i` / `a` 文本对象等前缀，按下后停顿约 0.3 秒，屏幕上会列出可用的下一个键与对应命令；打开期间不会超时，按 `Esc`、继续输入或切换焦点才结束。补全弹窗可见时暂不显示（状态栏仍显示待定键），离开 Insert 时补全弹窗会自动关闭。`vim.whichKey` 设为 `false` 可关闭。
 - **键位速查表**：命令「Vim：显示键位速查」（`workbench.action.vim.showKeymapCheatSheet`，默认 `Space ?`）列出每类界面当前生效的键位（已合并你的 `vim.keymap`，当前界面排在最前），编辑器部分还包含全部内核键位说明；可输入文字过滤。
 
@@ -352,7 +352,7 @@ Insert 模式：所有键原样输入，`Esc` 或 `Ctrl+[` 回到 Normal 模式�
 | 退出 surface | `Esc`（具体动作由宿主决定：菜单收一层或关闭、浮层关闭等）。侧栏 / 底栏里的视图列表（Explorer、SCM、搜索结果等）先收拢多选，**没有可退出的状态时把焦点交回编辑器**，与关闭 Vim 时的 `Esc` 一致 |
 | 导航历史后退 / 前进 | `Ctrl+O` / `Ctrl+I`：与编辑器内同义，共用同一条跳转栈。在视图里按 `Ctrl+O` 回到进入视图前的编辑器位置，随后 `Ctrl+I` 回到这个视图（所以在 Explorer 里 `Ctrl+O` 不再弹出「打开文件」；菜单 / 浮层除外） |
 
-Markdown 预览、文档中心与 AI 聊天时间线也是列表类 surface（`vim.surfaces.lists` 控制）：`j` / `k` 滚动、`gg` / `G`、`Ctrl+D` / `Ctrl+U`、`Ctrl+E` / `Ctrl+Y` 等与原有的预览键盘导航（`f` 链接提示、`/` 查找等）共存；见 [Markdown 编辑与预览](../editing/markdown.md)。
+Markdown 预览、文档中心、发行说明、扩展详情 README 与 AI 聊天时间线也是列表类 surface（`vim.surfaces.lists` 控制）：`j` / `k` 滚动、`gg` / `G`、`Ctrl+D` / `Ctrl+U`、`Ctrl+E` / `Ctrl+Y` 等与原有的预览键盘导航（`f` 链接提示、`/` 查找等）共存；见 [Markdown 编辑与预览](../editing/markdown.md)。
 
 列表内的搜索框、行内输入框等**可编辑控件**聚焦时，裸键仍是普通输入，Vim 不会接管。Git / Perforce 图谱、Explorer、搜索结果、SCM、Outline、快捷键编辑器、扩展列表、MCP Servers、Process Explorer 等共享同一套列表 surface。
 
@@ -512,7 +512,7 @@ Normal Mode 是只读的：写命令（`d`、`c`、`p`、`x` 等）会提示不�
 | `vim.reservedKeys` | `["escape","ctrl+[","i","a",":","/","?","<leader>"]` | 永不让给 User 键位的键 |
 | `vim.passThroughUnmappedKeys` | `false` | 未映射的可打印键是否继续下传 |
 | `vim.keymap` | `[]` | 用户自定义映射，见上节 |
-| `vim.surfaces.lists` | `true` | 树 / 列表 / Markdown 预览与文档中心 |
+| `vim.surfaces.lists` | `true` | 树 / 列表 / Markdown 预览 / 文档中心 / 发行说明 / 扩展详情 README |
 | `vim.surfaces.menus` | `true` | 右键菜单 / 下拉菜单 |
 | `vim.surfaces.overlays` | `true` | 通知中心、悬浮面板等浮层 |
 | `vim.surfaces.tabs` | `true` | 编辑器标签栏 |

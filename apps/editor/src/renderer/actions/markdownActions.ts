@@ -31,6 +31,8 @@ import {
 } from '@universe-editor/platform'
 import { FileEditorInput } from '../services/editor/FileEditorInput.js'
 import { DocEditorInput } from '../services/editor/DocEditorInput.js'
+import { ExtensionEditorInput } from '../services/editor/ExtensionEditorInput.js'
+import { ReleaseNotesInput } from '../services/editor/ReleaseNotesInput.js'
 import { FileEditorRegistry } from '../services/editor/FileEditorRegistry.js'
 import { EditorViewStateCache } from '../services/editor/EditorViewStateCache.js'
 import { MarkdownPreviewInput } from '../services/editor/MarkdownPreviewInput.js'
@@ -53,11 +55,13 @@ const MARKDOWN_PREVIEW_PRECONDITION = `activeEditorTypeId == '${MarkdownPreviewI
 // `activeEditorTypeId` here would hide the preview's title buttons whenever
 // another group became active — they must follow the group, not global focus.
 const MARKDOWN_PREVIEW_MENU_WHEN = `activeEditorType == '${MarkdownPreviewInput.TYPE_ID}'`
-// The find / help buttons work on any markdown *reading* surface — the file
-// preview and the built-in doc center both share useMarkdownReaderNav — so their
-// title-bar buttons appear on both. (Open Source is preview-only; docs have no
-// backing file, so it keeps MARKDOWN_PREVIEW_MENU_WHEN.)
-const MARKDOWN_READER_MENU_WHEN = `activeEditorType == '${MarkdownPreviewInput.TYPE_ID}' || activeEditorType == '${DocEditorInput.TYPE_ID}'`
+// The find / help buttons work on any markdown *reading* surface that shares
+// useMarkdownReaderNav: the file preview, the built-in doc center and release
+// notes. Extension detail README also registers a reader surface, but its title
+// bar cannot tell README from Contributions with a group-scoped editor type, so
+// its Find/Help stay keyboard / command-palette only. (Open Source is
+// preview-only; docs have no backing file, so it keeps MARKDOWN_PREVIEW_MENU_WHEN.)
+const MARKDOWN_READER_MENU_WHEN = `activeEditorType == '${MarkdownPreviewInput.TYPE_ID}' || activeEditorType == '${DocEditorInput.TYPE_ID}' || activeEditorType == '${ReleaseNotesInput.TYPE_ID}'`
 
 function openPreview(accessor: ServicesAccessor, toSide: boolean, arg?: unknown): void {
   const groups = accessor.get(IEditorGroupsService)
@@ -280,6 +284,12 @@ function previewControllerFor(
   if (editor instanceof DocEditorInput) {
     return MarkdownPreviewRegistry.get(editor.resource, groupId)
   }
+  if (editor instanceof ReleaseNotesInput) {
+    return MarkdownPreviewRegistry.get(editor.resource, groupId)
+  }
+  if (editor instanceof ExtensionEditorInput) {
+    return MarkdownPreviewRegistry.get(editor.resource, groupId)
+  }
   return undefined
 }
 
@@ -377,16 +387,17 @@ export class MarkdownPreviewFindCloseAction extends Action2 {
 // visible link; typing the label follows it in place. `Shift+F` follows it to
 // the side (like Ctrl/Cmd+click) and `Alt+F` into a new auxiliary window (like
 // Alt+click). Gated by `markdownLinkHintsAvailable`, which every markdown reader
-// (preview, doc center, trigger report, AI chat, extension README) sets while
-// focused, and suppressed while the find bar or hints are already up so letters
-// aren't stolen.
+// (preview, doc center, trigger report, release notes, AI chat, extension
+// README) sets while focused, and suppressed while the find bar or hints are
+// already up so letters aren't stolen.
 // ---------------------------------------------------------------------------
 
 const LINK_HINTS_WHEN =
   'markdownLinkHintsAvailable && !markdownPreviewFindVisible && !markdownPreviewLinkHintsVisible && !acpChatFindVisible'
 
 // The `?` cheat sheet belongs to the reader surfaces only (preview / doc
-// center / trigger report); chat has its own help affordances.
+// center / trigger report / release notes / extension README); chat has its own
+// help affordances.
 const READER_OVERLAY_WHEN =
   'markdownPreviewFocused && !markdownPreviewFindVisible && !markdownPreviewLinkHintsVisible'
 

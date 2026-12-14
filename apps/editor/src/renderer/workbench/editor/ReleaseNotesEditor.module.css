@@ -6,11 +6,15 @@
 .root {
   height: 100%;
   overflow: auto;
+  display: flex;
+  flex-direction: column;
+  outline: none;
   background: var(--vscode-editor-background, #1e1e1e);
   color: var(--vscode-editor-foreground, #d4d4d4);
 }
 
 .banner {
+  flex: 0 0 auto;
   max-width: 860px;
   margin: 0 auto;
   padding: 24px 32px 0;
@@ -19,6 +23,7 @@
 }
 
 .index {
+  flex: 0 0 auto;
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
@@ -51,12 +56,14 @@
 }
 
 .empty {
+  flex: 0 0 auto;
   max-width: 860px;
   margin: 0 auto;
   padding: 16px 32px;
 }
 
 .version {
+  flex: 0 0 auto;
   max-width: 860px;
   margin: 0 auto;
   padding: 8px 32px 20px;

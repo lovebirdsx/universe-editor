@@ -40,7 +40,9 @@ import { EditorGroupsService } from '../../services/editor/EditorGroupsService.j
 import { EditorViewStateCache } from '../../services/editor/EditorViewStateCache.js'
 import { FileEditorInput } from '../../services/editor/FileEditorInput.js'
 import { FileEditorRegistry } from '../../services/editor/FileEditorRegistry.js'
+import { ExtensionEditorInput } from '../../services/editor/ExtensionEditorInput.js'
 import { MarkdownPreviewInput } from '../../services/editor/MarkdownPreviewInput.js'
+import { ReleaseNotesInput } from '../../services/editor/ReleaseNotesInput.js'
 import { MarkdownPreviewViewStateCache } from '../../services/editor/MarkdownPreviewViewStateCache.js'
 import { MonacoModelRegistry } from '../../workbench/editor/monaco/MonacoModelRegistry.js'
 import { IWindowFocusService } from '../../services/windows/windowFocusService.js'
@@ -656,6 +658,75 @@ describe('Markdown preview commands fall back to the active preview when focus l
     // forms resolve to the help action.
     expect(KeybindingsRegistry.resolveKeybinding('?', ctx)).toBe(MarkdownPreviewHelpAction.ID)
     expect(KeybindingsRegistry.resolveKeybinding('shift+?', ctx)).toBe(MarkdownPreviewHelpAction.ID)
+  })
+})
+
+// Editor-title buttons pass `{ groupId }`. In a split they must act on the
+// group whose title bar was clicked, not whichever group is workbench-active —
+// otherwise toggling preview/source or opening find silently hits another tab.
+describe('Markdown reader commands resolve release notes and extension README inputs', () => {
+  const disposables: IDisposable[] = []
+
+  function makeController(): {
+    controller: IMarkdownPreviewController
+    calls: { openFind: number; toggleHelp: number }
+  } {
+    const calls = { openFind: 0, toggleHelp: 0 }
+    const controller: IMarkdownPreviewController = {
+      scrollToLine: () => {},
+      scrollToAnchor: () => {},
+      getTopVisibleLine: () => 1,
+      isScrolledToBottom: () => false,
+      focus: () => {},
+      onDidScroll: new Emitter<void>().event,
+      openFind: () => {
+        calls.openFind += 1
+      },
+      closeFind: () => {},
+      findNext: () => {},
+      findPrev: () => {},
+      showLinkHints: () => {},
+      hideLinkHints: () => {},
+      toggleHelp: () => {
+        calls.toggleHelp += 1
+      },
+    }
+    return { controller, calls }
+  }
+
+  afterEach(() => {
+    while (disposables.length > 0) disposables.pop()?.dispose()
+    MarkdownPreviewRegistry._resetForTests()
+    FileEditorRegistry._resetForTests()
+  })
+
+  it('Find / Help reach a mounted release-notes reader through the active editor', async () => {
+    const { groups, inst } = setup()
+    const input = new ReleaseNotesInput([], '更新说明', 'all')
+    groups.activeGroup.openEditor(input, { activate: true, pinned: true })
+    const { controller, calls } = makeController()
+    // Registered but not `getActive()`: mirrors a title-bar click moving focus out.
+    MarkdownPreviewRegistry.register(input.resource, controller)
+
+    await runCommand(inst, MarkdownPreviewFindAction, disposables)
+    await runCommand(inst, MarkdownPreviewHelpAction, disposables)
+
+    expect(calls.openFind).toBe(1)
+    expect(calls.toggleHelp).toBe(1)
+  })
+
+  it('Find / Help reach a mounted extension README through the active editor', async () => {
+    const { groups, inst } = setup()
+    const input = new ExtensionEditorInput('universe-editor/markdown')
+    groups.activeGroup.openEditor(input, { activate: true, pinned: true })
+    const { controller, calls } = makeController()
+    MarkdownPreviewRegistry.register(input.resource, controller)
+
+    await runCommand(inst, MarkdownPreviewFindAction, disposables)
+    await runCommand(inst, MarkdownPreviewHelpAction, disposables)
+
+    expect(calls.openFind).toBe(1)
+    expect(calls.toggleHelp).toBe(1)
   })
 })
 

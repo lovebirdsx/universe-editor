@@ -30,6 +30,7 @@ import { EditorGroupView } from '../EditorGroupView.js'
 import { EditorGroupsService } from '../../../services/editor/EditorGroupsService.js'
 import { ServicesContext } from '../../useService.js'
 import { MarkdownPreviewInput } from '../../../services/editor/MarkdownPreviewInput.js'
+import { ReleaseNotesInput } from '../../../services/editor/ReleaseNotesInput.js'
 import {
   OpenMarkdownSourceAction,
   MarkdownPreviewFindAction,
@@ -79,10 +80,14 @@ function FakeComponent() {
 function PreviewComponent() {
   return <div data-testid="markdown-preview">preview</div>
 }
+function ReleaseNotesComponent() {
+  return <div data-testid="release-notes-stub">notes</div>
+}
 
 const componentMap = new Map<string, React.ComponentType<{ input: IEditorInput }>>([
   ['fake', FakeComponent as never],
   ['markdown.preview', PreviewComponent as never],
+  ['releaseNotes', ReleaseNotesComponent as never],
 ])
 
 const PREVIEW_TITLE_COMMANDS = [
@@ -152,5 +157,39 @@ describe('EditorGroupView — markdown preview EditorTitle buttons survive group
     })
 
     expect(previewButtonCount()).toBe(PREVIEW_TITLE_COMMANDS.length)
+  })
+})
+
+describe('EditorGroupView — release notes EditorTitle buttons', () => {
+  it('shows Find / Help but not Open Source on release notes', async () => {
+    disposables.push(
+      registerAction2(OpenMarkdownSourceAction),
+      registerAction2(MarkdownPreviewFindAction),
+      registerAction2(MarkdownPreviewHelpAction),
+    )
+    disposables.push(
+      EditorRegistry.registerEditorProvider({
+        typeId: ReleaseNotesInput.TYPE_ID,
+        componentKey: 'releaseNotes',
+      }),
+    )
+
+    const svc = new EditorGroupsService()
+    disposables.push(svc)
+    const group = svc.activeGroup
+    group.openEditor(new ReleaseNotesInput([], '更新说明', 'all'))
+
+    renderWithServices(
+      <EditorGroupView
+        group={group}
+        groupsService={svc}
+        resolveComponent={((k: string) => (componentMap as Map<string, unknown>).get(k)) as never}
+      />,
+    )
+
+    await screen.findByTestId('release-notes-stub')
+    expect(screen.queryByTestId(`view-title-action-${MarkdownPreviewFindAction.ID}`)).not.toBeNull()
+    expect(screen.queryByTestId(`view-title-action-${MarkdownPreviewHelpAction.ID}`)).not.toBeNull()
+    expect(screen.queryByTestId(`view-title-action-${OpenMarkdownSourceAction.ID}`)).toBeNull()
   })
 })

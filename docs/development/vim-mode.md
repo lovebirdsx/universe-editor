@@ -6,7 +6,7 @@
 
 Vim 模式是**工作台级**能力，不在 Monaco 内注册原生命令，也不依赖扩展。所有第一方界面以「surface」接入同一套状态与分发：
 
-- `vim.enabled` 是总开关；`vim.surfaces.*`（`lists` / `menus` / `overlays` / `tabs` / `activityBar` / `terminalNormalMode` / `editor` / `fallback`）按界面组关闭。`lists` 同时管 `list` 与 `reader`（Markdown 预览、文档中心、Trigger 报告、AI 聊天）。
+- `vim.enabled` 是总开关；`vim.surfaces.*`（`lists` / `menus` / `overlays` / `tabs` / `activityBar` / `terminalNormalMode` / `editor` / `fallback`）按界面组关闭。`lists` 同时管 `list` 与 `reader`（Markdown 预览、文档中心、Trigger 报告、发行说明、扩展详情 README、AI 聊天）。
 - 工作台 surface（列表 / 菜单 / 标签栏 / 终端…）的 Normal 键映射为**命令 id**，经 `ICommandService.executeCommand` 执行，因此命令面板、用户键位与扩展看到的是同一套命令。
 - **编辑器文本是例外**：裸键由编辑器 Vim 内核（reducer + controller）直接处理，不进键位表；只有 leader 与已开始的序列走工作台序列引擎。
 - 唯一入口是 `packages/workbench-ui/src/keybinding/ctrlNavigationRegistry.ts` 的 window-capture 监听；各 surface 只注册声明，不自行安装监听。
@@ -52,7 +52,7 @@ Vim 模式是**工作台级**能力，不在 Monaco 内注册原生命令，也�
 | `workbench/panel/terminal/terminalTextModel.ts` / `terminalVimOverlay.ts` | xterm buffer → `VimTextModel` 投影（含宽字符 cell 映射）/ 光标与 Visual 的 marker + decoration 渲染 |
 | `workbench/panel/terminal/TerminalSearchWidget.tsx` | 终端 `/` `?` 搜索框（`@xterm/addon-search`，IME 组合守卫） |
 | `services/terminal/terminalNormalModeRegistry.ts` | 终端 controller 注册表（按焦点 / surfaceKey 查找，供命令与 e2e 探针） |
-| `workbench/editor/useMarkdownKeyboardNav.ts` | Markdown 预览 / 文档中心注册 `reader` surface，`createReaderVimActions` 复用 `markdownNavKeys` 的命令 |
+| `workbench/editor/useMarkdownKeyboardNav.ts` | Markdown 预览 / 文档中心 / 发行说明 / 扩展详情 README 注册 `reader` surface，`createReaderVimActions` 复用 `markdownNavKeys` 的命令 |
 
 ### 编辑器 Vim 内核（`workbench/editor/vim/`）
 
@@ -184,7 +184,7 @@ useVimSurface({
 
 **count 语义（全 surface 统一）**：`first(count)` / `last(count)` 的 `count` 为 0 表示没敲数字（`gg` = 首项、`G` = 末项），`n ≥ 1` 表示跳第 n 项（1 基、夹到范围内）：`3G` / `3gg` 都是第 3 项，`1G` 是首项。`vimSurfaceActions` 靠 dispatcher 额外传的 `hasCount` 区分「没敲」与「敲了 1」，直接调命令不带 `hasCount` 时只有 count > 1 才算敲了。新 surface 用 `createIndexListVimActions` / `createStripVimActions` 就自动遵守，不要手写。
 
-各 surface 的落点：列表 / 树 / 标签栏 = 第 N 项；**菜单**的 `Ctrl+D/U` 没有页的概念，直接跳末 / 首项；**终端 Normal** 的 `NG` / `Ngg` 跳到第 N 行 buffer 行（`scrollToBufferLine`，1 基）；**Markdown 预览**的 `NG` / `Ngg` 跳到第 N 行源码（按渲染块的 `data-line` 找，无 `data-line` 的预览回退首 / 末）；**例外**：Chat 时间线（`ChatBody`）与通知中心的 `G` / `gg` 忽略 count，始终首 / 末项。
+各 surface 的落点：列表 / 树 / 标签栏 = 第 N 项；**菜单**的 `Ctrl+D/U` 没有页的概念，直接跳末 / 首项；**终端 Normal** 的 `NG` / `Ngg` 跳到第 N 行 buffer 行（`scrollToBufferLine`，1 基）；**Markdown 预览**与**扩展详情 README** 的 `NG` / `Ngg` 跳到第 N 行源码（按渲染块的 `data-line` 找，无 `data-line` 的预览回退首 / 末）；**发行说明**由多个 `MarkdownView` section 组成，每个 section 的 `data-line` 都从 0 重新开始，`NG` / `Ngg` 只保证命中第一个匹配的渲染块，版本间跳转用页内版本索引；**例外**：Chat 时间线（`ChatBody`）与通知中心的 `G` / `gg` 忽略 count，始终首 / 末项。
 
 `scrollViewport` 只移动视口，不移动焦点 / 选中项（`Ctrl+E/Y`）。列表 / 树 / 浮层 / 图谱的适配器各自提供 scroller 与行高；共享实现是 workbench-ui 的 `list/scrollViewport.ts`（`findScrollableElement` 从容器向上找真正滚动的祖先，`scrollViewportByRows` 按行高改 `scrollTop`，只夹下界）。焦点容器包着 `VirtualList` 的宿主（设置页、快捷键编辑器）必须显式传 `getScrollElement`，因为 VirtualList 的 scroller 是**子孙**而不是祖先。菜单没有纵向视口，不映射 `Ctrl+E/Y`。
 
@@ -442,7 +442,7 @@ KeybindingsRegistry.hasBindingAtOrAbove(
 | 终端 | `terminal:${terminalId}`；默认 `insert`，终端在 panel / editor 间移动不重建键 |
 | 列表 / 树 / 图谱 | `list:${viewId}`；无 id 时 `list:auto:<n>` |
 | AI 聊天时间线 | `chat:${sessionId}`（`kind: 'list'`；`f` / `F` 走 per-surface 键位） |
-| Markdown 预览 / 文档中心 / Trigger 报告 | `reader:auto:<n>` |
+| Markdown 预览 / 文档中心 / Trigger 报告 / 发行说明 / 扩展详情 README | `reader:auto:<n>` |
 | 菜单 | `menu:auto:<n>`（菜单短暂，通常无需记忆） |
 | 浮层 | `overlay:${id}`，如 `overlay:notifications` |
 | 编辑器标签栏 | `tabs:${groupId}` |

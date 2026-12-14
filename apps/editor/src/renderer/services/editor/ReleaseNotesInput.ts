@@ -10,6 +10,7 @@
 import { EditorInput, URI } from '@universe-editor/platform'
 import { normalizeBodySections } from '../../../shared/releaseNotes/bodySections.js'
 import type { IReleaseNote } from '../../../shared/ipc/releaseNotesService.js'
+import { focusMarkdownReaderInput } from './markdownReaderFocus.js'
 
 export const RELEASE_NOTES_SCHEMA = 2
 
@@ -81,6 +82,16 @@ export class ReleaseNotesInput extends EditorInput {
 
   get title(): string {
     return this._title
+  }
+
+  /**
+   * Move keyboard focus into the notes' scroll container. The editor is a plain
+   * scrollable div with no Monaco registration, so focusEditorInput() would fall
+   * back to the group body, clear `markdownPreviewFocused` on focusout, and
+   * silently disable f / Ctrl+F / link hints.
+   */
+  override focus(groupId?: number): boolean {
+    return focusMarkdownReaderInput(this.resource, groupId)
   }
 
   override serialize(): ISerializedReleaseNotes {

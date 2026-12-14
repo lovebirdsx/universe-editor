@@ -14,8 +14,8 @@
 
 import { EditorInput, localize, URI, type UriComponents } from '@universe-editor/platform'
 import { basenameOfResource } from '../../workbench/files/resourceInfo.js'
-import { MarkdownPreviewRegistry } from './MarkdownPreviewRegistry.js'
 import { MarkdownPreviewViewStateCache } from './MarkdownPreviewViewStateCache.js'
+import { focusMarkdownReaderInput } from './markdownReaderFocus.js'
 import type { FileEditorInput } from './FileEditorInput.js'
 
 interface ISerializedMarkdownPreview {
@@ -81,10 +81,7 @@ export class MarkdownPreviewInput extends EditorInput {
    * like the ACP session and terminal editors do via their own focus() hooks.
    */
   override focus(groupId?: number): boolean {
-    const controller = MarkdownPreviewRegistry.getForFocus(this._sourceUri, groupId)
-    if (!controller) return false
-    controller.focus()
-    return true
+    return focusMarkdownReaderInput(this._sourceUri, groupId)
   }
 
   /**
