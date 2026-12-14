@@ -2358,6 +2358,7 @@ describe('AcpSessionService.resumeSession — configOption push-back', () => {
     expect(resumeAgent.loadSessionCalls[0]?._meta).toEqual({
       claudeCode: {
         emitRawSDKMessages: [{ type: 'system', subtype: 'init' }],
+        disableSessionTitles: true,
         resumeModel: 'claude-fable-5[1m]',
       },
     })
@@ -2379,7 +2380,10 @@ describe('AcpSessionService.resumeSession — configOption push-back', () => {
     const resumeAgent = built.client.connected[1]!.agent
     expect(resumeAgent.loadSessionCalls).toHaveLength(1)
     expect(resumeAgent.loadSessionCalls[0]?._meta).toEqual({
-      claudeCode: { emitRawSDKMessages: [{ type: 'system', subtype: 'init' }] },
+      claudeCode: {
+        emitRawSDKMessages: [{ type: 'system', subtype: 'init' }],
+        disableSessionTitles: true,
+      },
     })
   })
 })
@@ -2406,7 +2410,10 @@ describe('AcpSessionService — extra model candidates on resume', () => {
     const agent = built.client.connected[0]!.agent
     expect(agent.loadSessionCalls).toHaveLength(1)
     expect(agent.loadSessionCalls[0]?._meta).toEqual({
-      claudeCode: { emitRawSDKMessages: [{ type: 'system', subtype: 'init' }] },
+      claudeCode: {
+        emitRawSDKMessages: [{ type: 'system', subtype: 'init' }],
+        disableSessionTitles: true,
+      },
       extraModels: ['gw/resume-a', 'gw/resume-b'],
     })
   })
@@ -2422,7 +2429,10 @@ describe('AcpSessionService — extra model candidates on resume', () => {
     const agent = built.client.connected[0]!.agent
     expect(agent.loadSessionCalls).toHaveLength(1)
     expect(agent.loadSessionCalls[0]?._meta).toEqual({
-      claudeCode: { emitRawSDKMessages: [{ type: 'system', subtype: 'init' }] },
+      claudeCode: {
+        emitRawSDKMessages: [{ type: 'system', subtype: 'init' }],
+        disableSessionTitles: true,
+      },
     })
   })
 

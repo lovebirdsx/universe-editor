@@ -570,6 +570,11 @@ function claudeCodeMeta(
 ): Record<string, unknown> {
   return {
     ...EMIT_INIT_SDK_MESSAGE_META.claudeCode,
+    // The editor generates and pushes its own session titles
+    // (AcpSessionTitleService). Without this the fork would also call the
+    // CLI's small-model title helper at turn-end, racing that title and
+    // billing an extra request per session.
+    disableSessionTitles: true,
     ...(planPolicy !== undefined || authEnv !== undefined
       ? { options: claudePlanAutoModeOptions(planPolicy, authEnv) }
       : {}),
@@ -671,14 +676,26 @@ function buildForkMeta(
   authEnv: ClaudeAuthEnvSnapshot | undefined,
   model: string | undefined,
   declaredWindows: Readonly<Record<string, number>> | undefined,
+  forClaude: boolean,
 ): Record<string, unknown> {
   const extraModels = candidates.map((c) => c.id)
   const contextWindow = contextWindowFor(candidates, model, declaredWindows)
   const extraModelEffort = buildExtraModelEffortMeta(candidates)
   return {
-    ...(planPolicy !== undefined || authEnv !== undefined
-      ? { claudeCode: { options: claudePlanAutoModeOptions(planPolicy, authEnv) } }
-      : {}),
+    // A forked Claude thread is a new session whose titles the editor owns just
+    // like a new/loaded one; codex forks have no agent-side title generator.
+    ...(forClaude
+      ? {
+          claudeCode: {
+            disableSessionTitles: true,
+            ...(planPolicy !== undefined || authEnv !== undefined
+              ? { options: claudePlanAutoModeOptions(planPolicy, authEnv) }
+              : {}),
+          },
+        }
+      : planPolicy !== undefined || authEnv !== undefined
+        ? { claudeCode: { options: claudePlanAutoModeOptions(planPolicy, authEnv) } }
+        : {}),
     ...(extraModels.length > 0 ? { [ACP_META_KEYS.extraModels]: extraModels } : {}),
     ...(contextWindow !== undefined ? { [ACP_META_KEYS.modelContextWindow]: contextWindow } : {}),
     ...(extraModelEffort.length > 0 ? { [ACP_META_KEYS.extraModelEffort]: extraModelEffort } : {}),
@@ -2782,9 +2799,8 @@ export class AcpSessionService
       // never the source's own snapshot. The pin is keyed to the forked id
       // only (below), so the session/load that follows reuses it while the
       // source's id keeps whatever it had.
-      const authEnv = isClaudeAgent(entry.agentId)
-        ? await this._readAuthEnv(effectiveAuthority)
-        : undefined
+      const forClaude = isClaudeAgent(entry.agentId)
+      const authEnv = forClaude ? await this._readAuthEnv(effectiveAuthority) : undefined
       const forkModels = await this._extraModelsFor(entry.agentId, effectiveAuthority)
       const result = await withTimeout(
         conn.conn.unstable_forkSession({
@@ -2803,6 +2819,7 @@ export class AcpSessionService
               authEnv,
               modelOverride ?? entry.configOptions?.['model'],
               forkModels.declaredWindows,
+              forClaude,
             ),
             // Ask the fork to truncate at this user turn (回退 point) instead of the
             // session tip. Absent id → the agent forks from the tip; an id the agent

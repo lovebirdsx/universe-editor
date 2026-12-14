@@ -2910,7 +2910,10 @@ describe('AcpSessionService — rewind / fork', () => {
       // The fork RPC carried the source id + the rewind anchor.
       const forkAgent = client.connected.find((c) => c.agent.forkCalls.length > 0)!
       expect(forkAgent.agent.forkCalls[0]).toMatchObject({ sessionId: 'agent-1' })
-      expect(forkAgent.agent.forkCalls[0]?._meta).toMatchObject({ rewindTo: messageId })
+      expect(forkAgent.agent.forkCalls[0]?._meta).toMatchObject({
+        rewindTo: messageId,
+        claudeCode: { disableSessionTitles: true },
+      })
       // The new session is registered, distinct from the source, and active.
       expect(svc.getById('agent-fork-1')).toBeDefined()
       expect(svc.activeSession.get()?.id).toBe('agent-fork-1')
@@ -4786,7 +4789,10 @@ describe('AcpSessionService — mcpServers capability gating', () => {
     await s.whenConnected()
     const params = client.connected[0]!.agent.newSessionCalls[0]!
     expect(params._meta).toEqual({
-      claudeCode: { emitRawSDKMessages: [{ type: 'system', subtype: 'init' }] },
+      claudeCode: {
+        emitRawSDKMessages: [{ type: 'system', subtype: 'init' }],
+        disableSessionTitles: true,
+      },
     })
     svc.dispose()
   })
@@ -7871,6 +7877,7 @@ describe('AcpSessionService extra model candidates injection', () => {
       expect(meta?.extraModels).toEqual(EXTRA_MODELS)
       expect(meta?.claudeCode).toEqual({
         emitRawSDKMessages: [{ type: 'system', subtype: 'init' }],
+        disableSessionTitles: true,
       })
     } finally {
       svc.dispose()
@@ -9335,7 +9342,10 @@ describe('Claude plan permission policy (agentSettings.claude.planPermissionPoli
       await h.connect()
 
       const meta = claudeCodeMetaOf(h.client.connected[0]!.agent.newSessionCalls)
-      expect(meta).toEqual({ emitRawSDKMessages: [{ type: 'system', subtype: 'init' }] })
+      expect(meta).toEqual({
+        emitRawSDKMessages: [{ type: 'system', subtype: 'init' }],
+        disableSessionTitles: true,
+      })
     })
 
     it('session/load 沿用会话快照：恢复后改配置，重连仍是原值', async () => {
@@ -9697,7 +9707,10 @@ describe('Claude plan permission policy (agentSettings.claude.planPermissionPoli
       await h.connect()
 
       const meta = claudeCodeMetaOf(h.client.connected[0]!.agent.newSessionCalls)
-      expect(meta).toEqual({ emitRawSDKMessages: [{ type: 'system', subtype: 'init' }] })
+      expect(meta).toEqual({
+        emitRawSDKMessages: [{ type: 'system', subtype: 'init' }],
+        disableSessionTitles: true,
+      })
     })
   })
 })
