@@ -112,6 +112,7 @@ export class LinkDetailsController {
   readonly onCardEnter = (): void => {
     if (!this.state) return
     this.cardHovered = true
+    this.cancelPending()
     this.clearHideTimer()
   }
 
@@ -163,10 +164,9 @@ export class LinkDetailsController {
       this.cancelPending()
       return
     }
-    if (this.state && this.focusedAnchor !== this.state.anchor) {
-      this.closeActive()
-    }
-    if (this.focusedAnchor === hit.anchor && this.state?.anchor === hit.anchor) return
+    // Keep the active card while the pointer crosses another link on its way
+    // into the card (adjacent links). The new link only replaces it after its
+    // own dwell; reaching the card cancels that pending switch.
     this.scheduleShow(hit)
   }
 

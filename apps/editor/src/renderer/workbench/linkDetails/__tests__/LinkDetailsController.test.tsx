@@ -183,8 +183,28 @@ describe('LinkDetailsController', () => {
     expect(fixture.controller.getSnapshot()?.anchor).toBe(fixture.first)
 
     hover(fixture.second)
-    expect(fixture.controller.getSnapshot()).toBeNull()
+    expect(fixture.controller.getSnapshot()?.anchor).toBe(fixture.first)
     vi.advanceTimersByTime(LINK_DETAILS_HOVER_DELAY_MS)
+    expect(fixture.controller.getSnapshot()?.anchor).toBe(fixture.second)
+  })
+
+  it('keeps the card when the pointer crosses an adjacent link on its way into the card', () => {
+    vi.useFakeTimers()
+    fixture = setup()
+    hover(fixture.second)
+    vi.advanceTimersByTime(LINK_DETAILS_HOVER_DELAY_MS)
+    const card = document.querySelector('[data-link-details-card]')!
+    const shownId = fixture.controller.getSnapshot()?.id
+
+    leave(fixture.second, fixture.first)
+    hover(fixture.first)
+    vi.advanceTimersByTime(LINK_DETAILS_HOVER_DELAY_MS - 50)
+    expect(fixture.controller.getSnapshot()?.id).toBe(shownId)
+
+    leave(fixture.first, card)
+    fixture.controller.onCardEnter()
+    vi.advanceTimersByTime(1000)
+    expect(fixture.controller.getSnapshot()?.id).toBe(shownId)
     expect(fixture.controller.getSnapshot()?.anchor).toBe(fixture.second)
   })
 
