@@ -37,6 +37,12 @@ import type {
   IViewDescriptorService,
   IViewState,
 } from '@universe-editor/platform'
+import {
+  applyMergePatch,
+  cloneMergeValue,
+  diffMergePatch,
+  mergeValuesEqual,
+} from '../../../shared/storage/mergePatch.js'
 
 const CUSTOMIZATIONS_STORAGE_KEY = 'workbench.viewCustomizations'
 const VIEW_STATES_STORAGE_KEY = 'workbench.viewStates'
@@ -46,12 +52,17 @@ const GENERATED_PREFIX = 'workbench.view.generated.'
 
 type PersistedViewState = Pick<IViewState, 'collapsed' | 'size'>
 
-interface PersistedCustomizations {
-  viewLocations?: Record<string, string>
-  containerLocations?: Record<string, number>
-  containerOrders?: Record<string, number>
-  viewOrders?: Record<string, number>
-  generatedContainers?: Array<{ id: string; location: number; order: number }>
+interface GeneratedContainerSnapshot {
+  location: number
+  order: number
+}
+
+interface CustomizationSnapshot {
+  viewLocations: Record<string, string>
+  containerLocations: Record<string, number>
+  containerOrders: Record<string, number>
+  viewOrders: Record<string, number>
+  generatedContainers: Record<string, GeneratedContainerSnapshot>
 }
 
 interface PersistedViewStates {
@@ -59,6 +70,86 @@ interface PersistedViewStates {
 }
 
 type PersistScope = 'global' | 'workspace'
+
+function emptyCustomizationSnapshot(): CustomizationSnapshot {
+  return {
+    viewLocations: {},
+    containerLocations: {},
+    containerOrders: {},
+    viewOrders: {},
+    generatedContainers: {},
+  }
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {}
+}
+
+function stringMap(value: unknown): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const [key, item] of Object.entries(asRecord(value))) {
+    if (typeof item === 'string') out[key] = item
+  }
+  return out
+}
+
+function numberMap(value: unknown): Record<string, number> {
+  const out: Record<string, number> = {}
+  for (const [key, item] of Object.entries(asRecord(value))) {
+    if (typeof item === 'number' && Number.isFinite(item)) out[key] = item
+  }
+  return out
+}
+
+function normalizeCustomizations(raw: unknown): CustomizationSnapshot {
+  const data = asRecord(raw)
+  const generatedContainers: Record<string, GeneratedContainerSnapshot> = {}
+  const rawGenerated = data['generatedContainers']
+  if (Array.isArray(rawGenerated)) {
+    for (const item of rawGenerated) {
+      const entry = asRecord(item)
+      const id = entry['id']
+      const location = entry['location']
+      const order = entry['order']
+      if (
+        typeof id === 'string' &&
+        typeof location === 'number' &&
+        Number.isFinite(location) &&
+        typeof order === 'number' &&
+        Number.isFinite(order)
+      ) {
+        generatedContainers[id] = { location, order }
+      }
+    }
+  } else {
+    for (const [id, item] of Object.entries(asRecord(rawGenerated))) {
+      const entry = asRecord(item)
+      const location = entry['location']
+      const order = entry['order']
+      if (
+        typeof location === 'number' &&
+        Number.isFinite(location) &&
+        typeof order === 'number' &&
+        Number.isFinite(order)
+      ) {
+        generatedContainers[id] = { location, order }
+      }
+    }
+  }
+  const containerOrders = numberMap(data['containerOrders'])
+  for (const [id, container] of Object.entries(generatedContainers)) {
+    if (!(id in containerOrders)) containerOrders[id] = container.order
+  }
+  return {
+    viewLocations: stringMap(data['viewLocations']),
+    containerLocations: numberMap(data['containerLocations']),
+    containerOrders,
+    viewOrders: numberMap(data['viewOrders']),
+    generatedContainers,
+  }
+}
 
 const LOCATION_TAG: Record<number, string> = {
   [ViewContainerLocation.SideBar]: 'sidebar',
@@ -107,7 +198,12 @@ export class ViewDescriptorService extends Disposable implements IViewDescriptor
   private readonly _pendingPersist = new Set<PersistScope>()
   private _saveTimer: ReturnType<typeof setTimeout> | undefined
   private _initialLoadDone = false
-  private _genCounter = 0
+  // Per-session random base keeps generated container ids distinct across
+  // concurrently running windows; persisted ids still advance the counter.
+  private _genCounter = Math.floor(Math.random() * 2_000_000_000)
+  private _globalBase: CustomizationSnapshot = emptyCustomizationSnapshot()
+  private _globalChain: Promise<void> = Promise.resolve()
+  private _pendingGlobalReset = false
   /** Bumped on every WORKSPACE-scope swap; lets an in-flight read detect it is stale. */
   private _scopeGeneration = 0
   /** Supersedes older WORKSPACE-state reads; only the latest load may publish. */
@@ -149,6 +245,17 @@ export class ViewDescriptorService extends Disposable implements IViewDescriptor
         void this._reload()
       }),
     )
+
+    const onDidChangeValue = this._storage.onDidChangeValue
+    if (onDidChangeValue) {
+      this._register(
+        onDidChangeValue((change) => {
+          if (change.scope !== StorageScope.GLOBAL) return
+          if (change.key !== CUSTOMIZATIONS_STORAGE_KEY) return
+          void this._enqueueGlobal(() => this._syncGlobalFromStorage())
+        }),
+      )
+    }
   }
 
   // -- container queries ----------------------------------------------------
@@ -410,6 +517,7 @@ export class ViewDescriptorService extends Disposable implements IViewDescriptor
     this._viewStates.clear()
     this._persistedSizes.clear()
     this._generated.clear()
+    this._pendingGlobalReset = true
     this._bumpAndPersist('global', 'workspace')
   }
 
@@ -498,6 +606,10 @@ export class ViewDescriptorService extends Disposable implements IViewDescriptor
    * the hydrated backend.
    */
   async reconcileFromStorage(): Promise<void> {
+    // Drop the old workspace bucket before the hydration wait so a mutation
+    // made while startup is still pending survives the late storage read.
+    this._viewStates.clear()
+    this._persistedSizes.clear()
     await this._loadCustomizationsFromStorage()
     if (!this._workspace.current) {
       await new Promise<void>((resolve) => {
@@ -529,48 +641,107 @@ export class ViewDescriptorService extends Disposable implements IViewDescriptor
     }
   }
 
-  private async _loadCustomizationsFromStorage(): Promise<void> {
-    let data: PersistedCustomizations | undefined
+  private _loadCustomizationsFromStorage(): Promise<void> {
+    return this._enqueueGlobal(async () => {
+      let data: unknown
+      try {
+        data = await this._storage.get<unknown>(CUSTOMIZATIONS_STORAGE_KEY, StorageScope.GLOBAL)
+      } catch {
+        return
+      }
+      const remote = normalizeCustomizations(data)
+      // Replace stale entries but re-apply local edits made before this read
+      // landed, so startup/reconcile cannot drop a concurrent user change.
+      const localPatch = diffMergePatch(this._globalBase, this._serializeCustomizations())
+      const snapshot =
+        localPatch === undefined
+          ? remote
+          : normalizeCustomizations(applyMergePatch(remote, localPatch))
+      this._applyRemoteCustomizations(snapshot)
+      this._globalBase = cloneMergeValue(remote)
+      if (localPatch !== undefined) this._schedulePersist('global')
+    })
+  }
+
+  private _applyCustomizationsSnapshot(snapshot: CustomizationSnapshot): void {
+    for (const id of [...this._generated.keys()]) {
+      if (!(id in snapshot.generatedContainers)) {
+        ViewContainerRegistry.deregisterViewContainer(id)
+        this._generated.delete(id)
+      }
+    }
+    this._viewLocations.clear()
+    this._containerLocations.clear()
+    this._containerOrders.clear()
+    this._viewOrders.clear()
+    for (const [viewId, containerId] of Object.entries(snapshot.viewLocations)) {
+      this._viewLocations.set(viewId, containerId)
+    }
+    for (const [containerId, location] of Object.entries(snapshot.containerLocations)) {
+      this._containerLocations.set(containerId, location)
+    }
+    for (const [containerId, order] of Object.entries(snapshot.containerOrders)) {
+      this._containerOrders.set(containerId, order)
+    }
+    for (const [viewId, order] of Object.entries(snapshot.viewOrders)) {
+      this._viewOrders.set(viewId, order)
+    }
+    for (const [id, generated] of Object.entries(snapshot.generatedContainers)) {
+      const n = this._parseGeneratedCounter(id)
+      if (n !== undefined) this._genCounter = Math.max(this._genCounter, n)
+      if (!this._generated.has(id) || !ViewContainerRegistry.getViewContainer(id)) {
+        this._registerGeneratedContainer(generated.location, id, generated.order)
+      } else {
+        this._generated.set(id, { location: generated.location, order: generated.order })
+      }
+      if (!this._containerOrders.has(id)) this._containerOrders.set(id, generated.order)
+    }
+  }
+
+  private _enqueueGlobal<T>(task: () => Promise<T>): Promise<T> {
+    const next = this._globalChain.then(task, task)
+    this._globalChain = next.then(
+      () => undefined,
+      () => undefined,
+    )
+    return next
+  }
+
+  private async _syncGlobalFromStorage(): Promise<void> {
+    if (this._pendingGlobalReset) {
+      this._schedulePersist('global')
+      return
+    }
+    let raw: unknown
     try {
-      data = await this._storage.get<PersistedCustomizations>(
-        CUSTOMIZATIONS_STORAGE_KEY,
-        StorageScope.GLOBAL,
-      )
+      raw = await this._storage.get<unknown>(CUSTOMIZATIONS_STORAGE_KEY, StorageScope.GLOBAL)
     } catch {
       return
     }
+    const remote = normalizeCustomizations(raw)
+    const local = this._serializeCustomizations()
+    const localPatch = diffMergePatch(this._globalBase, local)
+    if (localPatch === undefined) {
+      this._globalBase = cloneMergeValue(remote)
+      if (!mergeValuesEqual(local, remote)) {
+        this._applyRemoteCustomizations(remote)
+      }
+      return
+    }
+    // Rebase this window's pending mutations onto the remote canonical value so
+    // the subsequent merge carries both sides instead of overwriting one.
+    const merged = normalizeCustomizations(applyMergePatch(remote, localPatch))
+    this._globalBase = cloneMergeValue(remote)
+    if (!mergeValuesEqual(local, merged)) {
+      this._applyRemoteCustomizations(merged)
+    }
+    this._schedulePersist('global')
+  }
 
-    // Replace (not merge) so a repeated reconcile cannot resurrect entries
-    // deleted from storage or leave stale generated containers registered.
+  private _applyRemoteCustomizations(snapshot: CustomizationSnapshot): void {
     this._suspendPersist = true
     try {
-      for (const id of [...this._generated.keys()]) {
-        ViewContainerRegistry.deregisterViewContainer(id)
-      }
-      this._viewLocations.clear()
-      this._containerLocations.clear()
-      this._containerOrders.clear()
-      this._viewOrders.clear()
-      this._generated.clear()
-      this._genCounter = 0
-      // Generated containers first so view-location lookups resolve to them.
-      for (const g of data?.generatedContainers ?? []) {
-        const n = this._parseGeneratedCounter(g.id)
-        if (n !== undefined) this._genCounter = Math.max(this._genCounter, n)
-        this._registerGeneratedContainer(g.location, g.id, g.order)
-      }
-      for (const [viewId, containerId] of Object.entries(data?.viewLocations ?? {})) {
-        this._viewLocations.set(viewId, containerId)
-      }
-      for (const [containerId, location] of Object.entries(data?.containerLocations ?? {})) {
-        this._containerLocations.set(containerId, location)
-      }
-      for (const [containerId, order] of Object.entries(data?.containerOrders ?? {})) {
-        this._containerOrders.set(containerId, order)
-      }
-      for (const [viewId, order] of Object.entries(data?.viewOrders ?? {})) {
-        this._viewOrders.set(viewId, order)
-      }
+      this._applyCustomizationsSnapshot(snapshot)
     } finally {
       this._suspendPersist = false
     }
@@ -579,11 +750,9 @@ export class ViewDescriptorService extends Disposable implements IViewDescriptor
 
   private async _loadViewStatesFromStorage(): Promise<void> {
     const loadSeq = ++this._workspaceLoadSeq
-    // Reset the old bucket's state before awaiting so a workspace switch drops
-    // it immediately; mutations made while the read is in flight stay in the
-    // map (the read only sets the stored entries when it lands).
-    this._viewStates.clear()
-    this._persistedSizes.clear()
+    // Callers reset the previous bucket synchronously before awaiting; the
+    // read only layers stored entries on top, keeping mutations made while the
+    // read is in flight.
     for (;;) {
       const scopeGeneration = this._scopeGeneration
       let data: PersistedViewStates | undefined
@@ -620,17 +789,18 @@ export class ViewDescriptorService extends Disposable implements IViewDescriptor
     return Number.isFinite(n) ? n : undefined
   }
 
-  private _serializeCustomizations(): PersistedCustomizations {
+  private _serializeCustomizations(): CustomizationSnapshot {
     return {
       viewLocations: Object.fromEntries(this._viewLocations),
       containerLocations: Object.fromEntries(this._containerLocations),
       containerOrders: Object.fromEntries(this._containerOrders),
       viewOrders: Object.fromEntries(this._viewOrders),
-      generatedContainers: [...this._generated.entries()].map(([id, g]) => ({
-        id,
-        location: g.location,
-        order: g.order,
-      })),
+      generatedContainers: Object.fromEntries(
+        [...this._generated.entries()].map(([id, g]) => [
+          id,
+          { location: g.location, order: g.order },
+        ]),
+      ),
     }
   }
 
@@ -651,20 +821,54 @@ export class ViewDescriptorService extends Disposable implements IViewDescriptor
     return { viewStates }
   }
 
-  private async _saveScope(scope: PersistScope): Promise<void> {
+  private _saveScope(scope: PersistScope): Promise<void> {
+    if (scope === 'global') return this._enqueueGlobal(() => this._flushGlobal())
+    return this._saveWorkspaceStates()
+  }
+
+  private async _saveWorkspaceStates(): Promise<void> {
     try {
-      if (scope === 'global') {
-        await this._storage.set(
-          CUSTOMIZATIONS_STORAGE_KEY,
-          this._serializeCustomizations(),
-          StorageScope.GLOBAL,
-        )
-      } else {
-        await this._storage.set(
-          VIEW_STATES_STORAGE_KEY,
-          this._serializeViewStates(),
-          StorageScope.WORKSPACE,
-        )
+      await this._storage.set(
+        VIEW_STATES_STORAGE_KEY,
+        this._serializeViewStates(),
+        StorageScope.WORKSPACE,
+      )
+    } catch {
+      // best-effort
+    }
+  }
+
+  private async _flushGlobal(): Promise<void> {
+    try {
+      const mergeGlobal = this._storage.mergeGlobal
+      if (!mergeGlobal) {
+        const snapshot = this._serializeCustomizations()
+        await this._storage.set(CUSTOMIZATIONS_STORAGE_KEY, snapshot, StorageScope.GLOBAL)
+        this._globalBase = cloneMergeValue(snapshot)
+        this._pendingGlobalReset = false
+        return
+      }
+      for (;;) {
+        const pendingReset = this._pendingGlobalReset
+        this._pendingGlobalReset = false
+        const current = this._serializeCustomizations()
+        const patch = pendingReset ? null : diffMergePatch(this._globalBase, current)
+        if (patch === undefined) return
+        const raw = await mergeGlobal.call(this._storage, CUSTOMIZATIONS_STORAGE_KEY, patch)
+        const canonical = normalizeCustomizations(raw)
+        this._globalBase = cloneMergeValue(canonical)
+        const after = this._serializeCustomizations()
+        const delta = pendingReset
+          ? diffMergePatch(emptyCustomizationSnapshot(), after)
+          : diffMergePatch(current, after)
+        const next =
+          delta === undefined
+            ? canonical
+            : normalizeCustomizations(applyMergePatch(canonical, delta))
+        if (!mergeValuesEqual(after, next)) {
+          this._applyRemoteCustomizations(next)
+        }
+        if (delta === undefined) return
       }
     } catch {
       // best-effort
@@ -696,6 +900,8 @@ export class ViewDescriptorService extends Disposable implements IViewDescriptor
     }
     const pending = new Set(this._pendingPersist)
     this._pendingPersist.clear()
+    this._viewStates.clear()
+    this._persistedSizes.clear()
     // Global layout customizations are not tied to a workspace: flush a pending
     // debounced write before dropping the timer. Pending workspace state belongs
     // to the previous bucket and must not be written into the new workspace.

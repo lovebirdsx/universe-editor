@@ -31,7 +31,7 @@ UI 层（全部经 useViewDescriptors() 订阅 version 后再 re-query，五件�
 
 ### 实现要点
 
-- **持久化（对标 VSCode 作用域）**：布局定制 `workbench.viewCustomizations` → **`GLOBAL`**（`viewLocations` / `containerLocations` / `containerOrders` / `viewOrders` / `generatedContainers`，同 VSCode profile 级 `views.customizations`）；per-view 状态 `workbench.viewStates` → **`WORKSPACE`**（`collapsed` / `size`）。写盘走防抖 `_saveTimer`（按 scope 记 dirty，只写脏 scope）；`save()` 立即清 timer 落盘。窗口层：`workbench.layout`（visible/panelMaximized）→`WORKSPACE`，`workbench.layoutSizes`（侧栏/底栏尺寸）→`GLOBAL`。
+- **持久化（对标 VSCode 作用域）**：布局定制 `workbench.viewCustomizations` → **`GLOBAL`**（`viewLocations` / `containerLocations` / `containerOrders` / `viewOrders` / `generatedContainers`，VSCode 同款；跨窗口同步见 `docs/development/cross-window-storage-sync.md`）；per-view 状态 `workbench.viewStates` → **`WORKSPACE`**（`collapsed` / `size`）。写盘走防抖 `_saveTimer`（按 scope 记 dirty）；`save()` 清 timer。窗口层：`workbench.layout`（visible/panelMaximized）→`WORKSPACE`，`workbench.layoutSizes`（侧栏/底栏尺寸）→`GLOBAL`。
 - **`when` 硬门控**：`getViewsByContainer` 按 `IContextKeyService` 过滤描述符的 `when`（空/解析失败=可见）；可见性翻转才 bump version。**visible 集合只用于查询渲染**——move/reorder/生成容器回收走未过滤的 `_allViewsByContainer`，门控不影响 `_viewLocations`/`_viewStates` 的用户定制。
 - **生成容器**：`GENERATED_PREFIX='workbench.view.generated.'`（id `<tag>.<counter>`，`icon:'window'`、`generated:true`）。最后一个 view 移走 → 自动注销；**非生成容器空了也不回收**。load 时先 re-register `generatedContainers` 再恢复归属（见易踩坑 4）。
 - **workspace 切换**：布局定制与生成容器跨工作区保留；`_reload()` 只清并重载 `WORKSPACE` 级 view 状态（折叠/尺寸）。

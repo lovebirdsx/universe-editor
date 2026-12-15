@@ -37,6 +37,11 @@ import {
   partIdForViewContainerLocation,
   viewContainerLocationForPartId,
 } from './viewContainerLocation.js'
+import {
+  applyMergePatch,
+  cloneMergeValue,
+  diffMergePatch,
+} from '../../../shared/storage/mergePatch.js'
 
 const STORAGE_KEY = 'workbench.layout'
 const SIZES_STORAGE_KEY = 'workbench.layoutSizes'
@@ -65,8 +70,22 @@ interface PersistedLayout {
   panelMaximized?: boolean
 }
 
-interface PersistedLayoutSizes {
-  sizes?: Partial<LayoutSizes>
+interface LayoutSizesSnapshot {
+  sizes: LayoutSizes
+}
+
+function normalizeLayoutSizes(raw: unknown): LayoutSizesSnapshot {
+  const data = typeof raw === 'object' && raw !== null ? (raw as Record<string, unknown>) : {}
+  const rawSizes =
+    typeof data['sizes'] === 'object' && data['sizes'] !== null
+      ? (data['sizes'] as Record<string, unknown>)
+      : {}
+  const sizes: LayoutSizes = { ...INITIAL_SIZES }
+  for (const key of ['sidebar', 'secondarySidebar', 'panel'] as const) {
+    const value = rawSizes[key]
+    if (typeof value === 'number' && Number.isFinite(value)) sizes[key] = value
+  }
+  return { sizes }
 }
 
 type PersistScope = 'workspace' | 'sizes'
@@ -85,6 +104,8 @@ export class LayoutService extends Disposable implements ILayoutService {
   private readonly _pendingPersist = new Set<PersistScope>()
   private _saveTimer: ReturnType<typeof setTimeout> | undefined
   private _initialLoadDone = false
+  private _sizesBase: LayoutSizesSnapshot = { sizes: { ...INITIAL_SIZES } }
+  private _globalChain: Promise<void> = Promise.resolve()
   /** Bumped on every WORKSPACE-scope swap; lets an in-flight read detect it is stale. */
   private _scopeGeneration = 0
   /** Supersedes older WORKSPACE-layout reads; only the latest load may publish. */
@@ -120,6 +141,17 @@ export class LayoutService extends Disposable implements ILayoutService {
         void this._reload()
       }),
     )
+
+    const onDidChangeValue = this._storage.onDidChangeValue
+    if (onDidChangeValue) {
+      this._register(
+        onDidChangeValue((change) => {
+          if (change.scope !== StorageScope.GLOBAL) return
+          if (change.key !== SIZES_STORAGE_KEY) return
+          void this._enqueueGlobal(() => this._syncSizesFromStorage())
+        }),
+      )
+    }
   }
 
   getVisible(part: PartId): boolean {
@@ -200,6 +232,9 @@ export class LayoutService extends Disposable implements ILayoutService {
    * critical path — restores pane sizes without a remount.
    */
   async reconcileFromStorage(): Promise<void> {
+    // Drop the old workspace bucket before any startup wait so a mutation made
+    // while hydration is pending survives the late storage read.
+    this._resetWorkspaceLayout()
     await this._loadSizesFromStorage()
     if (!this._workspace.current) {
       await new Promise<void>((resolve) => {
@@ -231,35 +266,81 @@ export class LayoutService extends Disposable implements ILayoutService {
     }
   }
 
-  private async _loadSizesFromStorage(): Promise<void> {
-    let data: PersistedLayoutSizes | undefined
-    try {
-      data = await this._storage.get<PersistedLayoutSizes>(SIZES_STORAGE_KEY, StorageScope.GLOBAL)
-    } catch {
+  private _loadSizesFromStorage(): Promise<void> {
+    return this._enqueueGlobal(async () => {
+      let data: unknown
+      try {
+        data = await this._storage.get<unknown>(SIZES_STORAGE_KEY, StorageScope.GLOBAL)
+      } catch {
+        return
+      }
+      const remote = normalizeLayoutSizes(data)
+      const localPatch = diffMergePatch(this._sizesBase, this._serializeSizes())
+      const snapshot =
+        localPatch === undefined
+          ? remote
+          : normalizeLayoutSizes(applyMergePatch(remote, localPatch))
+      this._sizesBase = cloneMergeValue(remote)
+      // Replace from defaults so keys removed from storage do not linger, while
+      // keeping a size edited before this read landed.
+      this._applySizesSnapshot(snapshot)
+      if (localPatch !== undefined) this._schedulePersist('sizes')
+    })
+  }
+
+  private _serializeSizes(): LayoutSizesSnapshot {
+    return { sizes: { ...this.sizes.get() } }
+  }
+
+  private _applySizesSnapshot(snapshot: LayoutSizesSnapshot): void {
+    const current = this.sizes.get()
+    const next = snapshot.sizes
+    if (
+      current.sidebar === next.sidebar &&
+      current.secondarySidebar === next.secondarySidebar &&
+      current.panel === next.panel
+    ) {
       return
     }
-
-    // Replace from defaults so keys removed from storage do not linger.
     this._suspendPersist = true
     try {
-      const next = { ...INITIAL_SIZES }
-      if (typeof data?.sizes?.sidebar === 'number') next.sidebar = data.sizes.sidebar
-      if (typeof data?.sizes?.secondarySidebar === 'number') {
-        next.secondarySidebar = data.sizes.secondarySidebar
-      }
-      if (typeof data?.sizes?.panel === 'number') next.panel = data.sizes.panel
-      this.sizes.set(next, undefined)
+      this.sizes.set({ ...next }, undefined)
     } finally {
       this._suspendPersist = false
     }
   }
 
-  private async _loadLayoutFromStorage(): Promise<void> {
-    const loadSeq = ++this._workspaceLoadSeq
-    // Reset the previous bucket's layout before awaiting so a workspace switch
-    // or repeated reconcile drops deleted keys immediately; mutations made while
-    // the read is in flight modify the reset state and the stored fields are
-    // layered on top when the read lands.
+  private _enqueueGlobal<T>(task: () => Promise<T>): Promise<T> {
+    const next = this._globalChain.then(task, task)
+    this._globalChain = next.then(
+      () => undefined,
+      () => undefined,
+    )
+    return next
+  }
+
+  private async _syncSizesFromStorage(): Promise<void> {
+    let raw: unknown
+    try {
+      raw = await this._storage.get<unknown>(SIZES_STORAGE_KEY, StorageScope.GLOBAL)
+    } catch {
+      return
+    }
+    const remote = normalizeLayoutSizes(raw)
+    const local = this._serializeSizes()
+    const localPatch = diffMergePatch(this._sizesBase, local)
+    if (localPatch === undefined) {
+      this._sizesBase = cloneMergeValue(remote)
+      this._applySizesSnapshot(remote)
+      return
+    }
+    const merged = normalizeLayoutSizes(applyMergePatch(remote, localPatch))
+    this._sizesBase = cloneMergeValue(remote)
+    this._applySizesSnapshot(merged)
+    this._schedulePersist('sizes')
+  }
+
+  private _resetWorkspaceLayout(): void {
     this._suspendPersist = true
     try {
       this.visible.set(INITIAL_VISIBLE, undefined)
@@ -267,6 +348,12 @@ export class LayoutService extends Disposable implements ILayoutService {
     } finally {
       this._suspendPersist = false
     }
+  }
+
+  private async _loadLayoutFromStorage(): Promise<void> {
+    const loadSeq = ++this._workspaceLoadSeq
+    // Callers reset the previous bucket synchronously before awaiting; the
+    // read layers stored fields on top, keeping mutations made in flight.
     for (;;) {
       const scopeGeneration = this._scopeGeneration
       let data: PersistedLayout | undefined
@@ -321,17 +408,45 @@ export class LayoutService extends Disposable implements ILayoutService {
     await Promise.all([...scopes].map((scope) => this._saveScope(scope)))
   }
 
-  private async _saveScope(scope: PersistScope): Promise<void> {
+  private _saveScope(scope: PersistScope): Promise<void> {
+    if (scope === 'sizes') return this._enqueueGlobal(() => this._flushSizes())
+    return this._saveWorkspaceLayout()
+  }
+
+  private async _saveWorkspaceLayout(): Promise<void> {
     try {
-      if (scope === 'sizes') {
-        const payload: PersistedLayoutSizes = { sizes: this.sizes.get() }
-        await this._storage.set(SIZES_STORAGE_KEY, payload, StorageScope.GLOBAL)
-      } else {
-        const payload: PersistedLayout = {
-          visible: this.visible.get(),
-          panelMaximized: this.panelMaximized.get(),
-        }
-        await this._storage.set(STORAGE_KEY, payload, StorageScope.WORKSPACE)
+      const payload: PersistedLayout = {
+        visible: this.visible.get(),
+        panelMaximized: this.panelMaximized.get(),
+      }
+      await this._storage.set(STORAGE_KEY, payload, StorageScope.WORKSPACE)
+    } catch {
+      // swallow: persistence is best-effort
+    }
+  }
+
+  private async _flushSizes(): Promise<void> {
+    try {
+      const mergeGlobal = this._storage.mergeGlobal
+      if (!mergeGlobal) {
+        const snapshot = this._serializeSizes()
+        await this._storage.set(SIZES_STORAGE_KEY, snapshot, StorageScope.GLOBAL)
+        this._sizesBase = cloneMergeValue(snapshot)
+        return
+      }
+      for (;;) {
+        const current = this._serializeSizes()
+        const patch = diffMergePatch(this._sizesBase, current)
+        if (patch === undefined) return
+        const raw = await mergeGlobal.call(this._storage, SIZES_STORAGE_KEY, patch)
+        const canonical = normalizeLayoutSizes(raw)
+        this._sizesBase = cloneMergeValue(canonical)
+        const after = this._serializeSizes()
+        const delta = diffMergePatch(current, after)
+        const next =
+          delta === undefined ? canonical : normalizeLayoutSizes(applyMergePatch(canonical, delta))
+        this._applySizesSnapshot(next)
+        if (delta === undefined) return
       }
     } catch {
       // swallow: persistence is best-effort
@@ -352,14 +467,8 @@ export class LayoutService extends Disposable implements ILayoutService {
     }
     const pending = new Set(this._pendingPersist)
     this._pendingPersist.clear()
+    this._resetWorkspaceLayout()
     if (pending.has('sizes')) await this._saveScope('sizes')
-    this._suspendPersist = true
-    try {
-      this.visible.set(INITIAL_VISIBLE, undefined)
-      this.panelMaximized.set(false, undefined)
-    } finally {
-      this._suspendPersist = false
-    }
     await this._loadLayoutFromStorage()
   }
 

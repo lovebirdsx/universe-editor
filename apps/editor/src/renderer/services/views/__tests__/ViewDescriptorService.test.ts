@@ -10,7 +10,9 @@ import {
   type ILoggerService,
   type IStorageService,
   type IWorkspaceService,
+  type StorageValueChange,
 } from '@universe-editor/platform'
+import { applyMergePatch } from '../../../../shared/storage/mergePatch.js'
 import { ViewDescriptorService } from '../ViewDescriptorService.js'
 
 function makeStorage(initial?: {
@@ -40,6 +42,69 @@ function makeStorage(initial?: {
     onDidChangeWorkspaceScope: scope.event,
   }
   return { service, globalStore, workspaceStore, fireScope: () => scope.fire() }
+}
+
+function makeSharedStorage(initial?: {
+  global?: Record<string, unknown>
+  workspace?: Record<string, unknown>
+}): {
+  createClient: () => IStorageService
+  globalStore: Map<string, unknown>
+  workspaceStore: Map<string, unknown>
+} {
+  const globalStore = new Map<string, unknown>(Object.entries(initial?.global ?? {}))
+  const workspaceStore = new Map<string, unknown>(Object.entries(initial?.workspace ?? {}))
+  const bucket = (scope: StorageScope | undefined) =>
+    scope === StorageScope.WORKSPACE ? workspaceStore : globalStore
+  const clients: Array<{
+    service: IStorageService
+    onDidChangeValue: Emitter<StorageValueChange>
+  }> = []
+  let mergeChain: Promise<void> = Promise.resolve()
+
+  const broadcast = (origin: IStorageService, key: string) => {
+    for (const client of clients) {
+      if (client.service === origin) continue
+      client.onDidChangeValue.fire({ key, scope: StorageScope.GLOBAL })
+    }
+  }
+
+  const createClient = (): IStorageService => {
+    const scopeEmitter = new Emitter<void>()
+    const valueEmitter = new Emitter<StorageValueChange>()
+    const service: IStorageService = {
+      _serviceBrand: undefined,
+      get: async <T>(key: string, scope?: StorageScope) => bucket(scope).get(key) as T | undefined,
+      set: async (key: string, value: unknown, scope?: StorageScope) => {
+        bucket(scope).set(key, value)
+        if (scope !== StorageScope.WORKSPACE) broadcast(service, key)
+      },
+      remove: async (key: string, scope?: StorageScope) => {
+        bucket(scope).delete(key)
+        if (scope !== StorageScope.WORKSPACE) broadcast(service, key)
+      },
+      mergeGlobal: async (key: string, patch: unknown) => {
+        const task = mergeChain.then(async () => {
+          const next = applyMergePatch(globalStore.get(key), patch)
+          if (next === undefined) globalStore.delete(key)
+          else globalStore.set(key, next)
+          broadcast(service, key)
+          return next
+        })
+        mergeChain = task.then(
+          () => undefined,
+          () => undefined,
+        )
+        return task
+      },
+      onDidChangeValue: valueEmitter.event,
+      onDidChangeWorkspaceScope: scopeEmitter.event,
+    }
+    clients.push({ service, onDidChangeValue: valueEmitter })
+    return service
+  }
+
+  return { createClient, globalStore, workspaceStore }
 }
 
 const hydratedWorkspace = { current: {} } as unknown as IWorkspaceService
@@ -268,6 +333,44 @@ describe('ViewDescriptorService', () => {
       viewLocations: { 'test.v1': 'test.cB' },
     })
     expect(workspaceStore.has('workbench.viewCustomizations')).toBe(false)
+    svc.dispose()
+  })
+
+  it('keeps a GLOBAL customization made while the initial read is pending', async () => {
+    const base = makeStorage()
+    let resolveRead: ((value: unknown) => void) | undefined
+    const pending = new Promise<unknown>((resolve) => {
+      resolveRead = resolve
+    })
+    let deferred = false
+    const service: IStorageService = {
+      ...base.service,
+      get: <T>(key: string, storageScope?: StorageScope): Promise<T | undefined> => {
+        if (
+          key === 'workbench.viewCustomizations' &&
+          storageScope === StorageScope.GLOBAL &&
+          !deferred
+        ) {
+          deferred = true
+          return pending as Promise<T | undefined>
+        }
+        return base.service.get<T>(key, storageScope)
+      },
+    }
+    const svc = makeService(service, new ContextKeyService())
+    const reconcile = svc.reconcileFromStorage()
+    await tick()
+
+    svc.moveViewsToContainer(['test.v1'], 'test.cB')
+    resolveRead?.({ viewLocations: { 'test.v3': 'test.cA' } })
+    await reconcile
+    expect(svc.getViewContainerByViewId('test.v1')?.id).toBe('test.cB')
+    expect(svc.getViewContainerByViewId('test.v3')?.id).toBe('test.cA')
+
+    await svc.save()
+    expect(base.globalStore.get('workbench.viewCustomizations')).toMatchObject({
+      viewLocations: { 'test.v1': 'test.cB', 'test.v3': 'test.cA' },
+    })
     svc.dispose()
   })
 
@@ -508,6 +611,114 @@ describe('ViewDescriptorService', () => {
     expect(svc.getViewContainerByViewId('test.v1')?.id).toBe('test.cA')
     await tick()
     svc.dispose()
+  })
+
+  it('merges GLOBAL layout edits from two windows without overwriting each other', async () => {
+    const shared = makeSharedStorage()
+    const svcA = makeService(shared.createClient(), new ContextKeyService())
+    const svcB = makeService(shared.createClient(), new ContextKeyService())
+    await Promise.all([svcA.load(), svcB.load()])
+
+    svcA.moveViewsToContainer(['test.v1'], 'test.cB')
+    svcB.moveViewsToContainer(['test.v3'], 'test.cA')
+    await Promise.all([svcA.save(), svcB.save()])
+    await tick()
+
+    for (const svc of [svcA, svcB]) {
+      expect(svc.getViewContainerByViewId('test.v1')?.id).toBe('test.cB')
+      expect(svc.getViewContainerByViewId('test.v3')?.id).toBe('test.cA')
+    }
+    expect(shared.globalStore.get('workbench.viewCustomizations')).toMatchObject({
+      viewLocations: { 'test.v1': 'test.cB', 'test.v3': 'test.cA' },
+    })
+    svcA.dispose()
+    svcB.dispose()
+  })
+
+  it('applies another window change in real time while preserving pending local edits', async () => {
+    const shared = makeSharedStorage()
+    const svcA = makeService(shared.createClient(), new ContextKeyService())
+    const svcB = makeService(shared.createClient(), new ContextKeyService())
+    await Promise.all([svcA.load(), svcB.load()])
+
+    svcA.moveViewsToContainer(['test.v1'], 'test.cB')
+    await svcA.save()
+    await tick()
+    expect(svcB.getViewContainerByViewId('test.v1')?.id).toBe('test.cB')
+
+    // B still has an unsaved local move when A's next change arrives.
+    svcB.moveViewsToContainer(['test.v3'], 'test.cA')
+    svcA.moveViewsToContainer(['test.v2'], 'test.cB')
+    await svcA.save()
+    await tick()
+    expect(svcB.getViewContainerByViewId('test.v2')?.id).toBe('test.cB')
+    expect(svcB.getViewContainerByViewId('test.v3')?.id).toBe('test.cA')
+
+    await svcB.save()
+    await tick()
+    expect(svcA.getViewContainerByViewId('test.v3')?.id).toBe('test.cA')
+    expect(svcA.getViewContainerByViewId('test.v2')?.id).toBe('test.cB')
+    svcA.dispose()
+    svcB.dispose()
+  })
+
+  it('keeps distinct generated containers when two windows move views to empty locations', async () => {
+    const shared = makeSharedStorage()
+    const svcA = makeService(shared.createClient(), new ContextKeyService())
+    const svcB = makeService(shared.createClient(), new ContextKeyService())
+    await Promise.all([svcA.load(), svcB.load()])
+
+    svcA.moveViewToLocation('test.v1', ViewContainerLocation.SecondarySideBar)
+    svcB.moveViewToLocation('test.v3', ViewContainerLocation.SecondarySideBar)
+    const genA = svcA.getViewContainerByViewId('test.v1')!.id
+    const genB = svcB.getViewContainerByViewId('test.v3')!.id
+    expect(genA).not.toBe(genB)
+
+    await Promise.all([svcA.save(), svcB.save()])
+    await tick()
+
+    for (const svc of [svcA, svcB]) {
+      expect(svc.getViewContainerByViewId('test.v1')?.id).toBe(genA)
+      expect(svc.getViewContainerByViewId('test.v3')?.id).toBe(genB)
+      expect(
+        svc
+          .getViewContainersByLocation(ViewContainerLocation.SecondarySideBar)
+          .map((c) => c.id)
+          .sort(),
+      ).toEqual([genA, genB].sort())
+    }
+    const persisted = shared.globalStore.get('workbench.viewCustomizations') as {
+      generatedContainers: Record<string, unknown>
+    }
+    expect(Object.keys(persisted.generatedContainers).sort()).toEqual([genA, genB].sort())
+    svcA.dispose()
+    svcB.dispose()
+  })
+
+  it('reset clears the GLOBAL customizations in the other window', async () => {
+    const shared = makeSharedStorage()
+    const svcA = makeService(shared.createClient(), new ContextKeyService())
+    const svcB = makeService(shared.createClient(), new ContextKeyService())
+    await Promise.all([svcA.load(), svcB.load()])
+
+    svcA.moveViewToLocation('test.v1', ViewContainerLocation.SecondarySideBar)
+    await svcA.save()
+    await tick()
+    expect(svcB.getViewContainerByViewId('test.v1')?.id).not.toBe('test.cA')
+
+    svcB.reset()
+    await svcB.save()
+    await tick()
+
+    expect(shared.globalStore.has('workbench.viewCustomizations')).toBe(false)
+    for (const svc of [svcA, svcB]) {
+      expect(svc.getViewContainerByViewId('test.v1')?.id).toBe('test.cA')
+      expect(svc.getViewContainersByLocation(ViewContainerLocation.SecondarySideBar)).toHaveLength(
+        0,
+      )
+    }
+    svcA.dispose()
+    svcB.dispose()
   })
 })
 

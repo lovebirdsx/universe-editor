@@ -12,7 +12,9 @@ import {
   type IViewDescriptorService,
   type IViewsService,
   type IWorkspaceService,
+  type StorageValueChange,
 } from '@universe-editor/platform'
+import { applyMergePatch } from '../../../../shared/storage/mergePatch.js'
 import { LayoutService } from '../LayoutService.js'
 import { FakeWindowFocusService } from '../../windows/testing/fakeWindowFocusService.js'
 import {
@@ -62,6 +64,66 @@ function makeScopedStorage(initial?: {
     onDidChangeWorkspaceScope: emitter.event,
   }
   return { service, globalStore, workspaceStore, fireScope: () => emitter.fire() }
+}
+
+function makeSharedStorage(initial?: {
+  global?: Record<string, unknown>
+  workspace?: Record<string, unknown>
+}): {
+  createClient: () => IStorageService
+  globalStore: Map<string, unknown>
+  workspaceStore: Map<string, unknown>
+} {
+  const globalStore = new Map<string, unknown>(Object.entries(initial?.global ?? {}))
+  const workspaceStore = new Map<string, unknown>(Object.entries(initial?.workspace ?? {}))
+  const bucket = (scope: StorageScope | undefined) =>
+    scope === StorageScope.WORKSPACE ? workspaceStore : globalStore
+  const clients: Array<{
+    service: IStorageService
+    onDidChangeValue: Emitter<StorageValueChange>
+  }> = []
+  let mergeChain: Promise<void> = Promise.resolve()
+  const broadcast = (origin: IStorageService, key: string) => {
+    for (const client of clients) {
+      if (client.service === origin) continue
+      client.onDidChangeValue.fire({ key, scope: StorageScope.GLOBAL })
+    }
+  }
+  const createClient = (): IStorageService => {
+    const scopeEmitter = new Emitter<void>()
+    const valueEmitter = new Emitter<StorageValueChange>()
+    const service: IStorageService = {
+      _serviceBrand: undefined,
+      get: async <T>(key: string, scope?: StorageScope) => bucket(scope).get(key) as T | undefined,
+      set: async (key: string, value: unknown, scope?: StorageScope) => {
+        bucket(scope).set(key, value)
+        if (scope !== StorageScope.WORKSPACE) broadcast(service, key)
+      },
+      remove: async (key: string, scope?: StorageScope) => {
+        bucket(scope).delete(key)
+        if (scope !== StorageScope.WORKSPACE) broadcast(service, key)
+      },
+      mergeGlobal: async (key: string, patch: unknown) => {
+        const task = mergeChain.then(async () => {
+          const next = applyMergePatch(globalStore.get(key), patch)
+          if (next === undefined) globalStore.delete(key)
+          else globalStore.set(key, next)
+          broadcast(service, key)
+          return next
+        })
+        mergeChain = task.then(
+          () => undefined,
+          () => undefined,
+        )
+        return task
+      },
+      onDidChangeValue: valueEmitter.event,
+      onDidChangeWorkspaceScope: scopeEmitter.event,
+    }
+    clients.push({ service, onDidChangeValue: valueEmitter })
+    return service
+  }
+  return { createClient, globalStore, workspaceStore }
 }
 
 function makeViewsService(): IViewsService {
@@ -353,6 +415,39 @@ describe('LayoutService', () => {
     svc.dispose()
   })
 
+  it('keeps a size changed while the initial GLOBAL read is pending', async () => {
+    const base = makeScopedStorage()
+    let resolveRead: ((value: unknown) => void) | undefined
+    const pending = new Promise<unknown>((resolve) => {
+      resolveRead = resolve
+    })
+    let deferred = false
+    const service: IStorageService = {
+      ...base.service,
+      get: <T>(key: string, storageScope?: StorageScope): Promise<T | undefined> => {
+        if (key === 'workbench.layoutSizes' && storageScope === StorageScope.GLOBAL && !deferred) {
+          deferred = true
+          return pending as Promise<T | undefined>
+        }
+        return base.service.get<T>(key, storageScope)
+      },
+    }
+    const svc = newSvc(service)
+    const loadPromise = svc.load()
+    await vi.advanceTimersByTimeAsync(0)
+
+    svc.setSize('sidebar', 400)
+    resolveRead?.({ sizes: { sidebar: 333, secondarySidebar: 300, panel: 200 } })
+    await loadPromise
+    expect(svc.sizes.get()).toEqual({ sidebar: 400, secondarySidebar: 300, panel: 200 })
+
+    await svc.save()
+    expect(base.globalStore.get('workbench.layoutSizes')).toMatchObject({
+      sizes: { sidebar: 400, secondarySidebar: 300, panel: 200 },
+    })
+    svc.dispose()
+  })
+
   it('reconcile replaces workspace layout and resets keys deleted from storage', async () => {
     const { service, workspaceStore } = makeScopedStorage({
       workspace: {
@@ -474,5 +569,56 @@ describe('LayoutService', () => {
 
     expect(svc2.sizes.get().sidebar).toBe(350)
     expect(storage2.set).not.toHaveBeenCalled()
+  })
+
+  it('syncs pane sizes across windows and merges concurrent edits', async () => {
+    const shared = makeSharedStorage()
+    const svcA = newSvc(shared.createClient())
+    const svcB = newSvc(shared.createClient())
+    await svcA.load()
+    await svcB.load()
+
+    svcA.setSize('sidebar', 350)
+    await svcA.save()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(svcB.sizes.get().sidebar).toBe(350)
+
+    svcA.setSize('sidebar', 370)
+    svcB.setSize('panel', 280)
+    await Promise.all([svcA.save(), svcB.save()])
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(svcA.sizes.get()).toEqual({ sidebar: 370, secondarySidebar: 300, panel: 280 })
+    expect(svcB.sizes.get()).toEqual({ sidebar: 370, secondarySidebar: 300, panel: 280 })
+    expect(shared.globalStore.get('workbench.layoutSizes')).toEqual({
+      sizes: { sidebar: 370, panel: 280 },
+    })
+    svcA.dispose()
+    svcB.dispose()
+  })
+
+  it('preserves pending local sizes when another window update arrives', async () => {
+    const shared = makeSharedStorage()
+    const svcA = newSvc(shared.createClient())
+    const svcB = newSvc(shared.createClient())
+    await svcA.load()
+    await svcB.load()
+
+    svcA.setSize('sidebar', 350)
+    await svcA.save()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(svcB.sizes.get().sidebar).toBe(350)
+
+    svcB.setSize('panel', 260)
+    svcA.setSize('sidebar', 390)
+    await svcA.save()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(svcB.sizes.get()).toEqual({ sidebar: 390, secondarySidebar: 300, panel: 260 })
+
+    await svcB.save()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(svcA.sizes.get()).toEqual({ sidebar: 390, secondarySidebar: 300, panel: 260 })
+    svcA.dispose()
+    svcB.dispose()
   })
 })

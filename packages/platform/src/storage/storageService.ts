@@ -17,6 +17,11 @@ export enum StorageScope {
   WORKSPACE = 1,
 }
 
+export interface StorageValueChange {
+  readonly key: string
+  readonly scope: StorageScope
+}
+
 export interface IStorageService {
   readonly _serviceBrand: undefined
   get<T = unknown>(key: string, scope?: StorageScope): Promise<T | undefined>
@@ -43,6 +48,24 @@ export interface IStorageService {
    * Optional capability: only the real cross-process backend implements it.
    */
   reloadFromDisk?(): Promise<void>
+  /**
+   * Fires when another window modifies a GLOBAL-scope key through the shared
+   * host backend. The event carries only the key; subscribers re-read the
+   * canonical value and merge it with their own pending edits.
+   *
+   * Optional capability: only the cross-window host backend implements it.
+   */
+  readonly onDidChangeValue?: Event<StorageValueChange>
+  /**
+   * Atomically merge an RFC 7396-style JSON patch into the GLOBAL-scope value
+   * at `key` in the host backend, persist it, broadcast the change to other
+   * windows and return the canonical merged value. A `null` patch removes the
+   * key (returning `undefined`). Plain objects merge recursively, `null`
+   * deletes a nested key, arrays and primitives replace.
+   *
+   * Optional capability: callers fall back to a plain `set` when absent.
+   */
+  mergeGlobal?(key: string, patch: unknown): Promise<unknown>
   /** Fires after the WORKSPACE-scope backend has switched (workspace open/close/change). */
   readonly onDidChangeWorkspaceScope: Event<void>
 }

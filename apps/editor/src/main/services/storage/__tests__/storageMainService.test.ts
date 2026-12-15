@@ -135,4 +135,83 @@ describe('MainStorageService', () => {
     // GLOBAL-scope keys must be left intact.
     expect(after['workbench.recentWorkspaces']).toEqual([{ folder: 'kept' }])
   })
+
+  it('broadcasts GLOBAL changes to other windows sharing the backend, not WORKSPACE writes', async () => {
+    const backend = createStorage(globalFile)
+    const a = new MainStorageService(backend)
+    const b = new MainStorageService(backend)
+    await Promise.all([a.whenReady, b.whenReady])
+    try {
+      const eventsA: unknown[] = []
+      const eventsB: unknown[] = []
+      a.onDidChangeValue((change) => eventsA.push(change))
+      b.onDidChangeValue((change) => eventsB.push(change))
+
+      await a.set('shared', 1)
+      expect(eventsB).toEqual([{ key: 'shared', scope: StorageScope.GLOBAL }])
+      expect(eventsA).toEqual([])
+
+      await a.switchWorkspace('aaaa')
+      await a.set('workspace-only', 2, StorageScope.WORKSPACE)
+      expect(eventsB).toHaveLength(1)
+
+      await a.remove('shared')
+      expect(eventsB).toEqual([
+        { key: 'shared', scope: StorageScope.GLOBAL },
+        { key: 'shared', scope: StorageScope.GLOBAL },
+      ])
+    } finally {
+      a.dispose()
+      b.dispose()
+    }
+  })
+
+  it('mergeGlobal serializes concurrent patches and broadcasts canonical changes', async () => {
+    const backend = createStorage(globalFile)
+    const a = new MainStorageService(backend)
+    const b = new MainStorageService(backend)
+    await Promise.all([a.whenReady, b.whenReady])
+    try {
+      const events: unknown[] = []
+      a.onDidChangeValue((change) => events.push(change))
+      b.onDidChangeValue((change) => events.push(change))
+
+      await Promise.all([
+        a.mergeGlobal('workbench.viewCustomizations', {
+          viewLocations: { v1: 'cB' },
+        }),
+        b.mergeGlobal('workbench.viewCustomizations', {
+          viewLocations: { v2: 'cA' },
+          generatedContainers: { g1: { location: 2, order: 0 } },
+        }),
+      ])
+
+      const merged = await a.get('workbench.viewCustomizations')
+      expect(merged).toEqual({
+        viewLocations: { v1: 'cB', v2: 'cA' },
+        generatedContainers: { g1: { location: 2, order: 0 } },
+      })
+      expect(
+        events.filter((e) => (e as { key: string }).key === 'workbench.viewCustomizations'),
+      ).toHaveLength(2)
+
+      expect(
+        await a.mergeGlobal('workbench.viewCustomizations', {
+          viewLocations: { v1: null },
+        }),
+      ).toEqual({
+        viewLocations: { v2: 'cA' },
+        generatedContainers: { g1: { location: 2, order: 0 } },
+      })
+      expect(await b.mergeGlobal('workbench.viewCustomizations', null)).toBeUndefined()
+      expect(await a.get('workbench.viewCustomizations')).toBeUndefined()
+
+      await a.flush()
+      const persisted = JSON.parse(await fs.readFile(globalFile, 'utf8')) as Record<string, unknown>
+      expect(persisted['workbench.viewCustomizations']).toBeUndefined()
+    } finally {
+      a.dispose()
+      b.dispose()
+    }
+  })
 })

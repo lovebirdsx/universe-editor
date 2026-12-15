@@ -15,6 +15,7 @@ import {
   type Event,
   StorageScope,
   type IStorageService,
+  type StorageValueChange,
   URI,
 } from '@universe-editor/platform'
 import {
@@ -24,6 +25,7 @@ import {
   workspaceStoragePath,
   type Storage,
 } from '../../storage.js'
+import { applyMergePatch } from '../../../shared/storage/mergePatch.js'
 
 // Workspace-scope keys we know about — used to migrate (purge) legacy global
 // entries that pre-date the scope split. Listed here to keep the migration
@@ -42,6 +44,26 @@ const LEGACY_WORKSPACE_KEYS = [
 // (purge runs per test). Subsequent windows await the same promise via whenReady.
 const purgePromises = new WeakMap<Storage, Promise<void>>()
 
+// One MainStorageService per window shares the process-wide GLOBAL backend; keep
+// the live instances so a GLOBAL write can be broadcast to the other windows.
+const storagePeers = new WeakMap<Storage, Set<MainStorageService>>()
+// Serialize GLOBAL merge read-modify-write cycles per backend (single flight
+// across every window instance) so concurrent patches cannot drop each other.
+const mergeQueues = new WeakMap<Storage, Promise<void>>()
+
+function enqueueGlobalMerge<T>(storage: Storage, task: () => Promise<T>): Promise<T> {
+  const previous = mergeQueues.get(storage) ?? Promise.resolve()
+  const next = previous.then(task, task)
+  mergeQueues.set(
+    storage,
+    next.then(
+      () => undefined,
+      () => undefined,
+    ),
+  )
+  return next
+}
+
 export class MainStorageService implements IStorageService {
   declare readonly _serviceBrand: undefined
 
@@ -52,6 +74,9 @@ export class MainStorageService implements IStorageService {
   private readonly _onDidChangeWorkspaceScope = new Emitter<void>()
   readonly onDidChangeWorkspaceScope: Event<void> = this._onDidChangeWorkspaceScope.event
 
+  private readonly _onDidChangeValue = new Emitter<StorageValueChange>()
+  readonly onDidChangeValue: Event<StorageValueChange> = this._onDidChangeValue.event
+
   /**
    * Resolves once the legacy-key purge started by the constructor completes.
    * Production code does not need to wait — purge is best-effort — but tests
@@ -61,6 +86,9 @@ export class MainStorageService implements IStorageService {
 
   constructor(globalStorage: Storage = getDefaultStorage()) {
     this._global = globalStorage
+    const peers = storagePeers.get(globalStorage)
+    if (peers) peers.add(this)
+    else storagePeers.set(globalStorage, new Set([this]))
     // Drop legacy workspace-scope keys from the global file the first time we
     // boot after this refactor. Fire-and-forget so startup isn't blocked.
     this.whenReady = this._purgeLegacyWorkspaceKeys()
@@ -102,7 +130,8 @@ export class MainStorageService implements IStorageService {
       if (!this._workspace) return
       return this._workspace.set(key, value)
     }
-    return this._global.set(key, value)
+    await this._global.set(key, value)
+    this._broadcastGlobalChange(key)
   }
 
   async remove(key: string, scope: StorageScope = StorageScope.GLOBAL): Promise<void> {
@@ -110,7 +139,33 @@ export class MainStorageService implements IStorageService {
       if (!this._workspace) return
       return this._workspace.remove(key)
     }
-    return this._global.remove(key)
+    await this._global.remove(key)
+    this._broadcastGlobalChange(key)
+  }
+
+  async mergeGlobal(key: string, patch: unknown): Promise<unknown> {
+    const merged = await enqueueGlobalMerge(this._global, async () => {
+      const current = await this._global.get<unknown>(key)
+      const next = applyMergePatch(current, patch)
+      if (next === undefined) {
+        await this._global.remove(key)
+      } else {
+        await this._global.set(key, next)
+      }
+      return next
+    })
+    this._broadcastGlobalChange(key)
+    return merged
+  }
+
+  private _broadcastGlobalChange(key: string): void {
+    const peers = storagePeers.get(this._global)
+    if (!peers) return
+    const change: StorageValueChange = { key, scope: StorageScope.GLOBAL }
+    for (const peer of peers) {
+      if (peer === this) continue
+      peer._onDidChangeValue.fire(change)
+    }
   }
 
   async getForWorkspaceCwd<T = unknown>(key: string, cwd: string): Promise<T | undefined> {
@@ -174,6 +229,10 @@ export class MainStorageService implements IStorageService {
   }
 
   dispose(): void {
+    const peers = storagePeers.get(this._global)
+    peers?.delete(this)
+    if (peers && peers.size === 0) storagePeers.delete(this._global)
     this._onDidChangeWorkspaceScope.dispose()
+    this._onDidChangeValue.dispose()
   }
 }
