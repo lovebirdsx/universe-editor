@@ -246,7 +246,7 @@ export class LayoutService extends Disposable implements ILayoutService {
           clearTimeout(timer)
           resolve()
         }
-        const subscription = this._storage.onDidChangeWorkspaceScope(settle)
+        const subscription = this._register(this._storage.onDidChangeWorkspaceScope(settle))
         const timer = setTimeout(settle, INITIAL_LOAD_TIMEOUT_MS)
         this._register(
           toDisposable(() => {
