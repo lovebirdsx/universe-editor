@@ -3795,6 +3795,10 @@ export const ZH_CN_MESSAGES: MessageMap = {
   'acp.localSlash.fork.description': '从某条消息分叉本会话',
   'acp.localSlash.rewind.description': '把本会话回退到较早的消息',
   'acp.sessions.startFailed': '启动失败',
+  'acp.sessions.running': 'Agent 正在工作',
+  'acp.sessions.waiting': '等待你的回复',
+  'acp.sessions.idle': '空闲',
+  'acp.sessions.closed': '会话已关闭',
   'acp.sessions.remove': '移除会话',
   'acp.sessions.removeConfirm': '删除这个会话？',
   'acp.sessions.removeConfirmDetail': '这将删除该会话及其历史记录。',
@@ -4466,6 +4470,24 @@ export const ZH_CN_MESSAGES: MessageMap = {
   // --- User data ---
   'userData.error.readOnly': 'UserData：{file} 为只读',
   'userData.error.noWorkspace': 'UserData：未打开工作区（无法写入 {file}）',
+
+  // --- Link details ---
+  'linkDetails.anchorMissing': '本文档没有这个标题',
+  'linkDetails.bundledDoc': '随附文档',
+  'linkDetails.command': '命令',
+  'linkDetails.docAnchor': '文档中心 · #{0}',
+  'linkDetails.docCenter': '文档中心',
+  'linkDetails.docMissing': '文档不存在',
+  'linkDetails.docNotBundled': '这个版本未随附该文档',
+  'linkDetails.document': '文档',
+  'linkDetails.fileLine': '{0} · 第 {1} 行',
+  'linkDetails.headingMissing': '这个文件里没有该标题',
+  'linkDetails.line': '第 {0} 行',
+  'linkDetails.lineColumn': '第 {0} 行第 {1} 列',
+  'linkDetails.resolving': '正在查找目标…',
+  'linkDetails.thisDocument': '本文档',
+  'linkDetails.thisDocumentLine': '本文档 · 第 {0} 行',
+  'linkDetails.workspaceSymbol': '工作区符号',
 
   // --- Markdown ---
   'markdown.updateLinks.messageOne': '是否更新 1 个文件中的 Markdown 链接？',

@@ -31,7 +31,9 @@ import {
   type ReleaseNoteHrefKind,
 } from '../../../shared/releaseNotes/linkPolicy.js'
 import { DocEditorInput } from '../../services/editor/DocEditorInput.js'
-import { isDocId } from '../../services/editor/docRegistry.js'
+import { getDocTitle, isDocId } from '../../services/editor/docRegistry.js'
+import type { LinkDetails } from '../linkDetails/types.js'
+import { shortenMiddle } from '../linkDetails/linkDetailsFormat.js'
 import { openDocInGroup, openDocWithTarget } from '../../services/editor/openDoc.js'
 import { IAuxiliaryEditorWindowService } from '../../services/windows/auxiliaryEditorWindowService.js'
 import { ReleaseNotesInput } from '../../services/editor/ReleaseNotesInput.js'
@@ -98,6 +100,48 @@ function NoteBody({ markdown, version }: { readonly markdown: string; readonly v
     },
     [version, notifications, openExternal],
   )
+
+  const describeLink = useCallback((href: string): LinkDetails | undefined => {
+    const target = classifyReleaseNoteHref(href)
+    if (target.kind === 'doc') {
+      const bundled = isDocId(target.docId)
+      return {
+        kind: 'doc',
+        title: bundled ? getDocTitle(target.docId) : target.docId,
+        ...(bundled
+          ? { location: localize('linkDetails.bundledDoc', 'Bundled documentation') }
+          : {
+              status: {
+                severity: 'warning',
+                text: localize(
+                  'linkDetails.docNotBundled',
+                  'This version does not bundle this document',
+                ),
+              },
+            }),
+      }
+    }
+    if (target.kind === 'command') {
+      return {
+        kind: 'action',
+        title: localize('linkDetails.command', 'Command'),
+        location: target.commandId,
+      }
+    }
+    if (target.kind === 'invalid') {
+      return {
+        kind: 'other',
+        title: shortenMiddle(href),
+        status: {
+          severity: 'warning',
+          text: localize('releaseNotes.linkRejected', 'Cannot open link: {reason}', {
+            reason: target.reason,
+          }),
+        },
+      }
+    }
+    return undefined
+  }, [])
 
   const handleLink = useCallback<MarkdownLinkHandler>(
     (href, { target: openTarget }) => {
@@ -168,6 +212,7 @@ function NoteBody({ markdown, version }: { readonly markdown: string; readonly v
       className={styles['body'] ?? ''}
       extraHrefSchemes={MD_LINK_SCHEMES}
       linkHandler={handleLink}
+      describeLink={describeLink}
     />
   )
 }

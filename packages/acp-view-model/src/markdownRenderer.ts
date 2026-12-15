@@ -98,7 +98,12 @@ export type MdInline =
   | { readonly type: 'italic'; readonly children: readonly MdInline[] }
   | { readonly type: 'strike'; readonly children: readonly MdInline[] }
   | { readonly type: 'code'; readonly text: string }
-  | { readonly type: 'link'; readonly href: string; readonly children: readonly MdInline[] }
+  | {
+      readonly type: 'link'
+      readonly href: string
+      readonly title?: string
+      readonly children: readonly MdInline[]
+    }
   | {
       readonly type: 'filepath'
       /**
@@ -814,13 +819,14 @@ export function parseInline(text: string, options?: ParseMarkdownOptions): reado
     if (ch === '!' && text[i + 1] === '[') {
       const labelEnd = findMatching(text, i + 1, '[', ']')
       if (labelEnd !== -1 && text[labelEnd + 1] === '(') {
-        const urlEnd = findMatching(text, labelEnd + 1, '(', ')')
+        const urlEnd = findMatchingParenthesis(text, labelEnd + 1)
         if (urlEnd !== -1) {
           const alt = text.slice(i + 2, labelEnd)
           // CommonMark allows `<...>` around a destination containing spaces or
           // parens; paste/drop link generation emits that form. Strip it before
           // the image-src safety check so the rendered src is a real path.
-          const src = unwrapAngleDestination(text.slice(labelEnd + 2, urlEnd).trim())
+          const destination = splitLinkDestinationAndTitle(text.slice(labelEnd + 2, urlEnd).trim())
+          const src = unwrapAngleDestination(destination.href)
           if (isImageSrc(src)) {
             flush()
             out.push({ type: 'image', src, alt })
@@ -874,7 +880,12 @@ export function parseInline(text: string, options?: ParseMarkdownOptions): reado
       out.push(
         link.image
           ? { type: 'image', src: link.href, alt: link.label }
-          : { type: 'link', href: link.href, children: parseInline(link.label, options) },
+          : {
+              type: 'link',
+              href: link.href,
+              ...(link.title !== undefined ? { title: link.title } : {}),
+              children: parseInline(link.label, options),
+            },
       )
       i = link.end
       continue
@@ -1022,6 +1033,8 @@ export interface MarkdownLinkMatch {
   /** Link text, verbatim (callers parse it for inline formatting or render it as-is). */
   readonly label: string
   readonly href: string
+  /** Optional authored description from `[label](href "title")`. */
+  readonly title?: string
   /** Index just past the closing `)` — the cursor position after the link. */
   readonly end: number
   /** `href` is an inline base64 image data URL; the caller decides image vs text. */
@@ -1048,15 +1061,17 @@ export function matchMarkdownLinkAt(
   if (text[i] !== '[') return null
   const labelEnd = findMatching(text, i, '[', ']')
   if (labelEnd === -1 || text[labelEnd + 1] !== '(') return null
-  const urlEnd = findMatching(text, labelEnd + 1, '(', ')')
+  const urlEnd = findMatchingParenthesis(text, labelEnd + 1)
   if (urlEnd === -1) return null
   const label = text.slice(i + 1, labelEnd)
   // An empty label would render as a zero-width anchor, hiding the text it
   // swallowed — `[](file:///x)` stays literal.
   if (label.trim().length === 0) return null
-  // CommonMark angle destination: `[x](<my file.md>)`. The outer brackets only
-  // delimit the target; the acceptance predicates still see the raw href.
-  const href = unwrapAngleDestination(text.slice(labelEnd + 2, urlEnd).trim())
+  // CommonMark angle destination: `[x](<my file.md> "title")`. The outer
+  // brackets only delimit the target; the acceptance predicates still see the
+  // raw href. A trailing quoted/parenthesized title is metadata, not the href.
+  const destination = splitLinkDestinationAndTitle(text.slice(labelEnd + 2, urlEnd).trim())
+  const href = unwrapAngleDestination(destination.href)
   const isImage = isImageDataUrl(href)
   const accepted =
     isImage ||
@@ -1069,7 +1084,71 @@ export function matchMarkdownLinkAt(
     (href.includes('#') &&
       !href.startsWith('#') &&
       looksLikeFilePath(href.slice(0, href.indexOf('#'))))
-  return accepted ? { label, href, end: urlEnd + 1, image: isImage } : null
+  return accepted
+    ? {
+        label,
+        href,
+        ...(destination.title !== undefined ? { title: destination.title } : {}),
+        end: urlEnd + 1,
+        image: isImage,
+      }
+    : null
+}
+
+function splitLinkDestinationAndTitle(raw: string): {
+  readonly href: string
+  readonly title?: string
+} {
+  let destination = raw
+  let rest = ''
+  if (raw.startsWith('<')) {
+    const close = raw.indexOf('>')
+    if (close < 0) return { href: raw }
+    destination = raw.slice(0, close + 1)
+    rest = raw.slice(close + 1).trim()
+  }
+  if (rest.length === 0) {
+    if (raw.startsWith('<')) return { href: destination }
+    const titled = matchTrailingTitle(raw)
+    return titled ?? { href: raw }
+  }
+  const title = parseQuotedTitle(rest)
+  return title === undefined ? { href: raw } : { href: destination, title }
+}
+
+function matchTrailingTitle(
+  raw: string,
+): { readonly href: string; readonly title: string } | undefined {
+  for (const pattern of [/\s+"((?:[^"\\]|\\.)*)"$/, /\s+'((?:[^'\\]|\\.)*)'$/]) {
+    const match = pattern.exec(raw)
+    if (!match || match.index <= 0) continue
+    const href = raw.slice(0, match.index).trim()
+    if (href.length === 0) continue
+    return { href, title: unescapeLinkTitle(match[1] ?? '') }
+  }
+  const parenthesized = /\s+\(([^()]*)\)$/.exec(raw)
+  if (parenthesized && parenthesized.index > 0) {
+    const href = raw.slice(0, parenthesized.index).trim()
+    // A parenthesized suffix after a space-bearing destination is far more
+    // likely part of a path (`C:/Program Files (x86)`) than a title.
+    if (href.length > 0 && !/\s/.test(href)) {
+      return { href, title: unescapeLinkTitle(parenthesized[1] ?? '') }
+    }
+  }
+  return undefined
+}
+
+function parseQuotedTitle(value: string): string | undefined {
+  const first = value[0]
+  const last = value[value.length - 1]
+  if (first === '"' && last === '"') return unescapeLinkTitle(value.slice(1, -1))
+  if (first === "'" && last === "'") return unescapeLinkTitle(value.slice(1, -1))
+  if (first === '(' && last === ')') return unescapeLinkTitle(value.slice(1, -1))
+  return undefined
+}
+
+function unescapeLinkTitle(value: string): string {
+  return value.replace(/\\(["'()\\])/g, '$1')
 }
 
 /**
@@ -1102,6 +1181,55 @@ function findMatching(text: string, start: number, open: string, close: string):
       depth--
       if (depth === 0) return i
     }
+  }
+  return -1
+}
+
+/**
+ * Parenthesised link destination/title terminator. Quoted titles may contain
+ * unbalanced parentheses (`[x](url "smile :)")`), so a quote opened after a
+ * space at the outer depth hides the parentheses inside it.
+ */
+function findMatchingParenthesis(text: string, start: number): number {
+  let depth = 0
+  let quote: '"' | "'" | null = null
+  for (let i = start; i < text.length; i++) {
+    const ch = text[i]!
+    if (ch === '\\') {
+      i++
+      continue
+    }
+    if (quote !== null) {
+      if (ch === quote) quote = null
+      continue
+    }
+    if (
+      depth === 1 &&
+      (ch === '"' || ch === "'") &&
+      i > start &&
+      /\s/.test(text[i - 1] ?? '') &&
+      findClosingQuote(text, i + 1, ch) !== -1
+    ) {
+      quote = ch
+      continue
+    }
+    if (ch === '(') depth++
+    else if (ch === ')') {
+      depth--
+      if (depth === 0) return i
+    }
+  }
+  return -1
+}
+
+function findClosingQuote(text: string, start: number, quote: string): number {
+  for (let i = start; i < text.length; i++) {
+    const ch = text[i]!
+    if (ch === '\\') {
+      i++
+      continue
+    }
+    if (ch === quote) return i
   }
   return -1
 }

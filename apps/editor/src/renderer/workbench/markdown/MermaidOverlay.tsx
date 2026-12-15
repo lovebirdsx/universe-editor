@@ -26,6 +26,7 @@ import { useMarkdownLinkHints } from './linkHints/useMarkdownLinkHints.js'
 import { MermaidControls } from './MermaidControls.js'
 import { useMermaidDocLinks, type MermaidLinkActions } from './useMermaidDocLinks.js'
 import { useMermaidSvgContent } from './useMermaidSvgContent.js'
+import { useMarkdownLinkDetailsNestedSurface } from './useMarkdownLinkDetails.js'
 import styles from './markdown.module.css'
 
 export function MermaidOverlay({
@@ -71,6 +72,7 @@ function MermaidOverlayBody({
   const contentRef = useRef<HTMLDivElement | null>(null)
   const zoom = useZoomPan({ viewportRef: stageRef, contentRef, wheelZoom: 'always' })
   useMermaidSvgContent(contentRef, svg)
+  useMarkdownLinkDetailsNestedSurface(contentRef)
   const docLinks = useMermaidDocLinks({
     contentRef,
     svg,

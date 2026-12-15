@@ -19,13 +19,14 @@ import {
   localize,
 } from '@universe-editor/platform'
 import { DocEditorInput } from '../../services/editor/DocEditorInput.js'
-import { resolveDoc, isDocId } from '../../services/editor/docRegistry.js'
+import { getDocTitle, isDocId, resolveDoc } from '../../services/editor/docRegistry.js'
 import { openDocInGroup, openDocWithTarget } from '../../services/editor/openDoc.js'
 import type { OpenTarget } from '../../services/editor/openTarget.js'
 import { IAuxiliaryEditorWindowService } from '../../services/windows/auxiliaryEditorWindowService.js'
 import { getCurrentLocale } from '../../../shared/i18n/availableLocales.js'
 import { useService } from '../useService.js'
 import { DocLinkContext, MarkdownView } from '../markdown/MarkdownView.js'
+import type { LinkDetails } from '../linkDetails/types.js'
 import { EditorGroupContext } from './EditorGroupContext.js'
 import { useMarkdownReaderNav } from './useMarkdownReaderNav.js'
 import { MarkdownReaderOverlays } from './MarkdownReaderOverlays.js'
@@ -44,6 +45,11 @@ function resolveRelativePath(base: string, relative: string): string {
     }
   }
   return parts.join('/')
+}
+
+/** Matches SafeLink's relative doc-link interception exactly. */
+function isRelativeDocLinkHref(href: string): boolean {
+  return /^\.\.?\//.test(href) && /\.md(#[^#]*)?$/.test(href)
 }
 
 /** Parse a relative .md href into a target docId and optional anchor. */
@@ -126,6 +132,34 @@ export function DocEditor({ input }: { input: IEditorInput }) {
     [docId, category, editorService, group, input, targets],
   )
 
+  const describeLink = useCallback(
+    (href: string): LinkDetails | undefined => {
+      if (!isRelativeDocLinkHref(href)) return undefined
+      const { targetDocId, anchor } = resolveDocLink(href, docId)
+      const location =
+        anchor === undefined
+          ? localize('linkDetails.docCenter', 'Docs Center')
+          : localize('linkDetails.docAnchor', 'Docs Center · #{0}', { 0: anchor })
+      if (!isDocId(targetDocId, category)) {
+        return {
+          kind: 'doc',
+          title: targetDocId || href,
+          location,
+          status: {
+            severity: 'warning',
+            text: localize('linkDetails.docMissing', 'This document does not exist'),
+          },
+        }
+      }
+      return {
+        kind: 'doc',
+        title: getDocTitle(targetDocId, category),
+        location,
+      }
+    },
+    [docId, category],
+  )
+
   return (
     <DocLinkContext.Provider value={openDocLink}>
       <div ref={rootRef} className={styles['previewRoot']} data-testid="doc-editor" tabIndex={0}>
@@ -143,6 +177,7 @@ export function DocEditor({ input }: { input: IEditorInput }) {
           className={styles['previewBody'] ?? ''}
           previewLinks={true}
           symbolLinks
+          describeLink={describeLink}
           {...(docInput.initialAnchor !== undefined
             ? { initialAnchor: docInput.initialAnchor }
             : {})}

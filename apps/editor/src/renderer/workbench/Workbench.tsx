@@ -38,6 +38,7 @@ import type { RendererDialogService } from '../services/dialog/RendererDialogSer
 import { NotificationsToast } from './notification/NotificationsToast.js'
 import { NotificationsCenter } from './notification/NotificationsCenter.js'
 import { ProgressDialogHost } from './progress/ProgressDialogHost.js'
+import { LinkDetailsHost } from './linkDetails/LinkDetailsHost.js'
 import { FocusRestoreFallbackProvider } from './focus/FocusRestoreFallback.js'
 
 interface WorkbenchProps {
@@ -130,6 +131,7 @@ function WorkbenchShell() {
       <NotificationsToast />
       <NotificationsCenter />
       <ProgressDialogHost />
+      <LinkDetailsHost />
       <VimWhichKey />
     </>
   )

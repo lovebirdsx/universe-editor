@@ -20,7 +20,7 @@
  *  tag and its close tag across separate text blocks.
  *--------------------------------------------------------------------------------------------*/
 
-import { memo, useContext, useMemo, type ReactNode } from 'react'
+import { memo, useContext, useMemo, useRef, type ReactNode } from 'react'
 import {
   IEditorGroupsService,
   IEditorResolverService,
@@ -52,6 +52,7 @@ import {
 import { FileLinkContext, MarkdownView } from '../markdown/MarkdownView.js'
 import { fileUriLinkTarget } from '../markdown/markdownLinkResolve.js'
 import { useMarkdownFileLink } from '../markdown/useMarkdownFileLink.js'
+import { useMarkdownLinkDetailsSurface } from '../markdown/useMarkdownLinkDetails.js'
 import { useMarkdownLinkContextMenu } from '../markdown/linkContextMenu/useMarkdownLinkContextMenu.js'
 import { useOptionalService, useService } from '../useService.js'
 import { CommandInvocationBadge } from './CommandInvocationBadge.js'
@@ -184,8 +185,17 @@ function PlainTextBlock({ text }: { text: string }) {
   // window, several fuzzy hits hand off to Go to File, none → notification.
   const openFileLink = useMarkdownFileLink(workspaceService?.current?.folder, false)
   const segments = useMemo(() => linkifyPlainText(text), [text])
+  const rootRef = useRef<HTMLDivElement>(null)
+  useMarkdownLinkDetailsSurface(rootRef, {
+    text,
+    baseUri: undefined,
+    hasLinkHandler: false,
+    docLinks: false,
+    streaming: false,
+    describeLink: undefined,
+  })
   return (
-    <div className={styles['plainTextBlock']} data-testid="acp-plaintext">
+    <div ref={rootRef} className={styles['plainTextBlock']} data-testid="acp-plaintext">
       <FileLinkContext.Provider value={openFileLink}>
         {segments.map((seg, i) =>
           seg.type === 'link' ? (
@@ -247,6 +257,9 @@ function PlainLink({ seg }: { seg: PlainLinkSegment }) {
       href={seg.href}
       onClick={onClick}
       onKeyDown={onKeyDown}
+      {...(seg.title !== undefined && seg.title.length > 0
+        ? { 'data-link-description': seg.title }
+        : {})}
       {...(fileTarget ? {} : EXTERNAL_LINK_ATTRS)}
     >
       {label}
@@ -290,6 +303,7 @@ type PlainLinkSegment = {
   /** Visible text: the markdown link's label, or the URL itself when bare. */
   readonly text: string
   readonly href: string
+  readonly title?: string
 }
 type PlainSegment =
   | { readonly type: 'text'; readonly text: string }
@@ -321,7 +335,12 @@ function linkifyPlainText(text: string): readonly PlainSegment[] {
         buf += text.slice(i, link.end)
       } else {
         flush()
-        out.push({ type: 'link', text: link.label, href: link.href })
+        out.push({
+          type: 'link',
+          text: link.label,
+          href: link.href,
+          ...(link.title !== undefined ? { title: link.title } : {}),
+        })
       }
       i = link.end
       continue

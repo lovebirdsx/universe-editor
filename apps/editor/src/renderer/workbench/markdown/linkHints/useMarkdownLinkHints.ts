@@ -19,6 +19,7 @@
 import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react'
 import { isElementLike } from '@universe-editor/workbench-ui'
 import type { OpenTarget } from '../../../services/editor/openTarget.js'
+import { dismissLinkDetails } from '../../linkDetails/linkDetailsEvents.js'
 import { DEFAULT_HINT_CHARS, generateHintLabels } from './markdownLinkHints.js'
 
 export interface LinkHintMarker {
@@ -234,6 +235,7 @@ export function useMarkdownLinkHints<T extends HTMLElement>(
       )
       const targets = groups.flatMap((group) => group.targets)
       if (targets.length === 0) return
+      dismissLinkDetails(root.ownerDocument)
       const linkCount = targets.filter((target) => target.keys === undefined).length
       const labels = generateHintLabels(linkCount, DEFAULT_HINT_CHARS)
       let linkIndex = 0

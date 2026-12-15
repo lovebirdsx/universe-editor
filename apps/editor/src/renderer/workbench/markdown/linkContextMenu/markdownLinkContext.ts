@@ -3,6 +3,7 @@ import type { FilePathTarget } from '../../../services/acp/filePathLink.js'
 import { looksLikeFilePath, splitFilePathTarget } from '../../../services/acp/filePathLink.js'
 import { isAnchorHref } from '../../../services/acp/markdownRenderer.js'
 import { fileUriLinkTarget } from '../markdownLinkResolve.js'
+import { MERMAID_LINK_ATTR } from '../mermaidLinks.js'
 
 const HTML_NAMESPACE = 'http://www.w3.org/1999/xhtml'
 
@@ -39,6 +40,10 @@ export function readMarkdownLinkContextTarget(
   if (testId === 'md-symbol') {
     const value = href || anchor.textContent || ''
     return value.length > 0 ? { kind: 'symbol', href: value } : undefined
+  }
+  if (anchor.getAttribute(MERMAID_LINK_ATTR) === 'symbol') {
+    const symbol = (anchor.getAttribute('data-symbol') ?? anchor.textContent ?? '').trim()
+    return symbol.length > 0 ? { kind: 'symbol', href: symbol } : undefined
   }
 
   // Code-block links are post-processed DOM anchors: their path/line live in

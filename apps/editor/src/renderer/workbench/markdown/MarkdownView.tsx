@@ -61,6 +61,11 @@ import {
 } from '../../services/editor/openTarget.js'
 import { fileUriLinkTarget } from './markdownLinkResolve.js'
 import { findMarkdownAnchor } from './markdownAnchors.js'
+import {
+  MarkdownLinkDetailsProvider,
+  useMarkdownLinkDetailsSurface,
+} from './useMarkdownLinkDetails.js'
+import type { LinkDetails } from '../linkDetails/types.js'
 import { asPreviewResourceUri } from './resourceUri.js'
 import styles from './markdown.module.css'
 
@@ -138,6 +143,12 @@ interface MarkdownViewProps {
    */
   readonly linkHandler?: MarkdownLinkHandler
   /**
+   * Consumer-owned description for links whose destination is not a file, URL or
+   * anchor (for example `doc:` links in the doc centre). Returning undefined
+   * keeps the generic classification.
+   */
+  readonly describeLink?: (href: string) => LinkDetails | undefined
+  /**
    * Right-click handler for the rendered markdown root. Hosts that provide the
    * link context menu pass it here; omitting it keeps the surface unchanged.
    */
@@ -162,6 +173,7 @@ export function MarkdownView({
   mathMacros,
   extraHrefSchemes,
   linkHandler,
+  describeLink,
   onContextMenu,
 }: MarkdownViewProps) {
   // Identity of the scheme list drives the parse memo; the array prop itself is
@@ -211,6 +223,15 @@ export function MarkdownView({
     if (roots.length > 0) void resourceAccess.allowRoots(roots)
   }, [resourceAccess, baseUri, workspaceFolder])
   const rootRef = useRef<HTMLDivElement>(null)
+  const docLinks = useContext(DocLinkContext) !== undefined
+  const linkDetails = useMarkdownLinkDetailsSurface(rootRef, {
+    text,
+    baseUri,
+    hasLinkHandler: linkHandler !== undefined,
+    docLinks,
+    streaming: streaming === true,
+    describeLink,
+  })
   const scrollToAnchor = useMemo(
     () =>
       (anchor: string): void => {
@@ -240,25 +261,27 @@ export function MarkdownView({
                 <ImageRenderContext.Provider value={renderImage ?? defaultRenderImage}>
                   <FrontmatterModeContext.Provider value={frontmatter}>
                     <LinkHandlerContext.Provider value={linkHandler}>
-                      <div
-                        ref={rootRef}
-                        className={
-                          className ? `${styles['markdown']} ${className}` : styles['markdown']
-                        }
-                        {...(testId !== undefined ? { 'data-testid': testId } : {})}
-                        onContextMenu={onContextMenu}
-                      >
-                        {streaming ? (
-                          <>
-                            <SealedNodes nodes={sealedNodes} />
-                            <MarkdownStreamingContext.Provider value={true}>
-                              <TailNodes nodes={nodes} from={sealedNodes.length} />
-                            </MarkdownStreamingContext.Provider>
-                          </>
-                        ) : (
-                          nodes.map((node, i) => <MemoBlock key={i} node={node} />)
-                        )}
-                      </div>
+                      <MarkdownLinkDetailsProvider value={linkDetails}>
+                        <div
+                          ref={rootRef}
+                          className={
+                            className ? `${styles['markdown']} ${className}` : styles['markdown']
+                          }
+                          {...(testId !== undefined ? { 'data-testid': testId } : {})}
+                          onContextMenu={onContextMenu}
+                        >
+                          {streaming ? (
+                            <>
+                              <SealedNodes nodes={sealedNodes} />
+                              <MarkdownStreamingContext.Provider value={true}>
+                                <TailNodes nodes={nodes} from={sealedNodes.length} />
+                              </MarkdownStreamingContext.Provider>
+                            </>
+                          ) : (
+                            nodes.map((node, i) => <MemoBlock key={i} node={node} />)
+                          )}
+                        </div>
+                      </MarkdownLinkDetailsProvider>
                     </LinkHandlerContext.Provider>
                   </FrontmatterModeContext.Provider>
                 </ImageRenderContext.Provider>
@@ -669,7 +692,14 @@ function InlineNode({ node }: { node: MdInline }): ReactNode {
         />
       )
     case 'link':
-      return <SafeLink href={node.href}>{renderInline(node.children)}</SafeLink>
+      return (
+        <SafeLink
+          href={node.href}
+          {...(node.title !== undefined ? { description: node.title } : {})}
+        >
+          {renderInline(node.children)}
+        </SafeLink>
+      )
     case 'anchor':
       // Zero-footprint in-document anchor target, addressed by #id links the same
       // way as heading slugs (see findMarkdownAnchor). data-anchor is set verbatim
@@ -706,7 +736,13 @@ function InlineCode({ text }: { text: string }) {
   // targets are doc:/command:/https/#anchor.
   const handlerOwnsLinks = useContext(LinkHandlerContext) !== undefined
   const link = renderMarkdownLink && !insideLink ? parseInlineCodeMarkdownLink(text) : undefined
-  if (link) return <SafeLink href={link.href}>{renderInline(link.children)}</SafeLink>
+  if (link) {
+    return (
+      <SafeLink href={link.href} {...(link.title !== undefined ? { description: link.title } : {})}>
+        {renderInline(link.children)}
+      </SafeLink>
+    )
+  }
 
   const match = matchFullFilePath(text)
   if (!match || insideLink || handlerOwnsLinks) {
@@ -765,16 +801,28 @@ function InlineCode({ text }: { text: string }) {
 
 function parseInlineCodeMarkdownLink(
   text: string,
-): { href: string; children: readonly MdInline[] } | undefined {
+): { href: string; title?: string; children: readonly MdInline[] } | undefined {
   if (!text.startsWith('[')) return undefined
   const nodes = parseInline(text)
   if (nodes.length !== 1) return undefined
   const node = nodes[0]
   if (node?.type !== 'link') return undefined
-  return { href: node.href, children: node.children }
+  return {
+    href: node.href,
+    ...(node.title !== undefined ? { title: node.title } : {}),
+    children: node.children,
+  }
 }
 
-function SafeLink({ href, children }: { href: string; children: ReactNode }) {
+function SafeLink({
+  href,
+  description,
+  children,
+}: {
+  href: string
+  description?: string
+  children: ReactNode
+}) {
   const openFileLink = useContext(FileLinkContext)
   const scrollToAnchor = useContext(AnchorScrollContext)
   const openDocLink = useContext(DocLinkContext)
@@ -873,6 +921,9 @@ function SafeLink({ href, children }: { href: string; children: ReactNode }) {
       }
       rel="noopener noreferrer"
       className={styles['mdLink']}
+      {...(description !== undefined && description.length > 0
+        ? { 'data-link-description': description }
+        : {})}
     >
       <InsideLinkContext.Provider value={true}>{children}</InsideLinkContext.Provider>
     </a>

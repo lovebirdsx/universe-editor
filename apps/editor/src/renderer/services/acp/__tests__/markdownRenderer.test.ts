@@ -652,6 +652,51 @@ describe('parseInline — inline layer', () => {
     ])
   })
 
+  it('keeps an authored link title on the link node', () => {
+    expect(parseInline('[Click](https://example.com "Read more")')).toEqual<readonly MdInline[]>([
+      {
+        type: 'link',
+        href: 'https://example.com',
+        title: 'Read more',
+        children: [text('Click')],
+      },
+    ])
+  })
+
+  it('allows parentheses inside a quoted link title', () => {
+    expect(parseInline('[x](https://example.com "smile :)")')).toEqual<readonly MdInline[]>([
+      {
+        type: 'link',
+        href: 'https://example.com',
+        title: 'smile :)',
+        children: [text('x')],
+      },
+    ])
+    expect(parseInline('[x](https://example.com "a (b")')).toEqual<readonly MdInline[]>([
+      {
+        type: 'link',
+        href: 'https://example.com',
+        title: 'a (b',
+        children: [text('x')],
+      },
+    ])
+  })
+
+  it('does not treat trailing parenthesized folders in spaced paths as titles', () => {
+    expect(parseInline('[x](C:/Program Files (x86))')).toEqual<readonly MdInline[]>([
+      { type: 'link', href: 'C:/Program Files (x86)', children: [text('x')] },
+    ])
+    expect(parseInline('[x](./my dir (copy))')).toEqual<readonly MdInline[]>([
+      { type: 'link', href: './my dir (copy)', children: [text('x')] },
+    ])
+  })
+
+  it('strips a title from an image destination', () => {
+    expect(parseInline('![alt](pic.png "caption")')).toEqual<readonly MdInline[]>([
+      { type: 'image', src: 'pic.png', alt: 'alt' },
+    ])
+  })
+
   it('drops links with unsafe schemes (javascript:, data:)', () => {
     // Falls back to literal text so the user can still see what was attempted.
     const r = parseInline('[Bad](javascript:alert(1))')
@@ -1056,6 +1101,34 @@ describe('matchMarkdownLinkAt', () => {
   it('accepts a bare file name whose location looks like a URL scheme', () => {
     expect(matchMarkdownLinkAt('[x](a.ts:12)', 0)?.href).toBe('a.ts:12')
     expect(matchMarkdownLinkAt('[x](a.ts#L12)', 0)?.href).toBe('a.ts#L12')
+  })
+
+  it('extracts an authored title separately from the destination', () => {
+    expect(matchMarkdownLinkAt('[x](https://example.com "Docs")', 0)).toEqual({
+      label: 'x',
+      href: 'https://example.com',
+      title: 'Docs',
+      end: 31,
+      image: false,
+    })
+    expect(matchMarkdownLinkAt("[x](<my file.md> 'Read me')", 0)).toMatchObject({
+      href: 'my file.md',
+      title: 'Read me',
+    })
+    expect(matchMarkdownLinkAt('[x](a.md (guide))', 0)).toMatchObject({
+      href: 'a.md',
+      title: 'guide',
+    })
+    expect(matchMarkdownLinkAt('[x](https://example.com/a\\"b "say \\"hi\\"")', 0)?.title).toBe(
+      'say "hi"',
+    )
+  })
+
+  it('keeps parenthesized folders in spaced file destinations', () => {
+    expect(matchMarkdownLinkAt('[x](C:/Program Files (x86))', 0)).toMatchObject({
+      href: 'C:/Program Files (x86)',
+    })
+    expect(matchMarkdownLinkAt('[x](C:/Program Files (x86))', 0)?.title).toBeUndefined()
   })
 })
 

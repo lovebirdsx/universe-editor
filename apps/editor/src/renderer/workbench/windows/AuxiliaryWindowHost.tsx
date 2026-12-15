@@ -19,6 +19,7 @@ import {
   type IAuxiliaryEditorWindow,
 } from '../../services/windows/auxiliaryEditorWindowService.js'
 import { useService } from '../useService.js'
+import { LinkDetailsHost } from '../linkDetails/LinkDetailsHost.js'
 import { useGlobalKeybindingHandler } from '../useGlobalKeybindingHandler.js'
 import { useVimDispatcher } from '../vim/useVimDispatcher.js'
 import { useWorkbenchVimFallback } from '../vim/useWorkbenchVimFallback.js'
@@ -45,6 +46,7 @@ function AuxiliaryWindowContent({ entry }: { entry: IAuxiliaryEditorWindow }) {
             <EditorArea editorPart={entry.part} />
           </div>
         </div>
+        <LinkDetailsHost />
       </TooltipProvider>
     </>
   )

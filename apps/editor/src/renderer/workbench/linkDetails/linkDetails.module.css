@@ -1,0 +1,89 @@
+.card {
+  position: fixed;
+  z-index: var(--z-tooltip, 10000);
+  box-sizing: border-box;
+  width: max-content;
+  max-width: min(420px, calc(100vw - 16px));
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
+  border: 1px solid var(--vscode-widget-border, rgba(128, 128, 128, 0.35));
+  border-radius: 5px;
+  background: var(--vscode-editorWidget-background, #252526);
+  color: var(--vscode-editorWidget-foreground, #cccccc);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+  cursor: text;
+  user-select: text;
+  pointer-events: auto;
+}
+
+.content {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 9px 11px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.header {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+}
+
+.kindIcon {
+  display: inline-flex;
+  flex: none;
+  width: 14px;
+  height: 18px;
+  align-items: center;
+  color: var(--vscode-descriptionForeground, #9d9d9d);
+}
+
+.kindIcon svg,
+.statusIcon svg {
+  width: 14px;
+  height: 14px;
+  stroke-width: 1.1;
+}
+
+.title {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-weight: 600;
+}
+
+.location {
+  padding-left: 20px;
+  overflow-wrap: anywhere;
+  color: var(--vscode-descriptionForeground, #9d9d9d);
+  font-family: var(--font-family-mono, monospace);
+  font-size: 11px;
+}
+
+.description {
+  padding-left: 20px;
+  overflow-wrap: anywhere;
+  color: var(--vscode-descriptionForeground, #9d9d9d);
+}
+
+.status {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin-top: 1px;
+  color: var(--vscode-descriptionForeground, #9d9d9d);
+}
+
+.status[data-severity='warning'] {
+  color: var(--vscode-editorWarning-foreground, #cca700);
+}
+
+.statusIcon {
+  display: inline-flex;
+  flex: none;
+  width: 14px;
+  height: 18px;
+  align-items: center;
+}
