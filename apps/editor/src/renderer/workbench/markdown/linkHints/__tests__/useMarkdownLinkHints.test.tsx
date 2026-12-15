@@ -214,6 +214,78 @@ describe('useMarkdownLinkHints — listener scope', () => {
   })
 })
 
+describe('useMarkdownLinkHints — extra target roots', () => {
+  it('collects links from an extra root and clamps labels to its own viewport', () => {
+    const win = new Window()
+    const doc = win.document as unknown as Document
+    const scrollRoot = doc.createElement('div') as HTMLElement
+    scrollRoot.getBoundingClientRect = () => rect(100, 0, 500, 600)
+    const pinned = doc.createElement('div') as HTMLElement
+    pinned.getBoundingClientRect = () => rect(0, 0, 500, 80)
+    doc.body.append(scrollRoot, pinned)
+
+    const clicks: string[] = []
+    const mainAnchor = doc.createElement('a')
+    mainAnchor.setAttribute('href', 'https://example.com/main')
+    mainAnchor.getBoundingClientRect = () => rect(120, 10, 200, 140)
+    mainAnchor.addEventListener('click', () => clicks.push('main'))
+    scrollRoot.appendChild(mainAnchor)
+
+    const pinnedAnchor = doc.createElement('a')
+    pinnedAnchor.setAttribute('href', 'https://example.com/pinned')
+    pinnedAnchor.getBoundingClientRect = () => rect(10, 20, 120, 30)
+    pinnedAnchor.addEventListener('click', () => clicks.push('pinned'))
+    pinned.appendChild(pinnedAnchor)
+
+    const rootRef = { current: scrollRoot }
+    const extraRef = { current: pinned }
+    const { result } = renderHook(() => useMarkdownLinkHints(rootRef, undefined, [extraRef]), {
+      container: doc.body,
+    })
+
+    act(() => result.current.show('default'))
+    expect(result.current.markers).toHaveLength(2)
+
+    const pinnedMarker = result.current.markers.find((m) => m.el === pinnedAnchor)!
+    // The pinned bar sits above the scroll root: its label must stay on the
+    // anchor, not get clamped down to the scroll container's top edge.
+    expect(pinnedMarker.top).toBe(10)
+    expect(pinnedMarker.left).toBe(20)
+
+    press(win, doc, pinnedMarker.label)
+    expect(clicks).toEqual(['pinned'])
+  })
+
+  it('dismisses hints when an extra root scrolls', () => {
+    const win = new Window()
+    const doc = win.document as unknown as Document
+    const scrollRoot = doc.createElement('div') as HTMLElement
+    scrollRoot.getBoundingClientRect = () => rect(100, 0, 500, 600)
+    const pinned = doc.createElement('div') as HTMLElement
+    pinned.getBoundingClientRect = () => rect(0, 0, 500, 80)
+    doc.body.append(scrollRoot, pinned)
+
+    const pinnedAnchor = doc.createElement('a')
+    pinnedAnchor.setAttribute('href', 'https://example.com/pinned')
+    pinnedAnchor.getBoundingClientRect = () => rect(10, 20, 120, 30)
+    pinned.appendChild(pinnedAnchor)
+
+    const rootRef = { current: scrollRoot }
+    const extraRef = { current: pinned }
+    const { result } = renderHook(() => useMarkdownLinkHints(rootRef, undefined, [extraRef]), {
+      container: doc.body,
+    })
+
+    act(() => result.current.show('default'))
+    expect(result.current.active).toBe(true)
+
+    act(() => {
+      pinned.dispatchEvent(new win.Event('scroll') as unknown as Event)
+    })
+    expect(result.current.active).toBe(false)
+  })
+})
+
 describe('useMarkdownLinkHints — action targets', () => {
   it('activates data-hint-keys targets by primary key or alias', () => {
     const win = new Window()

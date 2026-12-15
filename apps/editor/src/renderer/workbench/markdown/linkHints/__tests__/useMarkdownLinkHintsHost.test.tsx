@@ -45,7 +45,7 @@ afterEach(() => {
   MarkdownPreviewRegistry._resetForTests()
 })
 
-function setup(initialSignature = 0) {
+function setup(initialSignature = 0, withExtra = false) {
   const contextKeys = new ContextKeyService()
   const services = new ServiceCollection()
   services.set(IContextKeyService, contextKeys)
@@ -54,8 +54,10 @@ function setup(initialSignature = 0) {
 
   function Host({ signature }: { readonly signature: number }) {
     const rootRef = useRef<HTMLDivElement | null>(null)
+    const extraRootRef = useRef<HTMLDivElement | null>(null)
     const state = useMarkdownLinkHintsHost({
       rootRef,
+      ...(withExtra ? { extraRootRefs: [extraRootRef] } : {}),
       registryUri: URI.parse('universe:/chat/session-1'),
       contentSignature: signature,
     })
@@ -68,10 +70,25 @@ function setup(initialSignature = 0) {
         anchor.getBoundingClientRect = () => rect(10, 10, 100, 20)
       }
     }
+    const setExtraRef = (el: HTMLDivElement | null): void => {
+      extraRootRef.current = el
+      if (!el) return
+      el.getBoundingClientRect = () => rect(0, 0, 1000, 100)
+      for (const anchor of el.querySelectorAll('a')) {
+        anchor.getBoundingClientRect = () => rect(5, 10, 100, 20)
+      }
+    }
     return (
-      <div ref={setRef} tabIndex={0} data-testid="root">
-        <a href="https://example.com/a">a</a>
-        <a href="https://example.com/b">b</a>
+      <div>
+        <div ref={setRef} tabIndex={0} data-testid="root">
+          <a href="https://example.com/a">a</a>
+          <a href="https://example.com/b">b</a>
+        </div>
+        {withExtra && (
+          <div ref={setExtraRef} tabIndex={0} data-testid="extra">
+            <a href="https://example.com/c">c</a>
+          </div>
+        )}
       </div>
     )
   }
@@ -84,6 +101,7 @@ function setup(initialSignature = 0) {
   return {
     contextKeys,
     root: view.getByTestId('root') as HTMLDivElement,
+    extraRoot: view.queryByTestId('extra') as HTMLDivElement | null,
     state: () => latest!,
     rerender: (signature: number) =>
       view.rerender(
@@ -145,6 +163,24 @@ describe('useMarkdownLinkHintsHost', () => {
 
     rerender(1)
     expect(state().linkHints.active).toBe(false)
+  })
+
+  it('treats an extra target root as part of the focus surface', () => {
+    const { contextKeys, extraRoot, state } = setup(0, true)
+    expect(extraRoot).not.toBeNull()
+
+    focusIn(extraRoot!)
+    expect(contextKeys.get('markdownLinkHintsAvailable')).toBe(true)
+    expect(MarkdownPreviewRegistry.getActive()).toBeDefined()
+
+    act(() => MarkdownPreviewRegistry.getActive()!.showLinkHints('default'))
+    const markers = state().linkHints.markers
+    expect(markers).toHaveLength(3)
+    expect(markers.some((m) => m.el === extraRoot!.querySelector('a'))).toBe(true)
+
+    focusOut(extraRoot!)
+    expect(contextKeys.get('markdownLinkHintsAvailable')).toBe(false)
+    expect(MarkdownPreviewRegistry.getActive()).toBeUndefined()
   })
 
   it('clears and restores availability when another document becomes active', () => {

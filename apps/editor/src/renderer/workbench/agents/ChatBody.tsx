@@ -377,6 +377,9 @@ function ChatSessionBody({
   // Lifted out of ChatScroll so the floating sub-agent pill can listen to the
   // real scroll element without subscribing to the timeline itself.
   const scrollContainerRef = useRef<HTMLDivElement | null>(null)
+  // The pinned first-user bar renders outside ChatScroll's scroll container;
+  // its ref lets the chat link-hints host include its links and focus.
+  const stickyUserBarRef = useRef<HTMLUListElement | null>(null)
   const handleRef = useRef<WidgetHandle>(createNoopHandle())
   const widgetRef = useRef<AcpChatWidget | null>(null)
   // Focus decisions this chat makes once per mount, re-pointed during render when
@@ -637,6 +640,7 @@ function ChatSessionBody({
             key={`user:${session.id}`}
             session={session}
             handleRef={handleRef}
+            rootRef={stickyUserBarRef}
             onFocusSlot={(key) => handleRef.current.setFocusedKey(key)}
           />
           <div className={styles['sideTaskChips']}>
@@ -666,6 +670,7 @@ function ChatSessionBody({
             collapseBridge={collapseBridge}
             planBridge={planBridge}
             scrollContainerRef={scrollContainerRef}
+            stickyUserBarRef={stickyUserBarRef}
             onFindVisibleChange={handleFindVisibleChange}
             readOnly={readOnly ?? false}
             isSideTask={isSideTask}
@@ -726,6 +731,7 @@ function ChatScroll({
   collapseBridge,
   planBridge,
   scrollContainerRef,
+  stickyUserBarRef,
   onFindVisibleChange,
   readOnly,
   isSideTask,
@@ -736,6 +742,7 @@ function ChatScroll({
   collapseBridge: CollapseBridge
   planBridge: PlanBridge
   scrollContainerRef: MutableRefObject<HTMLDivElement | null>
+  stickyUserBarRef: MutableRefObject<HTMLUListElement | null>
   onFindVisibleChange: (open: boolean) => void
   readOnly: boolean
   isSideTask: boolean
@@ -769,9 +776,16 @@ function ChatScroll({
   )
 
   // Link hints over the visible timeline. The container is also the Vim `list`
-  // surface, so `f` / `F` are routed below through a per-surface keymap.
+  // surface, so `f` / `F` are routed below through a per-surface keymap. The
+  // pinned first-user bar lives outside this scroll container but joins the same
+  // hint pass so its links are reachable too.
+  const extraLinkHintRoots = useMemo<readonly MutableRefObject<HTMLElement | null>[]>(
+    () => [stickyUserBarRef],
+    [stickyUserBarRef],
+  )
   const { linkHints } = useMarkdownLinkHintsHost({
     rootRef: containerRef,
+    extraRootRefs: extraLinkHintRoots,
     registryUri: URI.parse(`universe:/chat/${session.id}`),
     contentSignature: tailContentSignature(timeline),
   })

@@ -70,6 +70,7 @@ import {
   type AcpChatScrollSnapshot,
 } from '../../../services/acp/session/acpChatViewStateCache.js'
 import { AcpSessionOutlineRegistry } from '../../../services/acp/session/acpSessionOutlineRegistry.js'
+import { MarkdownPreviewRegistry } from '../../../services/editor/MarkdownPreviewRegistry.js'
 import { memoryTrimmedNotice } from '../../../services/acp/session/acpSession.js'
 import type { SessionConfigOption } from '@agentclientprotocol/sdk'
 import { __resetVimSurfacesForTests, getActiveVimSurface } from '@universe-editor/workbench-ui'
@@ -89,6 +90,7 @@ afterEach(() => {
   __resetVimSurfacesForTests()
   AcpChatViewStateCache._resetForTests()
   AcpSessionOutlineRegistry._resetForTests()
+  MarkdownPreviewRegistry._resetForTests()
 })
 
 class FakeScrollPersister implements AcpChatScrollPersister {
@@ -808,6 +810,61 @@ describe('ChatBody — Vim list surface', () => {
     } finally {
       outside.remove()
     }
+  })
+})
+
+describe('ChatBody — link hints include the pinned first user message', () => {
+  function rect(top: number, left: number, right: number, bottom: number): DOMRect {
+    return {
+      x: left,
+      y: top,
+      top,
+      left,
+      right,
+      bottom,
+      width: right - left,
+      height: bottom - top,
+      toJSON: () => ({}),
+    } as DOMRect
+  }
+
+  it('collects links from the sticky first-user bar alongside the timeline', () => {
+    const items: readonly TimelineItem[] = [
+      {
+        kind: 'message',
+        id: 'u1',
+        message: {
+          id: 'u1',
+          role: 'user',
+          text: 'see https://example.com/first',
+          blocks: [{ type: 'text', text: 'see https://example.com/first' }],
+          streaming: false,
+        },
+      },
+      { kind: 'message', id: 'a1', message: makeMessage('a1', 'answer') },
+    ]
+    const { container } = renderChat(makeSession('s-hints', items))
+    const scroll = container.querySelector<HTMLElement>(
+      '[data-testid="acp-timeline"]',
+    )!.parentElement!
+    const bar = container.querySelector<HTMLElement>('[data-testid="acp-user-bar"]')!
+    const pinnedLink = bar.querySelector<HTMLAnchorElement>('a')!
+    expect(pinnedLink).not.toBeNull()
+
+    scroll.getBoundingClientRect = () => rect(100, 0, 600, 1000)
+    bar.getBoundingClientRect = () => rect(0, 0, 600, 80)
+    pinnedLink.getBoundingClientRect = () => rect(10, 10, 200, 22)
+
+    act(() => {
+      fireEvent.click(slotEl(container, 'm:a1'))
+    })
+    const active = getActiveVimSurface(document)
+    expect(active).toBeDefined()
+    act(() => active!.surface.actions.showLinkHints?.('default'))
+
+    const hints = container.querySelectorAll<HTMLElement>('[data-testid="md-link-hint"]')
+    expect(hints).toHaveLength(1)
+    expect(hints[0]!.style.top).toBe('10px')
   })
 })
 

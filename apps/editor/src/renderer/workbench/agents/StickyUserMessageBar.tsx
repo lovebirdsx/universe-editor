@@ -69,10 +69,14 @@ export function StickyUserMessageBar({
   session,
   handleRef,
   onFocusSlot,
+  rootRef,
 }: {
   session: IAcpSession
   handleRef?: MutableRefObject<WidgetHandle>
   onFocusSlot?: (key: string) => void
+  /** Lets the chat's link-hints host collect anchors from this pinned bar (it
+   *  renders outside the scroll container that owns the hint surface). */
+  rootRef?: MutableRefObject<HTMLUListElement | null>
 }) {
   const timeline = useObservable(session.timeline)
   const [menu, setMenu] = useState<AgentChatContextMenuState | null>(null)
@@ -186,6 +190,7 @@ export function StickyUserMessageBar({
 
   return (
     <ul
+      ref={rootRef}
       className={styles['stickyUserBar']}
       data-testid="acp-user-bar"
       data-timeline-key={slotKey ?? undefined}

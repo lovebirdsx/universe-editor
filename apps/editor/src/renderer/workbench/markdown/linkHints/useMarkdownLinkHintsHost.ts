@@ -33,6 +33,9 @@ const NO_OP_SCROLL = new Emitter<void>()
 
 export interface MarkdownLinkHintsHostOptions<T extends HTMLElement> {
   readonly rootRef: MutableRefObject<T | null>
+  /** Extra visible regions whose anchors join hint mode and whose focus keeps
+   *  this host active (e.g. a pinned bar rendered outside the scroll element). */
+  readonly extraRootRefs?: readonly MutableRefObject<HTMLElement | null>[]
   /** Unique registry key for this surface (session id, extension id, …). */
   readonly registryUri: URI
   /** Changes whenever the rendered content changes (dismisses stale hints). */
@@ -45,6 +48,7 @@ export interface MarkdownLinkHintsHostState {
 
 export function useMarkdownLinkHintsHost<T extends HTMLElement>({
   rootRef,
+  extraRootRefs,
   registryUri,
   contentSignature,
 }: MarkdownLinkHintsHostOptions<T>): MarkdownLinkHintsHostState {
@@ -70,7 +74,9 @@ export function useMarkdownLinkHintsHost<T extends HTMLElement>({
     }
   }, [availableKey, visibleKey])
 
-  const linkHints = useMarkdownLinkHints(rootRef, contentSignature)
+  const extraRootRefsRef = useRef(extraRootRefs)
+  extraRootRefsRef.current = extraRootRefs
+  const linkHints = useMarkdownLinkHints(rootRef, contentSignature, extraRootRefs)
   const linkHintsRef = useRef(linkHints)
   linkHintsRef.current = linkHints
   useEffect(() => {
@@ -102,36 +108,50 @@ export function useMarkdownLinkHintsHost<T extends HTMLElement>({
       hideLinkHints: () => linkHintsRef.current.hide(),
       toggleHelp: () => {},
     }
+    const focusRoots = (): HTMLElement[] => {
+      const roots: HTMLElement[] = [el]
+      for (const ref of extraRootRefsRef.current ?? []) {
+        const extra = ref.current
+        if (extra !== null && !roots.includes(extra)) roots.push(extra)
+      }
+      return roots
+    }
+    const focusedRoot = (): HTMLElement | undefined =>
+      focusRoots().find((root) => isElementFocusedInActiveDocument(root))
+    const containsFocusRoot = (target: EventTarget | null): boolean =>
+      isElementLike(target) && focusRoots().some((root) => root.contains(target))
     const release = (): void => {
       if (linkHintsRef.current.active) linkHintsRef.current.hide()
       availableKey.setOwned(false)
       visibleKey.setOwned(false)
       MarkdownPreviewRegistry.clearActive(controller)
     }
+    const activate = (root: HTMLElement): void => {
+      availableKey.setOwned(true)
+      MarkdownPreviewRegistry.setActive(controller, root.ownerDocument)
+    }
     const syncActive = (): void => {
-      if (isElementFocusedInActiveDocument(el)) {
-        availableKey.setOwned(true)
-        MarkdownPreviewRegistry.setActive(controller, el.ownerDocument)
-      } else {
-        release()
-      }
+      const root = focusedRoot()
+      if (root !== undefined) activate(root)
+      else release()
     }
     const onFocusIn = (): void => {
       // Focus events also fire for programmatic focus in a background window;
       // only the active document may publish keybinding-visible state.
-      if (!isElementFocusedInActiveDocument(el)) return
-      availableKey.setOwned(true)
-      MarkdownPreviewRegistry.setActive(controller, el.ownerDocument)
+      const root = focusedRoot()
+      if (root !== undefined) activate(root)
+      else release()
     }
     const onFocusOut = (e: FocusEvent): void => {
-      const next = e.relatedTarget
-      if (isElementLike(next) && el.contains(next)) return
       // A portal (expanded Mermaid viewer) moves focus outside the reader;
-      // release the keyboard before that dialog handles it.
+      // release the keyboard before that dialog handles it. Moving between the
+      // primary root and an extra target root keeps the host active.
+      if (containsFocusRoot(e.relatedTarget)) return
       release()
     }
-    el.addEventListener('focusin', onFocusIn)
-    el.addEventListener('focusout', onFocusOut)
+    const doc = el.ownerDocument
+    doc.addEventListener('focusin', onFocusIn)
+    doc.addEventListener('focusout', onFocusOut)
     const activeSub = onDidChangeActiveWorkbenchDocument(syncActive)
 
     // The ref may already hold focus on mount (activation focus runs first), so
@@ -139,11 +159,11 @@ export function useMarkdownLinkHintsHost<T extends HTMLElement>({
     syncActive()
 
     MarkdownPreviewRegistry.register(uri, controller, {
-      ownerDocument: el.ownerDocument,
+      ownerDocument: doc,
     })
     return () => {
-      el.removeEventListener('focusin', onFocusIn)
-      el.removeEventListener('focusout', onFocusOut)
+      doc.removeEventListener('focusin', onFocusIn)
+      doc.removeEventListener('focusout', onFocusOut)
       activeSub.dispose()
       release()
       MarkdownPreviewRegistry.unregister(uri, controller)

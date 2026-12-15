@@ -63,10 +63,7 @@ function isDisabled(el: HTMLElement): boolean {
   return (el as unknown as { disabled?: unknown }).disabled === true
 }
 
-/** Exported for tests: the shape check also accepts elements from an auxiliary
- *  window's realm, where `instanceof` would be false. */
-export function collectHintTargets(root: HTMLElement): HintTarget[] {
-  const containerRect = root.getBoundingClientRect()
+function collectHintTargetsIn(root: HTMLElement, containerRect: DOMRect): HintTarget[] {
   const candidates: HintTarget[] = []
   for (const node of root.querySelectorAll(HINT_TARGET_SELECTOR)) {
     if (!isElementLike(node)) continue
@@ -90,6 +87,30 @@ export function collectHintTargets(root: HTMLElement): HintTarget[] {
     candidates.push({ el, keys })
   }
   return selectActionTargets(root, candidates)
+}
+
+/** Exported for tests: the shape check also accepts elements from an auxiliary
+ *  window's realm, where `instanceof` would be false. */
+export function collectHintTargets(root: HTMLElement): HintTarget[] {
+  return collectHintTargetsIn(root, root.getBoundingClientRect())
+}
+
+interface HintTargetGroup {
+  readonly viewportRect: DOMRect
+  readonly targets: HintTarget[]
+}
+
+function resolveTargetRoots(
+  root: HTMLElement | null,
+  extraRootRefs: readonly MutableRefObject<HTMLElement | null>[] | undefined,
+): HTMLElement[] {
+  const roots: HTMLElement[] = []
+  if (root !== null) roots.push(root)
+  for (const ref of extraRootRefs ?? []) {
+    const extra = ref.current
+    if (extra !== null && !roots.includes(extra)) roots.push(extra)
+  }
+  return roots
 }
 
 /**
@@ -173,10 +194,17 @@ export function useMarkdownLinkHints<T extends HTMLElement>(
   /** Changes whenever the rendered content changes; hints dismiss so stale
    *  labels never point at links that moved or disappeared (streaming chat). */
   contentSignature?: unknown,
+  /** Extra visible regions whose anchors join the same hint pass (e.g. a pinned
+   *  bar rendered outside the scroll container). Each region clips its own
+   *  targets and clamps its own marker positions. */
+  extraRootRefs?: readonly MutableRefObject<HTMLElement | null>[],
 ): MarkdownLinkHintsState {
   const [active, setActive] = useState(false)
   const [typed, setTyped] = useState('')
   const [markers, setMarkers] = useState<readonly LinkHintMarker[]>([])
+
+  const extraRootRefsRef = useRef(extraRootRefs)
+  extraRootRefsRef.current = extraRootRefs
 
   // Mirror render state into refs so the capture-phase listener (registered once
   // per activation) always reads current values without re-subscribing.
@@ -198,29 +226,36 @@ export function useMarkdownLinkHints<T extends HTMLElement>(
     (target: OpenTarget) => {
       const root = rootRef.current
       if (!root) return
-      const targets = collectHintTargets(root)
+      const groups: HintTargetGroup[] = resolveTargetRoots(root, extraRootRefsRef.current).map(
+        (targetRoot) => {
+          const viewportRect = targetRoot.getBoundingClientRect()
+          return { viewportRect, targets: collectHintTargetsIn(targetRoot, viewportRect) }
+        },
+      )
+      const targets = groups.flatMap((group) => group.targets)
       if (targets.length === 0) return
       const linkCount = targets.filter((target) => target.keys === undefined).length
       const labels = generateHintLabels(linkCount, DEFAULT_HINT_CHARS)
-      const containerRect = root.getBoundingClientRect()
       let linkIndex = 0
       const next: LinkHintMarker[] = []
-      for (const target of targets) {
-        const keys =
-          target.keys ??
-          (() => {
-            const label = labels[linkIndex++] ?? ''
-            return label.length > 0 ? [label] : []
-          })()
-        if (keys.length === 0) continue
-        const r = target.el.getBoundingClientRect()
-        next.push({
-          label: keys[0]!,
-          keys,
-          left: Math.max(r.left, containerRect.left),
-          top: Math.max(r.top, containerRect.top),
-          el: target.el,
-        })
+      for (const group of groups) {
+        for (const target of group.targets) {
+          const keys =
+            target.keys ??
+            (() => {
+              const label = labels[linkIndex++] ?? ''
+              return label.length > 0 ? [label] : []
+            })()
+          if (keys.length === 0) continue
+          const r = target.el.getBoundingClientRect()
+          next.push({
+            label: keys[0]!,
+            keys,
+            left: Math.max(r.left, group.viewportRect.left),
+            top: Math.max(r.top, group.viewportRect.top),
+            el: target.el,
+          })
+        }
       }
       openTargetRef.current = target
       allMarkersRef.current = next
@@ -314,19 +349,24 @@ export function useMarkdownLinkHints<T extends HTMLElement>(
     // command before the label was applied.
     const dismiss = (): void => hide()
     const root = rootRef.current
+    const targetRoots = resolveTargetRoots(root, extraRootRefsRef.current)
     const doc = root?.ownerDocument ?? document
     const view = doc.defaultView ?? window
     view.addEventListener('keydown', onKeyDown, true)
-    root?.addEventListener('scroll', dismiss, { passive: true })
-    // Zooming the expanded Mermaid viewer transforms the content instead of
-    // scrolling, so wheel must invalidate the viewport snapshots too.
-    root?.addEventListener('wheel', dismiss, { passive: true })
+    for (const targetRoot of targetRoots) {
+      targetRoot.addEventListener('scroll', dismiss, { passive: true })
+      // Zooming the expanded Mermaid viewer transforms the content instead of
+      // scrolling, so wheel must invalidate the viewport snapshots too.
+      targetRoot.addEventListener('wheel', dismiss, { passive: true })
+    }
     view.addEventListener('resize', dismiss)
     view.addEventListener('blur', dismiss)
     return () => {
       view.removeEventListener('keydown', onKeyDown, true)
-      root?.removeEventListener('scroll', dismiss)
-      root?.removeEventListener('wheel', dismiss)
+      for (const targetRoot of targetRoots) {
+        targetRoot.removeEventListener('scroll', dismiss)
+        targetRoot.removeEventListener('wheel', dismiss)
+      }
       view.removeEventListener('resize', dismiss)
       view.removeEventListener('blur', dismiss)
     }
