@@ -14,8 +14,6 @@ import { dragContainsResources } from '@universe-editor/workbench-ui'
 import {
   defaultKeymap,
   history,
-  indentLess,
-  insertTab,
   isolateHistory,
   redo as cmRedo,
   undo as cmUndo,
@@ -58,6 +56,7 @@ import {
   replacePromptRefs,
   type PromptRefEntry,
 } from './promptRefField.js'
+import { promptListKeybindings, promptListSelectionFilter } from './promptListEditing.js'
 import { PromptVimAdapter, promptVimCursorExtension } from './promptVimAdapter.js'
 import styles from './richPrompt.module.css'
 
@@ -451,6 +450,7 @@ export function PromptRichEditor({
       drawSelection(),
       EditorView.lineWrapping,
       promptVimCursorExtension,
+      promptListSelectionFilter,
       EditorState.allowMultipleSelections.of(true),
       markdown({
         base: markdownLanguage,
@@ -463,11 +463,11 @@ export function PromptRichEditor({
       createPromptLivePreview({ getServices: () => servicesRef.current }),
       cmPlaceholder(placeholder),
       keymap.of([
+        ...promptListKeybindings,
         ...defaultKeymap,
         { key: 'Mod-z', run: cmUndo, preventDefault: true },
         { key: 'Mod-y', run: cmRedo, preventDefault: true },
         { key: 'Mod-Shift-z', run: cmRedo, preventDefault: true },
-        { key: 'Tab', run: insertTab, shift: indentLess },
       ]),
       EditorView.updateListener.of(handleUpdate),
       // The host owns resource drops (attach image / insert @-mention). CM6's

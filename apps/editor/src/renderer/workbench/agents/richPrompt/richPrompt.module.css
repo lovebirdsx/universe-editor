@@ -12,9 +12,6 @@
 .richPromptEditor {
   width: 100%;
   overflow: hidden;
-  /* The line under the caret shows its raw marker; use a tighter gutter there
-     while rendered list lines keep the shared preview indentation. */
-  --acp-prompt-list-indent: calc(var(--md-list-padding) / 3);
 }
 
 /* CM6 mounts its own base-theme style module after the app stylesheet, so every
@@ -181,45 +178,29 @@
   font-style: italic;
 }
 
-/* Lists: the raw `- ` is hidden by the preview; nested levels get hanging
-   indentation while the bullet is painted by the line class. */
-.richPromptEditor :global(.cm-editor) :global(.cm-line.acp-prompt-md-list-1) {
-  padding-left: calc(var(--md-list-padding) * 1);
+/* Lists: the raw marker prefix is always hidden by the preview (including the
+   line under the caret); the bullet / hierarchical number is painted in the
+   hanging gutter so rendered lines and the edited line stay aligned. */
+.richPromptEditor :global(.cm-editor) :global(.cm-line.acp-prompt-md-list) {
+  padding-left: var(--acp-prompt-list-indent, var(--md-list-padding));
 }
 
-.richPromptEditor :global(.cm-editor) :global(.cm-line.acp-prompt-md-list-2) {
-  padding-left: calc(var(--md-list-padding) * 2);
-}
-
-.richPromptEditor :global(.cm-editor) :global(.cm-line.acp-prompt-md-list-3) {
-  padding-left: calc(var(--md-list-padding) * 3);
-}
-
-.richPromptEditor :global(.cm-editor) :global(.cm-line.acp-prompt-md-list-4) {
-  padding-left: calc(var(--md-list-padding) * 4);
-}
-
-.richPromptEditor :global(.cm-editor) :global(.cm-line.acp-prompt-md-list-5) {
-  padding-left: calc(var(--md-list-padding) * 5);
-}
-
-.richPromptEditor :global(.cm-editor) :global(.cm-line.acp-prompt-md-list-6) {
-  padding-left: calc(var(--md-list-padding) * 6);
-}
-
-.richPromptEditor :global(.cm-editor) :global(.cm-line.acp-prompt-md-list-editing) {
-  padding-left: calc(var(--acp-prompt-list-indent) * var(--acp-prompt-list-depth, 1));
+.richPromptEditor :global(.cm-editor) :global(.cm-line.acp-prompt-md-bullet)::before,
+.richPromptEditor :global(.cm-editor) :global(.cm-line.acp-prompt-md-ordered)::before,
+.richPromptEditor :global(.cm-editor) :global(.cm-line.acp-prompt-md-task-todo)::before,
+.richPromptEditor :global(.cm-editor) :global(.cm-line.acp-prompt-md-task-done)::before {
+  display: inline-block;
+  width: var(--acp-prompt-list-marker-width, var(--md-list-padding));
+  margin-left: calc(var(--acp-prompt-list-marker-width, var(--md-list-padding)) * -1);
 }
 
 .richPromptEditor :global(.cm-editor) :global(.cm-line.acp-prompt-md-bullet)::before {
   content: '•';
-  display: inline-block;
-  width: var(--md-list-padding);
-  margin-left: calc(var(--md-list-padding) * -1);
   color: inherit;
 }
 
-:global(.acp-prompt-md-ol-marker) {
+.richPromptEditor :global(.cm-editor) :global(.cm-line.acp-prompt-md-ordered)::before {
+  content: attr(data-acp-prompt-list-label);
   color: var(--md-link-color);
   font-weight: var(--md-heading-weight);
   font-variant-numeric: tabular-nums;
@@ -227,17 +208,11 @@
 
 .richPromptEditor :global(.cm-editor) :global(.cm-line.acp-prompt-md-task-todo)::before {
   content: '☐';
-  display: inline-block;
-  width: var(--md-list-padding);
-  margin-left: calc(var(--md-list-padding) * -1);
   color: inherit;
 }
 
 .richPromptEditor :global(.cm-editor) :global(.cm-line.acp-prompt-md-task-done)::before {
   content: '☑';
-  display: inline-block;
-  width: var(--md-list-padding);
-  margin-left: calc(var(--md-list-padding) * -1);
   color: var(--md-link-color);
 }
 

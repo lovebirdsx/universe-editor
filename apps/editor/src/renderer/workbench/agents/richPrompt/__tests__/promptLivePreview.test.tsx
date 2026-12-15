@@ -93,7 +93,7 @@ describe('promptLivePreview', () => {
     expect(parent.querySelector('.cm-line.acp-prompt-md-list-1')).not.toBeNull()
   })
 
-  it('marks only the list line touched by the selection as editing', () => {
+  it('keeps list markers rendered while editing and shares the rendered indentation', () => {
     const doc = ['- item', '  - nested', '', 'after'].join('\n')
     const { view, parent } = mount(doc, doc.length)
     const lines = () => Array.from(parent.querySelectorAll<HTMLElement>('.cm-line'))
@@ -101,25 +101,43 @@ describe('promptLivePreview', () => {
     const second = () => lines()[1]!
 
     expect(first().classList.contains('acp-prompt-md-bullet')).toBe(true)
-    expect(first().classList.contains('acp-prompt-md-list-editing')).toBe(false)
+    expect(first().textContent).toBe('item')
     expect(second().classList.contains('acp-prompt-md-list-2')).toBe(true)
-    expect(second().classList.contains('acp-prompt-md-list-editing')).toBe(false)
-    expect(second().style.getPropertyValue('--acp-prompt-list-depth')).toBe('')
+    expect(second().classList.contains('acp-prompt-md-bullet')).toBe(true)
+    expect(second().textContent).toBe('nested')
+    const renderedIndent = second().style.getPropertyValue('--acp-prompt-list-indent')
 
     view.dispatch({ selection: { anchor: doc.indexOf('nested') } })
-    expect(first().classList.contains('acp-prompt-md-list-editing')).toBe(false)
-    expect(second().classList.contains('acp-prompt-md-list-editing')).toBe(true)
-    expect(second().style.getPropertyValue('--acp-prompt-list-depth')).toBe('2')
-    expect(second().textContent).toContain('- nested')
+    expect(first().classList.contains('acp-prompt-md-bullet')).toBe(true)
+    expect(second().classList.contains('acp-prompt-md-bullet')).toBe(true)
+    expect(second().classList.contains('acp-prompt-md-list-editing')).toBe(false)
+    expect(second().textContent).toBe('nested')
+    expect(second().style.getPropertyValue('--acp-prompt-list-indent')).toBe(renderedIndent)
 
     view.dispatch({ selection: { anchor: doc.indexOf('item') } })
-    expect(first().classList.contains('acp-prompt-md-list-editing')).toBe(true)
-    expect(first().classList.contains('acp-prompt-md-bullet')).toBe(false)
-    expect(first().style.getPropertyValue('--acp-prompt-list-depth')).toBe('1')
-    expect(second().classList.contains('acp-prompt-md-list-editing')).toBe(false)
+    expect(first().classList.contains('acp-prompt-md-bullet')).toBe(true)
+    expect(first().textContent).toBe('item')
+    expect(first().style.getPropertyValue('--acp-prompt-list-marker-width')).toContain(
+      '--md-list-padding',
+    )
   })
 
-  it('drops the task checkbox while its line is being edited', () => {
+  it('paints hierarchical ordered labels and recalculates them on edits', () => {
+    const doc = ['1. one', '   1. sub one', '      1. deep', '   1. sub two', '1. two'].join('\n')
+    const { view, parent } = mount(doc, doc.length)
+    const labels = () =>
+      Array.from(parent.querySelectorAll<HTMLElement>('.cm-line.acp-prompt-md-ordered')).map(
+        (line) => line.getAttribute('data-acp-prompt-list-label'),
+      )
+
+    expect(labels()).toEqual(['1.', 'a.', 'i.', 'b.', '2.'])
+    expect(parent.querySelector('.cm-line')?.textContent).toBe('one')
+
+    view.dispatch({ changes: { from: 0, insert: '1. zero\n' } })
+    expect(labels()).toEqual(['1.', '2.', 'a.', 'i.', 'b.', '3.'])
+  })
+
+  it('keeps the task checkbox rendered while its line is being edited', () => {
     const doc = '- [ ] task\n\nafter'
     const { view, parent } = mount(doc, doc.length)
     const taskLine = () => parent.querySelector<HTMLElement>('.cm-line')
@@ -127,9 +145,11 @@ describe('promptLivePreview', () => {
     expect(taskLine()?.textContent).toBe('task')
 
     view.dispatch({ selection: { anchor: doc.indexOf('task') } })
-    expect(taskLine()?.classList.contains('acp-prompt-md-task-todo')).toBe(false)
-    expect(taskLine()?.classList.contains('acp-prompt-md-list-editing')).toBe(true)
-    expect(taskLine()?.textContent).toContain('- [ ] task')
+    expect(taskLine()?.classList.contains('acp-prompt-md-task-todo')).toBe(true)
+    expect(taskLine()?.textContent).toBe('task')
+    expect(taskLine()?.style.getPropertyValue('--acp-prompt-list-marker-width')).toContain(
+      '--md-list-padding',
+    )
   })
 
   it('renders fenced code and tables with MarkdownView block widgets', async () => {

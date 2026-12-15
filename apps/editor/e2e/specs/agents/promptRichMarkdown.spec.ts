@@ -86,7 +86,7 @@ test.describe('@p1 rich prompt layout', () => {
     expect(geometry!.cursorRight).toBeLessThanOrEqual(geometry!.scrollerRight)
   })
 
-  test('does not indent a lone asterisk until whitespace follows it', async ({
+  test('keeps list markers rendered on the active line and aligned with other lines', async ({
     page,
     workbench,
   }) => {
@@ -111,41 +111,124 @@ test.describe('@p1 rich prompt layout', () => {
 
     await page.keyboard.type(' ')
     await expect.poll(() => promptText(page)).toBe('* ')
-    const list = await page.evaluate(() => {
-      const host = document.querySelector<HTMLElement>('[data-testid="acp-rich-prompt-editor"]')
-      const line = host?.querySelector<HTMLElement>('.cm-line')
-      const style = line === undefined || line === null ? null : getComputedStyle(line)
-      return {
-        className: line?.className ?? '',
-        paddingLeft: style === null ? 0 : parseFloat(style.paddingLeft),
-        fontSize: style === null ? 0 : parseFloat(style.fontSize),
-      }
-    })
+    const readLines = () =>
+      page.evaluate(() => {
+        const host = document.querySelector<HTMLElement>('[data-testid="acp-rich-prompt-editor"]')
+        return Array.from(host?.querySelectorAll<HTMLElement>('.cm-line') ?? []).map((line) => {
+          const style = getComputedStyle(line)
+          const marker = getComputedStyle(line, '::before')
+          const rect = line.getBoundingClientRect()
+          return {
+            text: line.textContent ?? '',
+            className: line.className,
+            paddingLeft: parseFloat(style.paddingLeft),
+            fontSize: parseFloat(style.fontSize),
+            textStart: rect.left + parseFloat(style.paddingLeft),
+            markerContent: marker.content,
+            label: line.getAttribute('data-acp-prompt-list-label'),
+          }
+        })
+      })
+
+    const list = (await readLines())[0]!
     expect(list.className).toContain('acp-prompt-md-list-1')
-    expect(list.className).toContain('acp-prompt-md-list-editing')
-    // The line being edited uses 1/3 of MarkdownView's 1.6em gutter.
-    expect(list.paddingLeft).toBeCloseTo((list.fontSize * 1.6) / 3, 0)
+    expect(list.className).toContain('acp-prompt-md-bullet')
+    expect(list.className).not.toContain('acp-prompt-md-list-editing')
+    expect(list.text).toBe('')
+    expect(list.markerContent).toContain('•')
+    // The active list line keeps MarkdownView's full 1.6em gutter.
+    expect(list.paddingLeft).toBeCloseTo(list.fontSize * 1.6, 0)
 
     await page.keyboard.type('item')
     await page.keyboard.press('Shift+Enter')
-    await expect.poll(() => promptText(page)).toBe('* item\n')
-    const rendered = await page.evaluate(() => {
-      const host = document.querySelector<HTMLElement>('[data-testid="acp-rich-prompt-editor"]')
-      const line = host?.querySelector<HTMLElement>('.cm-line')
-      const style = line === undefined || line === null ? null : getComputedStyle(line)
-      return {
-        text: line?.textContent ?? '',
-        className: line?.className ?? '',
-        paddingLeft: style === null ? 0 : parseFloat(style.paddingLeft),
-        fontSize: style === null ? 0 : parseFloat(style.fontSize),
-      }
-    })
-    expect(rendered.text).toBe('item')
-    expect(rendered.className).toContain('acp-prompt-md-list-1')
-    expect(rendered.className).toContain('acp-prompt-md-bullet')
-    expect(rendered.className).not.toContain('acp-prompt-md-list-editing')
-    // Rendered list lines keep MarkdownView's full 1.6em gutter.
-    expect(rendered.paddingLeft).toBeCloseTo(rendered.fontSize * 1.6, 0)
+    await expect.poll(() => promptText(page)).toBe('* item\n* ')
+    const lines = await readLines()
+    expect(lines).toHaveLength(2)
+    expect(lines[0]!.text).toBe('item')
+    expect(lines[1]!.text).toBe('')
+    for (const line of lines) {
+      expect(line.className).toContain('acp-prompt-md-list-1')
+      expect(line.className).toContain('acp-prompt-md-bullet')
+      expect(line.markerContent).toContain('•')
+      expect(line.paddingLeft).toBeCloseTo(line.fontSize * 1.6, 0)
+    }
+    expect(lines[1]!.paddingLeft).toBeCloseTo(lines[0]!.paddingLeft, 0)
+    expect(lines[1]!.textStart).toBeCloseTo(lines[0]!.textStart, 0)
+  })
+
+  test('continues ordered lists, numbers levels hierarchically and re-nests with Tab', async ({
+    page,
+    workbench,
+  }) => {
+    await workbench.waitForRestored()
+    await openRichPrompt(page)
+
+    const readList = () =>
+      page.evaluate(() => {
+        const host = document.querySelector<HTMLElement>('[data-testid="acp-rich-prompt-editor"]')
+        return Array.from(host?.querySelectorAll<HTMLElement>('.cm-line') ?? []).map((line) => ({
+          text: line.textContent ?? '',
+          className: line.className,
+          label: line.getAttribute('data-acp-prompt-list-label'),
+          markerContent: getComputedStyle(line, '::before').content,
+        }))
+      })
+
+    await page.keyboard.type('1. one')
+    await page.keyboard.press('Shift+Enter')
+    await expect.poll(() => promptText(page)).toBe('1. one\n2. ')
+    await page.keyboard.type('sub')
+    await page.keyboard.press('Tab')
+    await expect.poll(() => promptText(page)).toBe('1. one\n   2. sub')
+
+    let lines = await readList()
+    expect(lines.map((line) => line.label)).toEqual(['1.', 'a.'])
+    expect(lines[1]!.className).toContain('acp-prompt-md-list-2')
+    expect(lines[1]!.markerContent).toContain('a.')
+    expect(lines[0]!.text).toBe('one')
+    expect(lines[1]!.text).toBe('sub')
+
+    await page.keyboard.press('Shift+Enter')
+    await expect.poll(() => promptText(page)).toBe('1. one\n   2. sub\n   3. ')
+    lines = await readList()
+    expect(lines.map((line) => line.label)).toEqual(['1.', 'a.', 'b.'])
+
+    await page.keyboard.press('Shift+Tab')
+    await expect.poll(() => promptText(page)).toBe('1. one\n   2. sub\n3. ')
+    lines = await readList()
+    expect(lines.map((line) => line.label)).toEqual(['1.', 'a.', '2.'])
+
+    await page.keyboard.press('Shift+Tab')
+    await expect.poll(() => promptText(page)).toBe('1. one\n   2. sub\n')
+    lines = await readList()
+    expect(lines[2]!.className).not.toContain('acp-prompt-md-list-')
+    expect(lines[2]!.text).toBe('')
+  })
+
+  test('exits or downgrades empty list items on Shift+Enter and Backspace', async ({
+    page,
+    workbench,
+  }) => {
+    await workbench.waitForRestored()
+    await openRichPrompt(page)
+
+    await page.keyboard.type('- one')
+    await page.keyboard.press('Shift+Enter')
+    await expect.poll(() => promptText(page)).toBe('- one\n- ')
+    await page.keyboard.press('Tab')
+    await expect.poll(() => promptText(page)).toBe('- one\n  - ')
+    await page.keyboard.press('Shift+Enter')
+    await expect.poll(() => promptText(page)).toBe('- one\n- ')
+    await page.keyboard.press('Backspace')
+    await expect.poll(() => promptText(page)).toBe('- one\n')
+
+    await page.keyboard.press('Control+a')
+    await page.keyboard.press('Backspace')
+    await expect.poll(() => promptText(page)).toBe('')
+    await page.keyboard.type('- ')
+    await expect.poll(() => promptText(page)).toBe('- ')
+    await page.keyboard.press('Backspace')
+    await expect.poll(() => promptText(page)).toBe('')
   })
 
   test('shrinks the prompt height after clearing or submitting multi-line text', async ({

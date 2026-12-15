@@ -13,17 +13,11 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { syntaxTree } from '@codemirror/language'
-import {
-  EditorState,
-  StateEffect,
-  StateField,
-  type Extension,
-  type Range,
-  type Text,
-} from '@codemirror/state'
+import { EditorState, StateEffect, StateField, type Extension, type Range } from '@codemirror/state'
 import { Decoration, EditorView, type DecorationSet } from '@codemirror/view'
 import type { InstantiationService } from '@universe-editor/platform'
 import { collectPromptWidgets, promptWidgetDecoration } from './promptBlockWidgets.js'
+import { analyzePromptLists, promptListIndentCss } from './promptLists.js'
 
 /** Forces a rebuild after IME composition, when no text/selection update follows. */
 export const refreshPromptPreview = StateEffect.define<null>()
@@ -54,9 +48,8 @@ interface LinePlan {
   readonly from: number
   readonly to: number
   readonly classes: Set<string>
-  bullet: boolean
-  task: 'done' | 'todo' | null
-  listDepth: number | null
+  orderedLabel: string | null
+  style: string | null
 }
 
 interface HiddenRange {
@@ -77,15 +70,6 @@ function containedIn(ranges: readonly OffsetRange[], from: number, to: number): 
   return ranges.some((range) => range.from <= from && to <= range.to)
 }
 
-// Lezer parses a lone `*`, `-` or `1.` as an empty list item; only preview a
-// list once the marker is followed by whitespace so the first keystroke of a
-// list does not jump indented.
-function listMarkerComplete(doc: Text, from: number, to: number): boolean {
-  if (to >= doc.lineAt(from).to) return false
-  const next = doc.sliceString(to, to + 1)
-  return next === ' ' || next === '\t'
-}
-
 export interface PromptLivePreviewOptions {
   readonly getServices?: () => InstantiationService | null
 }
@@ -101,6 +85,9 @@ function buildDecorations(
     selection.some((range) => range.from <= to && range.to >= from)
   const activeSpecs = specs.filter((spec) => !touches(spec.from, spec.to))
   const activeRanges: OffsetRange[] = activeSpecs.map(({ from, to }) => ({ from, to }))
+  const blockActiveRanges: OffsetRange[] = activeSpecs
+    .filter((spec) => spec.kind !== 'image-inline')
+    .map(({ from, to }) => ({ from, to }))
   const mathRanges: OffsetRange[] = specs
     .filter((spec) => spec.kind === 'math')
     .map(({ from, to }) => ({ from, to }))
@@ -118,9 +105,8 @@ function buildDecorations(
         from: line.from,
         to: line.to,
         classes: new Set(),
-        bullet: false,
-        task: null,
-        listDepth: null,
+        orderedLabel: null,
+        style: null,
       }
       plans.set(line.from, plan)
     }
@@ -129,7 +115,7 @@ function buildDecorations(
 
   const addLineClass = (pos: number, className: string): void => {
     const line = doc.lineAt(pos)
-    if (overlaps(activeRanges, line.from, line.to)) return
+    if (overlaps(blockActiveRanges, line.from, line.to)) return
     planAt(pos).classes.add(className)
   }
 
@@ -209,53 +195,6 @@ function buildDecorations(
           if (!touches(line.from, line.to)) hideMarker(from, to)
           return
         }
-        case 'ListMark': {
-          const listItem = parent
-          if (listItem === null || !listMarkerComplete(doc, from, to)) return
-          const list = listItem.parent
-          // Ordered markers carry information (the number); keep them visible
-          // but paint them with the same accent as MarkdownView's <ol> marker.
-          if (list?.name === 'OrderedList') {
-            addMark(from, to, 'acp-prompt-md-ol-marker')
-            return
-          }
-          const line = doc.lineAt(from)
-          if (touches(line.from, line.to)) return
-          hideMarker(from, to)
-          planAt(from).bullet = true
-          return
-        }
-        case 'ListItem': {
-          let markerFrom = -1
-          let markerTo = -1
-          for (let child = node.node.firstChild; child !== null; child = child.nextSibling) {
-            if (child.name === 'ListMark') {
-              markerFrom = child.from
-              markerTo = child.to
-              break
-            }
-          }
-          if (markerFrom < 0 || !listMarkerComplete(doc, markerFrom, markerTo)) return
-          let depth = 0
-          for (let ancestor = parent; ancestor !== null; ancestor = ancestor.parent) {
-            if (ancestor.name === 'BulletList' || ancestor.name === 'OrderedList') depth++
-          }
-          const level = Math.min(Math.max(depth, 1), 6)
-          addLineClass(from, `acp-prompt-md-list-${level}`)
-          const line = doc.lineAt(from)
-          if (touches(line.from, line.to)) {
-            addLineClass(from, 'acp-prompt-md-list-editing')
-            planAt(from).listDepth = level
-          }
-          return
-        }
-        case 'TaskMarker': {
-          const line = doc.lineAt(from)
-          if (touches(line.from, line.to)) return
-          planAt(from).task = /\[[xX]\]/.test(doc.sliceString(from, to)) ? 'done' : 'todo'
-          hideMarker(from, to)
-          return
-        }
         case 'Blockquote': {
           forEachLine(from, to, (pos) => addLineClass(pos, 'acp-prompt-md-blockquote'))
           return
@@ -286,6 +225,32 @@ function buildDecorations(
     },
   })
 
+  // Lists stay rendered on the active line too: the raw marker prefix is hidden
+  // unconditionally and the bullet / hierarchical number is painted by CSS.
+  for (const item of analyzePromptLists(state).items) {
+    const line = doc.lineAt(item.lineFrom)
+    if (overlaps(blockActiveRanges, line.from, line.to)) continue
+    addLineClass(line.from, 'acp-prompt-md-list')
+    addLineClass(line.from, `acp-prompt-md-list-${item.depthClass}`)
+    const ordered = item.markerType === 'ordered'
+    const plan = planAt(line.from)
+    plan.style = `--acp-prompt-list-indent: ${promptListIndentCss(item)}; --acp-prompt-list-marker-width: ${
+      ordered ? 'var(--md-list-ordered-padding)' : 'var(--md-list-padding)'
+    }`
+    if (item.task) {
+      addLineClass(
+        line.from,
+        item.taskChecked ? 'acp-prompt-md-task-done' : 'acp-prompt-md-task-todo',
+      )
+    } else if (ordered) {
+      addLineClass(line.from, 'acp-prompt-md-ordered')
+      plan.orderedLabel = item.orderedLabel
+    } else {
+      addLineClass(line.from, 'acp-prompt-md-bullet')
+    }
+    hide(line.from, item.contentFrom)
+  }
+
   // A math block has no Lezer node; when revealed for editing, keep its source
   // visually distinct without letting the inline markdown parser reinterpret TeX.
   for (const spec of specs) {
@@ -295,18 +260,15 @@ function buildDecorations(
 
   const ranges: Range<Decoration>[] = []
   for (const plan of plans.values()) {
-    if (overlaps(activeRanges, plan.from, plan.to)) continue
-    const classes = new Set(plan.classes)
-    if (plan.task === 'done') classes.add('acp-prompt-md-task-done')
-    else if (plan.task === 'todo') classes.add('acp-prompt-md-task-todo')
-    else if (plan.bullet) classes.add('acp-prompt-md-bullet')
-    if (classes.size === 0) continue
-    const attributes =
-      plan.listDepth === null ? undefined : { style: `--acp-prompt-list-depth: ${plan.listDepth}` }
+    if (overlaps(blockActiveRanges, plan.from, plan.to)) continue
+    if (plan.classes.size === 0) continue
+    const attributes: Record<string, string> = {}
+    if (plan.style !== null) attributes['style'] = plan.style
+    if (plan.orderedLabel !== null) attributes['data-acp-prompt-list-label'] = plan.orderedLabel
     ranges.push(
       Decoration.line({
-        class: [...classes].join(' '),
-        ...(attributes === undefined ? {} : { attributes }),
+        class: [...plan.classes].join(' '),
+        ...(Object.keys(attributes).length === 0 ? {} : { attributes }),
       }).range(plan.from),
     )
   }
