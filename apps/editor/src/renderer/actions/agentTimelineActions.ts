@@ -300,7 +300,7 @@ export class ShowAcpSessionChangesAction extends Action2 {
       id: ShowAcpSessionChangesAction.ID,
       title: localize2('action.agent.showSessionChanges', 'Show Session Changes'),
       category: CATEGORY,
-      icon: 'diff',
+      icon: 'git-compare',
       menu: [
         {
           id: MenuId.EditorTitle,

@@ -28,6 +28,7 @@ import { VIEW_DRAG_MIME, dragContainsView, viewDragData } from '../dnd/viewDragD
 import { applyViewDrop } from '../dnd/applyViewDrop.js'
 import { resolveIcon } from '../icons/icon-map.js'
 import { resolveContainerIconName } from '../icons/resolveContainerIcon.js'
+import { resolveContainerLabel } from '../../services/views/resolveContainerLabel.js'
 import { ViewTitleActions } from '../viewContainerHeader/ViewTitleActions.js'
 import { useViewScopedContextKey } from '../viewContainerHeader/useViewScopedContextKey.js'
 import { ViewToolbarRegistry } from '../../services/views/ViewComponentRegistry.js'
@@ -76,7 +77,9 @@ export function PaneCompositeHeader({ mode, location, partId, activeContainer, o
   if (mode === 'label') {
     return (
       <div className={styles['labelHeader']}>
-        <span className={styles['headerLabel']}>{activeContainer?.label}</span>
+        <span className={styles['headerLabel']}>
+          {activeContainer ? resolveContainerLabel(activeContainer, viewDescriptors) : undefined}
+        </span>
         {actions ? <div className={styles['headerActions']}>{actions}</div> : null}
       </div>
     )
@@ -122,6 +125,7 @@ export function PaneCompositeHeader({ mode, location, partId, activeContainer, o
       <div className={styles['tabs']}>
         {containers.map((c) => {
           const Icon = resolveIcon(resolveContainerIconName(c, viewDescriptors))
+          const label = resolveContainerLabel(c, viewDescriptors)
           const active = c.id === activeId
           const edge = dropTarget?.id === c.id ? dropTarget.edge : undefined
           const tabClass = [
@@ -140,9 +144,9 @@ export function PaneCompositeHeader({ mode, location, partId, activeContainer, o
               role="tab"
               aria-selected={active}
               tabIndex={active ? 0 : -1}
-              data-tooltip={c.label}
+              data-tooltip={label}
               data-tooltip-command={viewContainerToggleCommand(c.id)}
-              aria-label={c.label}
+              aria-label={label}
               data-testid={`view-container-tab-${c.id}`}
               draggable
               onDragStart={(e) => {
@@ -177,7 +181,7 @@ export function PaneCompositeHeader({ mode, location, partId, activeContainer, o
               {Icon ? (
                 <Icon size={17} strokeWidth={1.75} aria-hidden="true" />
               ) : (
-                <span className={styles['tabFallback']}>{c.label.slice(0, 2)}</span>
+                <span className={styles['tabFallback']}>{label.slice(0, 2)}</span>
               )}
             </button>
           )

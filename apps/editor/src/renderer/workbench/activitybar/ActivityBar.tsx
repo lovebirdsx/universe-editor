@@ -17,6 +17,7 @@ import { viewContainerToggleCommand } from '../../services/views/viewContainerTo
 import { usePartContainer } from '../usePartContainer.js'
 import { resolveActivityIcon } from './icon-map.js'
 import { resolveContainerIconName } from '../icons/resolveContainerIcon.js'
+import { resolveContainerLabel } from '../../services/views/resolveContainerLabel.js'
 import styles from './ActivityBar.module.css'
 
 interface ActivityBarItemProps {
@@ -54,6 +55,7 @@ function ActivityBarItem({
   const viewDescriptors = useViewDescriptors()
   const badge = useObservable(activityService.getBadge(descriptor.id))
   const Icon = resolveActivityIcon(resolveContainerIconName(descriptor, viewDescriptors))
+  const label = resolveContainerLabel(descriptor, viewDescriptors)
 
   const className = [
     styles['item'],
@@ -79,9 +81,9 @@ function ActivityBarItem({
       onDragOver={onDragOver}
       onDragLeave={onDragLeave}
       onDrop={onDrop}
-      data-tooltip={descriptor.label}
+      data-tooltip={label}
       data-tooltip-command={viewContainerToggleCommand(descriptor.id)}
-      aria-label={descriptor.label}
+      aria-label={label}
       aria-pressed={isActive}
       data-testid={`activitybar-item-${descriptor.id}`}
     >

@@ -55,7 +55,7 @@ export class BuiltInViewContainersContribution
       ViewContainerRegistry.registerViewContainer({
         id: 'workbench.view.sessionChanges',
         label: localize('viewContainer.sessionChanges', 'Session Changes'),
-        icon: 'diff',
+        icon: 'git-compare',
         order: 4,
         location: ViewContainerLocation.SideBar,
       }),

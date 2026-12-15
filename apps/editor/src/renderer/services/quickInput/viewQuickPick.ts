@@ -13,6 +13,7 @@ import type {
   IViewDescriptorService,
 } from '@universe-editor/platform'
 import { encodeViewPickId } from '../editor/RecentTargetsService.js'
+import { resolveContainerLabel } from '../views/resolveContainerLabel.js'
 
 /**
  * `name` and `icon` come from the static descriptor (the runtime layer only
@@ -31,7 +32,7 @@ export function createViewPickItem(
     id: encodeViewPickId(descriptor.id),
     label: descriptor.name,
     removable: false,
-    ...(container ? { description: container.label } : {}),
+    ...(container ? { description: resolveContainerLabel(container, viewDescriptors) } : {}),
     ...(iconId ? { iconId } : {}),
   }
 }

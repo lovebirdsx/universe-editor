@@ -114,7 +114,7 @@ export class BuiltInViewsContribution extends Disposable implements IWorkbenchCo
           id: SESSION_CHANGES_VIEW_ID,
           name: localize('view.sessionChanges', 'Session Changes'),
           containerId: 'workbench.view.sessionChanges',
-          icon: 'diff',
+          icon: 'git-compare',
           order: 1,
         },
         SessionChangesView,

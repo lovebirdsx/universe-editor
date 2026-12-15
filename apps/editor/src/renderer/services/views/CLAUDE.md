@@ -85,7 +85,7 @@ HTML5 DnD 的 **dragover 阶段读不到 `dataTransfer` payload**（只在 drop 
 - **改持久化内容**：布局字段改 `PersistedCustomizations`（GLOBAL）；per-view 字段改 `PersistedViewStates`（WORKSPACE）→ 序列化往返 → 单测加 round-trip。
 - **改 view 移动命令交互**：`actions/viewActions.ts`（QuickPick 流程）；标题栏 action 拿 viewId 看 `ViewTitleActions.tsx` 的 context key 传参。
 - **某 view 不该被拖走**：注册描述符设 `canMoveView: false`（静态层），UI 的 `draggable` 与命令目标过滤都已尊重它。
-- **生成容器图标不对**：`workbench/activitybar/icon-map.ts`（`window: AppWindow`）/ `icons/icon-map.ts`。
+- **生成容器名/图标**：`resolveContainerLabel.ts`（首 view 名）/ `resolveContainerIcon.ts`（首 view 图标）。
 
 ## 尺寸持久化与折叠语义（对标 VSCode SplitView）
 

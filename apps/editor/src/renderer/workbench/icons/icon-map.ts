@@ -64,6 +64,7 @@ import {
   FolderTree,
   GitBranch,
   GitBranchPlus,
+  GitCompare,
   GitGraph,
   GitMerge,
   History,
@@ -111,6 +112,7 @@ const ICON_MAP: Record<string, LucideIcon> = {
   refresh: RefreshCw,
   // SCM / Git actions and view controls.
   'git-commit': Check,
+  'git-compare': GitCompare,
   'git-graph': GitGraph,
   history: History,
   add: Plus,

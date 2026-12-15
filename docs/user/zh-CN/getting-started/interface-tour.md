@@ -36,7 +36,7 @@ Universe Editor 的界面由六块区域组成：最左的活动栏、其右的�
   - **资源管理器**（图标 `files`）：工作区的文件树，浏览和打开文件。
   - **搜索**（图标 `search`）：在整个工作区里全局搜索与替换文本。
   - **源代码管理（SCM）**（图标 `source-control`）：Git 集成，管理提交、分支等。活动栏图标显示的容器名是英文 "SCM"，视图标题为"源代码管理"。
-  - **会话更改**（图标 `diff`）：某次 AI [Agent 会话](../reference/glossary.md#会话agent-会话)产生的文件改动，逐文件可看[差异](../reference/glossary.md#差异--diff)。
+  - **会话更改**（图标 `git-compare`）：某次 AI [Agent 会话](../reference/glossary.md#会话agent-会话)产生的文件改动，逐文件可看[差异](../reference/glossary.md#差异--diff)。
 
 <!-- 截图：主侧边栏展开资源管理器状态 -->
 
