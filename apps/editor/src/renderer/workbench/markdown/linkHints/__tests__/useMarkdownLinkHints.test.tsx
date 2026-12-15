@@ -451,3 +451,220 @@ describe('useMarkdownLinkHints — input guards', () => {
     expect(clicks).toHaveLength(0)
   })
 })
+
+describe('useMarkdownLinkHints — re-anchor on content changes', () => {
+  function setup(initialSignature = 0) {
+    const win = new Window()
+    const doc = win.document as unknown as Document
+    const rootRef: { current: HTMLElement | null } = { current: null }
+    const { result, rerender } = renderHook(
+      ({ signature }: { signature: number }) => useMarkdownLinkHints(rootRef, signature),
+      { initialProps: { signature: initialSignature }, container: doc.body },
+    )
+    const root = doc.createElement('div') as HTMLElement
+    root.getBoundingClientRect = () => rect(0, 0, 1000, 1000)
+    doc.body.appendChild(root)
+    rootRef.current = root
+    const addAnchor = (name: string, bounds: () => DOMRect): HTMLAnchorElement => {
+      const anchor = doc.createElement('a')
+      anchor.setAttribute('href', `https://example.com/${name}`)
+      anchor.getBoundingClientRect = bounds
+      root.appendChild(anchor)
+      return anchor
+    }
+    return { win, doc, root, rootRef, result, rerender, addAnchor }
+  }
+
+  it('repositions surviving markers and keeps their labels and keys', () => {
+    const { result, rerender, addAnchor } = setup()
+    let top = 10
+    let left = 10
+    const anchor = addAnchor('a', () => rect(top, left, 100, top + 20))
+    act(() => result.current.show('default'))
+    const before = result.current.markers[0]!
+    const label = before.label
+    const keys = before.keys
+    expect(before.top).toBe(10)
+    expect(before.left).toBe(10)
+
+    top = 40
+    left = 30
+    rerender({ signature: 1 })
+    const after = result.current.markers[0]!
+    expect(after.el).toBe(anchor)
+    expect(after.top).toBe(40)
+    expect(after.left).toBe(30)
+    expect(after.label).toBe(label)
+    expect(after.keys).toBe(keys)
+  })
+
+  it('keeps the marker array reference when nothing moved', () => {
+    const { result, rerender, addAnchor } = setup()
+    addAnchor('a', () => rect(10, 10, 100, 20))
+    act(() => result.current.show('default'))
+    const markers = result.current.markers
+
+    rerender({ signature: 1 })
+    expect(result.current.markers).toBe(markers)
+  })
+
+  it('drops detached, collapsed, disabled and off-view targets', () => {
+    const { result, rerender, addAnchor } = setup()
+    const stay = addAnchor('stay', () => rect(10, 10, 100, 20))
+    const detached = addAnchor('detached', () => rect(30, 10, 100, 40))
+    let zeroWidth = false
+    addAnchor('zero', () => (zeroWidth ? rect(50, 10, 10, 60) : rect(50, 10, 100, 60)))
+    let offView = false
+    addAnchor('off', () => (offView ? rect(2000, 10, 2100, 2020) : rect(70, 10, 100, 80)))
+    const disabled = addAnchor('disabled', () => rect(90, 10, 100, 100))
+    act(() => result.current.show('default'))
+    expect(result.current.markers).toHaveLength(5)
+
+    detached.remove()
+    zeroWidth = true
+    offView = true
+    ;(disabled as unknown as { disabled: boolean }).disabled = true
+    rerender({ signature: 1 })
+    expect(result.current.active).toBe(true)
+    expect(result.current.markers).toHaveLength(1)
+    expect(result.current.markers[0]!.el).toBe(stay)
+
+    stay.remove()
+    rerender({ signature: 2 })
+    expect(result.current.active).toBe(false)
+  })
+
+  it('clamps repositioned markers to the new viewport of their extra root', () => {
+    const win = new Window()
+    const doc = win.document as unknown as Document
+    const rootRef: { current: HTMLElement | null } = { current: null }
+    const extraRef: { current: HTMLElement | null } = { current: null }
+    const { result, rerender } = renderHook(
+      ({ signature }: { signature: number }) =>
+        useMarkdownLinkHints(rootRef, signature, [extraRef]),
+      { initialProps: { signature: 0 }, container: doc.body },
+    )
+    const scrollRoot = doc.createElement('div') as HTMLElement
+    scrollRoot.getBoundingClientRect = () => rect(100, 0, 500, 600)
+    const pinned = doc.createElement('div') as HTMLElement
+    let pinnedTop = 0
+    pinned.getBoundingClientRect = () => rect(pinnedTop, 0, 500, pinnedTop + 80)
+    doc.body.append(scrollRoot, pinned)
+    rootRef.current = scrollRoot
+    extraRef.current = pinned
+
+    let anchorTop = 10
+    const anchor = doc.createElement('a')
+    anchor.setAttribute('href', 'https://example.com/pinned')
+    anchor.getBoundingClientRect = () => rect(anchorTop, 20, 120, anchorTop + 10)
+    pinned.appendChild(anchor)
+
+    act(() => result.current.show('default'))
+    expect(result.current.markers[0]!.top).toBe(10)
+
+    pinnedTop = 400
+    anchorTop = 395
+    rerender({ signature: 1 })
+    const marker = result.current.markers[0]!
+    expect(marker.top).toBe(400)
+    expect(marker.left).toBe(20)
+  })
+
+  it('preserves the typed prefix and the full marker set across re-anchor', () => {
+    const { win, doc, result, rerender, addAnchor } = setup()
+    const anchors: HTMLAnchorElement[] = []
+    for (let i = 0; i < 10; i++) {
+      anchors.push(addAnchor(`a${i}`, () => rect(10 + i * 20, 10, 100, 25 + i * 20)))
+    }
+    act(() => result.current.show('default'))
+    const labels = result.current.markers.map((marker) => marker.label)
+    expect(labels).toHaveLength(10)
+    const counts = new Map<string, number>()
+    for (const label of labels) {
+      const first = label.charAt(0)
+      counts.set(first, (counts.get(first) ?? 0) + 1)
+    }
+    const prefix = [...counts].find(([, count]) => count >= 2)![0]
+    const matched = labels.map((label) => label.startsWith(prefix))
+    const nonMatchIdx = matched.indexOf(false)
+    expect(nonMatchIdx).toBeGreaterThanOrEqual(0)
+
+    press(win, doc, prefix)
+    expect(result.current.active).toBe(true)
+    expect(result.current.typed).toBe(prefix)
+    expect(result.current.markers).toHaveLength(counts.get(prefix)!)
+
+    // Move an anchor hidden by the prefix filter: re-anchor must still update it
+    // because it walks the full set, and Backspace must bring it back.
+    ;(anchors[nonMatchIdx] as HTMLAnchorElement).getBoundingClientRect = () =>
+      rect(300, 10, 400, 320)
+    rerender({ signature: 1 })
+    expect(result.current.typed).toBe(prefix)
+    expect(result.current.markers).toHaveLength(counts.get(prefix)!)
+
+    press(win, doc, 'Backspace')
+    expect(result.current.typed).toBe('')
+    // Re-anchor again to re-display the full set: a move after Backspace must
+    // bring back the targets that were hidden by the prefix filter, including
+    // the one that moved while it was filtered out.
+    const moveIdx = nonMatchIdx === 0 ? 1 : 0
+    anchors[moveIdx]!.getBoundingClientRect = () => rect(400, 10, 500, 420)
+    rerender({ signature: 2 })
+    expect(result.current.markers).toHaveLength(10)
+    const moved = result.current.markers.find((m) => m.el === anchors[nonMatchIdx])
+    expect(moved?.top).toBe(300)
+  })
+
+  it('hides when a content change leaves no marker matching the typed prefix', () => {
+    const { win, doc, result, rerender, addAnchor } = setup()
+    const anchors: HTMLAnchorElement[] = []
+    for (let i = 0; i < 10; i++) {
+      anchors.push(addAnchor(`a${i}`, () => rect(10 + i * 20, 10, 100, 25 + i * 20)))
+    }
+    act(() => result.current.show('default'))
+    const labels = result.current.markers.map((marker) => marker.label)
+    const counts = new Map<string, number>()
+    for (const label of labels) {
+      const first = label.charAt(0)
+      counts.set(first, (counts.get(first) ?? 0) + 1)
+    }
+    const prefix = [...counts].find(([, count]) => count >= 2)![0]
+    press(win, doc, prefix)
+    const matchedIdx = labels
+      .map((label, idx) => (label.startsWith(prefix) ? idx : -1))
+      .filter((idx) => idx >= 0)
+
+    for (const idx of matchedIdx) anchors[idx]!.remove()
+    rerender({ signature: 1 })
+    expect(result.current.active).toBe(false)
+    expect(result.current.typed).toBe('')
+  })
+
+  it('does not open hints when the signature changes while inactive', () => {
+    const { result, rerender, addAnchor } = setup()
+    addAnchor('a', () => rect(10, 10, 100, 20))
+    rerender({ signature: 1 })
+    expect(result.current.active).toBe(false)
+    expect(result.current.markers).toHaveLength(0)
+  })
+
+  it('still dismisses on scroll, wheel, resize and blur after re-anchor', () => {
+    const { win, root, result, rerender, addAnchor } = setup()
+    addAnchor('a', () => rect(10, 10, 100, 20))
+    const events = [
+      () => root.dispatchEvent(new win.Event('scroll') as unknown as Event),
+      () => root.dispatchEvent(new win.Event('wheel') as unknown as Event),
+      () => win.dispatchEvent(new win.Event('resize')),
+      () => win.dispatchEvent(new win.Event('blur')),
+    ]
+    for (const [i, fire] of events.entries()) {
+      act(() => result.current.show('default'))
+      rerender({ signature: i + 1 })
+      expect(result.current.active).toBe(true)
+      act(() => {
+        fire()
+      })
+      expect(result.current.active).toBe(false)
+    }
+  })
+})

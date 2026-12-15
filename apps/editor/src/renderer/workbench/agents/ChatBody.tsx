@@ -791,6 +791,11 @@ function ChatScroll({
   })
   const linkHintsRef = useRef(linkHints)
   linkHintsRef.current = linkHints
+  // While hints are showing, auto-follow would scroll the links out from under
+  // their labels (and the scroll event would dismiss them); observers read this
+  // ref instead of re-binding when hint mode toggles.
+  const linkHintsActiveRef = useRef(false)
+  linkHintsActiveRef.current = linkHints.active
 
   const saved = AcpChatViewStateCache.load(viewKey)
   const stickRef = useRef(saved?.stuck ?? true)
@@ -1460,6 +1465,17 @@ function ChatScroll({
     step()
   }, [])
 
+  // Stop any in-flight auto-pin / convergence scroll as soon as hint mode opens,
+  // before the next frame can move scrollTop and dismiss the labels.
+  useLayoutEffect(() => {
+    if (!linkHints.active) return
+    if (bottomRafRef.current !== undefined) {
+      cancelOwnerFrame(bottomRafRef.current)
+      bottomRafRef.current = undefined
+    }
+    activeScrollStopRef.current?.()
+  }, [linkHints.active])
+
   // A narrower column reflows every wrapped line, so the content grows without
   // any new content arriving. Chasing the bottom here would yank the reader —
   // and in virtual mode the taller rows are measured across several observer
@@ -1729,9 +1745,17 @@ function ChatScroll({
   // line is likewise a sibling of the observed timeline element.
   useEffect(() => {
     if (restoringRef.current) return
+    if (linkHints.active) return
     if (!stickRef.current) return
     scrollToBottomStable()
-  }, [displayTimeline.length, tailSignature, hiddenActivity, status, scrollToBottomStable])
+  }, [
+    displayTimeline.length,
+    tailSignature,
+    hiddenActivity,
+    status,
+    scrollToBottomStable,
+    linkHints.active,
+  ])
 
   // Re-pin when chatBody clientHeight shrinks (e.g. PermissionCard /
   // ElicitationCard appears, or the PromptInput textarea grows via
@@ -1756,10 +1780,12 @@ function ChatScroll({
           const h = el.clientHeight
           if (widthShrank) {
             prevHeight = h
-            dropStickForLayoutReflow()
+            if (!linkHintsActiveRef.current) dropStickForLayoutReflow()
             return
           }
-          if (h < prevHeight && stickRef.current) scrollToBottomStable()
+          if (h < prevHeight && stickRef.current && !linkHintsActiveRef.current) {
+            scrollToBottomStable()
+          }
           prevHeight = h
         })
       : null
@@ -1801,13 +1827,20 @@ function ChatScroll({
             // Re-base so the deferred measurement growth compares against the
             // post-reflow height, then stop following the bottom.
             prevHeight = h
-            dropStickForLayoutReflow()
+            if (!linkHintsActiveRef.current) dropStickForLayoutReflow()
             return
           }
           // Only chase growth, and only while pinned — a shrink or an out-of-view
           // change must not yank a user who has scrolled up. restoringRef guards the
           // restore window, which drives scrollTop by hand.
-          if (h > prevHeight && stickRef.current && !restoringRef.current) scrollToBottomStable()
+          if (
+            h > prevHeight &&
+            stickRef.current &&
+            !restoringRef.current &&
+            !linkHintsActiveRef.current
+          ) {
+            scrollToBottomStable()
+          }
           prevHeight = h
         })
       : null

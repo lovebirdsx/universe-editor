@@ -155,14 +155,17 @@ describe('useMarkdownLinkHintsHost', () => {
     expect(contextKeys.get('markdownPreviewLinkHintsVisible')).toBe(false)
   })
 
-  it('dismisses live hints when the content signature changes', () => {
-    const { root, state, rerender } = setup(0)
+  it('keeps live hints when the content signature changes', () => {
+    const { contextKeys, root, state, rerender } = setup(0)
     focusIn(root)
     act(() => MarkdownPreviewRegistry.getActive()!.showLinkHints('default'))
     expect(state().linkHints.active).toBe(true)
+    const markers = state().linkHints.markers
 
     rerender(1)
-    expect(state().linkHints.active).toBe(false)
+    expect(state().linkHints.active).toBe(true)
+    expect(state().linkHints.markers).toEqual(markers)
+    expect(contextKeys.get('markdownPreviewLinkHintsVisible')).toBe(true)
   })
 
   it('treats an extra target root as part of the focus surface', () => {

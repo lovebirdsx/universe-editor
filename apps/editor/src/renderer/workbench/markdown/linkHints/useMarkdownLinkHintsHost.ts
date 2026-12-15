@@ -38,7 +38,8 @@ export interface MarkdownLinkHintsHostOptions<T extends HTMLElement> {
   readonly extraRootRefs?: readonly MutableRefObject<HTMLElement | null>[]
   /** Unique registry key for this surface (session id, extension id, …). */
   readonly registryUri: URI
-  /** Changes whenever the rendered content changes (dismisses stale hints). */
+  /** Changes whenever the rendered content changes; live hints re-anchor to
+   *  their surviving targets instead of dismissing. */
   readonly contentSignature?: unknown
 }
 

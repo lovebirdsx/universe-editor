@@ -868,6 +868,138 @@ describe('ChatBody — link hints include the pinned first user message', () => 
   })
 })
 
+describe('ChatBody — link hints survive streaming updates', () => {
+  const RealRO = globalThis.ResizeObserver
+
+  afterEach(() => {
+    globalThis.ResizeObserver = RealRO
+    FakeResizeObserver.instances = []
+  })
+
+  function rect(top: number, left: number, right: number, bottom: number): DOMRect {
+    return {
+      x: left,
+      y: top,
+      top,
+      left,
+      right,
+      bottom,
+      width: right - left,
+      height: bottom - top,
+      toJSON: () => ({}),
+    } as DOMRect
+  }
+
+  function renderRunningChat() {
+    globalThis.ResizeObserver = FakeResizeObserver as unknown as typeof ResizeObserver
+    const items: readonly TimelineItem[] = [
+      {
+        kind: 'message',
+        id: 'a',
+        message: makeMessage('a', 'see [docs](https://example.com/docs)'),
+      },
+      { kind: 'message', id: 'b', message: makeMessage('b', 'working') },
+    ]
+    const session = makeSession('s-hints-running', items, { status: 'running' })
+    const view = renderChat(session)
+    const scroll = scrollEl(view.container)
+    const content = view.container.querySelector<HTMLElement>('[data-testid="acp-timeline"]')!
+    Object.defineProperty(scroll, 'scrollHeight', { value: 2000, configurable: true })
+    Object.defineProperty(scroll, 'clientHeight', { value: 300, configurable: true })
+    scroll.scrollTop = 2000
+    act(() => {
+      fireEvent.scroll(scroll)
+    })
+    stubRect(scroll, 800, 300)
+    const link = view.container.querySelector<HTMLAnchorElement>(
+      'a[href="https://example.com/docs"]',
+    )!
+    expect(link).not.toBeNull()
+    link.getBoundingClientRect = () => rect(10, 10, 120, 22)
+    return { ...view, session, items, scroll, content, link }
+  }
+
+  function showHints(container: HTMLElement): void {
+    act(() => {
+      fireEvent.click(slotEl(container, 'm:a'))
+    })
+    const surface = getActiveVimSurface(document)
+    expect(surface).toBeDefined()
+    act(() => surface!.surface.actions.showLinkHints?.('default'))
+  }
+
+  function hintCount(container: HTMLElement): number {
+    return container.querySelectorAll('[data-testid="md-link-hint"]').length
+  }
+
+  function pushTail(session: IAcpSession, items: readonly TimelineItem[], text: string): void {
+    const timeline = session.timeline as ISettableObservable<readonly TimelineItem[]>
+    act(() => {
+      timeline.set(
+        [items[0]!, { kind: 'message', id: 'b', message: makeMessage('b', text) }],
+        undefined,
+      )
+    })
+  }
+
+  function pressEscape(): void {
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    })
+  }
+
+  it('keeps hints and the scroll position while the tail streams', () => {
+    const { container, session, items, scroll, content } = renderRunningChat()
+    showHints(container)
+    expect(hintCount(container)).toBe(1)
+
+    pushTail(session, items, 'working and the tail keeps growing')
+    expect(hintCount(container)).toBe(1)
+
+    Object.defineProperty(scroll, 'scrollHeight', { value: 2300, configurable: true })
+    stubRectHeight(content, 2300)
+    fireObservers(content)
+    expect(hintCount(container)).toBe(1)
+    expect(scroll.scrollTop).toBe(2000)
+  })
+
+  it('catches up to the bottom when hints close while still following', () => {
+    const { container, session, items, scroll } = renderRunningChat()
+    showHints(container)
+    pushTail(session, items, 'working and the tail keeps growing')
+    Object.defineProperty(scroll, 'scrollHeight', { value: 2300, configurable: true })
+    expect(scroll.scrollTop).toBe(2000)
+
+    pressEscape()
+    expect(hintCount(container)).toBe(0)
+    expect(scroll.scrollTop).toBe(2300)
+  })
+
+  it('lets a user scroll dismiss hints without snapping back', () => {
+    const { container, scroll } = renderRunningChat()
+    showHints(container)
+    act(() => {
+      scroll.scrollTop = 500
+      fireEvent.scroll(scroll)
+    })
+    expect(hintCount(container)).toBe(0)
+    expect(scroll.scrollTop).toBe(500)
+  })
+
+  it('does not drop the follow state when the column narrows during hints', () => {
+    const { container, scroll, content } = renderRunningChat()
+    showHints(container)
+    stubRectHeight(content, 0)
+    fireObservers(content)
+    stubRect(scroll, 450, 300)
+    fireObservers(content)
+    Object.defineProperty(scroll, 'scrollHeight', { value: 2300, configurable: true })
+
+    pressEscape()
+    expect(scroll.scrollTop).toBe(2300)
+  })
+})
+
 describe('ChatBody — focus surface survives an editor tab round trip', () => {
   const items: readonly TimelineItem[] = [
     { kind: 'message', id: 'a', message: makeMessage('a', 'first') },

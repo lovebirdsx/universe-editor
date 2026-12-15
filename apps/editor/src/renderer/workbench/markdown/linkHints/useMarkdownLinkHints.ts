@@ -16,7 +16,14 @@
  *  instead of reaching the page.
  *--------------------------------------------------------------------------------------------*/
 
-import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type MutableRefObject,
+} from 'react'
 import { isElementLike } from '@universe-editor/workbench-ui'
 import type { OpenTarget } from '../../../services/editor/openTarget.js'
 import { dismissLinkDetails } from '../../linkDetails/linkDetailsEvents.js'
@@ -31,6 +38,11 @@ export interface LinkHintMarker {
   readonly left: number
   readonly top: number
   readonly el: HTMLElement
+}
+
+interface MarkerRecord {
+  readonly marker: LinkHintMarker
+  readonly root: HTMLElement
 }
 
 export interface MarkdownLinkHintsState {
@@ -64,6 +76,23 @@ function isDisabled(el: HTMLElement): boolean {
   return (el as unknown as { disabled?: unknown }).disabled === true
 }
 
+function isRectVisible(rect: DOMRect, viewport: DOMRect): boolean {
+  if (rect.width <= 0 || rect.height <= 0) return false
+  return (
+    rect.bottom > viewport.top &&
+    rect.top < viewport.bottom &&
+    rect.right > viewport.left &&
+    rect.left < viewport.right
+  )
+}
+
+function clampToViewport(rect: DOMRect, viewport: DOMRect): { left: number; top: number } {
+  return {
+    left: Math.max(rect.left, viewport.left),
+    top: Math.max(rect.top, viewport.top),
+  }
+}
+
 function collectHintTargetsIn(root: HTMLElement, containerRect: DOMRect): HintTarget[] {
   const candidates: HintTarget[] = []
   for (const node of root.querySelectorAll(HINT_TARGET_SELECTOR)) {
@@ -74,17 +103,7 @@ function collectHintTargetsIn(root: HTMLElement, containerRect: DOMRect): HintTa
     // A `[data-hint-keys]` node with no usable key is not a target; an anchor
     // without the attribute is.
     if (el.hasAttribute('data-hint-keys') && keys === undefined) continue
-    const r = el.getBoundingClientRect()
-    if (r.width <= 0 || r.height <= 0) continue
-    // Keep only targets whose box intersects the visible scroll viewport.
-    if (
-      r.bottom <= containerRect.top ||
-      r.top >= containerRect.bottom ||
-      r.right <= containerRect.left ||
-      r.left >= containerRect.right
-    ) {
-      continue
-    }
+    if (!isRectVisible(el.getBoundingClientRect(), containerRect)) continue
     candidates.push({ el, keys })
   }
   return selectActionTargets(root, candidates)
@@ -97,6 +116,7 @@ export function collectHintTargets(root: HTMLElement): HintTarget[] {
 }
 
 interface HintTargetGroup {
+  readonly root: HTMLElement
   readonly viewportRect: DOMRect
   readonly targets: HintTarget[]
 }
@@ -192,8 +212,9 @@ function isInsideForeignRendererDialog(
 
 export function useMarkdownLinkHints<T extends HTMLElement>(
   rootRef: MutableRefObject<T | null>,
-  /** Changes whenever the rendered content changes; hints dismiss so stale
-   *  labels never point at links that moved or disappeared (streaming chat). */
+  /** Changes whenever the rendered content changes; live hints re-anchor to
+   *  their surviving targets instead of dismissing (streaming chat content
+   *  grows below them). */
   contentSignature?: unknown,
   /** Extra visible regions whose anchors join the same hint pass (e.g. a pinned
    *  bar rendered outside the scroll container). Each region clips its own
@@ -209,7 +230,7 @@ export function useMarkdownLinkHints<T extends HTMLElement>(
 
   // Mirror render state into refs so the capture-phase listener (registered once
   // per activation) always reads current values without re-subscribing.
-  const allMarkersRef = useRef<readonly LinkHintMarker[]>([])
+  const allMarkersRef = useRef<readonly MarkerRecord[]>([])
   const typedRef = useRef('')
   const openTargetRef = useRef<OpenTarget>('default')
   const activeRef = useRef(false)
@@ -230,7 +251,11 @@ export function useMarkdownLinkHints<T extends HTMLElement>(
       const groups: HintTargetGroup[] = resolveTargetRoots(root, extraRootRefsRef.current).map(
         (targetRoot) => {
           const viewportRect = targetRoot.getBoundingClientRect()
-          return { viewportRect, targets: collectHintTargetsIn(targetRoot, viewportRect) }
+          return {
+            root: targetRoot,
+            viewportRect,
+            targets: collectHintTargetsIn(targetRoot, viewportRect),
+          }
         },
       )
       const targets = groups.flatMap((group) => group.targets)
@@ -240,6 +265,7 @@ export function useMarkdownLinkHints<T extends HTMLElement>(
       const labels = generateHintLabels(linkCount, DEFAULT_HINT_CHARS)
       let linkIndex = 0
       const next: LinkHintMarker[] = []
+      const records: MarkerRecord[] = []
       for (const group of groups) {
         for (const target of group.targets) {
           const keys =
@@ -249,18 +275,23 @@ export function useMarkdownLinkHints<T extends HTMLElement>(
               return label.length > 0 ? [label] : []
             })()
           if (keys.length === 0) continue
-          const r = target.el.getBoundingClientRect()
-          next.push({
+          const { left, top } = clampToViewport(
+            target.el.getBoundingClientRect(),
+            group.viewportRect,
+          )
+          const marker: LinkHintMarker = {
             label: keys[0]!,
             keys,
-            left: Math.max(r.left, group.viewportRect.left),
-            top: Math.max(r.top, group.viewportRect.top),
+            left,
+            top,
             el: target.el,
-          })
+          }
+          next.push(marker)
+          records.push({ marker, root: group.root })
         }
       }
       openTargetRef.current = target
-      allMarkersRef.current = next
+      allMarkersRef.current = records
       typedRef.current = ''
       setMarkers(next)
       setTyped('')
@@ -269,11 +300,53 @@ export function useMarkdownLinkHints<T extends HTMLElement>(
     [rootRef],
   )
 
-  // Content can change while hints are showing (streaming chat, virtualized
-  // rows). The labels are viewport snapshots, so a change invalidates them.
-  useEffect(() => {
-    if (activeRef.current) hide()
-  }, [contentSignature, hide])
+  // Content changes while hints are showing (streaming chat, virtualized rows).
+  // Re-anchor the surviving targets instead of dismissing: their labels stay
+  // valid as long as the elements still exist in their root's viewport.
+  const reanchor = useCallback(() => {
+    const records = allMarkersRef.current
+    if (records.length === 0) return
+    const nextRecords: MarkerRecord[] = []
+    let positionsChanged = false
+    for (const record of records) {
+      const { marker, root } = record
+      if (!root.isConnected || !marker.el.isConnected) continue
+      if (isDisabled(marker.el)) continue
+      const viewportRect = root.getBoundingClientRect()
+      const elRect = marker.el.getBoundingClientRect()
+      if (!isRectVisible(elRect, viewportRect)) continue
+      const { left, top } = clampToViewport(elRect, viewportRect)
+      if (left === marker.left && top === marker.top) {
+        nextRecords.push(record)
+        continue
+      }
+      positionsChanged = true
+      nextRecords.push({ root, marker: { ...marker, left, top } })
+    }
+    if (nextRecords.length === 0) {
+      hide()
+      return
+    }
+    const dropped = nextRecords.length !== records.length
+    allMarkersRef.current = nextRecords
+    const prefix = typedRef.current
+    const nextVisible =
+      prefix.length === 0
+        ? nextRecords.map((record) => record.marker)
+        : nextRecords
+            .filter((record) => record.marker.keys.some((key) => key.startsWith(prefix)))
+            .map((record) => record.marker)
+    if (prefix.length > 0 && nextVisible.length === 0) {
+      hide()
+      return
+    }
+    if (!dropped && !positionsChanged) return
+    setMarkers(nextVisible)
+  }, [hide])
+
+  useLayoutEffect(() => {
+    if (activeRef.current) reanchor()
+  }, [contentSignature, reanchor])
 
   // Let the inline Mermaid toolbar stay visible while its keys are on show.
   useEffect(() => {
@@ -316,9 +389,9 @@ export function useMarkdownLinkHints<T extends HTMLElement>(
       if (e.key.length !== 1 || e.ctrlKey || e.metaKey || e.altKey) return
       const ch = e.key.toLowerCase()
       const next = typedRef.current + ch
-      const matches = allMarkersRef.current.filter((m) =>
-        m.keys.some((key) => key.startsWith(next)),
-      )
+      const matches = allMarkersRef.current
+        .map((record) => record.marker)
+        .filter((m) => m.keys.some((key) => key.startsWith(next)))
       if (matches.length === 0) {
         // A key outside the hint alphabet cancels the mode (vimium behaviour).
         e.preventDefault()
