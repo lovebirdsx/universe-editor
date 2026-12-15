@@ -102,4 +102,23 @@ describe('extractMermaidSymbolLabels', () => {
   it('does not scan fenced code or plain text', () => {
     expect(extractMermaidSymbolLabels('graph TD; A["EditorService"]').size).toBe(0)
   })
+
+  it('extracts inline backtick spans from sequence labels', () => {
+    const labels = extractMermaidSymbolLabels(
+      source([
+        'sequenceDiagram',
+        '  participant P as `HostDialogs`',
+        '  P->>S: 调用 `getShimContext` 后 `resume()` 结束',
+        '  Note over D: 按 `Binding` 身份匹配',
+      ]),
+    )
+    expect([...labels].sort()).toEqual(['Binding', 'HostDialogs', 'getShimContext', 'resume'])
+  })
+
+  it('extracts several spans on one sequence line', () => {
+    const labels = extractMermaidSymbolLabels(
+      source(['sequenceDiagram', '  A->>B: `Foo` and `Bar()`']),
+    )
+    expect([...labels].sort()).toEqual(['Bar', 'Foo'])
+  })
 })

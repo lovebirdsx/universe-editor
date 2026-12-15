@@ -2,13 +2,21 @@
  *  Copyright (c) Universe Editor Authors. All rights reserved.
  *  Mermaid reference links — turns file paths and backtick-marked symbol labels inside a
  *  rendered Mermaid SVG into anchors. Mermaid consumes the outer backticks as markdown-string
- *  delimiters, so symbol candidates are read from the diagram source and matched against the
- *  rendered label text; paths use the shared bare-path scanner. Anchors carry their target in
- *  data attributes (never in href) and are picked up by the existing link-hint system.
+ *  delimiters when its renderer supports markdown strings, so symbol candidates are read from
+ *  the diagram source and matched against the rendered label text; renderers that leave
+ *  backticks literal (sequenceDiagram) are handled by scanning the rendered text for code spans.
+ *  Paths use the shared bare-path scanner. Anchors carry their target in data attributes (never
+ *  in href) and are picked up by the existing link-hint system.
  *--------------------------------------------------------------------------------------------*/
 
 import { isElementLike } from '@universe-editor/workbench-ui'
-import { findFilePaths, type FilePathScanMatch } from '../../services/acp/filePathLink.js'
+import { scanInlineCodeSpans } from '@universe-editor/acp-view-model'
+import {
+  findFilePaths,
+  matchFullFilePath,
+  type FilePathMatch,
+  type FilePathScanMatch,
+} from '../../services/acp/filePathLink.js'
 import { parseSymbolReference } from '../../services/languageFeatures/symbolReference.js'
 
 export const MERMAID_LINK_ATTR = 'data-mermaid-link'
@@ -24,6 +32,8 @@ export type MermaidLinkTarget =
   | { readonly kind: 'symbol'; readonly symbol: string }
 
 export interface MermaidLinkifyOptions {
+  /** Whether symbol references are enabled for this surface. */
+  readonly symbolsEnabled: boolean
   /** Normalized symbol labels extracted from the diagram source. */
   readonly symbolLabels: ReadonlySet<string>
   readonly linkClass: string
@@ -49,14 +59,16 @@ const WRAPPABLE_TAGS = new Set([
   'small',
 ])
 const MAX_SYMBOL_CANDIDATES = 256
+const PATH_SCAN_OPTIONS = { allowBareFileLocation: true, allowBareFileName: true } as const
 // The shared `.mdLink` class supplies colour and hover underline; keep only the
 // cursor inline to override the viewport's grab cursor.
 const LINK_STYLE = 'cursor:pointer'
 
 /**
- * Extract symbol candidates from Mermaid source. Only whole-label markdown strings are
- * considered: `A["`EditorService`"]`. The inner text must be one identifier-like name;
- * prose labels cannot carry an inline code marker through Mermaid's renderer.
+ * Extract symbol candidates from Mermaid source. Mermaid-consumed markdown
+ * strings (`A["`EditorService`"]`) arrive in the DOM as a clean whole-label
+ * element; other renderers keep backticks literal and are linkified from the
+ * rendered text spans. Both forms read the same source spans as candidates.
  */
 export function extractMermaidSymbolLabels(code: string): ReadonlySet<string> {
   const labels = new Set<string>()
@@ -70,7 +82,8 @@ export function extractMermaidSymbolLabels(code: string): ReadonlySet<string> {
 
 /** Wrap symbol labels and bare file paths found under `root`. Idempotent. */
 export function linkifyMermaidContent(root: HTMLElement, options: MermaidLinkifyOptions): void {
-  if (options.symbolLabels.size > 0) linkifySymbols(root, options)
+  linkifyInlineCodeSpans(root, options)
+  if (options.symbolsEnabled) linkifySymbols(root, options)
   linkifyFilePaths(root, options)
 }
 
@@ -124,16 +137,7 @@ function collectMarkdownStrings(code: string): readonly string[] {
       continue
     }
     if (trimmed.startsWith('%%')) continue
-
-    let cursor = 0
-    while (cursor < line.length) {
-      const open = line.indexOf('`', cursor)
-      if (open === -1) break
-      const close = line.indexOf('`', open + 1)
-      if (close === -1) break
-      out.push(line.slice(open + 1, close).trim())
-      cursor = close + 1
-    }
+    for (const span of scanInlineCodeSpans(line)) out.push(span.text)
   }
   return out
 }
@@ -168,6 +172,80 @@ function stripWrappingEmphasis(text: string): string {
   return out
 }
 
+interface CodeSpanReplacement {
+  readonly start: number
+  readonly end: number
+  readonly anchor: Element
+}
+
+function linkifyInlineCodeSpans(root: HTMLElement, options: MermaidLinkifyOptions): void {
+  for (const text of collectTextNodes(root)) replaceCodeSpanTextNode(text, options)
+}
+
+function replaceCodeSpanTextNode(textNode: Text, options: MermaidLinkifyOptions): void {
+  const data = textNode.data
+  const spans = scanInlineCodeSpans(data)
+  if (spans.length === 0) return
+  const parent = textNode.parentElement
+  if (parent === null) return
+  const doc = textNode.ownerDocument
+  const svg = isSvgElement(parent)
+  const replacements: CodeSpanReplacement[] = []
+  for (const span of spans) {
+    const pathMatch = matchFullFilePath(span.text)
+    if (pathMatch !== null) {
+      replacements.push({
+        start: span.start,
+        end: span.end,
+        anchor: makeFileAnchor(pathMatch, options, doc, svg),
+      })
+      continue
+    }
+    if (!options.symbolsEnabled) continue
+    const reference = parseSymbolReference(span.text)
+    if (reference === undefined) continue
+    replacements.push({
+      start: span.start,
+      end: span.end,
+      anchor: makeSymbolAnchor(reference.full, span.text, options, doc, svg),
+    })
+  }
+  if (replacements.length === 0) return
+  const fragment = doc.createDocumentFragment()
+  let cursor = 0
+  for (const replacement of replacements) {
+    if (replacement.start > cursor) {
+      fragment.appendChild(doc.createTextNode(data.slice(cursor, replacement.start)))
+    }
+    fragment.appendChild(replacement.anchor)
+    cursor = replacement.end
+  }
+  if (cursor < data.length) fragment.appendChild(doc.createTextNode(data.slice(cursor)))
+  textNode.parentNode?.replaceChild(fragment, textNode)
+}
+
+function makeSymbolAnchor(
+  symbol: string,
+  displayText: string,
+  options: MermaidLinkifyOptions,
+  doc: Document,
+  svg: boolean,
+): Element {
+  const anchor = svg ? doc.createElementNS(SVG_NS, 'a') : doc.createElement('a')
+  if (svg) {
+    const span = doc.createElementNS(SVG_NS, 'tspan')
+    span.textContent = displayText
+    anchor.appendChild(span)
+  } else {
+    anchor.textContent = displayText
+  }
+  applyLinkAttributes(anchor, 'symbol', options)
+  anchor.setAttribute('data-symbol', symbol)
+  anchor.setAttribute('data-testid', 'mermaid-symbol-link')
+  anchor.setAttribute('title', options.symbolTitle?.(symbol) ?? symbol)
+  return anchor
+}
+
 function linkifySymbols(root: HTMLElement, options: MermaidLinkifyOptions): void {
   const visit = (element: Element): void => {
     for (const child of Array.from(element.children)) visit(child)
@@ -199,8 +277,11 @@ function wrapSymbol(element: Element, symbol: string, options: MermaidLinkifyOpt
 }
 
 function linkifyFilePaths(root: HTMLElement, options: MermaidLinkifyOptions): void {
-  const doc = root.ownerDocument
-  const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+  for (const text of collectTextNodes(root)) replacePathTextNode(text, options)
+}
+
+function collectTextNodes(root: HTMLElement): readonly Text[] {
+  const walker = root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_TEXT)
   const textNodes: Text[] = []
   let node: Node | null
   while ((node = walker.nextNode()) !== null) {
@@ -210,7 +291,7 @@ function linkifyFilePaths(root: HTMLElement, options: MermaidLinkifyOptions): vo
     if (parent === null || parent.closest(SKIP_ANCESTOR_SELECTOR) !== null) continue
     textNodes.push(text)
   }
-  for (const text of textNodes) replacePathTextNode(text, options)
+  return textNodes
 }
 
 function replacePathTextNode(textNode: Text, options: MermaidLinkifyOptions): void {
@@ -218,10 +299,7 @@ function replacePathTextNode(textNode: Text, options: MermaidLinkifyOptions): vo
   // Mermaid labels are structured references, so allow the two bare-filename
   // forms the shared scanner keeps off by default: a name with a line/range
   // anywhere in the label, or a name that is the whole label text node.
-  const matches = findFilePaths(text, {
-    allowBareFileLocation: true,
-    allowBareFileName: true,
-  })
+  const matches = findFilePathsOutsideCodeSpans(text)
   if (matches.length === 0) return
   const parent = textNode.parentElement
   if (parent === null) return
@@ -239,8 +317,28 @@ function replacePathTextNode(textNode: Text, options: MermaidLinkifyOptions): vo
   textNode.parentNode?.replaceChild(fragment, textNode)
 }
 
+/** Skip code spans that were not consumed as links so a path is never cut out of them. */
+function findFilePathsOutsideCodeSpans(text: string): readonly FilePathScanMatch[] {
+  const spans = scanInlineCodeSpans(text)
+  if (spans.length === 0) return findFilePaths(text, PATH_SCAN_OPTIONS)
+  const matches: FilePathScanMatch[] = []
+  const scan = (start: number, end: number): void => {
+    if (end <= start) return
+    for (const match of findFilePaths(text.slice(start, end), PATH_SCAN_OPTIONS)) {
+      matches.push({ ...match, index: match.index + start, end: match.end + start })
+    }
+  }
+  let cursor = 0
+  for (const span of spans) {
+    scan(cursor, span.start)
+    cursor = span.end
+  }
+  scan(cursor, text.length)
+  return matches
+}
+
 function makeFileAnchor(
-  match: FilePathScanMatch,
+  match: FilePathMatch,
   options: MermaidLinkifyOptions,
   doc: Document,
   svg: boolean,

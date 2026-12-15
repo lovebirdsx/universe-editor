@@ -39,7 +39,13 @@ test.use({
       )
       writeFileSync(
         join(dir, 'src', 'editorService.ts'),
-        ['export class EditorService {', '  run(): void {}', '}', ''].join('\n'),
+        [
+          'export class EditorService {',
+          '  run(): void {}',
+          '  openDialog(): void {}',
+          '}',
+          '',
+        ].join('\n'),
       )
       writeFileSync(
         join(dir, 'diagram.md'),
@@ -53,11 +59,30 @@ test.use({
           '',
         ].join('\n'),
       )
+      writeFileSync(
+        join(dir, 'sequence.md'),
+        [
+          '# Mermaid sequence symbol',
+          '',
+          '```mermaid',
+          'sequenceDiagram',
+          '  participant P as `EditorService`',
+          '  P->>P: 调用 `openDialog()` 完成',
+          '  Note over P: 执行 `run` 结束',
+          '```',
+          '',
+        ].join('\n'),
+      )
     },
   },
 })
 
-async function openPreview(page: Page, workbench: WorkbenchPO, diagramPath: string): Promise<void> {
+async function openPreview(
+  page: Page,
+  workbench: WorkbenchPO,
+  diagramPath: string,
+  expectedSymbolLinks = 1,
+): Promise<void> {
   await page.evaluate((fsPath) => window.__E2E__!.openFileUri(fsPath), diagramPath)
   await expect
     .poll(() => workbench.getContextKey<string>('activeEditorLanguageId'), { timeout: 10_000 })
@@ -66,7 +91,7 @@ async function openPreview(page: Page, workbench: WorkbenchPO, diagramPath: stri
   await expect
     .poll(() => page.evaluate(() => window.__E2E__!.getActiveEditorTypeId()), { timeout: 5000 })
     .toBe('markdown.preview')
-  await expect(page.locator(SYMBOL_LINK)).toHaveCount(1, { timeout: 12_000 })
+  await expect(page.locator(SYMBOL_LINK)).toHaveCount(expectedSymbolLinks, { timeout: 12_000 })
 }
 
 async function waitForSymbolProvider(page: Page): Promise<void> {
@@ -123,6 +148,107 @@ test.describe('mermaid symbol links', () => {
     await expect(page.locator(OVERLAY)).toBeVisible()
     await expect(page.locator(`${OVERLAY_CONTENT} ${SYMBOL_LINK}`)).toHaveCount(1)
     await page.locator(`${OVERLAY_CONTENT} ${SYMBOL_LINK}`).click()
+    await expect(page.locator(OVERLAY)).toHaveCount(0)
+    await expect
+      .poll(() => page.evaluate(() => window.__E2E__!.getActiveEditorUri()), { timeout: 10_000 })
+      .toContain(SYMBOL_URI)
+  })
+
+  test('links inline symbols in sequence labels without breaking layout @p1', async ({
+    page,
+    workbench,
+    launchWorkspace,
+  }) => {
+    test.slow()
+    if (!launchWorkspace) throw new Error('workspaceSeeder must provide launchWorkspace')
+    await workbench.waitForRestored()
+
+    await page.evaluate(
+      (fsPath) => window.__E2E__!.openFileUri(fsPath),
+      launchWorkspace.file('src/editorService.ts'),
+    )
+    await expect
+      .poll(() => workbench.getContextKey<string>('activeEditorLanguageId'), { timeout: 30_000 })
+      .toBe('typescript')
+    await waitForSymbolProvider(page)
+
+    const diagramPath = launchWorkspace.file('sequence.md')
+    // Mermaid mirrors the participant box at the bottom, so the alias yields two anchors.
+    await openPreview(page, workbench, diagramPath, 4)
+    const diagram = page.locator(DIAGRAM).first()
+    await expect(diagram.locator(SYMBOL_LINK)).toHaveCount(4)
+    expect(await diagram.textContent()).toContain('调用 openDialog() 完成')
+    expect(await diagram.textContent()).not.toContain('`')
+
+    const layout = await diagram.evaluate((root) => {
+      const message = Array.from(root.querySelectorAll('text')).find(
+        (el) =>
+          el.querySelector('a[data-mermaid-link="symbol"]') !== null &&
+          el.textContent?.includes('调用') === true,
+      )
+      const anchor = message?.querySelector('a[data-mermaid-link="symbol"]') ?? null
+      if (message === null || message === undefined || anchor === null) return null
+      const bounds = (node: Node) => {
+        const range = document.createRange()
+        range.selectNodeContents(node)
+        const rect = range.getBoundingClientRect()
+        return { left: rect.left, right: rect.right, width: rect.width }
+      }
+      const children = Array.from(message.childNodes)
+      const anchorIndex = children.findIndex((child) => child === anchor)
+      const before = children
+        .slice(0, anchorIndex)
+        .filter((child) => (child.textContent ?? '').length > 0)
+      const after = children
+        .slice(anchorIndex + 1)
+        .filter((child) => (child.textContent ?? '').length > 0)
+      const anchorSpan = anchor.querySelector('tspan')
+      const anchorStyle = anchorSpan === null ? null : getComputedStyle(anchorSpan)
+      const messageStyle = getComputedStyle(message)
+      return {
+        anchor: bounds(anchor),
+        before: before.length === 0 ? null : bounds(before[before.length - 1]!),
+        after: after.length === 0 ? null : bounds(after[0]!),
+        positionedTspan:
+          anchorSpan !== null &&
+          ['x', 'y', 'dx', 'dy'].some((name) => anchorSpan.hasAttribute(name)),
+        sameFontSize: anchorStyle?.fontSize === messageStyle.fontSize,
+        sameFontFamily: anchorStyle?.fontFamily === messageStyle.fontFamily,
+        fill: anchorStyle?.fill ?? '',
+      }
+    })
+    expect(layout).not.toBeNull()
+    expect(layout!.positionedTspan).toBe(false)
+    expect(layout!.sameFontSize).toBe(true)
+    expect(layout!.sameFontFamily).toBe(true)
+    expect(layout!.fill.length).toBeGreaterThan(0)
+    expect(layout!.before).not.toBeNull()
+    expect(layout!.after).not.toBeNull()
+    expect(layout!.before!.right).toBeLessThanOrEqual(layout!.anchor.left + 1)
+    expect(layout!.anchor.right).toBeLessThanOrEqual(layout!.after!.left + 1)
+    expect(layout!.anchor.width).toBeGreaterThan(0)
+
+    await diagram.locator(SYMBOL_LINK).filter({ hasText: 'EditorService' }).first().click()
+    await expect
+      .poll(() => page.evaluate(() => window.__E2E__!.getActiveEditorUri()), { timeout: 10_000 })
+      .toContain(SYMBOL_URI)
+    await expect
+      .poll(
+        () => page.evaluate(() => window.__E2E__!.getActiveEditorSelection()?.startLineNumber),
+        { timeout: 10_000 },
+      )
+      .toBe(1)
+
+    await openPreview(page, workbench, diagramPath, 4)
+    await page.locator(DIAGRAM).first().hover()
+    await page.locator('[data-testid="mermaid-expand"]').first().click()
+    await expect(page.locator(OVERLAY)).toBeVisible()
+    await expect(page.locator(`${OVERLAY_CONTENT} ${SYMBOL_LINK}`)).toHaveCount(4)
+    await page
+      .locator(`${OVERLAY_CONTENT} ${SYMBOL_LINK}`)
+      .filter({ hasText: 'EditorService' })
+      .first()
+      .click()
     await expect(page.locator(OVERLAY)).toHaveCount(0)
     await expect
       .poll(() => page.evaluate(() => window.__E2E__!.getActiveEditorUri()), { timeout: 10_000 })

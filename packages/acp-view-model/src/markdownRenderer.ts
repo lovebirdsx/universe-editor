@@ -31,6 +31,11 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { looksLikeFilePath, matchFilePathAt, unwrapAngleDestination } from './filePathLink.js'
+import {
+  countBacktickRun,
+  findClosingBacktickRun,
+  normalizeCodeSpanText,
+} from './inlineCodeSpans.js'
 
 export type MdNode =
   | { readonly type: 'paragraph'; readonly children: readonly MdInline[]; readonly line?: number }
@@ -1232,34 +1237,6 @@ function findClosingQuote(text: string, start: number, quote: string): number {
     if (ch === quote) return i
   }
   return -1
-}
-
-function countBacktickRun(text: string, start: number): number {
-  let count = 0
-  while (text[start + count] === '`') count++
-  return count
-}
-
-function findClosingBacktickRun(text: string, start: number, tickCount: number): number {
-  let i = start
-  while (i < text.length) {
-    if (text[i] !== '`') {
-      i++
-      continue
-    }
-    const runLength = countBacktickRun(text, i)
-    if (runLength === tickCount) return i
-    i += runLength
-  }
-  return -1
-}
-
-function normalizeCodeSpanText(text: string): string {
-  const normalized = text.replace(/\r\n?|\n/g, ' ')
-  if (normalized.startsWith(' ') && normalized.endsWith(' ') && /[^ ]/.test(normalized)) {
-    return normalized.slice(1, -1)
-  }
-  return normalized
 }
 
 /**

@@ -76,17 +76,19 @@ export function useMermaidDocLinks({
   const onActivatedRef = useRef(onActivated)
   onActivatedRef.current = onActivated
   const enabled = actions !== undefined
+  const symbolsEnabled = actions?.openSymbol !== undefined
 
   useLayoutEffect(() => {
     const root = contentRef.current
     if (!enabled || root === null) return
     linkifyMermaidContent(root, {
+      symbolsEnabled,
       symbolLabels,
       linkClass,
       symbolTitle: (symbol) =>
         localize('markdown.mermaid.symbolLink', 'Open symbol {symbol}', { symbol }),
     })
-  }, [contentRef, enabled, linkClass, svg, symbolLabels])
+  }, [contentRef, enabled, linkClass, svg, symbolLabels, symbolsEnabled])
 
   const activate = useCallback((event: MermaidActivationEvent): boolean => {
     const target = resolveMermaidLinkTarget(event.target)

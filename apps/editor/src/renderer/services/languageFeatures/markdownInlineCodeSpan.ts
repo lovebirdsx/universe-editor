@@ -9,6 +9,8 @@
  *  broken across lines is vanishingly rare and the preview still renders it.
  *--------------------------------------------------------------------------------------------*/
 
+import { scanInlineCodeSpans } from '@universe-editor/acp-view-model'
+
 export interface InlineCodeSpan {
   /** Span text normalized the same way the markdown parser does. */
   readonly text: string
@@ -21,20 +23,6 @@ export interface InlineCodeSpan {
 }
 
 const FENCE = /^ {0,3}(`{3,}|~{3,})/
-
-function normalizeCodeSpanText(text: string): string {
-  const normalized = text.replace(/\r\n?|\n/g, ' ')
-  if (normalized.startsWith(' ') && normalized.endsWith(' ') && /[^ ]/.test(normalized)) {
-    return normalized.slice(1, -1)
-  }
-  return normalized
-}
-
-function backtickRunLength(line: string, start: number): number {
-  let count = 0
-  while (line[start + count] === '`') count++
-  return count
-}
 
 /** True when the line sits inside a fenced block opened on an earlier line. */
 function isInsideFence(lines: readonly string[], targetIndex: number): boolean {
@@ -72,39 +60,14 @@ export function findInlineCodeSpanAt(
   if (line === undefined) return undefined
   if (isInsideFence(lines, targetIndex)) return undefined
   const position = column - 1
-  let i = 0
-  while (i < line.length) {
-    if (line[i] !== '`') {
-      i++
-      continue
+  for (const span of scanInlineCodeSpans(line)) {
+    if (position < span.contentStart || position >= span.contentEnd) continue
+    return {
+      text: span.text,
+      lineNumber,
+      startColumn: span.contentStart + 1,
+      endColumn: span.contentEnd + 1,
     }
-    const openStart = i
-    const openLength = backtickRunLength(line, openStart)
-    const openEnd = openStart + openLength
-    let closeStart = -1
-    let j = openEnd
-    while (j < line.length) {
-      if (line[j] !== '`') {
-        j++
-        continue
-      }
-      const closeLength = backtickRunLength(line, j)
-      if (closeLength === openLength) {
-        closeStart = j
-        break
-      }
-      j += closeLength
-    }
-    if (closeStart === -1) return undefined
-    if (position >= openEnd && position < closeStart) {
-      return {
-        text: normalizeCodeSpanText(line.slice(openEnd, closeStart)),
-        lineNumber,
-        startColumn: openEnd + 1,
-        endColumn: closeStart + 1,
-      }
-    }
-    i = closeStart + openLength
   }
   return undefined
 }

@@ -30,8 +30,9 @@ function linkify(
   root: HTMLElement,
   symbolLabels: ReadonlySet<string> = EMPTY,
   linkClass = 'ref',
+  symbolsEnabled = symbolLabels.size > 0,
 ): void {
-  const options: MermaidLinkifyOptions = { symbolLabels, linkClass }
+  const options: MermaidLinkifyOptions = { symbolsEnabled, symbolLabels, linkClass }
   linkifyMermaidContent(root, options)
 }
 
@@ -86,6 +87,96 @@ describe('linkifyMermaidContent symbols', () => {
     const root = container('<p>Calling EditorService now</p>')
     linkify(root, new Set(['EditorService']))
     expect(root.querySelector('a')).toBeNull()
+  })
+})
+
+describe('linkifyMermaidContent inline code spans', () => {
+  it('links an inline SVG message symbol and removes the backticks', () => {
+    const root = container('<svg><text>调用 `getShimContext` 取快照</text></svg>')
+    linkify(root, EMPTY, 'ref', true)
+    const anchor = root.querySelector('a[data-mermaid-link="symbol"]')
+    expect(anchor?.namespaceURI).toBe(SVG_NS)
+    expect(anchor?.getAttribute('data-symbol')).toBe('getShimContext')
+    expect(anchor?.querySelector('tspan')?.textContent).toBe('getShimContext')
+    expect(anchor?.querySelector('tspan')?.hasAttribute('x')).toBe(false)
+    expect(anchor?.querySelector('tspan')?.hasAttribute('dx')).toBe(false)
+    expect(root.textContent).toBe('调用 getShimContext 取快照')
+    expect(root.querySelectorAll('a')).toHaveLength(1)
+  })
+
+  it('links a whole participant alias inside its tspan', () => {
+    const root = container('<svg><text><tspan>`HostDialogs`</tspan></text></svg>')
+    linkify(root, EMPTY, 'ref', true)
+    const anchor = root.querySelector('a[data-mermaid-link="symbol"]')
+    expect(anchor?.getAttribute('data-symbol')).toBe('HostDialogs')
+    expect(anchor?.textContent).toBe('HostDialogs')
+    expect(root.textContent).toBe('HostDialogs')
+  })
+
+  it('links several spans in one text node and preserves surrounding text', () => {
+    const root = container('<svg><text>A `FooBar` B `openFileLink()` C</text></svg>')
+    linkify(root, EMPTY, 'ref', true)
+    const anchors = Array.from(root.querySelectorAll('a[data-mermaid-link="symbol"]'))
+    expect(anchors.map((anchor) => anchor.getAttribute('data-symbol'))).toEqual([
+      'FooBar',
+      'openFileLink',
+    ])
+    expect(anchors.map((anchor) => anchor.textContent)).toEqual(['FooBar', 'openFileLink()'])
+    expect(root.textContent).toBe('A FooBar B openFileLink() C')
+  })
+
+  it('handles HTML labels and qualified names', () => {
+    const root = container('<p>调用 <span>`UiRenderServiceAdapter.DispatchEvent`</span> 结束</p>')
+    linkify(root, EMPTY, 'ref', true)
+    const anchor = root.querySelector('a[data-mermaid-link="symbol"]')
+    expect(anchor?.namespaceURI).not.toBe(SVG_NS)
+    expect(anchor?.getAttribute('data-symbol')).toBe('UiRenderServiceAdapter.DispatchEvent')
+    expect(root.textContent).toBe('调用 UiRenderServiceAdapter.DispatchEvent 结束')
+  })
+
+  it('keeps emphasis markers inside backticks literal', () => {
+    const root = container('<p>`**Foo**`</p>')
+    linkify(root, new Set(['Foo']), 'ref', true)
+    expect(root.querySelector('a')).toBeNull()
+    expect(root.textContent).toBe('`**Foo**`')
+  })
+
+  it('does not link symbols when symbol references are disabled', () => {
+    const root = container('<p>调用 `EditorService` 完成</p>')
+    linkify(root, new Set(['EditorService']), 'ref', false)
+    expect(root.querySelector('a')).toBeNull()
+    expect(root.textContent).toBe('调用 `EditorService` 完成')
+  })
+
+  it('does not pair backticks across sibling tspans', () => {
+    const root = container('<svg><text><tspan>`Foo</tspan><tspan>Bar`</tspan></text></svg>')
+    linkify(root, EMPTY, 'ref', true)
+    expect(root.querySelector('a')).toBeNull()
+    expect(root.textContent).toBe('`FooBar`')
+  })
+
+  it('consumes a whole-span file path and drops its backticks', () => {
+    const root = container('<svg><text>见 `src/foo.ts:2` 结束</text></svg>')
+    linkify(root, EMPTY, 'ref', true)
+    const anchor = root.querySelector('a[data-mermaid-link="file"]')
+    expect(anchor?.getAttribute('data-path')).toBe('src/foo.ts')
+    expect(anchor?.getAttribute('data-line')).toBe('2')
+    expect(anchor?.querySelector('tspan')?.textContent).toBe('src/foo.ts:2')
+    expect(root.textContent).toBe('见 src/foo.ts:2 结束')
+  })
+
+  it('does not cut a path out of an unconsumed backtick span', () => {
+    const root = container('<p>说明 `call src/foo.ts now` 结束</p>')
+    linkify(root, EMPTY, 'ref', true)
+    expect(root.querySelector('a')).toBeNull()
+    expect(root.textContent).toBe('说明 `call src/foo.ts now` 结束')
+  })
+
+  it('is idempotent for inline spans', () => {
+    const root = container('<svg><text>`Foo` 和 `Bar`</text></svg>')
+    linkify(root, EMPTY, 'ref', true)
+    linkify(root, EMPTY, 'ref', true)
+    expect(root.querySelectorAll('a[data-mermaid-link="symbol"]')).toHaveLength(2)
   })
 })
 

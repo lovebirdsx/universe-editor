@@ -145,6 +145,31 @@ describe('useMermaidDocLinks', () => {
     expect(actions.openSymbol).toHaveBeenCalledWith('EditorService', 'default')
   })
 
+  it('opens an inline backtick symbol without source candidates', () => {
+    const actions = makeActions()
+    const root = renderHarness({
+      actions,
+      svg: '<svg><text>调用 `EditorService` 完成</text></svg>',
+    })
+    expect(root.textContent).toBe('调用 EditorService 完成')
+    fireEvent.click(anchor(root, 'symbol'))
+    expect(actions.openSymbol).toHaveBeenCalledWith('EditorService', 'default')
+  })
+
+  it('keeps inline symbols inert when openSymbol is unavailable', () => {
+    const openFile = vi.fn()
+    const root = renderHarness({
+      actions: { openFile },
+      svg: '<svg><text>`Foo` src/foo.ts:1</text></svg>',
+    })
+    expect(root.querySelector('a[data-mermaid-link="symbol"]')).toBeNull()
+    expect(root.textContent).toBe('`Foo` src/foo.ts:1')
+    fireEvent.click(anchor(root, 'file'))
+    expect(openFile).toHaveBeenCalledWith('src/foo.ts', 1, undefined, undefined, {
+      target: 'default',
+    })
+  })
+
   it('routes modified Enter but leaves plain Enter to the native anchor', () => {
     const actions = makeActions()
     const root = renderHarness({ actions, svg: FILE_SVG })
