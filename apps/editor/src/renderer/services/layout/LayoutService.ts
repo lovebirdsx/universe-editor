@@ -256,6 +256,17 @@ export class LayoutService extends Disposable implements ILayoutService {
 
   private async _loadLayoutFromStorage(): Promise<void> {
     const loadSeq = ++this._workspaceLoadSeq
+    // Reset the previous bucket's layout before awaiting so a workspace switch
+    // or repeated reconcile drops deleted keys immediately; mutations made while
+    // the read is in flight modify the reset state and the stored fields are
+    // layered on top when the read lands.
+    this._suspendPersist = true
+    try {
+      this.visible.set(INITIAL_VISIBLE, undefined)
+      this.panelMaximized.set(false, undefined)
+    } finally {
+      this._suspendPersist = false
+    }
     for (;;) {
       const scopeGeneration = this._scopeGeneration
       let data: PersistedLayout | undefined
@@ -269,22 +280,23 @@ export class LayoutService extends Disposable implements ILayoutService {
       // belong to the previous bucket — read again from the active one.
       if (scopeGeneration !== this._scopeGeneration) continue
 
-      this._suspendPersist = true
-      try {
-        const visible = { ...INITIAL_VISIBLE }
-        if (data?.visible) {
-          for (const part of Object.keys(data.visible) as PartId[]) {
-            const v = data.visible[part]
-            if (typeof v === 'boolean') visible[part] = v
+      if (data) {
+        this._suspendPersist = true
+        try {
+          if (data.visible) {
+            const next = { ...this.visible.get() }
+            for (const part of Object.keys(data.visible) as PartId[]) {
+              const v = data.visible[part]
+              if (typeof v === 'boolean') next[part] = v
+            }
+            this.visible.set(next, undefined)
           }
+          if (typeof data.panelMaximized === 'boolean') {
+            this.panelMaximized.set(data.panelMaximized, undefined)
+          }
+        } finally {
+          this._suspendPersist = false
         }
-        this.visible.set(visible, undefined)
-        this.panelMaximized.set(
-          typeof data?.panelMaximized === 'boolean' ? data.panelMaximized : false,
-          undefined,
-        )
-      } finally {
-        this._suspendPersist = false
       }
       this._loadedScopeGeneration = scopeGeneration
       return

@@ -579,6 +579,11 @@ export class ViewDescriptorService extends Disposable implements IViewDescriptor
 
   private async _loadViewStatesFromStorage(): Promise<void> {
     const loadSeq = ++this._workspaceLoadSeq
+    // Reset the old bucket's state before awaiting so a workspace switch drops
+    // it immediately; mutations made while the read is in flight stay in the
+    // map (the read only sets the stored entries when it lands).
+    this._viewStates.clear()
+    this._persistedSizes.clear()
     for (;;) {
       const scopeGeneration = this._scopeGeneration
       let data: PersistedViewStates | undefined
@@ -595,21 +600,12 @@ export class ViewDescriptorService extends Disposable implements IViewDescriptor
       // belong to the previous bucket — read again from the active one.
       if (scopeGeneration !== this._scopeGeneration) continue
 
-      // Apply synchronously once the read landed: suspending persistence across
-      // the await would drop every mutation made while the IPC was in flight.
-      this._suspendPersist = true
-      try {
-        this._viewStates.clear()
-        this._persistedSizes.clear()
-        for (const [viewId, state] of Object.entries(data?.viewStates ?? {})) {
-          this._viewStates.set(viewId, {
-            ...(state.collapsed !== undefined ? { collapsed: state.collapsed } : {}),
-            ...(state.size !== undefined ? { size: state.size } : {}),
-          })
-          if (state.size !== undefined) this._persistedSizes.set(viewId, state.size)
-        }
-      } finally {
-        this._suspendPersist = false
+      for (const [viewId, state] of Object.entries(data?.viewStates ?? {})) {
+        this._viewStates.set(viewId, {
+          ...(state.collapsed !== undefined ? { collapsed: state.collapsed } : {}),
+          ...(state.size !== undefined ? { size: state.size } : {}),
+        })
+        if (state.size !== undefined) this._persistedSizes.set(viewId, state.size)
       }
       this._loadedScopeGeneration = scopeGeneration
       this._bump()

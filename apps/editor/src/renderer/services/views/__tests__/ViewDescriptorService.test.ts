@@ -319,14 +319,20 @@ describe('ViewDescriptorService', () => {
     await tick()
 
     // The workspace-state read is still pending; a GLOBAL layout mutation must
-    // still be queued for persistence.
+    // still be queued for persistence, and a WORKSPACE mutation must survive
+    // the late load landing.
     svc.moveViewsToContainer(['test.v1'], 'test.cB')
+    svc.setViewCollapsed('test.v2', true)
     resolveRead?.(undefined)
     await reconcile
     await new Promise((r) => setTimeout(r, 230))
 
+    expect(svc.getViewState('test.v2').collapsed).toBe(true)
     expect(base.globalStore.get('workbench.viewCustomizations')).toMatchObject({
       viewLocations: { 'test.v1': 'test.cB' },
+    })
+    expect(base.workspaceStore.get('workbench.viewStates')).toMatchObject({
+      viewStates: { 'test.v2': { collapsed: true } },
     })
     svc.dispose()
   })
