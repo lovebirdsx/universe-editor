@@ -152,12 +152,7 @@ export async function getFileReferences(
   const docUri = uriString(doc.uri)
   // TSLS only rewrites `fileReferences.file` when the document is open; this
   // also forces tsserver to load the project that owns it.
-  await client.didOpen(
-    docUri,
-    doc.languageId,
-    () => doc.version,
-    () => doc.getText(),
-  )
+  await client.didOpen(docUri, doc)
   return (await client.provideFileReferences(docUri)) ?? []
 }
 
@@ -659,14 +654,10 @@ function registerProviders(context: ExtensionContext, client: LspClient, log: Ts
 function registerDocumentSync(context: ExtensionContext, client: LspClient): void {
   const open = (doc: TextDocument): void => {
     if (isServerBackedDocument(doc)) {
-      // Live views: the host mirror mutates in place, so a crash-restart replay
-      // re-primes tsserver with current text instead of a stale copy.
-      void client.didOpen(
-        uriString(doc.uri),
-        doc.languageId,
-        () => doc.version,
-        () => doc.getText(),
-      )
+      // The host mirror mutates in place, so crash-restart replay and edits see
+      // current text; passing the document itself preserves open-incarnation
+      // identity across close/reopen version resets.
+      void client.didOpen(uriString(doc.uri), doc)
     }
   }
 
@@ -677,11 +668,11 @@ function registerDocumentSync(context: ExtensionContext, client: LspClient): voi
     workspace.onDidOpenTextDocument((doc) => open(doc)),
     workspace.onDidChangeTextDocument((e) => {
       if (isServerBackedDocument(e.document)) {
-        void client.didChange(uriString(e.document.uri), e.document.version, e.contentChanges)
+        void client.didChange(uriString(e.document.uri), e.document, e.contentChanges)
       }
     }),
     workspace.onDidCloseTextDocument((doc) => {
-      if (isServerBackedDocument(doc)) void client.didClose(uriString(doc.uri))
+      if (isServerBackedDocument(doc)) void client.didClose(uriString(doc.uri), doc)
     }),
   )
 }

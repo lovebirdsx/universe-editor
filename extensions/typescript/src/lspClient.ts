@@ -216,22 +216,30 @@ function codeLensUri(lens: CodeLens): string | undefined {
   return typeof uri === 'string' ? uri : undefined
 }
 
-interface OpenDoc {
+/** The parts of the host's TextDocument the client needs; object identity tells
+ *  one open incarnation from the next when a closed model is reopened with its
+ *  version reset to 1. */
+export interface HostDocument {
   readonly languageId: string
-  /** Live views onto the host mirror, so a crash-restart replay re-primes the
-   *  server with the CURRENT text — the client never keeps its own copy.
-   *  Mutable: a prewarm pin starts with a static snapshot and gets upgraded to
-   *  live views when the user really opens the file. */
-  version: () => number
-  text: () => string
-  /** Highest version this connection has seen (didOpen replay reads the live
-   *  document, so an in-flight didChange for a version the replay already
-   *  covered must be dropped — with deltas a double-apply corrupts the text). */
+  readonly version: number
+  getText(): string
+}
+
+interface OpenDoc {
+  languageId: string
+  /** Live host model, or a static snapshot after a pin close. A new host model
+   *  always needs a full-text reconcile even when its version ties the old one. */
+  hostDoc: HostDocument
+  /** Host version whose text the server is known to hold on this connection. */
+  hostVersion: number
+  /** Last LSP wire version sent — monotonic across reopens, independent of the
+   *  host model's version (which resets when Monaco recreates the model). */
   sentVersion: number
-  /** Connection generation that received this doc's didOpen. Deduplicates the
-   *  full-text send — cold-start replay racing the originating didOpen call, a
-   *  duplicate open event, or a prewarm pin racing the real open would otherwise
-   *  push a multi-MB document through the pipe and tsserver's parser 2-3×. */
+  sentLanguageId: string
+  /** Host incarnation delivered on the current connection; guards against a
+   *  duplicate full-text send when a start replay races the open call. */
+  sentHostDoc: HostDocument | undefined
+  /** Connection generation that received this doc's didOpen. */
   sentGeneration: number
 }
 
@@ -503,32 +511,29 @@ export class LspClient {
     const project = this._attributeProject(uri)
     if (project) this._bumpCount(this._projectPinned, project.tsconfig, 1)
     if (this._open.has(uri)) return // already really open — project is loaded
-    await this.didOpen(
-      uri,
-      languageId,
-      () => 1,
-      () => text,
-    )
+    await this.didOpen(uri, { languageId, version: 1, getText: () => text })
   }
 
   // --- document sync -------------------------------------------------------
 
-  async didOpen(
-    uri: string,
-    languageId: string,
-    version: () => number,
-    text: () => string,
-  ): Promise<void> {
+  async didOpen(uri: string, hostDoc: HostDocument): Promise<void> {
     const project = this._attributeProject(uri)
     const existing = this._open.get(uri)
     let doc: OpenDoc
     if (existing) {
-      // Upgrade to the freshest views (a prewarm pin holds a static snapshot).
-      existing.version = version
-      existing.text = text
       doc = existing
+      doc.hostDoc = hostDoc
+      doc.languageId = hostDoc.languageId
     } else {
-      doc = { languageId, version, text, sentVersion: version(), sentGeneration: -1 }
+      doc = {
+        languageId: hostDoc.languageId,
+        hostDoc,
+        hostVersion: -1,
+        sentVersion: 0,
+        sentLanguageId: '',
+        sentHostDoc: undefined,
+        sentGeneration: -1,
+      }
       this._open.set(uri, doc)
       if (project && !this._pinnedUris.has(uri)) {
         this._bumpCount(this._projectOpen, project.tsconfig, 1)
@@ -538,17 +543,18 @@ export class LspClient {
       `didOpen ${uri} (project≈${project ? this._displayProject(project.tsconfig) : 'inferred'}, openDocs=${this._open.size})`,
     )
     const conn = await this._ready()
+    if (this._open.get(uri) !== doc || doc.hostDoc !== hostDoc) return
     if (doc.sentGeneration === this._generation) {
-      // This connection already has the doc (start replay raced us, a duplicate
-      // open event, or a prewarm pin). Reconcile only if the live document moved
-      // past what was sent — e.g. a pin snapshot older than a dirty-restored model.
-      const v = version()
-      if (v > doc.sentVersion) {
-        doc.sentVersion = v
-        this._notify(conn, 'textDocument/didChange', {
-          textDocument: { uri, version: v },
-          contentChanges: [{ text: text() }],
-        })
+      if (doc.sentLanguageId !== doc.languageId) {
+        this._notify(conn, 'textDocument/didClose', { textDocument: { uri } })
+        this._sendOpen(conn, uri, doc)
+        return
+      }
+      // A pin snapshot or a reopened model is a different host incarnation:
+      // its version may have reset to 1, so only identity can tell whether the
+      // server already has this text. Never gate the reconcile on version.
+      if (doc.sentHostDoc !== hostDoc || hostDoc.version > doc.hostVersion) {
+        this._sendFullChange(conn, uri, doc)
       }
       return
     }
@@ -556,8 +562,11 @@ export class LspClient {
   }
 
   private _sendOpen(conn: MessageConnection, uri: string, doc: OpenDoc): void {
-    const openText = doc.text()
-    doc.sentVersion = doc.version()
+    const openText = doc.hostDoc.getText()
+    doc.sentVersion = Math.max(doc.sentVersion + 1, doc.hostDoc.version)
+    doc.hostVersion = doc.hostDoc.version
+    doc.sentLanguageId = doc.languageId
+    doc.sentHostDoc = doc.hostDoc
     doc.sentGeneration = this._generation
     if (openText.length > LARGE_DOC_LOG_CHARS) {
       this._log.info(`[perf] didOpen ${uri} chars=${openText.length} gen=${this._generation}`)
@@ -568,31 +577,70 @@ export class LspClient {
     this._schedulePull(uri)
   }
 
+  private _sendFullChange(conn: MessageConnection, uri: string, doc: OpenDoc): void {
+    doc.sentVersion += 1
+    doc.hostVersion = doc.hostDoc.version
+    doc.sentLanguageId = doc.languageId
+    doc.sentHostDoc = doc.hostDoc
+    this._log.info(
+      `didChange ${uri} (full reconcile, wire=${doc.sentVersion}, host=${doc.hostVersion})`,
+    )
+    this._notify(conn, 'textDocument/didChange', {
+      textDocument: { uri, version: doc.sentVersion },
+      contentChanges: [{ text: doc.hostDoc.getText() }],
+    })
+    this._schedulePull(uri)
+  }
+
   async didChange(
     uri: string,
-    version: number,
+    hostDoc: HostDocument,
     contentChanges: readonly TextDocumentContentChangeEvent[],
   ): Promise<void> {
     const conn = await this._ready()
     // A crash-restart replay while we awaited the connection re-opened the doc
     // with text that already contains this delta — applying it again corrupts
-    // the server's copy.
+    // the server's copy. A late event from a closed incarnation must also be
+    // ignored, and host versions reset on reopen, so compare within the host
+    // document, not against the wire version.
     const doc = this._open.get(uri)
-    if (doc) {
-      if (version <= doc.sentVersion) return
-      doc.sentVersion = version
-    }
+    if (!doc || doc.hostDoc !== hostDoc) return
+    if (hostDoc.version <= doc.hostVersion) return
+    doc.sentVersion += 1
+    doc.hostVersion = hostDoc.version
+    doc.sentLanguageId = doc.languageId
+    doc.sentHostDoc = doc.hostDoc
     this._notify(conn, 'textDocument/didChange', {
-      textDocument: { uri, version },
+      textDocument: { uri, version: doc.sentVersion },
       contentChanges: contentChanges as TextDocumentContentChangeEvent[],
     })
     this._schedulePull(uri)
   }
 
-  async didClose(uri: string): Promise<void> {
+  private _snapshotDoc(doc: OpenDoc, hostDoc: HostDocument): void {
+    const text = hostDoc.getText()
+    const version = hostDoc.version
+    doc.hostDoc = {
+      languageId: hostDoc.languageId,
+      version,
+      getText: () => text,
+    }
+    doc.languageId = hostDoc.languageId
+    doc.hostVersion = version
+    // Force the next real open to reconcile even if the same host object returns.
+    doc.sentHostDoc = undefined
+  }
+
+  async didClose(uri: string, hostDoc: HostDocument): Promise<void> {
+    const doc = this._open.get(uri)
+    if (doc && doc.hostDoc !== hostDoc) {
+      this._log.verbose(`didClose ignored (stale host document): ${uri}`)
+      return
+    }
     // Keep the prewarm pins open: closing one would unload its project (tsserver
     // drops a project the moment its last file closes), undoing the prewarm.
     if (this._pinnedUris.has(uri)) {
+      if (doc) this._snapshotDoc(doc, hostDoc)
       this._log.verbose(`didClose ignored (prewarm pin stays open): ${uri}`)
       return
     }
@@ -611,6 +659,7 @@ export class LspClient {
         this._pinnedUris.add(uri)
         this._bumpCount(this._projectOpen, project.tsconfig, -1)
         this._bumpCount(this._projectPinned, project.tsconfig, 1)
+        if (doc) this._snapshotDoc(doc, hostDoc)
         this._log.info(
           `didClose ${uri} (project≈${this._displayProject(project.tsconfig)}); last open file of the project — pinning it to keep the project loaded across crash restarts`,
         )
@@ -678,7 +727,7 @@ export class LspClient {
       const doc = this._open.get(uri)
       this._onDiagnostics({
         uri,
-        ...(doc ? { version: doc.version() } : {}),
+        ...(doc ? { version: doc.hostDoc.version } : {}),
         diagnostics: report.items ?? [],
       })
     } catch (err) {
@@ -1409,7 +1458,7 @@ export class LspClient {
         ]
           .filter(Boolean)
           .join(', ')
-        return `${uri}${tags ? ` (${tags})` : ''} chars=${doc.text().length}`
+        return `${uri}${tags ? ` (${tags})` : ''} chars=${doc.hostDoc.getText().length}`
       })
       .join(', ')
     const goneMessage = `server gone (${reason}); restarts in window=${this._restartTimestamps.length}; openDocs=[${docs}]; stderrTail=${JSON.stringify(this._stderrTail)}`

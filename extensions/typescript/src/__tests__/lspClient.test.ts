@@ -9,7 +9,12 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { LspClient, type LspServerState, type PublishDiagnosticsEvent } from '../lspClient.js'
+import {
+  LspClient,
+  type HostDocument,
+  type LspServerState,
+  type PublishDiagnosticsEvent,
+} from '../lspClient.js'
 
 interface ProgressValue {
   kind: 'begin' | 'report' | 'end'
@@ -114,8 +119,29 @@ describe('LspClient readiness state machine', () => {
 interface SyncInternals {
   _ready(): Promise<unknown>
   _notify(conn: unknown, method: string, params: unknown): void
+  _sendOpen(conn: unknown, uri: string, doc: unknown): void
   _generation: number
-  _open: Map<string, { sentGeneration: number; sentVersion: number }>
+  _open: Map<string, unknown>
+}
+
+interface LiveDocument extends HostDocument {
+  setText(text: string): void
+}
+
+function liveDoc(text: string, version = 1, languageId = 'typescript'): LiveDocument {
+  let currentText = text
+  let currentVersion = version
+  return {
+    languageId,
+    get version() {
+      return currentVersion
+    },
+    getText: () => currentText,
+    setText(next) {
+      currentText = next
+      currentVersion += 1
+    },
+  }
 }
 
 function makeSyncClient() {
@@ -132,76 +158,137 @@ function makeSyncClient() {
   return { client, internals, sent }
 }
 
-describe('LspClient didOpen dedupe (generation guard)', () => {
+describe('LspClient document sync versioning', () => {
   const uri = 'file:///ws/big.d.ts'
 
-  it('sends the full text once for duplicate didOpen calls', async () => {
+  it('sends the full text once for duplicate didOpen calls on the same host document', async () => {
     const { client, sent } = makeSyncClient()
-    const open = () =>
-      client.didOpen(
-        uri,
-        'typescript',
-        () => 1,
-        () => 'text',
-      )
-    await Promise.all([open(), open()])
+    const doc = liveDoc('text')
+    await Promise.all([client.didOpen(uri, doc), client.didOpen(uri, doc)])
     expect(sent.filter((s) => s.method === 'textDocument/didOpen')).toHaveLength(1)
   })
 
-  it('skips the send when a start replay already delivered the doc', async () => {
+  it('skips the send when a start replay already delivered the same host incarnation', async () => {
     const { client, internals, sent } = makeSyncClient()
+    const doc = liveDoc('text')
     internals._ready = async () => {
-      // Simulate _start's replay racing this didOpen: it already sent the doc
-      // on the new connection generation.
-      const doc = internals._open.get(uri)!
-      doc.sentGeneration = internals._generation
+      // Simulate _start's replay racing this didOpen: it already sent this
+      // exact host incarnation on the new connection generation.
+      const open = internals._open.get(uri) as {
+        sentGeneration: number
+        sentHostDoc: HostDocument | undefined
+        sentLanguageId: string
+        hostVersion: number
+      }
+      open.sentGeneration = internals._generation
+      open.sentHostDoc = doc
+      open.sentLanguageId = doc.languageId
+      open.hostVersion = doc.version
       return {}
     }
-    await client.didOpen(
-      uri,
-      'typescript',
-      () => 1,
-      () => 'text',
-    )
+    await client.didOpen(uri, doc)
     expect(sent).toHaveLength(0)
   })
 
-  it('pin then real open: one didOpen, and a reconcile didChange only when the version moved', async () => {
+  it('pin then real open always reconciles the new incarnation, even at the same version', async () => {
     const { client, sent } = makeSyncClient()
     await client.pinProject(uri, 'typescript', 'pinned text')
     expect(sent.filter((s) => s.method === 'textDocument/didOpen')).toHaveLength(1)
 
-    // Same version as the pin → no traffic at all.
-    await client.didOpen(
-      uri,
-      'typescript',
-      () => 1,
-      () => 'pinned text',
-    )
-    expect(sent).toHaveLength(1)
-
-    // Dirty-restored model is ahead of the pin snapshot → full-replace didChange.
-    await client.didOpen(
-      uri,
-      'typescript',
-      () => 3,
-      () => 'live text',
-    )
+    const first = liveDoc('first real open', 1)
+    await client.didOpen(uri, first)
     expect(sent.map((s) => s.method)).toEqual(['textDocument/didOpen', 'textDocument/didChange'])
     expect(sent[1]?.params).toMatchObject({
-      textDocument: { uri, version: 3 },
-      contentChanges: [{ text: 'live text' }],
+      textDocument: { uri },
+      contentChanges: [{ text: 'first real open' }],
+    })
+
+    const second = liveDoc('second open', 1)
+    await client.didOpen(uri, second)
+    expect(sent.map((s) => s.method)).toEqual([
+      'textDocument/didOpen',
+      'textDocument/didChange',
+      'textDocument/didChange',
+    ])
+    expect(sent[2]?.params).toMatchObject({ contentChanges: [{ text: 'second open' }] })
+    // Wire versions stay strictly increasing across host version resets.
+    const versions = sent
+      .filter((s) => s.method === 'textDocument/didChange')
+      .map((s) => (s.params as { textDocument: { version: number } }).textDocument.version)
+    expect(versions[0]!).toBeLessThan(versions[1]!)
+  })
+
+  it('reopening a keep-alive pin after an external edit sends full text and keeps later edits', async () => {
+    const { client, internals, sent } = makeSyncClient()
+    client.setProjects(['/ws/tsconfig.json'])
+
+    const before = liveDoc('old line 1\nold line 2', 7)
+    await client.didOpen(uri, before)
+    before.setText('old line 1\nedited line 2')
+    await client.didChange(uri, before, [{ text: 'edited line 2' }])
+    await client.didClose(uri, before) // last open → keep-alive pin
+    expect(internals._open.has(uri)).toBe(true)
+
+    // External tool rewrote the file while closed; reopening creates a fresh
+    // model whose version is 1 again.
+    const reopened = liveDoc('new line 1\nnew line 2\nnew line 3', 1)
+    await client.didOpen(uri, reopened)
+    const lastChange = sent.at(-1)
+    expect(lastChange?.method).toBe('textDocument/didChange')
+    expect(lastChange?.params).toMatchObject({
+      contentChanges: [{ text: 'new line 1\nnew line 2\nnew line 3' }],
+    })
+
+    reopened.setText('new line 1 edited\nnew line 2\nnew line 3')
+    await client.didChange(uri, reopened, [{ text: 'new line 1 edited' }])
+    const afterEdit = sent.at(-1)
+    expect(afterEdit?.method).toBe('textDocument/didChange')
+    expect(afterEdit?.params).toMatchObject({
+      contentChanges: [{ text: 'new line 1 edited' }],
+    })
+    const versions = sent
+      .filter((s) => s.method === 'textDocument/didChange')
+      .map((s) => (s.params as { textDocument: { version: number } }).textDocument.version)
+    expect(versions).toEqual([...versions].sort((a, b) => a - b))
+    expect(new Set(versions).size).toBe(versions.length)
+  })
+
+  it('ignores late change/close events from a closed host incarnation', async () => {
+    const { client, internals, sent } = makeSyncClient()
+    client.setProjects(['/ws/tsconfig.json'])
+    const oldDoc = liveDoc('old', 1)
+    await client.didOpen(uri, oldDoc)
+    await client.didClose(uri, oldDoc) // pinned
+
+    const count = sent.length
+    oldDoc.setText('late edit')
+    await client.didChange(uri, oldDoc, [{ text: 'late edit' }])
+    await client.didClose(uri, oldDoc)
+    expect(sent).toHaveLength(count)
+    expect(internals._open.has(uri)).toBe(true)
+  })
+
+  it('replays a pinned document from its close snapshot, not a disposed host view', async () => {
+    const { client, internals, sent } = makeSyncClient()
+    client.setProjects(['/ws/tsconfig.json'])
+    const doc = liveDoc('pinned text', 2)
+    await client.didOpen(uri, doc)
+    await client.didClose(uri, doc)
+    doc.setText('mutated after close')
+
+    internals._generation += 1
+    internals._sendOpen({}, uri, internals._open.get(uri))
+    const opened = sent.at(-1)
+    expect(opened?.method).toBe('textDocument/didOpen')
+    expect(opened?.params).toMatchObject({
+      textDocument: { uri, text: 'pinned text' },
     })
   })
 
   it('real open then pin: the pin does not resend', async () => {
     const { client, sent } = makeSyncClient()
-    await client.didOpen(
-      uri,
-      'typescript',
-      () => 1,
-      () => 'text',
-    )
+    const doc = liveDoc('text')
+    await client.didOpen(uri, doc)
     await client.pinProject(uri, 'typescript', 'stale snapshot')
     expect(sent.filter((s) => s.method === 'textDocument/didOpen')).toHaveLength(1)
   })
@@ -261,10 +348,7 @@ interface PullInternals {
   _pullDiagnostics: boolean
   _conn: unknown
   _connGeneration: number
-  _open: Map<
-    string,
-    { languageId: string; version: () => number; text: () => string; sentVersion: number }
-  >
+  _open: Map<string, { hostDoc: { readonly version: number } }>
   _schedulePull(uri: string): void
   _cancelPull(uri: string): void
 }
@@ -320,11 +404,8 @@ describe('LspClient pull diagnostics (LSP 3.17, e.g. tsgo)', () => {
     internals._pullDiagnostics = true
     internals._conn = { sendRequest }
     internals._open.set(URI, {
-      languageId: 'typescript',
-      version: () => 3,
-      text: () => 'x',
-      sentVersion: 3,
-    })
+      hostDoc: { version: 3 },
+    } as never)
     return { internals, events, timers }
   }
 
@@ -431,13 +512,8 @@ describe('LspClient project attribution & keep-alive pin', () => {
     return { client, internals, sent, logs }
   }
 
-  const open = (client: LspClient, uri: string) =>
-    client.didOpen(
-      uri,
-      'typescript',
-      () => 1,
-      () => 'text',
-    )
+  const open = (client: LspClient, uri: string, doc: HostDocument = liveDoc('text')) =>
+    client.didOpen(uri, doc)
   const closes = (sent: Array<{ method: string }>) =>
     sent.filter((s) => s.method === 'textDocument/didClose')
 
@@ -461,17 +537,19 @@ describe('LspClient project attribution & keep-alive pin', () => {
   it('pins the last open file of a project instead of sending didClose', async () => {
     const { client, internals, sent, logs } = makeAttrClient()
     client.setProjects(['/ws/tsconfig.json'])
-    await open(client, 'file:///ws/a.ts')
-    await open(client, 'file:///ws/b.ts')
+    const docA = liveDoc('text')
+    const docB = liveDoc('text')
+    await open(client, 'file:///ws/a.ts', docA)
+    await open(client, 'file:///ws/b.ts', docB)
 
     // First close: the project still has b.ts open — a plain didClose.
-    await client.didClose('file:///ws/a.ts')
+    await client.didClose('file:///ws/a.ts', docA)
     expect(closes(sent)).toHaveLength(1)
     expect(internals._pinnedUris.has('file:///ws/a.ts')).toBe(false)
     expect(internals._open.has('file:///ws/a.ts')).toBe(false)
 
     // Last close: no didClose on the wire, the doc stays open as a pin.
-    await client.didClose('file:///ws/b.ts')
+    await client.didClose('file:///ws/b.ts', docB)
     expect(closes(sent)).toHaveLength(1)
     expect(internals._pinnedUris.has('file:///ws/b.ts')).toBe(true)
     expect(internals._open.has('file:///ws/b.ts')).toBe(true)
@@ -482,8 +560,9 @@ describe('LspClient project attribution & keep-alive pin', () => {
     const { client, internals, sent } = makeAttrClient()
     client.setProjects(['/ws/tsconfig.json'])
     await client.pinProject('file:///ws/seed.ts', 'typescript', 'seed')
-    await open(client, 'file:///ws/a.ts')
-    await client.didClose('file:///ws/a.ts')
+    const docA = liveDoc('text')
+    await open(client, 'file:///ws/a.ts', docA)
+    await client.didClose('file:///ws/a.ts', docA)
     // The seed already keeps the project resident — a.ts closes normally.
     expect(closes(sent)).toHaveLength(1)
     expect(internals._pinnedUris.has('file:///ws/a.ts')).toBe(false)
@@ -493,12 +572,14 @@ describe('LspClient project attribution & keep-alive pin', () => {
   it('reopening a keep-alive-pinned file upgrades it, and closing it again stays pinned', async () => {
     const { client, internals, sent, logs } = makeAttrClient()
     client.setProjects(['/ws/tsconfig.json'])
-    await open(client, 'file:///ws/b.ts')
-    await client.didClose('file:///ws/b.ts') // → pinned
+    const before = liveDoc('before')
+    await open(client, 'file:///ws/b.ts', before)
+    await client.didClose('file:///ws/b.ts', before) // → pinned
     expect(internals._pinnedUris.has('file:///ws/b.ts')).toBe(true)
 
-    await open(client, 'file:///ws/b.ts') // real open upgrades the pin snapshot
-    await client.didClose('file:///ws/b.ts') // still pinned — ignored, no wire traffic
+    const reopened = liveDoc('after') // new model, version reset to 1
+    await open(client, 'file:///ws/b.ts', reopened) // real open upgrades the pin snapshot
+    await client.didClose('file:///ws/b.ts', reopened) // still pinned — ignored, no wire traffic
     expect(closes(sent)).toHaveLength(0)
     expect(internals._open.has('file:///ws/b.ts')).toBe(true)
     expect(logs.some((l) => l.level === 'verbose' && l.message.includes('didClose ignored'))).toBe(
@@ -509,8 +590,9 @@ describe('LspClient project attribution & keep-alive pin', () => {
   it('closes a file that belongs to no tracked project normally', async () => {
     const { client, internals, sent, logs } = makeAttrClient()
     client.setProjects(['/ws/tsconfig.json'])
-    await open(client, 'file:///elsewhere/c.ts')
-    await client.didClose('file:///elsewhere/c.ts')
+    const docC = liveDoc('text')
+    await open(client, 'file:///elsewhere/c.ts', docC)
+    await client.didClose('file:///elsewhere/c.ts', docC)
     expect(closes(sent)).toHaveLength(1)
     expect(internals._open.has('file:///elsewhere/c.ts')).toBe(false)
     const line = logs.find((l) => l.message.startsWith('didClose file:///elsewhere/c.ts'))

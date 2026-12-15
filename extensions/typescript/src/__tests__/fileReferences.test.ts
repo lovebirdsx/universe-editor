@@ -48,10 +48,7 @@ function makeDoc(languageId = 'typescript'): FakeDoc {
 
 function makeClient(locations: Location[] | null = []) {
   return {
-    didOpen: vi.fn(
-      async (_uri: string, _languageId: string, _version: () => number, _text: () => string) =>
-        undefined,
-    ),
+    didOpen: vi.fn(async (_uri: string, _doc: unknown) => undefined),
     provideFileReferences: vi.fn(async (): Promise<Location[] | null> => locations),
   }
 }
@@ -84,10 +81,9 @@ describe('getFileReferences', () => {
     expect(target.toString()).toBe('file:///ws/lib.ts')
 
     expect(client.didOpen).toHaveBeenCalledOnce()
-    const [, languageId, version, text] = client.didOpen.mock.calls[0]!
-    expect(languageId).toBe('typescript')
-    expect(version()).toBe(3)
-    expect(text()).toBe('export const value = 1')
+    const [uriArg, docArg] = client.didOpen.mock.calls[0]!
+    expect(uriArg).toBe('file:///ws/lib.ts')
+    expect(docArg).toBe(doc)
     expect(client.provideFileReferences).toHaveBeenCalledWith('file:///ws/lib.ts')
     expect(result).toBe(locations)
   })
