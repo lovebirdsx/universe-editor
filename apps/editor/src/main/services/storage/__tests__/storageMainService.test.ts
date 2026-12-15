@@ -117,6 +117,7 @@ describe('MainStorageService', () => {
     await seed.set('workbench.workspaceState', { groups: 'legacy' })
     await seed.set('workbench.views', { side: 'legacy' })
     await seed.set('workbench.layout', { sidebar: 999 })
+    await seed.set('workbench.viewStates', { viewStates: { legacy: true } })
     await seed.set('workbench.recentFiles', [{ uri: 'x' }])
     await seed.set('workbench.recentWorkspaces', [{ folder: 'kept' }])
     await seed.flush()
@@ -129,6 +130,7 @@ describe('MainStorageService', () => {
     expect(after['workbench.workspaceState']).toBeUndefined()
     expect(after['workbench.views']).toBeUndefined()
     expect(after['workbench.layout']).toBeUndefined()
+    expect(after['workbench.viewStates']).toBeUndefined()
     expect(after['workbench.recentFiles']).toBeUndefined()
     // GLOBAL-scope keys must be left intact.
     expect(after['workbench.recentWorkspaces']).toEqual([{ folder: 'kept' }])

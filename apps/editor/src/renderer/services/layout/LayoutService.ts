@@ -39,6 +39,7 @@ import {
 } from './viewContainerLocation.js'
 
 const STORAGE_KEY = 'workbench.layout'
+const SIZES_STORAGE_KEY = 'workbench.layoutSizes'
 const SAVE_DEBOUNCE_MS = 200
 const INITIAL_LOAD_TIMEOUT_MS = 500
 /** Budget for `focusView` to wait for the view's focusable element to register. */
@@ -61,9 +62,14 @@ const INITIAL_SIZES: Readonly<LayoutSizes> = {
 
 interface PersistedLayout {
   visible?: Partial<Record<PartId, boolean>>
-  sizes?: Partial<LayoutSizes>
   panelMaximized?: boolean
 }
+
+interface PersistedLayoutSizes {
+  sizes?: Partial<LayoutSizes>
+}
+
+type PersistScope = 'workspace' | 'sizes'
 
 export class LayoutService extends Disposable implements ILayoutService {
   declare readonly _serviceBrand: undefined
@@ -76,8 +82,14 @@ export class LayoutService extends Disposable implements ILayoutService {
   readonly panelMaximized = observableValue<boolean>('LayoutService.panelMaximized', false)
 
   private _suspendPersist = false
+  private readonly _pendingPersist = new Set<PersistScope>()
   private _saveTimer: ReturnType<typeof setTimeout> | undefined
   private _initialLoadDone = false
+  /** Bumped on every WORKSPACE-scope swap; lets an in-flight read detect it is stale. */
+  private _scopeGeneration = 0
+  /** Supersedes older WORKSPACE-layout reads; only the latest load may publish. */
+  private _workspaceLoadSeq = 0
+  private _loadedScopeGeneration = -1
 
   private readonly _parts = new Map<PartId, IPart>()
   private readonly _onDidRegisterPart = this._register(new Emitter<IPart>())
@@ -103,6 +115,7 @@ export class LayoutService extends Disposable implements ILayoutService {
     // default layout that hasn't been reconciled yet.
     this._register(
       this._storage.onDidChangeWorkspaceScope(() => {
+        this._scopeGeneration += 1
         if (!this._initialLoadDone) return
         void this._reload()
       }),
@@ -124,7 +137,7 @@ export class LayoutService extends Disposable implements ILayoutService {
     if (part === PartId.Panel && !visible && this.panelMaximized.get()) {
       this.panelMaximized.set(false, undefined)
     }
-    this._schedulePersist()
+    this._schedulePersist('workspace')
     if (hadFocus) this._passFocusToEditor()
   }
 
@@ -135,7 +148,7 @@ export class LayoutService extends Disposable implements ILayoutService {
       this.visible.set({ ...this.visible.get(), [PartId.Panel]: true }, undefined)
     }
     this.panelMaximized.set(maximized, undefined)
-    this._schedulePersist()
+    this._schedulePersist('workspace')
   }
 
   togglePanelMaximized(): void {
@@ -158,7 +171,7 @@ export class LayoutService extends Disposable implements ILayoutService {
     const current = this.sizes.get()
     if (current[key] === value) return
     this.sizes.set({ ...current, [key]: value }, undefined)
-    this._schedulePersist()
+    this._schedulePersist('sizes')
   }
 
   async load(): Promise<void> {
@@ -177,14 +190,17 @@ export class LayoutService extends Disposable implements ILayoutService {
   }
 
   /**
-   * Read persisted layout (visible + sizes + panelMaximized) from WORKSPACE
-   * scope and apply it via the observables. WorkbenchLayout's effects imperatively
-   * re-`resize()` the Allotment when `sizes` changes after mount, so applying
-   * here — off the first-paint critical path — restores pane sizes without a
-   * remount. Waits for the cold-start workspace-scope event so the read hits the
-   * hydrated backend.
+   * Read persisted layout and apply it via the observables. Pane sizes are
+   * profile-wide (VSCode `workbench.sideBar.size` / `workbench.panel.size`
+   * parity) and read immediately; part visibility and the maximized flag are
+   * workspace-scoped (VSCode part-hidden / panel-was-last-maximized parity) and
+   * wait for the cold-start workspace-scope event so the read hits the hydrated
+   * backend. WorkbenchLayout's effects imperatively re-`resize()` the Allotment
+   * when `sizes` changes after mount, so applying here — off the first-paint
+   * critical path — restores pane sizes without a remount.
    */
   async reconcileFromStorage(): Promise<void> {
+    await this._loadSizesFromStorage()
     if (!this._workspace.current) {
       await new Promise<void>((resolve) => {
         let resolved = false
@@ -195,46 +211,83 @@ export class LayoutService extends Disposable implements ILayoutService {
           clearTimeout(timer)
           resolve()
         }
-        const subscription = this._register(this._storage.onDidChangeWorkspaceScope(settle))
+        const subscription = this._storage.onDidChangeWorkspaceScope(settle)
         const timer = setTimeout(settle, INITIAL_LOAD_TIMEOUT_MS)
+        this._register(
+          toDisposable(() => {
+            subscription.dispose()
+            clearTimeout(timer)
+            settle()
+          }),
+        )
       })
     }
-    await this._loadFromStorage()
+    await this._loadLayoutFromStorage()
     this._initialLoadDone = true
+    // A workspace swap that raced the final read was swallowed by the
+    // pre-initial-load guard in the constructor listener; catch up now.
+    if (this._loadedScopeGeneration !== this._scopeGeneration) {
+      await this._reload()
+    }
   }
 
-  private async _loadFromStorage(): Promise<void> {
-    let data: PersistedLayout | undefined
+  private async _loadSizesFromStorage(): Promise<void> {
+    let data: PersistedLayoutSizes | undefined
     try {
-      data = await this._storage.get<PersistedLayout>(STORAGE_KEY, StorageScope.WORKSPACE)
+      data = await this._storage.get<PersistedLayoutSizes>(SIZES_STORAGE_KEY, StorageScope.GLOBAL)
     } catch {
       return
     }
-    if (!data) return
 
+    // Replace from defaults so keys removed from storage do not linger.
     this._suspendPersist = true
     try {
-      if (data.visible) {
-        const merged = { ...this.visible.get() }
-        for (const part of Object.keys(data.visible) as PartId[]) {
-          const v = data.visible[part]
-          if (typeof v === 'boolean') merged[part] = v
-        }
-        this.visible.set(merged, undefined)
+      const next = { ...INITIAL_SIZES }
+      if (typeof data?.sizes?.sidebar === 'number') next.sidebar = data.sizes.sidebar
+      if (typeof data?.sizes?.secondarySidebar === 'number') {
+        next.secondarySidebar = data.sizes.secondarySidebar
       }
-      if (data.sizes) {
-        const merged = { ...this.sizes.get() }
-        if (typeof data.sizes.sidebar === 'number') merged.sidebar = data.sizes.sidebar
-        if (typeof data.sizes.secondarySidebar === 'number')
-          merged.secondarySidebar = data.sizes.secondarySidebar
-        if (typeof data.sizes.panel === 'number') merged.panel = data.sizes.panel
-        this.sizes.set(merged, undefined)
-      }
-      if (typeof data.panelMaximized === 'boolean') {
-        this.panelMaximized.set(data.panelMaximized, undefined)
-      }
+      if (typeof data?.sizes?.panel === 'number') next.panel = data.sizes.panel
+      this.sizes.set(next, undefined)
     } finally {
       this._suspendPersist = false
+    }
+  }
+
+  private async _loadLayoutFromStorage(): Promise<void> {
+    const loadSeq = ++this._workspaceLoadSeq
+    for (;;) {
+      const scopeGeneration = this._scopeGeneration
+      let data: PersistedLayout | undefined
+      try {
+        data = await this._storage.get<PersistedLayout>(STORAGE_KEY, StorageScope.WORKSPACE)
+      } catch {
+        data = undefined
+      }
+      if (loadSeq !== this._workspaceLoadSeq) return
+      // A workspace switch landed while the read was in flight; the result may
+      // belong to the previous bucket — read again from the active one.
+      if (scopeGeneration !== this._scopeGeneration) continue
+
+      this._suspendPersist = true
+      try {
+        const visible = { ...INITIAL_VISIBLE }
+        if (data?.visible) {
+          for (const part of Object.keys(data.visible) as PartId[]) {
+            const v = data.visible[part]
+            if (typeof v === 'boolean') visible[part] = v
+          }
+        }
+        this.visible.set(visible, undefined)
+        this.panelMaximized.set(
+          typeof data?.panelMaximized === 'boolean' ? data.panelMaximized : false,
+          undefined,
+        )
+      } finally {
+        this._suspendPersist = false
+      }
+      this._loadedScopeGeneration = scopeGeneration
+      return
     }
   }
 
@@ -243,45 +296,70 @@ export class LayoutService extends Disposable implements ILayoutService {
       clearTimeout(this._saveTimer)
       this._saveTimer = undefined
     }
-    const payload: PersistedLayout = {
-      visible: this.visible.get(),
-      sizes: this.sizes.get(),
-      panelMaximized: this.panelMaximized.get(),
+    const scopes = new Set<PersistScope>(this._pendingPersist)
+    this._pendingPersist.clear()
+    // Explicit save() is a full flush: when nothing is marked dirty, write both
+    // scopes rather than silently no-oping — unless the initial reconcile has
+    // not read storage yet, in which case defaults would overwrite it.
+    if (scopes.size === 0) {
+      if (!this._initialLoadDone) return
+      scopes.add('workspace')
+      scopes.add('sizes')
     }
+    await Promise.all([...scopes].map((scope) => this._saveScope(scope)))
+  }
+
+  private async _saveScope(scope: PersistScope): Promise<void> {
     try {
-      await this._storage.set(STORAGE_KEY, payload, StorageScope.WORKSPACE)
+      if (scope === 'sizes') {
+        const payload: PersistedLayoutSizes = { sizes: this.sizes.get() }
+        await this._storage.set(SIZES_STORAGE_KEY, payload, StorageScope.GLOBAL)
+      } else {
+        const payload: PersistedLayout = {
+          visible: this.visible.get(),
+          panelMaximized: this.panelMaximized.get(),
+        }
+        await this._storage.set(STORAGE_KEY, payload, StorageScope.WORKSPACE)
+      }
     } catch {
       // swallow: persistence is best-effort
     }
   }
 
   /**
-   * Reset to defaults, then re-load from the (now switched) WORKSPACE scope.
-   * Suspends persistence across the reset so we don't write defaults back to
-   * the new workspace before its own data is read.
+   * Reset workspace-scoped state and re-load it from the (now switched)
+   * WORKSPACE scope. Sizes are global and stay put; a pending sizes write is
+   * flushed before the debounce timer is dropped. Persistence stays suspended
+   * across the reset so we don't write defaults back to the new workspace
+   * before its own data is read.
    */
   private async _reload(): Promise<void> {
     if (this._saveTimer) {
       clearTimeout(this._saveTimer)
       this._saveTimer = undefined
     }
+    const pending = new Set(this._pendingPersist)
+    this._pendingPersist.clear()
+    if (pending.has('sizes')) await this._saveScope('sizes')
     this._suspendPersist = true
     try {
       this.visible.set(INITIAL_VISIBLE, undefined)
-      this.sizes.set(INITIAL_SIZES, undefined)
       this.panelMaximized.set(false, undefined)
     } finally {
       this._suspendPersist = false
     }
-    await this._loadFromStorage()
+    await this._loadLayoutFromStorage()
   }
 
-  private _schedulePersist(): void {
+  private _schedulePersist(...scopes: PersistScope[]): void {
     if (this._suspendPersist) return
+    for (const scope of scopes) this._pendingPersist.add(scope)
     if (this._saveTimer) clearTimeout(this._saveTimer)
     this._saveTimer = setTimeout(() => {
       this._saveTimer = undefined
-      void this.save()
+      const pending = new Set(this._pendingPersist)
+      this._pendingPersist.clear()
+      for (const scope of pending) void this._saveScope(scope)
     }, SAVE_DEBOUNCE_MS)
   }
 

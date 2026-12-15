@@ -5,8 +5,9 @@
  *  通过预写 state.json（userData 目录）绕开保存步骤，直接测试 restore 路径。
  *
  *  测试边界
- *  - 布局状态是 workspace-scoped，需要等 main 侧 workspace hydration 落地后
- *    才能读到。为了不阻塞首屏，reconcileFromStorage() 在 React 挂载后异步执行
+ *  - 侧栏/底栏尺寸是 profile-global 的（存在 state.json），visible 等布局状态是
+ *    workspace-scoped 的（需要等 main 侧 workspace hydration 落地后才能读到）。
+ *    为了不阻塞首屏，reconcileFromStorage() 在 React 挂载后异步执行
  *    （见 main.tsx）。因此 whenReady() 之后 sizes 可能仍是默认值 240，需要 poll
  *    等待 reconcile 落地。
  *  - reconcile 落地后 sizes.sidebar 变为 400，且 WorkbenchLayout 的 effect 会
@@ -30,6 +31,13 @@ import { expectNoLeaks } from '../../pages/WorkbenchPO.js'
 
 const SAVED_SIDEBAR_PX = 400
 
+/** Pane sizes are profile-global (VSCode sideBar.size / panel.size parity). */
+const SEEDED_GLOBAL_SIZES = {
+  'workbench.layoutSizes': {
+    sizes: { sidebar: SAVED_SIDEBAR_PX, secondarySidebar: 300, panel: 200 },
+  },
+}
+
 /** Pre-seeded workspace-scoped layout state (`workspaces/<id>.json`). */
 const SEEDED_WORKSPACE_STATE = {
   'workbench.layout': {
@@ -41,7 +49,6 @@ const SEEDED_WORKSPACE_STATE = {
       panel: true,
       statusBar: true,
     },
-    sizes: { sidebar: SAVED_SIDEBAR_PX, secondarySidebar: 300, panel: 200 },
   },
 }
 
@@ -94,8 +101,8 @@ test.describe('@p1 layout persistence', () => {
     const userDataDir = mkTempDir('universe-editor-persist-')
 
     try {
-      // Storage is workspace-scoped: seed the restore session in state.json,
-      // then seed workbench.layout in workspaces/<id>.json.
+      // Pane sizes live in the profile-global state.json; workspace-scoped
+      // visibility goes into workspaces/<id>.json.
       const workspaceDir = join(userDataDir, 'fixture-workspace')
       mkdirSync(workspaceDir, { recursive: true })
 
@@ -103,6 +110,7 @@ test.describe('@p1 layout persistence', () => {
       const workspaceId = workspaceIdFromUri(workspaceUri.toString())
       const sessionState = {
         ...(JSON.parse(INITIAL_STATE) as Record<string, unknown>),
+        ...SEEDED_GLOBAL_SIZES,
         'workbench.windowsState': [
           {
             workspace: { folder: workspaceUri.toJSON(), name: basename(workspaceDir) },

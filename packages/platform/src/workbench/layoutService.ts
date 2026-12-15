@@ -55,7 +55,11 @@ export interface ILayoutService {
   load(): Promise<void>
   /** Synchronous default state so the workbench can mount before hydration. */
   loadDefaults(): void
-  /** Read persisted layout from WORKSPACE scope (waits for hydration) and apply it. */
+  /**
+   * Read persisted layout and apply it: pane sizes come from GLOBAL scope,
+   * while part visibility and maximized state come from WORKSPACE scope
+   * (waits for workspace hydration).
+   */
   reconcileFromStorage(): Promise<void>
   /** Force-flush any pending persist. */
   save(): Promise<void>

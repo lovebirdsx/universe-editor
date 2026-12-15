@@ -3,6 +3,7 @@ import {
   ContextKeyService,
   Emitter,
   NullLogger,
+  StorageScope,
   ViewContainerLocation,
   ViewContainerRegistry,
   ViewRegistry,
@@ -12,25 +13,33 @@ import {
 } from '@universe-editor/platform'
 import { ViewDescriptorService } from '../ViewDescriptorService.js'
 
-function makeStorage(initial?: Record<string, unknown>): {
+function makeStorage(initial?: {
+  global?: Record<string, unknown>
+  workspace?: Record<string, unknown>
+}): {
   service: IStorageService
-  store: Map<string, unknown>
+  globalStore: Map<string, unknown>
+  workspaceStore: Map<string, unknown>
   fireScope: () => void
 } {
-  const store = new Map<string, unknown>(Object.entries(initial ?? {}))
+  const globalStore = new Map<string, unknown>(Object.entries(initial?.global ?? {}))
+  const workspaceStore = new Map<string, unknown>(Object.entries(initial?.workspace ?? {}))
+  const bucket = (scope: StorageScope | undefined) =>
+    scope === StorageScope.WORKSPACE ? workspaceStore : globalStore
   const scope = new Emitter<void>()
   const service: IStorageService = {
     _serviceBrand: undefined,
-    get: async <T>(key: string) => store.get(key) as T | undefined,
-    set: async (key: string, value: unknown) => {
-      store.set(key, value)
+    get: async <T>(key: string, storageScope?: StorageScope) =>
+      bucket(storageScope).get(key) as T | undefined,
+    set: async (key: string, value: unknown, storageScope?: StorageScope) => {
+      bucket(storageScope).set(key, value)
     },
-    remove: async (key: string) => {
-      store.delete(key)
+    remove: async (key: string, storageScope?: StorageScope) => {
+      bucket(storageScope).delete(key)
     },
     onDidChangeWorkspaceScope: scope.event,
   }
-  return { service, store, fireScope: () => scope.fire() }
+  return { service, globalStore, workspaceStore, fireScope: () => scope.fire() }
 }
 
 const hydratedWorkspace = { current: {} } as unknown as IWorkspaceService
@@ -151,25 +160,237 @@ describe('ViewDescriptorService', () => {
     svc.dispose()
   })
 
-  it('persists and restores collapse state and view location across a reload', async () => {
-    const { service, store } = makeStorage()
+  it('persists layout customizations globally and collapse state per workspace', async () => {
+    const { service, globalStore, workspaceStore } = makeStorage()
     const svc = makeService(service, new ContextKeyService())
     svc.moveViewsToContainer(['test.v1'], 'test.cB')
     svc.setViewCollapsed('test.v2', true)
     await svc.save()
     svc.dispose()
 
+    // Layout customizations live in the profile-wide GLOBAL key...
+    expect(globalStore.get('workbench.viewCustomizations')).toMatchObject({
+      viewLocations: { 'test.v1': 'test.cB' },
+    })
+    // ...while per-view collapse/size stays tied to the WORKSPACE bucket.
+    expect(workspaceStore.get('workbench.viewStates')).toMatchObject({
+      viewStates: { 'test.v2': { collapsed: true } },
+    })
+    expect(globalStore.has('workbench.viewStates')).toBe(false)
+    expect(workspaceStore.has('workbench.viewCustomizations')).toBe(false)
+
     // A fresh service reading the same storage restores customizations.
     const svc2 = makeService(service, new ContextKeyService())
     await svc2.load()
     expect(svc2.getViewContainerByViewId('test.v1')?.id).toBe('test.cB')
     expect(svc2.getViewState('test.v2').collapsed).toBe(true)
-    expect(store.has('workbench.viewCustomizations')).toBe(true)
     svc2.dispose()
   })
 
+  it('persists view and container order globally', async () => {
+    const { service, globalStore } = makeStorage()
+    const svc = makeService(service, new ContextKeyService())
+    svc.moveViewInContainer('test.cA', 'test.v2', 'test.v1')
+    svc.moveViewContainerToLocation('test.cA', ViewContainerLocation.Panel)
+    svc.moveContainerInLocation('test.cA', 'test.cB')
+    await svc.save()
+
+    expect(globalStore.get('workbench.viewCustomizations')).toMatchObject({
+      viewOrders: { 'test.v1': 1, 'test.v2': 0 },
+      containerLocations: { 'test.cA': ViewContainerLocation.Panel },
+      containerOrders: { 'test.cA': 0, 'test.cB': 1 },
+    })
+    svc.dispose()
+  })
+
+  it('keeps global customizations across a workspace switch and reloads only workspace view state', async () => {
+    const { service, workspaceStore, fireScope } = makeStorage({
+      workspace: {
+        'workbench.viewStates': {
+          viewStates: { 'test.v1': { collapsed: true, size: 180 } },
+        },
+      },
+    })
+    const svc = makeService(service, new ContextKeyService())
+    await svc.load()
+    expect(svc.getViewState('test.v1').collapsed).toBe(true)
+    expect(svc.getPersistedViewSize('test.v1')).toBe(180)
+
+    svc.moveViewsToContainer(['test.v1'], 'test.cB')
+    svc.moveViewInContainer('test.cB', 'test.v1', 'test.v3')
+    await svc.save()
+    expect(svc.getViewsByContainer('test.cB').map((v) => v.id)).toEqual(['test.v1', 'test.v3'])
+
+    // Switch workspace: the new bucket has its own view state and no layout key.
+    workspaceStore.clear()
+    workspaceStore.set('workbench.viewStates', {
+      viewStates: { 'test.v2': { collapsed: true } },
+    })
+    fireScope()
+    await tick()
+
+    // Global layout customizations survive the switch...
+    expect(svc.getViewContainerByViewId('test.v1')?.id).toBe('test.cB')
+    expect(svc.getViewsByContainer('test.cB').map((v) => v.id)).toEqual(['test.v1', 'test.v3'])
+    // ...while per-workspace view state is replaced by the new bucket's.
+    expect(svc.getViewState('test.v1').collapsed).toBeUndefined()
+    expect(svc.getPersistedViewSize('test.v1')).toBeUndefined()
+    expect(svc.getViewState('test.v2').collapsed).toBe(true)
+    svc.dispose()
+  })
+
+  it('reads customizations from GLOBAL and view states from WORKSPACE only', async () => {
+    const { service } = makeStorage({
+      global: {
+        'workbench.viewStates': { viewStates: { 'test.v1': { collapsed: true } } },
+      },
+      workspace: {
+        'workbench.viewCustomizations': { viewLocations: { 'test.v1': 'test.cB' } },
+      },
+    })
+    const svc = makeService(service, new ContextKeyService())
+    await svc.load()
+
+    expect(svc.getViewContainerByViewId('test.v1')?.id).toBe('test.cA')
+    expect(svc.getViewState('test.v1').collapsed).toBeUndefined()
+    svc.dispose()
+  })
+
+  it('flushes a pending global layout write on workspace switch', async () => {
+    const { service, globalStore, workspaceStore, fireScope } = makeStorage()
+    const svc = makeService(service, new ContextKeyService())
+    await svc.load()
+    svc.moveViewsToContainer(['test.v1'], 'test.cB')
+    fireScope()
+    await tick()
+
+    expect(globalStore.get('workbench.viewCustomizations')).toMatchObject({
+      viewLocations: { 'test.v1': 'test.cB' },
+    })
+    expect(workspaceStore.has('workbench.viewCustomizations')).toBe(false)
+    svc.dispose()
+  })
+
+  it('reconcile replaces global customizations and recycles stale generated containers', async () => {
+    const { service, globalStore } = makeStorage()
+    const svc = makeService(service, new ContextKeyService())
+    svc.moveViewToLocation('test.v3', ViewContainerLocation.SideBar)
+    const genId = svc
+      .getViewContainersByLocation(ViewContainerLocation.SideBar)
+      .find((c) => c.id !== 'test.cA')!.id
+    await svc.save()
+
+    await svc.reconcileFromStorage()
+    expect(svc.getViewContainerByViewId('test.v3')?.id).toBe(genId)
+    expect(ViewContainerRegistry.getViewContainer(genId)).toBeDefined()
+
+    globalStore.delete('workbench.viewCustomizations')
+    await svc.reconcileFromStorage()
+    expect(svc.getViewContainerByViewId('test.v3')?.id).toBe('test.cB')
+    expect(ViewContainerRegistry.getViewContainer(genId)).toBeUndefined()
+    expect(svc.getViewContainersByLocation(ViewContainerLocation.SideBar).map((c) => c.id)).toEqual(
+      ['test.cA'],
+    )
+    svc.dispose()
+  })
+
+  it('does not suspend persistence while a workspace-state read is in flight', async () => {
+    const base = makeStorage()
+    let resolveRead: ((value: unknown) => void) | undefined
+    const pendingRead = new Promise<unknown>((resolve) => {
+      resolveRead = resolve
+    })
+    let calls = 0
+    const service: IStorageService = {
+      ...base.service,
+      get: <T>(key: string, storageScope?: StorageScope): Promise<T | undefined> => {
+        if (
+          key === 'workbench.viewStates' &&
+          storageScope === StorageScope.WORKSPACE &&
+          calls++ === 0
+        ) {
+          return pendingRead as Promise<T | undefined>
+        }
+        return base.service.get<T>(key, storageScope)
+      },
+    }
+    const svc = makeService(service, new ContextKeyService())
+    const reconcile = svc.reconcileFromStorage()
+    await tick()
+
+    // The workspace-state read is still pending; a GLOBAL layout mutation must
+    // still be queued for persistence.
+    svc.moveViewsToContainer(['test.v1'], 'test.cB')
+    resolveRead?.(undefined)
+    await reconcile
+    await new Promise((r) => setTimeout(r, 230))
+
+    expect(base.globalStore.get('workbench.viewCustomizations')).toMatchObject({
+      viewLocations: { 'test.v1': 'test.cB' },
+    })
+    svc.dispose()
+  })
+
+  it('reloads when a workspace switch races the initial reconcile', async () => {
+    const base = makeStorage({
+      workspace: {
+        'workbench.viewStates': { viewStates: { 'test.v1': { collapsed: true } } },
+      },
+    })
+    let resolveFirst: ((value: unknown) => void) | undefined
+    const firstRead = new Promise<unknown>((resolve) => {
+      resolveFirst = resolve
+    })
+    let calls = 0
+    const service: IStorageService = {
+      ...base.service,
+      get: <T>(key: string, storageScope?: StorageScope): Promise<T | undefined> => {
+        if (
+          key === 'workbench.viewStates' &&
+          storageScope === StorageScope.WORKSPACE &&
+          calls++ === 0
+        ) {
+          return firstRead as Promise<T | undefined>
+        }
+        return base.service.get<T>(key, storageScope)
+      },
+    }
+    const svc = makeService(service, new ContextKeyService())
+    const reconcile = svc.reconcileFromStorage()
+    await tick()
+
+    // The workspace swaps while the old read is in flight; the pre-initial-load
+    // guard swallows the event, so the loader must re-read on its own.
+    base.workspaceStore.set('workbench.viewStates', {
+      viewStates: { 'test.v3': { collapsed: true } },
+    })
+    base.fireScope()
+    resolveFirst?.({ viewStates: { 'test.v1': { collapsed: true } } })
+    await reconcile
+
+    expect(svc.getViewState('test.v1').collapsed).toBeUndefined()
+    expect(svc.getViewState('test.v3').collapsed).toBe(true)
+    svc.dispose()
+  })
+
+  it('save() before reconcile does not overwrite persisted state with defaults', async () => {
+    const { service, globalStore, workspaceStore } = makeStorage({
+      global: {
+        'workbench.viewCustomizations': { viewLocations: { 'test.v1': 'test.cB' } },
+      },
+    })
+    const svc = makeService(service, new ContextKeyService())
+    await svc.save()
+
+    expect(globalStore.get('workbench.viewCustomizations')).toEqual({
+      viewLocations: { 'test.v1': 'test.cB' },
+    })
+    expect(workspaceStore.has('workbench.viewStates')).toBe(false)
+    svc.dispose()
+  })
+
   it('setViewSizes persists only when asked (layout bookkeeping stays in memory)', async () => {
-    const { service, store } = makeStorage()
+    const { service, globalStore, workspaceStore } = makeStorage()
     const svc = makeService(service, new ContextKeyService())
 
     // Default: bookkeeping only — no debounced persist even if the value
@@ -177,13 +398,14 @@ describe('ViewDescriptorService', () => {
     svc.setViewSizes([{ id: 'test.v1', size: 200 }])
     expect(svc.getViewState('test.v1').size).toBe(200)
     await new Promise((r) => setTimeout(r, 250))
-    expect(store.has('workbench.viewCustomizations')).toBe(false)
+    expect(workspaceStore.has('workbench.viewStates')).toBe(false)
+    expect(globalStore.has('workbench.viewCustomizations')).toBe(false)
 
     // persist: true marks a user action and flushes even when the in-memory
     // value already matches (disk may hold nothing or an older value).
     svc.setViewSizes([{ id: 'test.v1', size: 200 }], { persist: true })
     await new Promise((r) => setTimeout(r, 250))
-    const persisted = store.get('workbench.viewCustomizations') as {
+    const persisted = workspaceStore.get('workbench.viewStates') as {
       viewStates: Record<string, { size?: number }>
     }
     expect(persisted.viewStates['test.v1']?.size).toBe(200)
@@ -191,7 +413,7 @@ describe('ViewDescriptorService', () => {
   })
 
   it('getPersistedViewSize is immune to layout bookkeeping overwrites', async () => {
-    const { service, store } = makeStorage()
+    const { service, workspaceStore } = makeStorage()
     const svc = makeService(service, new ContextKeyService())
 
     // User sash drag-end persists the dragged sizes.
@@ -218,7 +440,7 @@ describe('ViewDescriptorService', () => {
     // serialize the authoritative sizes, not the layout noise.
     svc.setViewCollapsed('test.v3', true)
     await new Promise((r) => setTimeout(r, 250))
-    const persisted = store.get('workbench.viewCustomizations') as {
+    const persisted = workspaceStore.get('workbench.viewStates') as {
       viewStates: Record<string, { size?: number }>
     }
     expect(persisted.viewStates['test.v1']?.size).toBe(420)
@@ -227,9 +449,12 @@ describe('ViewDescriptorService', () => {
   })
 
   it('reconcile rebuilds persisted sizes from storage', async () => {
-    const { service, store } = makeStorage()
-    store.set('workbench.viewCustomizations', {
-      viewStates: { 'test.v1': { size: 420 }, 'test.v2': { size: 300, collapsed: true } },
+    const { service } = makeStorage({
+      workspace: {
+        'workbench.viewStates': {
+          viewStates: { 'test.v1': { size: 420 }, 'test.v2': { size: 300, collapsed: true } },
+        },
+      },
     })
     const svc = makeService(service, new ContextKeyService())
     await svc.load()

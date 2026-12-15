@@ -99,6 +99,9 @@ function seedUserData(userDataDir: string, opts: { isMaximized: boolean }) {
 
   const sessionState = {
     ...(JSON.parse(INITIAL_STATE) as Record<string, unknown>),
+    'workbench.layoutSizes': {
+      sizes: { sidebar: 240, secondarySidebar: SAVED_SECONDARY_PX, panel: 200 },
+    },
     'workbench.windowsState': [
       {
         workspace: { folder: workspaceUri.toJSON(), name: basename(workspaceDir) },
@@ -127,7 +130,6 @@ function seedUserData(userDataDir: string, opts: { isMaximized: boolean }) {
         panel: false,
         statusBar: true,
       },
-      sizes: { sidebar: 240, secondarySidebar: SAVED_SECONDARY_PX, panel: 200 },
     },
     'workbench.workspaceState': { groups: buildEditorGroupsState(testFile) },
   }

@@ -10,8 +10,10 @@ import {
 import { Allotment, type AllotmentHandle } from 'allotment'
 import 'allotment/dist/style.css'
 import type { IViewDescriptor } from '@universe-editor/platform'
+import { IStorageService } from '@universe-editor/platform'
 import { ViewPane } from './ViewPane.js'
 import { useViewPaneResize } from './useViewPaneResize.js'
+import { useOptionalService } from '../useService.js'
 import {
   ViewToolbarRegistry,
   type IViewComponentProps,
@@ -154,6 +156,17 @@ export function ViewPaneContainer({
   // can read it. The snapshot taken at collapse time is safe because collapsed
   // panes are never written to the persisted state (see onChange below).
   const expandedSizesRef = useRef(new Map<string, number>())
+  // Remembered expanded sizes belong to the current workspace's view state;
+  // drop them on a workspace switch so a pane expanded right after the swap
+  // restores the new workspace's persisted size instead of the old snapshot.
+  const storage = useOptionalService(IStorageService)
+  useEffect(() => {
+    if (!storage) return
+    const subscription = storage.onDidChangeWorkspaceScope(() => {
+      expandedSizesRef.current.clear()
+    })
+    return () => subscription.dispose()
+  }, [storage])
   useLayoutEffect(() => {
     const handle = allotmentRef.current
     const sameViewSet = prevViewIdsRef.current === viewIdsKey

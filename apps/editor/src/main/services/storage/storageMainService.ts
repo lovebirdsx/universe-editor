@@ -31,6 +31,7 @@ import {
 const LEGACY_WORKSPACE_KEYS = [
   'workbench.workspaceState',
   'workbench.views',
+  'workbench.viewStates',
   'workbench.layout',
   'workbench.recentFiles',
 ]

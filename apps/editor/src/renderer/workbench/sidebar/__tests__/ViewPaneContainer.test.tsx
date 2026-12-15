@@ -6,6 +6,7 @@ import {
   InstantiationService,
   NullLogger,
   ServiceCollection,
+  StorageScope,
   ViewContainerLocation,
   ViewContainerRegistry,
   ViewRegistry,
@@ -206,13 +207,13 @@ describe('ViewPaneContainer', () => {
       })
 
       expect(storage.set).toHaveBeenCalledWith(
-        'workbench.viewCustomizations',
+        'workbench.viewStates',
         expect.objectContaining({
           viewStates: expect.objectContaining({
             'test.view.a': expect.objectContaining({ size: 300 }),
           }),
         }),
-        expect.anything(),
+        StorageScope.WORKSPACE,
       )
     } finally {
       vi.useRealTimers()
@@ -309,10 +310,15 @@ describe('ViewPaneContainer', () => {
     // main.tsx defers reconcileFromStorage() off the first-paint path, so a
     // slow WORKSPACE-storage read can resolve AFTER Allotment's ResizeObserver
     // already committed to a pre-reconcile equal split (300/300 here).
-    let resolveGet: (value: unknown) => void = () => {}
+    let resolveWorkspaceStates: (value: unknown) => void = () => {}
+    const workspaceStatesPromise = new Promise<unknown>((resolve) => {
+      resolveWorkspaceStates = resolve
+    })
     const deferredStorage = {
       _serviceBrand: undefined,
-      get: vi.fn(() => new Promise((resolve) => (resolveGet = resolve))),
+      get: vi.fn((_key: string, scope?: StorageScope) =>
+        scope === StorageScope.WORKSPACE ? workspaceStatesPromise : Promise.resolve(undefined),
+      ),
       set: vi.fn().mockResolvedValue(undefined),
       remove: vi.fn().mockResolvedValue(undefined),
       onDidChangeWorkspaceScope: () => ({ dispose: () => {} }),
@@ -334,7 +340,7 @@ describe('ViewPaneContainer', () => {
 
     const reconcile = viewDescriptorService.reconcileFromStorage()
     await act(async () => {
-      resolveGet({
+      resolveWorkspaceStates({
         viewStates: {
           'test.view.a': { size: 200 },
           'test.view.b': { size: 400 },

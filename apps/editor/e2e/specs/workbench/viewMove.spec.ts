@@ -3,14 +3,14 @@
  *
  *  验证 VSCode 范式的 view↔container 重映射：
  *   1. 通过 IViewDescriptorService 把一个 view 移动到另一个 container，查询立即反映新归属。
- *   2. 重载窗口后（workspace 作用域持久化），view 仍然停留在被移动到的 container。
+ *   2. 重载窗口后（全局布局持久化，跨工作区共享），view 仍然停留在被移动到的 container。
  *
  *  通过 window.__E2E__ 探针直接驱动服务，绕开 DnD 的鼠标几何，专注验证
  *  数据模型 + 持久化这条主链路。
  *--------------------------------------------------------------------------------------------*/
 
 import { test, expect } from '@playwright/test'
-import { rmSync, writeFileSync } from 'node:fs'
+import { rmSync, writeFileSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   ENABLED_EXTENSIONS_ENV,
@@ -124,6 +124,15 @@ test.describe('@p0 view move persistence', () => {
         expect(explorerViews).toContain(SEARCH_VIEW)
 
         await page.evaluate(() => window.__E2E__!.flushViewCustomizationsSave())
+
+        // Layout customizations are profile-global (VSCode views.customizations
+        // parity), so the save must land in state.json — not the workspace bucket.
+        const globalState = JSON.parse(
+          readFileSync(join(userDataDir, 'state.json'), 'utf8'),
+        ) as Record<string, unknown>
+        expect(globalState['workbench.viewCustomizations']).toMatchObject({
+          viewLocations: { [SEARCH_VIEW]: EXPLORER_CONTAINER },
+        })
 
         // Reload the window; restore should re-home the view in Explorer.
         const loaded = page.waitForEvent('load')
@@ -285,7 +294,7 @@ test.describe('@p0 view move persistence', () => {
 
         await page.evaluate(() => window.__E2E__!.flushViewCustomizationsSave())
 
-        // Reload; the merged layout must survive (workspace-scoped persistence).
+        // Reload; the merged layout must survive (global layout persistence).
         const loaded = page.waitForEvent('load')
         void page
           .evaluate(() => void window.__E2E__!.runCommand('workbench.action.reloadWindow'))

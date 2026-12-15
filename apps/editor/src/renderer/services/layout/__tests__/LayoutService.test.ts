@@ -1,8 +1,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import {
   autorun,
+  Emitter,
   Event,
   PartId,
+  StorageScope,
   type IContextKeyService,
   type IEditorGroupsService,
   type IFocusableRegistry,
@@ -32,6 +34,34 @@ function makeStorage(initial: unknown = undefined): FakeStorage {
     onDidChangeWorkspaceScope: Event.None,
   } as unknown as FakeStorage
   return fake
+}
+
+function makeScopedStorage(initial?: {
+  global?: Record<string, unknown>
+  workspace?: Record<string, unknown>
+}): {
+  service: IStorageService
+  globalStore: Map<string, unknown>
+  workspaceStore: Map<string, unknown>
+  fireScope: () => void
+} {
+  const globalStore = new Map<string, unknown>(Object.entries(initial?.global ?? {}))
+  const workspaceStore = new Map<string, unknown>(Object.entries(initial?.workspace ?? {}))
+  const bucket = (scope: StorageScope | undefined) =>
+    scope === StorageScope.WORKSPACE ? workspaceStore : globalStore
+  const emitter = new Emitter<void>()
+  const service: IStorageService = {
+    _serviceBrand: undefined,
+    get: async <T>(key: string, scope?: StorageScope) => bucket(scope).get(key) as T | undefined,
+    set: async (key: string, value: unknown, scope?: StorageScope) => {
+      bucket(scope).set(key, value)
+    },
+    remove: async (key: string, scope?: StorageScope) => {
+      bucket(scope).delete(key)
+    },
+    onDidChangeWorkspaceScope: emitter.event,
+  }
+  return { service, globalStore, workspaceStore, fireScope: () => emitter.fire() }
 }
 
 function makeViewsService(): IViewsService {
@@ -178,17 +208,38 @@ describe('LayoutService', () => {
     expect(svc.sizes.get()).toEqual({ sidebar: 240, secondarySidebar: 300, panel: 200 })
   })
 
-  it('load restores visible and sizes from storage', async () => {
-    const storage = makeStorage({
-      visible: { [PartId.SideBar]: false },
-      sizes: { sidebar: 333, secondarySidebar: 400, panel: 444 },
+  it('load restores visible from WORKSPACE and sizes from GLOBAL', async () => {
+    const { service, globalStore, workspaceStore } = makeScopedStorage({
+      global: {
+        'workbench.layoutSizes': {
+          sizes: { sidebar: 333, secondarySidebar: 400, panel: 444 },
+        },
+      },
+      workspace: {
+        'workbench.layout': { visible: { [PartId.SideBar]: false } },
+      },
     })
-    const svc = newSvc(storage)
+    const svc = newSvc(service)
     await svc.load()
 
     expect(svc.getVisible(PartId.SideBar)).toBe(false)
     expect(svc.sizes.get()).toEqual({ sidebar: 333, secondarySidebar: 400, panel: 444 })
-    expect(storage.set).not.toHaveBeenCalled()
+    expect(globalStore.size).toBe(1)
+    expect(workspaceStore.size).toBe(1)
+    svc.dispose()
+  })
+
+  it('ignores layout keys stored in the wrong scope', async () => {
+    const { service } = makeScopedStorage({
+      global: { 'workbench.layout': { visible: { [PartId.SideBar]: false } } },
+      workspace: { 'workbench.layoutSizes': { sizes: { sidebar: 333 } } },
+    })
+    const svc = newSvc(service)
+    await svc.load()
+
+    expect(svc.getVisible(PartId.SideBar)).toBe(true)
+    expect(svc.sizes.get().sidebar).toBe(240)
+    svc.dispose()
   })
 
   it('setSize triggers debounced save', async () => {
@@ -203,12 +254,184 @@ describe('LayoutService', () => {
 
     expect(storage.set).toHaveBeenCalledTimes(1)
     expect(storage.set).toHaveBeenCalledWith(
-      'workbench.layout',
+      'workbench.layoutSizes',
       expect.objectContaining({
         sizes: expect.objectContaining({ sidebar: 270, panel: 200 }),
       }),
-      expect.any(Number),
+      StorageScope.GLOBAL,
     )
+  })
+
+  it('stores pane sizes globally and visibility/maximized state per workspace', async () => {
+    const storage = makeStorage()
+    const svc = newSvc(storage)
+    svc.setSize('sidebar', 320)
+    svc.setVisible(PartId.Panel, true)
+    svc.setPanelMaximized(true)
+    await vi.advanceTimersByTimeAsync(250)
+
+    expect(storage.set).toHaveBeenCalledWith(
+      'workbench.layoutSizes',
+      { sizes: expect.objectContaining({ sidebar: 320 }) },
+      StorageScope.GLOBAL,
+    )
+    expect(storage.set).toHaveBeenCalledWith(
+      'workbench.layout',
+      expect.objectContaining({
+        visible: expect.objectContaining({ [PartId.Panel]: true }),
+        panelMaximized: true,
+      }),
+      StorageScope.WORKSPACE,
+    )
+  })
+
+  it('keeps global pane sizes across a workspace switch while reloading visible state', async () => {
+    const { service, workspaceStore, fireScope } = makeScopedStorage()
+    const svc = newSvc(service)
+    await svc.load()
+    svc.setSize('sidebar', 350)
+    svc.setVisible(PartId.Panel, true)
+    svc.setPanelMaximized(true)
+    await vi.advanceTimersByTimeAsync(250)
+    expect(svc.sizes.get().sidebar).toBe(350)
+
+    // Switch to a workspace with no persisted layout: visible/maximized fall
+    // back to defaults, while the global pane size stays as the user left it.
+    workspaceStore.clear()
+    fireScope()
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(svc.sizes.get().sidebar).toBe(350)
+    expect(svc.getVisible(PartId.Panel)).toBe(false)
+    expect(svc.panelMaximized.get()).toBe(false)
+    svc.dispose()
+  })
+
+  it('flushes a pending global size write before dropping the debounce on workspace switch', async () => {
+    const { service, globalStore, workspaceStore, fireScope } = makeScopedStorage()
+    const svc = newSvc(service)
+    await svc.load()
+    svc.setSize('sidebar', 360)
+    // Switch before the debounce fires: the size write belongs to no
+    // workspace, so it must not be lost; no workspace state may leak either.
+    fireScope()
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(globalStore.get('workbench.layoutSizes')).toEqual({
+      sizes: expect.objectContaining({ sidebar: 360 }),
+    })
+    expect(workspaceStore.has('workbench.layout')).toBe(false)
+    svc.dispose()
+  })
+
+  it('reloads non-empty workspace layout on switch while keeping global sizes', async () => {
+    const { service, fireScope, workspaceStore } = makeScopedStorage({
+      global: {
+        'workbench.layoutSizes': {
+          sizes: { sidebar: 333, secondarySidebar: 300, panel: 200 },
+        },
+      },
+      workspace: {
+        'workbench.layout': { visible: { [PartId.Panel]: true }, panelMaximized: false },
+      },
+    })
+    const svc = newSvc(service)
+    await svc.load()
+    expect(svc.getVisible(PartId.Panel)).toBe(true)
+
+    workspaceStore.set('workbench.layout', {
+      visible: { [PartId.Panel]: false, [PartId.SecondarySideBar]: true },
+      panelMaximized: true,
+    })
+    fireScope()
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(svc.sizes.get().sidebar).toBe(333)
+    expect(svc.getVisible(PartId.Panel)).toBe(false)
+    expect(svc.getVisible(PartId.SecondarySideBar)).toBe(true)
+    expect(svc.panelMaximized.get()).toBe(true)
+    svc.dispose()
+  })
+
+  it('reconcile replaces workspace layout and resets keys deleted from storage', async () => {
+    const { service, workspaceStore } = makeScopedStorage({
+      workspace: {
+        'workbench.layout': {
+          visible: { [PartId.SideBar]: false, [PartId.Panel]: true },
+          panelMaximized: true,
+        },
+      },
+    })
+    const svc = newSvc(service)
+    await svc.load()
+    expect(svc.getVisible(PartId.SideBar)).toBe(false)
+    expect(svc.panelMaximized.get()).toBe(true)
+
+    workspaceStore.set('workbench.layout', { visible: { [PartId.Panel]: true } })
+    await svc.reconcileFromStorage()
+
+    expect(svc.getVisible(PartId.SideBar)).toBe(true)
+    expect(svc.getVisible(PartId.Panel)).toBe(true)
+    expect(svc.panelMaximized.get()).toBe(false)
+    svc.dispose()
+  })
+
+  it('rechecks when a workspace switch races the initial layout read', async () => {
+    const base = makeScopedStorage({
+      workspace: { 'workbench.layout': { visible: { [PartId.SideBar]: false } } },
+    })
+    let resolveFirst: ((value: unknown) => void) | undefined
+    const firstRead = new Promise<unknown>((resolve) => {
+      resolveFirst = resolve
+    })
+    let calls = 0
+    const service: IStorageService = {
+      ...base.service,
+      get: <T>(key: string, storageScope?: StorageScope): Promise<T | undefined> => {
+        if (
+          key === 'workbench.layout' &&
+          storageScope === StorageScope.WORKSPACE &&
+          calls++ === 0
+        ) {
+          return firstRead as Promise<T | undefined>
+        }
+        return base.service.get<T>(key, storageScope)
+      },
+    }
+    const svc = newSvc(service)
+    const reconcile = svc.reconcileFromStorage()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(calls).toBe(1)
+
+    base.workspaceStore.set('workbench.layout', { visible: { [PartId.Panel]: true } })
+    base.fireScope()
+    resolveFirst?.(undefined)
+    await reconcile
+
+    expect(svc.getVisible(PartId.Panel)).toBe(true)
+    expect(svc.getVisible(PartId.SideBar)).toBe(true)
+    svc.dispose()
+  })
+
+  it('save() before reconcile does not overwrite persisted state', async () => {
+    const { service, globalStore, workspaceStore } = makeScopedStorage({
+      global: {
+        'workbench.layoutSizes': {
+          sizes: { sidebar: 333, secondarySidebar: 300, panel: 200 },
+        },
+      },
+      workspace: { 'workbench.layout': { visible: { [PartId.SideBar]: false } } },
+    })
+    const svc = newSvc(service)
+    await svc.save()
+
+    expect(globalStore.get('workbench.layoutSizes')).toEqual({
+      sizes: { sidebar: 333, secondarySidebar: 300, panel: 200 },
+    })
+    expect(workspaceStore.get('workbench.layout')).toEqual({
+      visible: { [PartId.SideBar]: false },
+    })
+    svc.dispose()
   })
 
   it('setVisible also triggers persist', async () => {

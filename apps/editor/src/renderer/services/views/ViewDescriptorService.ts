@@ -3,7 +3,13 @@
  *  Renderer implementation of IViewDescriptorService — the runtime view↔container
  *  mapping layer. Mirrors VSCode's ViewDescriptorService: the static registries
  *  declare defaults, this service layers user customizations (move / reorder /
- *  collapse / size / generated containers) and persists them per workspace.
+ *  collapse / size / generated containers).
+ *
+ *  Persistence follows VSCode's scope split:
+ *   - GLOBAL: layout customizations (view/container locations, container and view
+ *     orders, generated containers) — dragging a view into another container is
+ *     shared across workspaces like VSCode's profile-scoped views.customizations.
+ *   - WORKSPACE: per-view collapse/size — like VSCode's workspace view state.
  *--------------------------------------------------------------------------------------------*/
 
 import {
@@ -20,6 +26,7 @@ import {
   createNamedLogger,
   localize,
   observableValue,
+  toDisposable,
 } from '@universe-editor/platform'
 import type {
   ContextKeyExpression,
@@ -31,18 +38,27 @@ import type {
   IViewState,
 } from '@universe-editor/platform'
 
-const STORAGE_KEY = 'workbench.viewCustomizations'
+const CUSTOMIZATIONS_STORAGE_KEY = 'workbench.viewCustomizations'
+const VIEW_STATES_STORAGE_KEY = 'workbench.viewStates'
 const SAVE_DEBOUNCE_MS = 200
 const INITIAL_LOAD_TIMEOUT_MS = 500
 const GENERATED_PREFIX = 'workbench.view.generated.'
+
+type PersistedViewState = Pick<IViewState, 'collapsed' | 'size'>
 
 interface PersistedCustomizations {
   viewLocations?: Record<string, string>
   containerLocations?: Record<string, number>
   containerOrders?: Record<string, number>
-  viewStates?: Record<string, IViewState>
+  viewOrders?: Record<string, number>
   generatedContainers?: Array<{ id: string; location: number; order: number }>
 }
+
+interface PersistedViewStates {
+  viewStates?: Record<string, PersistedViewState>
+}
+
+type PersistScope = 'global' | 'workspace'
 
 const LOCATION_TAG: Record<number, string> = {
   [ViewContainerLocation.SideBar]: 'sidebar',
@@ -55,22 +71,24 @@ export class ViewDescriptorService extends Disposable implements IViewDescriptor
 
   readonly version = observableValue<number>('ViewDescriptorService.version', 0)
 
-  /** viewId → custom home container (absent ⇒ default container). */
+  /** viewId → custom home container (absent ⇒ default container). GLOBAL. */
   private readonly _viewLocations = new Map<string, string>()
-  /** containerId → custom location (absent ⇒ default location). */
+  /** containerId → custom location (absent ⇒ default location). GLOBAL. */
   private readonly _containerLocations = new Map<string, number>()
-  /** containerId → custom order within its location. */
+  /** containerId → custom order within its location. GLOBAL. */
   private readonly _containerOrders = new Map<string, number>()
-  /** viewId → collapse / size / order state. */
-  private readonly _viewStates = new Map<string, IViewState>()
+  /** viewId → custom order within its container. GLOBAL. */
+  private readonly _viewOrders = new Map<string, number>()
+  /** viewId → collapse / size state. WORKSPACE. */
+  private readonly _viewStates = new Map<string, PersistedViewState>()
   /**
    * Sizes as persisted (or about to be persisted) on disk — the authoritative
-   * restore target. Written only by _loadFromStorage and persist:true
+   * restore target. Written only by workspace-state load and persist:true
    * setViewSizes; the live bookkeeping in _viewStates can be overwritten by
    * layout onChange noise at any time, so restore paths must read this map.
    */
   private readonly _persistedSizes = new Map<string, number>()
-  /** Generated containers we own, so we can re-register them on load. */
+  /** Generated containers we own, so we can re-register them on load. GLOBAL. */
   private readonly _generated = new Map<string, { location: number; order: number }>()
 
   /**
@@ -86,9 +104,15 @@ export class ViewDescriptorService extends Disposable implements IViewDescriptor
   private readonly _logger: ILogger
 
   private _suspendPersist = false
+  private readonly _pendingPersist = new Set<PersistScope>()
   private _saveTimer: ReturnType<typeof setTimeout> | undefined
   private _initialLoadDone = false
   private _genCounter = 0
+  /** Bumped on every WORKSPACE-scope swap; lets an in-flight read detect it is stale. */
+  private _scopeGeneration = 0
+  /** Supersedes older WORKSPACE-state reads; only the latest load may publish. */
+  private _workspaceLoadSeq = 0
+  private _loadedScopeGeneration = -1
 
   constructor(
     @IStorageService private readonly _storage: IStorageService,
@@ -120,6 +144,7 @@ export class ViewDescriptorService extends Disposable implements IViewDescriptor
 
     this._register(
       this._storage.onDidChangeWorkspaceScope(() => {
+        this._scopeGeneration += 1
         if (!this._initialLoadDone) return
         void this._reload()
       }),
@@ -191,7 +216,7 @@ export class ViewDescriptorService extends Disposable implements IViewDescriptor
   }
 
   private _viewSortKey(v: IViewDescriptor): number {
-    const order = this._viewStates.get(v.id)?.order
+    const order = this._viewOrders.get(v.id)
     return order !== undefined ? order : v.order
   }
 
@@ -269,11 +294,11 @@ export class ViewDescriptorService extends Disposable implements IViewDescriptor
       if (defaultId === targetContainerId) this._viewLocations.delete(id)
       else this._viewLocations.set(id, targetContainerId)
       nextOrder += 1
-      this._setViewState(id, { order: nextOrder })
+      this._viewOrders.set(id, nextOrder)
     }
 
     for (const sourceId of sourceContainers) this._cleanupGeneratedContainer(sourceId)
-    this._bumpAndPersist()
+    this._bumpAndPersist('global')
   }
 
   moveViewToLocation(viewId: string, location: ViewContainerLocation): void {
@@ -300,7 +325,7 @@ export class ViewDescriptorService extends Disposable implements IViewDescriptor
     const gen = this._generated.get(containerId)
     if (gen) this._generated.set(containerId, { location, order: maxOrder + 1 })
 
-    this._bumpAndPersist()
+    this._bumpAndPersist('global')
   }
 
   moveViewInContainer(containerId: string, viewId: string, targetViewId: string): void {
@@ -311,8 +336,8 @@ export class ViewDescriptorService extends Disposable implements IViewDescriptor
     if (from < 0 || to < 0) return
     ordered.splice(from, 1)
     ordered.splice(to, 0, viewId)
-    ordered.forEach((id, index) => this._setViewState(id, { order: index }))
-    this._bumpAndPersist()
+    ordered.forEach((id, index) => this._viewOrders.set(id, index))
+    this._bumpAndPersist('global')
   }
 
   moveContainerInLocation(containerId: string, targetContainerId: string): void {
@@ -326,13 +351,16 @@ export class ViewDescriptorService extends Disposable implements IViewDescriptor
     ordered.splice(from, 1)
     ordered.splice(to, 0, containerId)
     ordered.forEach((id, index) => this._containerOrders.set(id, index))
-    this._bumpAndPersist()
+    this._bumpAndPersist('global')
   }
 
   // -- per-view state -------------------------------------------------------
 
   getViewState(viewId: string): IViewState {
-    return this._viewStates.get(viewId) ?? {}
+    const state = this._viewStates.get(viewId)
+    const order = this._viewOrders.get(viewId)
+    if (state === undefined) return order === undefined ? {} : { order }
+    return order === undefined ? { ...state } : { ...state, order }
   }
 
   getPersistedViewSize(viewId: string): number | undefined {
@@ -341,8 +369,9 @@ export class ViewDescriptorService extends Disposable implements IViewDescriptor
 
   setViewCollapsed(viewId: string, collapsed: boolean): void {
     if (this.getViewState(viewId).collapsed === collapsed) return
-    this._setViewState(viewId, { collapsed })
-    this._bumpAndPersist()
+    const state = this._viewStates.get(viewId)
+    this._viewStates.set(viewId, { ...(state ?? {}), collapsed })
+    this._bumpAndPersist('workspace')
   }
 
   setViewSizes(
@@ -350,8 +379,9 @@ export class ViewDescriptorService extends Disposable implements IViewDescriptor
     options?: { persist?: boolean },
   ): void {
     for (const { id, size } of sizes) {
-      if (this.getViewState(id).size === size) continue
-      this._setViewState(id, { size })
+      const state = this._viewStates.get(id)
+      if (state?.size === size) continue
+      this._viewStates.set(id, { ...(state ?? {}), size })
     }
     // Layout noise (first paint, container resizes, programmatic corrections)
     // flows through here too; persisting it would clobber the user's chosen
@@ -365,7 +395,7 @@ export class ViewDescriptorService extends Disposable implements IViewDescriptor
       for (const { id, size } of sizes) {
         this._persistedSizes.set(id, size)
       }
-      this._schedulePersist()
+      this._schedulePersist('workspace')
     }
   }
 
@@ -376,10 +406,11 @@ export class ViewDescriptorService extends Disposable implements IViewDescriptor
     this._viewLocations.clear()
     this._containerLocations.clear()
     this._containerOrders.clear()
+    this._viewOrders.clear()
     this._viewStates.clear()
     this._persistedSizes.clear()
     this._generated.clear()
-    this._bumpAndPersist()
+    this._bumpAndPersist('global', 'workspace')
   }
 
   // -- generated containers -------------------------------------------------
@@ -432,19 +463,15 @@ export class ViewDescriptorService extends Disposable implements IViewDescriptor
     ViewContainerRegistry.deregisterViewContainer(containerId)
   }
 
-  private _setViewState(viewId: string, patch: Partial<IViewState>): void {
-    this._viewStates.set(viewId, { ...this.getViewState(viewId), ...patch })
-  }
-
   // -- persistence ----------------------------------------------------------
 
   private _bump(): void {
     this.version.set(this.version.get() + 1, undefined)
   }
 
-  private _bumpAndPersist(): void {
+  private _bumpAndPersist(...scopes: PersistScope[]): void {
     this._bump()
-    this._schedulePersist()
+    this._schedulePersist(...scopes)
   }
 
   async load(): Promise<void> {
@@ -453,8 +480,8 @@ export class ViewDescriptorService extends Disposable implements IViewDescriptor
   }
 
   /**
-   * Synchronous default state (no WORKSPACE storage read) so the workbench can
-   * mount without waiting for main-side hydration. The static registries already
+   * Synchronous default state (no storage read) so the workbench can mount
+   * without waiting for main-side hydration. The static registries already
    * declare the default view↔container mapping; there are no user customizations
    * to apply until reconcileFromStorage() runs.
    */
@@ -465,11 +492,13 @@ export class ViewDescriptorService extends Disposable implements IViewDescriptor
   }
 
   /**
-   * Read persisted view/container customizations from WORKSPACE scope and apply
-   * them. Waits for the cold-start workspace-scope event so the read hits the
-   * hydrated backend; runs off the first-paint critical path (see main.tsx).
+   * Apply persisted state after mount, off the first-paint critical path (see
+   * main.tsx). Global layout customizations are read immediately; per-workspace
+   * view states wait for the cold-start workspace-scope event so the read hits
+   * the hydrated backend.
    */
   async reconcileFromStorage(): Promise<void> {
+    await this._loadCustomizationsFromStorage()
     if (!this._workspace.current) {
       await new Promise<void>((resolve) => {
         let resolved = false
@@ -480,49 +509,112 @@ export class ViewDescriptorService extends Disposable implements IViewDescriptor
           clearTimeout(timer)
           resolve()
         }
-        const subscription = this._register(this._storage.onDidChangeWorkspaceScope(settle))
+        const subscription = this._storage.onDidChangeWorkspaceScope(settle)
         const timer = setTimeout(settle, INITIAL_LOAD_TIMEOUT_MS)
+        this._register(
+          toDisposable(() => {
+            subscription.dispose()
+            clearTimeout(timer)
+            settle()
+          }),
+        )
       })
     }
-    await this._loadFromStorage()
+    await this._loadViewStatesFromStorage()
     this._initialLoadDone = true
+    // A workspace swap that raced the final read was swallowed by the
+    // pre-initial-load guard in the constructor listener; catch up now.
+    if (this._loadedScopeGeneration !== this._scopeGeneration) {
+      await this._reload()
+    }
   }
 
-  private async _loadFromStorage(): Promise<void> {
+  private async _loadCustomizationsFromStorage(): Promise<void> {
     let data: PersistedCustomizations | undefined
     try {
-      data = await this._storage.get<PersistedCustomizations>(STORAGE_KEY, StorageScope.WORKSPACE)
+      data = await this._storage.get<PersistedCustomizations>(
+        CUSTOMIZATIONS_STORAGE_KEY,
+        StorageScope.GLOBAL,
+      )
     } catch {
       return
     }
-    if (!data) return
 
+    // Replace (not merge) so a repeated reconcile cannot resurrect entries
+    // deleted from storage or leave stale generated containers registered.
     this._suspendPersist = true
     try {
+      for (const id of [...this._generated.keys()]) {
+        ViewContainerRegistry.deregisterViewContainer(id)
+      }
+      this._viewLocations.clear()
+      this._containerLocations.clear()
+      this._containerOrders.clear()
+      this._viewOrders.clear()
+      this._generated.clear()
+      this._genCounter = 0
       // Generated containers first so view-location lookups resolve to them.
-      for (const g of data.generatedContainers ?? []) {
-        if (ViewContainerRegistry.getViewContainer(g.id)) continue
+      for (const g of data?.generatedContainers ?? []) {
         const n = this._parseGeneratedCounter(g.id)
         if (n !== undefined) this._genCounter = Math.max(this._genCounter, n)
         this._registerGeneratedContainer(g.location, g.id, g.order)
       }
-      for (const [viewId, containerId] of Object.entries(data.viewLocations ?? {})) {
+      for (const [viewId, containerId] of Object.entries(data?.viewLocations ?? {})) {
         this._viewLocations.set(viewId, containerId)
       }
-      for (const [containerId, location] of Object.entries(data.containerLocations ?? {})) {
+      for (const [containerId, location] of Object.entries(data?.containerLocations ?? {})) {
         this._containerLocations.set(containerId, location)
       }
-      for (const [containerId, order] of Object.entries(data.containerOrders ?? {})) {
+      for (const [containerId, order] of Object.entries(data?.containerOrders ?? {})) {
         this._containerOrders.set(containerId, order)
       }
-      for (const [viewId, state] of Object.entries(data.viewStates ?? {})) {
-        this._viewStates.set(viewId, state)
-        if (state.size !== undefined) this._persistedSizes.set(viewId, state.size)
+      for (const [viewId, order] of Object.entries(data?.viewOrders ?? {})) {
+        this._viewOrders.set(viewId, order)
       }
     } finally {
       this._suspendPersist = false
     }
     this._bump()
+  }
+
+  private async _loadViewStatesFromStorage(): Promise<void> {
+    const loadSeq = ++this._workspaceLoadSeq
+    for (;;) {
+      const scopeGeneration = this._scopeGeneration
+      let data: PersistedViewStates | undefined
+      try {
+        data = await this._storage.get<PersistedViewStates>(
+          VIEW_STATES_STORAGE_KEY,
+          StorageScope.WORKSPACE,
+        )
+      } catch {
+        data = undefined
+      }
+      if (loadSeq !== this._workspaceLoadSeq) return
+      // A workspace switch landed while the read was in flight; the result may
+      // belong to the previous bucket — read again from the active one.
+      if (scopeGeneration !== this._scopeGeneration) continue
+
+      // Apply synchronously once the read landed: suspending persistence across
+      // the await would drop every mutation made while the IPC was in flight.
+      this._suspendPersist = true
+      try {
+        this._viewStates.clear()
+        this._persistedSizes.clear()
+        for (const [viewId, state] of Object.entries(data?.viewStates ?? {})) {
+          this._viewStates.set(viewId, {
+            ...(state.collapsed !== undefined ? { collapsed: state.collapsed } : {}),
+            ...(state.size !== undefined ? { size: state.size } : {}),
+          })
+          if (state.size !== undefined) this._persistedSizes.set(viewId, state.size)
+        }
+      } finally {
+        this._suspendPersist = false
+      }
+      this._loadedScopeGeneration = scopeGeneration
+      this._bump()
+      return
+    }
   }
 
   private _parseGeneratedCounter(id: string): number | undefined {
@@ -532,40 +624,73 @@ export class ViewDescriptorService extends Disposable implements IViewDescriptor
     return Number.isFinite(n) ? n : undefined
   }
 
-  async save(): Promise<void> {
-    if (this._saveTimer) {
-      clearTimeout(this._saveTimer)
-      this._saveTimer = undefined
-    }
-    const payload: PersistedCustomizations = {
+  private _serializeCustomizations(): PersistedCustomizations {
+    return {
       viewLocations: Object.fromEntries(this._viewLocations),
       containerLocations: Object.fromEntries(this._containerLocations),
       containerOrders: Object.fromEntries(this._containerOrders),
-      // The size field comes from the authoritative persisted map, never from
-      // live layout bookkeeping — otherwise an unrelated persist (move /
-      // reorder / collapse) would serialize whatever layout noise last
-      // overwrote _viewStates with (e.g. the greedy first-layout split).
-      viewStates: Object.fromEntries(
-        [...this._viewStates.entries()].map(([id, state]) => {
-          const size = this._persistedSizes.get(id)
-          if (size === undefined) {
-            const { size: _drop, ...rest } = state
-            return [id, rest]
-          }
-          return [id, { ...state, size }]
-        }),
-      ),
+      viewOrders: Object.fromEntries(this._viewOrders),
       generatedContainers: [...this._generated.entries()].map(([id, g]) => ({
         id,
         location: g.location,
         order: g.order,
       })),
     }
+  }
+
+  private _serializeViewStates(): PersistedViewStates {
+    const viewStates: Record<string, PersistedViewState> = {}
+    for (const [id, state] of this._viewStates) {
+      // The size field comes from the authoritative persisted map, never from
+      // live layout bookkeeping — otherwise an unrelated persist (e.g. a
+      // collapse) would serialize whatever layout noise last overwrote
+      // _viewStates with (e.g. the greedy first-layout split).
+      const size = this._persistedSizes.get(id)
+      const entry: PersistedViewState = {
+        ...(state.collapsed !== undefined ? { collapsed: state.collapsed } : {}),
+        ...(size !== undefined ? { size } : {}),
+      }
+      if (entry.collapsed !== undefined || entry.size !== undefined) viewStates[id] = entry
+    }
+    return { viewStates }
+  }
+
+  private async _saveScope(scope: PersistScope): Promise<void> {
     try {
-      await this._storage.set(STORAGE_KEY, payload, StorageScope.WORKSPACE)
+      if (scope === 'global') {
+        await this._storage.set(
+          CUSTOMIZATIONS_STORAGE_KEY,
+          this._serializeCustomizations(),
+          StorageScope.GLOBAL,
+        )
+      } else {
+        await this._storage.set(
+          VIEW_STATES_STORAGE_KEY,
+          this._serializeViewStates(),
+          StorageScope.WORKSPACE,
+        )
+      }
     } catch {
       // best-effort
     }
+  }
+
+  async save(): Promise<void> {
+    if (this._saveTimer) {
+      clearTimeout(this._saveTimer)
+      this._saveTimer = undefined
+    }
+    const scopes = new Set<PersistScope>(this._pendingPersist)
+    this._pendingPersist.clear()
+    // Explicit save() is a full flush: when nothing is marked dirty, write both
+    // scopes rather than silently no-oping — unless the initial reconcile has
+    // not read storage yet, in which case defaults would overwrite it.
+    if (scopes.size === 0) {
+      if (!this._initialLoadDone) return
+      scopes.add('global')
+      scopes.add('workspace')
+    }
+    await Promise.all([...scopes].map((scope) => this._saveScope(scope)))
   }
 
   private async _reload(): Promise<void> {
@@ -573,29 +698,24 @@ export class ViewDescriptorService extends Disposable implements IViewDescriptor
       clearTimeout(this._saveTimer)
       this._saveTimer = undefined
     }
-    this._suspendPersist = true
-    try {
-      for (const id of [...this._generated.keys()]) {
-        ViewContainerRegistry.deregisterViewContainer(id)
-      }
-      this._viewLocations.clear()
-      this._containerLocations.clear()
-      this._containerOrders.clear()
-      this._viewStates.clear()
-      this._persistedSizes.clear()
-      this._generated.clear()
-    } finally {
-      this._suspendPersist = false
-    }
-    await this._loadFromStorage()
+    const pending = new Set(this._pendingPersist)
+    this._pendingPersist.clear()
+    // Global layout customizations are not tied to a workspace: flush a pending
+    // debounced write before dropping the timer. Pending workspace state belongs
+    // to the previous bucket and must not be written into the new workspace.
+    if (pending.has('global')) await this._saveScope('global')
+    await this._loadViewStatesFromStorage()
   }
 
-  private _schedulePersist(): void {
+  private _schedulePersist(...scopes: PersistScope[]): void {
     if (this._suspendPersist) return
+    for (const scope of scopes) this._pendingPersist.add(scope)
     if (this._saveTimer) clearTimeout(this._saveTimer)
     this._saveTimer = setTimeout(() => {
       this._saveTimer = undefined
-      void this.save()
+      const pending = new Set(this._pendingPersist)
+      this._pendingPersist.clear()
+      for (const scope of pending) void this._saveScope(scope)
     }, SAVE_DEBOUNCE_MS)
   }
 }

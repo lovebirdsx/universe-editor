@@ -47,7 +47,6 @@ const seededWorkspaceState = () => ({
       panel: true,
       statusBar: true,
     },
-    sizes: { sidebar: 240, secondarySidebar: 300, panel: 200 },
   },
   'workbench.views': {
     activeContainerByLocation: { [PANEL_LOCATION]: 'workbench.view.terminal' },
