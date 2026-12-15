@@ -1979,25 +1979,23 @@
   flex-shrink: 0;
 }
 
-.sessionRowError {
+.sessionRowStatusActive {
+  color: var(--vscode-badge-progressBackground, #0e639c);
+}
+
+.sessionRowStatusAsk {
+  color: var(--vscode-editorWarning-foreground, #cca700);
+}
+
+.sessionRowStatusError {
   color: var(--vscode-errorForeground, #f48771);
-  flex-shrink: 0;
 }
 
 /* Idle-reclaimed session: present and usable, just not running — read as muted
    rather than as an error or an active state. */
-.sessionRowDormant {
+.sessionRowStatusDormant {
   color: var(--vscode-descriptionForeground, #8b949e);
-  flex-shrink: 0;
   opacity: 0.75;
-}
-
-/* The turn's prompt RPC has returned but `run_in_background` tasks are still
-   executing: the row is working, so it takes the running colour rather than the
-   muted one a genuinely finished row would use. */
-.sessionRowBackground {
-  color: var(--vscode-badge-progressBackground, #0e639c);
-  flex-shrink: 0;
 }
 
 .sessionRowModel {

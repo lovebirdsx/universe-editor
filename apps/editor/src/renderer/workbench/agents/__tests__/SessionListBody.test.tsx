@@ -38,7 +38,10 @@ import {
   type IAcpSession,
   type IAcpSessionService as IAcpSessionServiceType,
 } from '../../../services/acp/session/acpSessionService.js'
-import type { AcpSessionStatus } from '../../../services/acp/session/acpSessionModel.js'
+import type {
+  AcpPendingPermission,
+  AcpSessionStatus,
+} from '../../../services/acp/session/acpSessionModel.js'
 import type { SessionConfigOption } from '@agentclientprotocol/sdk'
 import {
   AcpSessionHistoryService,
@@ -168,6 +171,7 @@ function makeFakeSession(opts: {
   status: ISettableObservable<AcpSessionStatus>
   sessionIdOnAgent: ISettableObservable<string | undefined>
   backgroundTaskCount: ISettableObservable<number>
+  pendingPermission: ISettableObservable<AcpPendingPermission | undefined>
   isDormant: ISettableObservable<boolean>
   configOptions: ISettableObservable<readonly SessionConfigOption[]>
   ensureAwake: ReturnType<typeof vi.fn>
@@ -1061,6 +1065,27 @@ describe('SessionListBody — optimistic pending rows', () => {
       session.backgroundTaskCount.set(0, undefined)
     })
     expect(screen.queryByLabelText('Background tasks still running')).toBeNull()
+  })
+
+  it('marks a running row and a row waiting for the user, and clears the mark when idle', () => {
+    const session = makeFakeSession({ id: 'local-1', status: 'running' })
+    pushSession(session)
+    expect(screen.getByLabelText('Agent is working').dataset['status']).toBe('running')
+
+    act(() => {
+      session.status.set('idle', undefined)
+    })
+    expect(screen.queryByLabelText('Agent is working')).toBeNull()
+
+    act(() => {
+      session.pendingPermission.set({} as AcpPendingPermission, undefined)
+    })
+    expect(screen.getByLabelText('Waiting for your response').dataset['status']).toBe('ask')
+
+    act(() => {
+      session.pendingPermission.set(undefined, undefined)
+    })
+    expect(screen.queryByLabelText('Waiting for your response')).toBeNull()
   })
 
   it('deleting a pending row only closes the live session — no deleteOnAgent, no history churn', async () => {

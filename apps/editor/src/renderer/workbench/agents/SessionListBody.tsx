@@ -41,10 +41,6 @@ import {
   ArchiveRestore,
   Pin,
   PinOff,
-  Loader2,
-  AlertCircle,
-  Moon,
-  Hourglass,
   Zap,
 } from 'lucide-react'
 import {
@@ -88,6 +84,7 @@ import { statusBucketFor } from '../../services/acp/session/acpSessionFilterServ
 import {
   computeSessionDisplayStatus,
   isResidentLive,
+  type AcpSessionDisplayStatus,
 } from '../../services/acp/session/acpSessionStatus.js'
 import { revealSessionEditorTab } from '../../services/acp/session/revealSessionEditorTab.js'
 import { revealSessionChat } from '../../services/acp/session/revealSessionChat.js'
@@ -103,6 +100,7 @@ import {
 } from '../../actions/agentRewindActions.js'
 import { ViewTriggerReportAction } from '../../actions/triggerActions.js'
 import { AgentIcon } from './agentIcon.js'
+import { SessionStatusGlyph, sessionStatusLabel } from './sessionStatusIcon.js'
 import { automationVerdictLabel } from './automationLabels.js'
 import { SideTaskCountBadge } from './SideTaskCountBadge.js'
 import { pathTail, shortenScopeLabel } from './scopeLabel.js'
@@ -182,68 +180,36 @@ function LiveSessionTimer({ session }: { session: IAcpSession }) {
   return <span className={styles['sessionRowTimer']}>{formatRunningTime(ms)}</span>
 }
 
+const QUIET_SESSION_STATUSES: ReadonlySet<AcpSessionDisplayStatus> = new Set(['idle', 'closed'])
+
+const SESSION_STATUS_TONES: Record<AcpSessionDisplayStatus, string | undefined> = {
+  running: styles['sessionRowStatusActive'],
+  connecting: undefined,
+  idle: undefined,
+  ask: styles['sessionRowStatusAsk'],
+  background: styles['sessionRowStatusActive'],
+  errored: styles['sessionRowStatusError'],
+  dormant: styles['sessionRowStatusDormant'],
+  closed: undefined,
+}
+
 /**
- * Self-subscribed status glyph for a live row: a spinner while the background
- * handshake is in flight, an error badge when it failed, a moon while the row is
- * asleep (the idle reaper stopped its agent process; it wakes on use), an
- * hourglass while `run_in_background` tasks outlive the turn's prompt RPC. The
- * row list itself does not re-render on status flips (the sessions array
- * identity is stable across attach/fail), so the subscription must live here.
- *
- * Reads the DERIVED status, not the core one: the core status settles to
- * `'idle'` the moment the prompt RPC returns, so a row whose background tasks
- * are still executing would otherwise carry no glyph and read as finished.
+ * Live-only status glyph in the row's metadata line. Idle and closed rows stay
+ * unmarked — this list is persistent, so a resting marker on every row is noise.
+ * The subscription lives here because flipping status does not change the
+ * sessions array identity. The derived status is used so background tasks that
+ * outlive the prompt RPC still read as work in progress.
  */
 function LiveSessionStatus({ session }: { session: IAcpSession }) {
   const status = useSessionDisplayStatus(session)
-  if (status === 'dormant') {
-    return (
-      <Moon
-        size={13}
-        strokeWidth={1.75}
-        className={styles['sessionRowDormant']}
-        data-status="dormant"
-        aria-label={localize(
-          'acp.sessions.dormant',
-          'Session asleep to save memory — wakes when you use it',
-        )}
-      />
-    )
-  }
-  if (status === 'connecting') {
-    return (
-      <Loader2
-        size={13}
-        strokeWidth={1.75}
-        className={styles['spin']}
-        data-status="connecting"
-        aria-label={localize('acp.sessions.connecting', 'Connecting…')}
-      />
-    )
-  }
-  if (status === 'errored') {
-    return (
-      <AlertCircle
-        size={13}
-        strokeWidth={1.75}
-        className={styles['sessionRowError']}
-        data-status="errored"
-        aria-label={localize('acp.sessions.startFailed', 'Failed to start')}
-      />
-    )
-  }
-  if (status === 'background') {
-    return (
-      <Hourglass
-        size={13}
-        strokeWidth={1.75}
-        className={styles['sessionRowBackground']}
-        data-status="background"
-        aria-label={localize('acp.sessions.background', 'Background tasks still running')}
-      />
-    )
-  }
-  return null
+  if (QUIET_SESSION_STATUSES.has(status)) return null
+  return (
+    <SessionStatusGlyph
+      status={status}
+      label={sessionStatusLabel(status)}
+      className={SESSION_STATUS_TONES[status]}
+    />
+  )
 }
 
 function LiveSessionCost({ session, rate }: { session: IAcpSession; rate: number }) {

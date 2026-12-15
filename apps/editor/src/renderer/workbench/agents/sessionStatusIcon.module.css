@@ -1,3 +1,9 @@
+.root {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
 .spin {
   animation: session-status-spin 1s linear infinite;
 }
