@@ -106,6 +106,7 @@ test.describe('@p0 vim priority', () => {
     await workbench.openWorkspace(dir)
     await page.evaluate((p) => window.__E2E__!.openFileUri(p), filePath)
     await expect.poll(() => workbench.getContextKey<boolean>('editorTextFocus')).toBe(true)
+    await expect.poll(() => page.evaluate(() => window.__E2E__!.getActiveEditorText())).toBe(BODY)
     await expect.poll(() => statusIcon(page)).toBe('vim-normal')
 
     await writeUserKeybindings(electronApp, [{ key: 'i', command: TOGGLE_PANEL }])
@@ -137,6 +138,7 @@ test.describe('@p0 vim priority', () => {
     await workbench.openWorkspace(dir)
     await page.evaluate((p) => window.__E2E__!.openFileUri(p), filePath)
     await expect.poll(() => workbench.getContextKey<boolean>('editorTextFocus')).toBe(true)
+    await expect.poll(() => page.evaluate(() => window.__E2E__!.getActiveEditorText())).toBe(BODY)
 
     await writeUserKeybindings(electronApp, [{ key: 'i', command: TOGGLE_PANEL }])
     await waitForKeybinding(page, 'i', TOGGLE_PANEL)

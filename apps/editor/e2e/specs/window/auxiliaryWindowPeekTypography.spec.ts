@@ -150,12 +150,14 @@ async function openPeek(
   probePage: Page,
 ): Promise<void> {
   await windowPage.locator('.monaco-editor').first().click()
-  expect(
-    await probePage.evaluate(
-      ([line, column]) => window.__E2E__!.setActiveEditorSelection(line, column, line, column),
-      [SYMBOL_POSITION.line, SYMBOL_POSITION.column] as const,
-    ),
-  ).toBe(true)
+  await expect
+    .poll(() =>
+      probePage.evaluate(
+        ([line, column]) => window.__E2E__!.setActiveEditorSelection(line, column, line, column),
+        [SYMBOL_POSITION.line, SYMBOL_POSITION.column] as const,
+      ),
+    )
+    .toBe(true)
   await workbench.runCommand('editor.action.referenceSearch.trigger')
   await expect(windowPage.locator('.reference-zone-widget')).toBeVisible({ timeout: 30_000 })
   await expect(

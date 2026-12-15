@@ -247,6 +247,9 @@ async function openJsonEditor(
   await expect
     .poll(() => page.evaluate(() => window.__E2E__!.getContextKey('editorTextFocus')))
     .toBe(true)
+  // Monaco focuses a fresh editor on its empty placeholder model before the
+  // file's real model resolves; wait for the content so editor probes work.
+  await expect.poll(() => text(page)).toBe(body)
 }
 
 test.describe('@p1 editor text shortcuts', () => {

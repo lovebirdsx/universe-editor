@@ -40,15 +40,13 @@ test.describe('@p1 agents prompt enter leak', () => {
     writeFileSync(tsFile, 'const a = 1\n', 'utf8')
 
     const focusFileEditor = async (): Promise<void> => {
-      await page.evaluate(() =>
-        window.__E2E__!.runCommand('workbench.action.focusActiveEditorGroup'),
-      )
+      await workbench.focusActiveEditorGroup()
       await expect
         .poll(() => page.evaluate(() => window.__E2E__!.getContextKey('editorTextFocus')), {
           timeout: 5000,
         })
         .toBe(true)
-      await workbench.setActiveEditorCursor(1, 1)
+      await expect.poll(() => workbench.setActiveEditorCursor(1, 1)).toBe(true)
     }
 
     try {

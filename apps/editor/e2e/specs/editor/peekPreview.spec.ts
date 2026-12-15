@@ -163,7 +163,9 @@ test.describe('@p1 references peek preview', () => {
 
     // Open the peek through the command path: clicking the CodeLens leaves focus
     // on the lens itself, so the tree never owns the keyboard.
-    await page.evaluate(() => window.__E2E__!.setActiveEditorCursor(1, 17))
+    await expect
+      .poll(() => page.evaluate(() => window.__E2E__!.setActiveEditorCursor(1, 17)))
+      .toBe(true)
     await page.evaluate(
       () => void window.__E2E__!.runCommand('editor.action.referenceSearch.trigger'),
     )

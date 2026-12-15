@@ -91,12 +91,14 @@ test.describe('@p1 auxiliary window peek escape', () => {
     await child.bringToFront()
     await child.locator('.monaco-editor').first().click()
 
-    expect(
-      await page.evaluate(
-        ([line, column]) => window.__E2E__!.setActiveEditorSelection(line, column, line, column),
-        [SYMBOL_POSITION.line, SYMBOL_POSITION.column] as const,
-      ),
-    ).toBe(true)
+    await expect
+      .poll(() =>
+        page.evaluate(
+          ([line, column]) => window.__E2E__!.setActiveEditorSelection(line, column, line, column),
+          [SYMBOL_POSITION.line, SYMBOL_POSITION.column] as const,
+        ),
+      )
+      .toBe(true)
     await child.keyboard.press('Shift+F12')
     const peek = child.locator('.reference-zone-widget')
     await expect(peek).toBeVisible({ timeout: 30_000 })
@@ -228,12 +230,15 @@ test.describe('@p1 auxiliary window peek escape', () => {
         )
         .toEqual({ active: true, focusedPart: true, activeUri: uri })
 
-      expect(
-        await page.evaluate(
-          ([line, column]) => window.__E2E__!.setActiveEditorSelection(line, column, line, column),
-          [SYMBOL_POSITION.line, SYMBOL_POSITION.column] as const,
-        ),
-      ).toBe(true)
+      await expect
+        .poll(() =>
+          page.evaluate(
+            ([line, column]) =>
+              window.__E2E__!.setActiveEditorSelection(line, column, line, column),
+            [SYMBOL_POSITION.line, SYMBOL_POSITION.column] as const,
+          ),
+        )
+        .toBe(true)
       // The cursor must be on the auxiliary window's copy of channels.ts — this
       // is the exact position the Shift+F12 query will read.
       await expect

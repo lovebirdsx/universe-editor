@@ -86,7 +86,7 @@ test.describe('@p1 markdown editing commands', () => {
       })
       .toBe(true)
     await workbench.focusActiveEditorGroup()
-    await workbench.setActiveEditorCursor(1, text.length + 1)
+    await expect.poll(() => workbench.setActiveEditorCursor(1, text.length + 1)).toBe(true)
     await page.keyboard.press('Enter')
     await expect.poll(() => workbench.getActiveEditorText()).toMatch(/^- item\r?\n- $/)
 

@@ -103,7 +103,11 @@ test.describe('@p1 breadcrumbs', () => {
     // background by focusing the right group.
     await workbench.runCommand('workbench.action.focusLeftGroup')
     await expect.poll(() => workbench.getActiveEditorUri()).toBe(uriA)
-    await page.evaluate((line) => window.__E2E__!.setActiveEditorCursor(line, 5), CHILD_LINE)
+    await expect
+      .poll(() =>
+        page.evaluate((line) => window.__E2E__!.setActiveEditorCursor(line, 5), CHILD_LINE),
+      )
+      .toBe(true)
     await expect
       .poll(() => page.evaluate(() => window.__E2E__!.getOutlineActiveSymbol()), {
         timeout: 20000,
@@ -112,7 +116,11 @@ test.describe('@p1 breadcrumbs', () => {
 
     await workbench.runCommand('workbench.action.focusRightGroup')
     await expect.poll(() => workbench.getActiveEditorUri()).toBe(uriB)
-    await page.evaluate((line) => window.__E2E__!.setActiveEditorCursor(line, 5), CHILD_LINE)
+    await expect
+      .poll(() =>
+        page.evaluate((line) => window.__E2E__!.setActiveEditorCursor(line, 5), CHILD_LINE),
+      )
+      .toBe(true)
     await expect
       .poll(() => page.evaluate(() => window.__E2E__!.getOutlineActiveSymbol()), {
         timeout: 20000,

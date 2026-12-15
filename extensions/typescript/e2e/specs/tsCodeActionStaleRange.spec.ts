@@ -61,7 +61,9 @@ test('补全后退格并撤销不发送失效的重构位置 @regression', async
       )
       .toBe(true)
     await workbench.focusActiveEditorGroup()
-    expect(await page.evaluate(() => window.__E2E__!.setActiveEditorCursor(3, 9))).toBe(true)
+    await expect
+      .poll(() => page.evaluate(() => window.__E2E__!.setActiveEditorCursor(3, 9)))
+      .toBe(true)
     await snapshot('初始')
     // 这些间隔是用户提供的复现条件，不是服务初始化等待。
     await page.keyboard.type('r')

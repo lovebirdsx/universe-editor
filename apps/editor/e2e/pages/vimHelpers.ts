@@ -81,11 +81,36 @@ export async function openTextEditor(
   await expect
     .poll(() => page.evaluate(() => window.__E2E__!.getContextKey('editorTextFocus')))
     .toBe(true)
+  // Monaco focuses a fresh editor on its empty placeholder model before the
+  // file's real model resolves from disk and registers in FileEditorRegistry.
+  // Wait for the content so probes that resolve the active editor (cursor,
+  // selection, folding, …) are no longer no-ops.
+  await expect.poll(() => text(page)).toBe(body)
 }
 
 export const text = (page: Page) => page.evaluate(() => window.__E2E__!.getActiveEditorText())
 
 export const cursor = (page: Page) => page.evaluate(() => window.__E2E__!.getActiveEditorCursor())
+
+/**
+ * Place the cursor in the active editor and verify the probe reads it back.
+ * `setActiveEditorCursor` returns false while the active input has no mounted
+ * editor yet (e.g. before the file model resolves on open); ignoring the return
+ * leaves the cursor on its previous line.
+ */
+export async function setCursor(page: Page, lineNumber: number, column = 1): Promise<void> {
+  await expect
+    .poll(() =>
+      page.evaluate(
+        ([line, col]) => {
+          const e2e = window.__E2E__!
+          return e2e.setActiveEditorCursor(line, col) ? e2e.getActiveEditorCursor() : undefined
+        },
+        [lineNumber, column] as const,
+      ),
+    )
+    .toEqual({ lineNumber, column })
+}
 
 export const firstVisibleLine = (page: Page) =>
   page.evaluate(() => window.__E2E__!.getActiveEditorFirstVisibleLine())

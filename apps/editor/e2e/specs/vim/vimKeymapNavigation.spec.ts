@@ -46,6 +46,9 @@ async function openWorkspaceFile(page: Page): Promise<void> {
   await expect
     .poll(() => page.evaluate(() => window.__E2E__!.getContextKey('editorTextFocus')))
     .toBe(true)
+  // Monaco focuses a fresh editor on its empty placeholder model before the
+  // file's real model resolves; wait for the content so editor probes work.
+  await expect.poll(() => text(page)).toBe(NAV_BODY)
 }
 
 test.describe('@p1 vim keymap navigation', () => {

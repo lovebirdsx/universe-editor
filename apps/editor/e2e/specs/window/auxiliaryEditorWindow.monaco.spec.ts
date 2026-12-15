@@ -82,7 +82,9 @@ test.describe('@p1 auxiliary window Monaco overlays', () => {
     await child.locator('.monaco-editor').first().click()
     // Put the cursor on `greeting` (line 1, column 7) and ask Monaco's own hover
     // action for the TS result.
-    expect(await page.evaluate(() => window.__E2E__!.setActiveEditorCursor(1, 7))).toBe(true)
+    await expect
+      .poll(() => page.evaluate(() => window.__E2E__!.setActiveEditorCursor(1, 7)))
+      .toBe(true)
     await page.evaluate(() => window.__E2E__!.runCommand('editor.action.showHover'))
 
     const hover = child.locator('.monaco-hover').first()

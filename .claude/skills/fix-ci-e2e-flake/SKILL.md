@@ -120,6 +120,7 @@ description: 诊断并修复 CI 偶发、本地稳过的 Playwright e2e 失败�
 - 语言无关契约（Vim 折叠导航）的前置门控等 JSON worker、received 恒 `regionAtCursor:false` 且 20s 预算耗尽、evaluate 仍毫秒级=provider 挂起时 SyntaxRangeProvider 的缩进 fallback 永不触发；改用纯文本缩进折叠（案例 107/111 的适用边界）→ 案例 119
 - 辅助窗口 `Shift+F12` 后等不到 peek，子文档输入框已聚焦、引用可查但 `editorTextFocus=false`：点击已有焦点的元素不会再发 `focusin`，查 Monaco 的活跃文档 → 案例 120
 - reload 恢复后立刻 `Shift+F12`、peek 30s 不出现、同一 job 的 retry 同形态且该用例多次 flaky=布局 Restored 先于扩展宿主重连（`editorHasReferenceProvider=false`，一次性按键被 `when` 过滤）叠加慢机窗口焦点/选区路由；慢 gate 前移 + 按键前断言 active window/focusedPart/activeUri/选区/DOM focus + `traceKeybinding` 可解析 → 案例 121
+- openFileUri 后只等 `editorTextFocus` 便设光标/折叠：`j` 直接跳到块尾（received 稳定是外层折叠块后的行号）、折叠后可见行数偏少=新编辑器先聚焦空 placeholder model，真实文件 model 尚未解析注册，set* 探针静默返回 false；补内容就绪门控 + poll 消费返回值并回读落点 + 精确折叠行数 → 案例 122
 
 ## 关键参考路径
 - `apps/editor/e2e/specs/<领域>/` —— 按领域分目录的 e2e spec（文件名不带 `smoke.` 前缀，优先级靠 tag；共享 helper 在 `apps/editor/e2e/pages/`）；`@p0` 阻塞 CI，`@p1` 次级

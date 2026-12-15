@@ -21,6 +21,7 @@ import {
   expectStableFor,
   firstVisibleLine,
   foldingState,
+  setCursor,
   setText,
   setVimEnabled,
   statusIcon,
@@ -54,6 +55,11 @@ async function openEditor(
   await expect
     .poll(() => page.evaluate(() => window.__E2E__!.getContextKey('editorTextFocus')))
     .toBe(true)
+  // Monaco focuses a fresh editor on its empty placeholder model before the
+  // file's real model resolves from disk and registers in FileEditorRegistry.
+  // Wait for the content so probes that resolve the active editor (cursor,
+  // selection, folding, …) are no longer no-ops.
+  await expect.poll(() => text(page)).toBe(body)
 }
 
 test.describe('@p1 vim mode', () => {
@@ -337,6 +343,9 @@ test.describe('@p1 vim mode', () => {
     await expect
       .poll(() => page.evaluate(() => window.__E2E__!.getContextKey('editorTextFocus')))
       .toBe(true)
+    // Wait for the file's model (not Monaco's empty placeholder) so the Vim
+    // surface attaches to the real editor input.
+    await expect.poll(() => text(page)).toBe(BODY)
     await setVimEnabled(page, true)
     await expect.poll(() => statusIcon(page)).toBe('vim-normal')
 
@@ -384,17 +393,20 @@ test.describe('@p1 vim mode', () => {
     await openEditor(page, workbench, body)
 
     // Folding model updates are still debounced; folding before regions land is
-    // a silent no-op.
-    await page.evaluate(() => window.__E2E__!.setActiveEditorCursor(2, 1))
+    // a silent no-op. The cursor must actually be on line 2: line 1 also lies
+    // inside an indentation region, so a swallowed setActiveEditorCursor would
+    // fold the outer block instead of the child block.
+    await setCursor(page, 2, 1)
     await expect
       .poll(() => foldingState(page), { timeout: 20_000 })
       .toMatchObject({ regionAtCursor: true })
     await page.keyboard.press('Control+Shift+Alt+f')
     await expect.poll(() => foldingState(page)).toMatchObject({ collapsedCount: 1 })
-    // The indentation provider's exact region boundaries are not the contract
-    // here; only that rows are hidden and stay hidden after the Vim motions.
+    // Folding line 2's child block hides "leaf a"/"leaf b": 7 rows -> 5 visible.
+    // Folding the outer block instead would leave only 2, so the count pins
+    // which region actually collapsed.
     const foldedVisibleLines = (await visibleLineCount(page)) ?? 0
-    expect(foldedVisibleLines).toBeLessThan(7)
+    expect(foldedVisibleLines).toBe(5)
 
     await setVimEnabled(page, true)
     await expect.poll(() => statusIcon(page)).toBe('vim-normal')
@@ -412,7 +424,7 @@ test.describe('@p1 vim mode', () => {
       )
 
     await test.step('j skips the fold and leaves it collapsed', async () => {
-      await page.evaluate(() => window.__E2E__!.setActiveEditorCursor(1, 1))
+      await setCursor(page, 1, 1)
       await page.keyboard.press('j')
       await expect.poll(() => cursor(page)).toEqual({ lineNumber: 2, column: 1 })
       await page.keyboard.press('j')

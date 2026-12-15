@@ -1508,9 +1508,13 @@ test.describe('@p0 auxiliary editor windows', () => {
 
       // Let each significant move cross the 250ms debounce so both stops are
       // recorded with the auxiliary group, matching a user moving around here.
-      expect(await page.evaluate(() => window.__E2E__!.setActiveEditorCursor(20, 1))).toBe(true)
+      await expect
+        .poll(() => page.evaluate(() => window.__E2E__!.setActiveEditorCursor(20, 1)))
+        .toBe(true)
       await page.waitForTimeout(400)
-      expect(await page.evaluate(() => window.__E2E__!.setActiveEditorCursor(45, 1))).toBe(true)
+      await expect
+        .poll(() => page.evaluate(() => window.__E2E__!.setActiveEditorCursor(45, 1)))
+        .toBe(true)
       await page.waitForTimeout(400)
 
       await child.keyboard.press('Control+o')
@@ -2739,7 +2743,9 @@ test.describe('search reveals matches in auxiliary windows', () => {
     await child.locator('.monaco-editor').first().click()
     await expect.poll(async () => (await auxWindows(page))[0]?.active ?? false).toBe(true)
     // Start the cursor somewhere other than the match so a missing reveal is observable.
-    await page.evaluate((line) => window.__E2E__!.setActiveEditorCursor(line, 1), 1)
+    await expect
+      .poll(() => page.evaluate((line) => window.__E2E__!.setActiveEditorCursor(line, 1), 1))
+      .toBe(true)
 
     // Alt+Tab back to the main window: focus moves, the open target stays aux.
     await markDocumentUnfocused(child)

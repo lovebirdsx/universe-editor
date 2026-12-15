@@ -18,6 +18,7 @@ import {
   focusExplorerTree,
   openTextEditor,
   selectedTreeRow,
+  setCursor,
   setVimEnabled,
   statusIcon,
 } from '../../pages/vimHelpers.js'
@@ -227,7 +228,7 @@ test.describe('@p0 vim global', () => {
         .toContain(name)
     }
     await expect.poll(() => workbench.getContextKey<boolean>('canGoBack')).toBe(true)
-    await page.evaluate(() => window.__E2E__!.setActiveEditorCursor(20, 1))
+    await setCursor(page, 20, 1)
     const activeUri = () => page.evaluate(() => window.__E2E__!.getActiveEditorUri())
     const cursorLine = () =>
       page.evaluate(() => window.__E2E__!.getActiveEditorCursor()?.lineNumber)

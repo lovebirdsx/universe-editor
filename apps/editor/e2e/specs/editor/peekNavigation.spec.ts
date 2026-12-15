@@ -59,8 +59,11 @@ test.describe('@p1 peek keyboard navigation', () => {
       })
       .toEqual(expect.arrayContaining([expect.stringContaining('other.md')]))
 
-    // Put the cursor inside the link, then open the definition peek.
-    await page.evaluate(() => window.__E2E__!.setActiveEditorCursor(5, 12))
+    // Put the cursor inside the link, then open the definition peek. The set
+    // no-ops while the file's model is still resolving, so retry until accepted.
+    await expect
+      .poll(() => page.evaluate(() => window.__E2E__!.setActiveEditorCursor(5, 12)))
+      .toBe(true)
     await page.evaluate(() => void window.__E2E__!.runCommand('editor.action.peekDefinition'))
 
     // The peek opens asynchronously and focuses its reference tree; pressing
