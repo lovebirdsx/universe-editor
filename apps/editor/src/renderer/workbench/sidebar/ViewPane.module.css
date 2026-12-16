@@ -18,6 +18,8 @@
   user-select: none;
   background: var(--vscode-sideBarSectionHeader-background, #2d2d2d);
   flex-shrink: 0;
+  container-type: inline-size;
+  container-name: view-pane-header;
 }
 
 .headerToggle {
@@ -25,6 +27,7 @@
   align-items: center;
   flex: 1;
   min-width: 0;
+  overflow: hidden;
   height: 100%;
   cursor: pointer;
   color: var(--vscode-sideBarSectionHeader-foreground, #bbbbbb);
@@ -50,14 +53,13 @@
 
 /* Shrink priority: the title (flex-basis 0) absorbs all pressure first and
    ellipsizes away; only once it is gone may this row shrink, which in practice
-   compresses elastic blocks like the SCM repo selector — icon buttons sit at
-   their min-content size and never shrink. */
+   compresses elastic blocks like the SCM repo selector — rigid icon buttons
+   sit at their min-content size and never shrink. */
 .headerActions {
   display: flex;
   align-items: center;
   gap: 2px;
   flex-shrink: 1;
-  min-width: 0;
 }
 
 .chevron {

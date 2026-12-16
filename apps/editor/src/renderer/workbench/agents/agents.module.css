@@ -43,6 +43,40 @@
   display: flex;
   align-items: center;
   gap: 2px;
+  flex-shrink: 0;
+}
+
+.viewToolbar > * {
+  flex-shrink: 0;
+}
+
+.viewToolbar .sessionsToolbarOverflow {
+  display: none;
+}
+
+/* Collapse lower-priority actions into the overflow button as the view title
+   header narrows; thresholds leave room for the 22px buttons + 2px gap and
+   the minimum title footprint (chevron + view icon). */
+@container view-pane-header (max-width: 204px) {
+  .viewToolbar .sessionsToolbarOverflow {
+    display: inline-flex;
+  }
+
+  .viewToolbar .sessionsToolbarTier1 {
+    display: none;
+  }
+}
+
+@container view-pane-header (max-width: 184px) {
+  .viewToolbar .sessionsToolbarTier2 {
+    display: none;
+  }
+}
+
+@container view-pane-header (max-width: 160px) {
+  .viewToolbar .sessionsToolbarTier3 {
+    display: none;
+  }
 }
 
 .chatToolbarLeft {

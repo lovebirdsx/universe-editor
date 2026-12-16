@@ -3808,6 +3808,7 @@ export const ZH_CN_MESSAGES: MessageMap = {
   'acp.sessions.renameMenu': '重命名会话',
   'acp.sessions.search': '搜索会话',
   'acp.sessions.searchClose': '关闭搜索',
+  'acp.sessions.moreActions': '更多操作…',
   'acp.sessions.archive': '归档会话 (Del)',
   'acp.sessions.unarchive': '取消归档会话 (Shift+Del)',
   'acp.sessions.pin': '置顶会话',
