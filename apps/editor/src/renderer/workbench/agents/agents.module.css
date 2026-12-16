@@ -2147,6 +2147,11 @@
   color: var(--vscode-agent-messageRoleForeground, #888);
 }
 
+.sessionRowAutoRename {
+  flex-shrink: 0;
+  color: var(--vscode-agent-messageRoleForeground, #888);
+}
+
 .sessionRowAutomation {
   flex-shrink: 0;
   display: inline-flex;

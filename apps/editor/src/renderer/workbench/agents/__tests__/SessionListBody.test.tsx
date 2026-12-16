@@ -38,6 +38,7 @@ import {
   type IAcpSession,
   type IAcpSessionService as IAcpSessionServiceType,
 } from '../../../services/acp/session/acpSessionService.js'
+import { IAcpSessionAutoRenameService } from '../../../services/acp/session/acpSessionAutoRenameService.js'
 import type {
   AcpPendingPermission,
   AcpSessionStatus,
@@ -216,6 +217,7 @@ interface Harness {
   confirm: ReturnType<typeof vi.fn>
   groups: EditorGroupsService
   inst: InstantiationService
+  autoRenamePending: ISettableObservable<ReadonlySet<string>>
   widgets: { focusSessionInput: ReturnType<typeof vi.fn> }
   auxCalls: Array<{ editor: unknown; options: unknown }>
   dispose: () => void
@@ -256,8 +258,17 @@ async function makeHarness(opts: { scope?: string; folder?: URI } = {}): Promise
   const sessionCtl = makeSessionService()
 
   const services = new ServiceCollection()
+  const autoRenamePending = observableValue<ReadonlySet<string>>(
+    'test.autoRenamePending',
+    new Set<string>(),
+  )
   services.set(IAcpSessionService, sessionCtl.service)
   services.set(IAcpSessionHistoryService, history)
+  services.set(IAcpSessionAutoRenameService, {
+    _serviceBrand: undefined,
+    pending: autoRenamePending,
+    autoRename: vi.fn(),
+  } as never)
   services.set(IAcpSessionFilterService, filterService)
   services.set(IAcpAgentRegistry, {
     get: () => ({ icon: 'bot' }),
@@ -311,6 +322,7 @@ async function makeHarness(opts: { scope?: string; folder?: URI } = {}): Promise
     confirm,
     groups,
     inst,
+    autoRenamePending,
     widgets,
     auxCalls,
     dispose: () => {
@@ -518,6 +530,36 @@ describe('SessionListBody — archive / pin', () => {
     expect(executeCommand).toHaveBeenCalledWith('workbench.action.agent.archiveSession', {
       sessionId: 'b',
     })
+  })
+
+  it('context menu offers Auto Rename Session and dispatches the command', () => {
+    const { history, executeCommand } = harness
+    addEntry(history, 'a', 'alpha', 1000)
+    fireEvent.contextMenu(screen.getByTestId('session-row-a'), { detail: 1 })
+    expect(screen.getByText('Auto Rename Session')).toBeTruthy()
+    fireEvent.click(screen.getByText('Auto Rename Session'))
+    expect(executeCommand).toHaveBeenCalledWith('workbench.action.agent.autoRenameSession', {
+      sessionId: 'a',
+    })
+  })
+
+  it('hides Auto Rename Session for a foreign-worktree row', () => {
+    const { history } = harness
+    addEntry(history, 'f', 'foreign', 1000, 'fake', '/other')
+    fireEvent.contextMenu(screen.getByTestId('session-row-f'), { detail: 1 })
+    expect(screen.queryByText('Auto Rename Session')).toBeNull()
+  })
+
+  it('shows a generating indicator and disables Auto Rename while in flight', () => {
+    const { history, autoRenamePending } = harness
+    addEntry(history, 'a', 'alpha', 1000)
+    act(() => {
+      autoRenamePending.set(new Set(['a']), undefined)
+    })
+    expect(screen.getByTestId('session-row-a-auto-renaming')).toBeTruthy()
+    fireEvent.contextMenu(screen.getByTestId('session-row-a'), { detail: 1 })
+    const item = screen.getByRole('menuitem', { name: 'Auto Rename Session' })
+    expect(item.getAttribute('aria-disabled')).toBe('true')
   })
 
   it('context menu offers Copy Session File Path and dispatches the command', () => {

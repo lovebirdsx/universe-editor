@@ -425,6 +425,7 @@ import {
   RevealAgentSessionInOSAction,
   RewindAgentSessionAction,
   ArchiveAgentSessionAction,
+  AutoRenameAgentSessionAction,
   DeleteAgentSessionAction,
   UnarchiveAgentSessionAction,
   PinAgentSessionAction,
@@ -979,6 +980,7 @@ registerAction2(ResumeAgentSessionAction)
 registerAction2(ClearAgentSessionHistoryAction)
 registerAction2(RefreshAgentSessionsAction)
 registerAction2(RenameAgentSessionAction)
+registerAction2(AutoRenameAgentSessionAction)
 registerAction2(RevealAgentSessionInOSAction)
 registerAction2(CopyAgentSessionPathAction)
 registerAction2(ArchiveAgentSessionAction)

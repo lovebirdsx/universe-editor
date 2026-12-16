@@ -42,6 +42,7 @@ import {
   Pin,
   PinOff,
   Zap,
+  Loader2,
 } from 'lucide-react'
 import {
   IconButton,
@@ -71,6 +72,7 @@ import {
   IAcpSessionService,
   type IAcpSession,
 } from '../../services/acp/session/acpSessionService.js'
+import { IAcpSessionAutoRenameService } from '../../services/acp/session/acpSessionAutoRenameService.js'
 import {
   IAcpSessionHistoryService,
   isDescendantOrEqual,
@@ -281,6 +283,7 @@ function SessionRow({
   liveSession,
   isActive,
   isPending,
+  isAutoRenaming,
   onActivate,
   onRemove,
   onRename,
@@ -301,6 +304,8 @@ function SessionRow({
   isActive: boolean
   /** True for the optimistic row of a session still in its background handshake. */
   isPending: boolean
+  /** True while the AI conversation-title request for this row is in flight. */
+  isAutoRenaming: boolean
   onActivate: () => void
   onRemove: () => void
   onRename: (() => void) | undefined
@@ -386,6 +391,15 @@ function SessionRow({
         <span className={styles['sessionRowLabelLine']}>
           <AgentIcon agentId={entry.agentId} size={14} className={styles['sessionRowAgentIcon']} />
           <span className={styles['sessionRowLabel']}>{foreignStat?.title ?? entry.title}</span>
+          {isAutoRenaming ? (
+            <Loader2
+              size={12}
+              strokeWidth={1.75}
+              className={`${styles['spin']} ${styles['sessionRowAutoRename']}`}
+              aria-label={localize('acp.sessions.autoRenaming', 'Generating title…')}
+              data-testid={`session-row-${entry.id}-auto-renaming`}
+            />
+          ) : null}
           <SideTaskCountBadge
             count={sideTaskCount}
             testId={`session-row-${entry.id}-side-task-count`}
@@ -543,6 +557,7 @@ export function SessionListBody({
 }: SessionListBodyProps) {
   const service = useService(IAcpSessionService)
   const history = useService(IAcpSessionHistoryService)
+  const autoRenameService = useService(IAcpSessionAutoRenameService)
   const filterService = useService(IAcpSessionFilterService)
   const config = useService(IConfigurationService)
   const workspace = useService(IWorkspaceService)
@@ -556,6 +571,7 @@ export function SessionListBody({
   const commandService = useService(ICommandService)
   const host = useService(IHostService)
   const entries = useObservable(history.entries)
+  const autoRenaming = useObservable(autoRenameService.pending)
   // Count from the full snapshot: `visible` has already dropped the side-task
   // rows themselves, so counting there would always yield zero.
   const sideTaskCounts = useMemo(() => sideTaskChildCounts(entries), [entries])
@@ -1009,6 +1025,15 @@ export function SessionListBody({
                       sessionId: entry.id,
                     })
                   }
+            const onAutoRename =
+              isForeign || isPending
+                ? undefined
+                : () => {
+                    void commandService.executeCommand('workbench.action.agent.autoRenameSession', {
+                      sessionId: entry.id,
+                    })
+                  }
+            const isAutoRenaming = autoRenaming.has(entry.id)
             const onReveal = () => {
               void commandService.executeCommand('workbench.action.agent.revealSessionInOS', {
                 sessionId: entry.id,
@@ -1119,6 +1144,16 @@ export function SessionListBody({
                     run: onRename,
                   })
                 }
+                if (onAutoRename) {
+                  items.push({
+                    kind: 'item',
+                    id: 'auto-rename',
+                    icon: 'sparkle',
+                    label: localize('acp.sessions.autoRenameMenu', 'Auto Rename Session'),
+                    disabled: isAutoRenaming,
+                    run: onAutoRename,
+                  })
+                }
                 if (onOpenReport !== undefined) {
                   items.push({
                     kind: 'item',
@@ -1214,6 +1249,7 @@ export function SessionListBody({
                 liveSession={liveSession}
                 isActive={isActive}
                 isPending={isPending}
+                isAutoRenaming={isAutoRenaming}
                 rate={rate}
                 scope={scope}
                 isForeign={isForeign}

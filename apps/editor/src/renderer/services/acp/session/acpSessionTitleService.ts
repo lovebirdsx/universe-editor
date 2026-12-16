@@ -52,7 +52,21 @@ export interface IAcpSessionTitleService {
     agentText: string,
     options?: { token?: CancellationToken; context?: AcpSessionTitleContext },
   ): Promise<string | undefined>
+  /**
+   * Produce a short title (<= ~6 words) summarizing the recent conversation
+   * transcript. Distinguishes a missing model from a failed request; never
+   * throws and never fires the once-only no-model hint.
+   */
+  generateConversationTitle(
+    transcript: string,
+    options?: { token?: CancellationToken },
+  ): Promise<ConversationTitleResult>
 }
+
+export type ConversationTitleResult =
+  | { readonly kind: 'title'; readonly title: string }
+  | { readonly kind: 'no-model' }
+  | { readonly kind: 'failed' }
 
 export const IAcpSessionTitleService =
   createDecorator<IAcpSessionTitleService>('acpSessionTitleService')
@@ -70,6 +84,16 @@ const SYSTEM_PROMPT = [
   '- Use the same language as the user message.',
   '- Capture the core task/topic, not pleasantries.',
   '- If an excerpt is provided, the user is asking about that excerpt — capture what they want to know about it.',
+].join('\n')
+
+const CONVERSATION_SYSTEM_PROMPT = [
+  'You rename a coding-assistant conversation based on its recent messages.',
+  'Rules:',
+  '- Reply with ONLY the title, nothing else.',
+  '- At most 6 words. No surrounding quotes, no trailing punctuation.',
+  '- Use the same language as the user messages.',
+  '- Name the topic the conversation is about now, not an earlier topic that has since changed.',
+  '- Capture the core task/topic, not pleasantries or meta discussion about the conversation.',
 ].join('\n')
 
 export class AcpSessionTitleService implements IAcpSessionTitleService {
@@ -105,18 +129,14 @@ export class AcpSessionTitleService implements IAcpSessionTitleService {
 
     const cts = new CancellationTokenSource(options?.token)
     try {
-      const response = this._aiModel.sendRequest(
-        [
-          { role: AiMessageRole.System, content: [{ type: 'text', value: SYSTEM_PROMPT }] },
-          {
-            role: AiMessageRole.User,
-            content: [{ type: 'text', value: buildTitlePrompt(user, agent, quote) }],
-          },
-        ],
-        { modelId, maxTokens: 32, temperature: 0.2, purpose: 'session-title' },
+      const raw = await this._requestTitle(
+        modelId,
+        SYSTEM_PROMPT,
+        buildTitlePrompt(user, agent, quote),
         cts.token,
+        'session title generation',
       )
-      const raw = await getTextResponse(response)
+      if (raw === undefined) return undefined
       const title = sanitizeTitle(raw)
       if (title.length === 0) {
         this._logger.debug(
@@ -125,16 +145,68 @@ export class AcpSessionTitleService implements IAcpSessionTitleService {
         return undefined
       }
       return title
+    } finally {
+      cts.dispose()
+    }
+  }
+
+  async generateConversationTitle(
+    transcript: string,
+    options?: { token?: CancellationToken },
+  ): Promise<ConversationTitleResult> {
+    const input = transcript.trim()
+    if (input.length === 0) return { kind: 'failed' }
+    const modelId = await this._resolveConversationModelId()
+    if (modelId === undefined) return { kind: 'no-model' }
+
+    const cts = new CancellationTokenSource(options?.token)
+    try {
+      const raw = await this._requestTitle(
+        modelId,
+        CONVERSATION_SYSTEM_PROMPT,
+        buildConversationTitlePrompt(input),
+        cts.token,
+        'conversation title generation',
+      )
+      if (raw === undefined) return { kind: 'failed' }
+      const title = sanitizeTitle(raw)
+      if (title.length === 0) {
+        this._logger.debug(
+          `conversation title generation returned an unusable response: ${raw.slice(0, 120)}`,
+        )
+        return { kind: 'failed' }
+      }
+      return { kind: 'title', title }
+    } finally {
+      cts.dispose()
+    }
+  }
+
+  private async _requestTitle(
+    modelId: string,
+    systemPrompt: string,
+    userPrompt: string,
+    token: CancellationToken,
+    label: string,
+  ): Promise<string | undefined> {
+    try {
+      const response = this._aiModel.sendRequest(
+        [
+          { role: AiMessageRole.System, content: [{ type: 'text', value: systemPrompt }] },
+          { role: AiMessageRole.User, content: [{ type: 'text', value: userPrompt }] },
+        ],
+        { modelId, maxTokens: 32, temperature: 0.2, purpose: 'session-title' },
+        token,
+      )
+      return await getTextResponse(response)
     } catch (err) {
-      if (!cts.token.isCancellationRequested) {
-        this._logger.warn(`session title generation failed: ${(err as Error).message}`)
+      if (!token.isCancellationRequested) {
+        this._logger.warn(`${label} failed: ${(err as Error).message}`)
         if (getAiErrorCode(err) === AiErrorCode.OutputLimit) {
           await this._maybeShowOutputLimitHint()
         }
       }
       return undefined
-    } finally {
-      cts.dispose()
     }
   }
 
@@ -152,6 +224,14 @@ export class AcpSessionTitleService implements IAcpSessionTitleService {
       )
       return undefined
     }
+    return chosen
+  }
+
+  /** Like {@link _resolveModelId}, but never fires the once-only no-model hint. */
+  private async _resolveConversationModelId(): Promise<string | undefined> {
+    const chosen = await this._aiModel.getSessionTitleModelId()
+    if (!chosen) return undefined
+    if (!(await this._aiModel.hasModel(chosen))) return undefined
     return chosen
   }
 
@@ -225,6 +305,11 @@ export function buildTitlePrompt(userText: string, agentText: string, quotedText
   if (agentText.length > 0) parts.push(`Assistant reply:\n${agentText}`)
   parts.push('Title:')
   return parts.join('\n\n')
+}
+
+/** Exported for tests. */
+export function buildConversationTitlePrompt(transcript: string): string {
+  return `Recent conversation:\n${transcript}\n\nTitle:`
 }
 
 function clip(text: string, max: number): string {

@@ -13,4 +13,7 @@ export class StubSessionTitleService implements IAcpSessionTitleService {
   generateTitle(): Promise<string | undefined> {
     return Promise.resolve(undefined)
   }
+  generateConversationTitle(): Promise<{ kind: 'no-model' }> {
+    return Promise.resolve({ kind: 'no-model' })
+  }
 }

@@ -16,6 +16,7 @@ import {
   IFileDialogService,
   IHostService,
   IInstantiationService,
+  ICommandService,
   ILoggerService,
   INotificationService,
   IQuickInputService,
@@ -61,6 +62,7 @@ import {
 import { AcpSessionEditorInput } from '../services/acp/session/acpSessionEditorInput.js'
 import { AcpPromptReplaceInbox } from '../services/acp/session/acpPromptReplaceInbox.js'
 import { IAcpMessageAttachmentStore } from '../services/acp/session/acpMessageAttachmentStore.js'
+import { IAcpSessionAutoRenameService } from '../services/acp/session/acpSessionAutoRenameService.js'
 import { resolveLiveSessionTitle } from '../services/acp/session/acpSessionTitle.js'
 import { ISessionSwitcherService, type SessionSummary } from '../../shared/ipc/sessionSwitcher.js'
 import {
@@ -980,6 +982,144 @@ export class RenameAgentSessionAction extends Action2 {
     const trimmed = next.trim()
     if (trimmed.length === 0 || trimmed === current) return
     sessions.renameSession(sessionId, trimmed)
+  }
+}
+
+/**
+ * Rename the current (or a specified) session by asking the session-title model
+ * to summarize its recent conversation. Target resolution matches
+ * {@link RenameAgentSessionAction}. Applies the generated title directly and
+ * offers Edit / Undo in the notification.
+ */
+export class AutoRenameAgentSessionAction extends Action2 {
+  static readonly ID = 'workbench.action.agent.autoRenameSession'
+  constructor() {
+    super({
+      id: AutoRenameAgentSessionAction.ID,
+      icon: 'sparkle',
+      title: localize2('action.agent.autoRenameSession', 'Auto Rename Agent Session'),
+      category: CATEGORY,
+      menu: [
+        { id: MenuId.AcpChatContext, group: ACP_CHAT_SESSION_GROUP, order: 3.5 },
+        {
+          id: MenuId.EditorTabContext,
+          when: `activeEditorType == '${AcpSessionEditorInput.TYPE_ID}'`,
+          group: '1_session',
+          order: 1.5,
+        },
+      ],
+      f1: true,
+    })
+  }
+  override async run(
+    accessor: ServicesAccessor,
+    arg?: { sessionId?: unknown; resource?: unknown },
+  ): Promise<void> {
+    // Snapshot every service synchronously — the accessor is invalid after the
+    // first await, and the notification actions run even later.
+    const sessions = accessor.get(IAcpSessionService)
+    const history = accessor.get(IAcpSessionHistoryService)
+    const editor = accessor.get(IEditorService)
+    const autoRename = accessor.get(IAcpSessionAutoRenameService)
+    const quickInput = accessor.get(IQuickInputService)
+    const notification = accessor.get(INotificationService)
+    const commands = accessor.get(ICommandService)
+
+    const sessionId = resolveSessionTargetId(arg, editor, sessions)
+    if (sessionId === undefined) return
+
+    const result = await autoRename.autoRename(sessionId)
+    switch (result.kind) {
+      case 'renamed': {
+        const edit = () => {
+          void (async () => {
+            const current = resolveLiveSessionTitle(history, sessions, sessionId) ?? result.title
+            const next = await quickInput.input({
+              value: current,
+              prompt: localize('agent.rename.prompt', 'Enter a new title for this session'),
+              validateInput: (v) =>
+                v.trim().length === 0
+                  ? localize('agent.rename.empty', 'Title cannot be empty')
+                  : undefined,
+            })
+            if (next === undefined) return
+            const trimmed = next.trim()
+            if (trimmed.length === 0 || trimmed === current) return
+            sessions.renameSession(sessionId, trimmed)
+          })()
+        }
+        const undo = () => {
+          sessions.renameSession(sessionId, result.previousTitle)
+        }
+        notification.notify({
+          severity: Severity.Info,
+          message: localize('agent.autoRename.success', 'Renamed session to "{title}"', {
+            title: result.title,
+          }),
+          actions: [
+            { label: localize('agent.autoRename.edit', 'Edit'), run: edit },
+            ...(result.previousTitle.length > 0
+              ? [{ label: localize('agent.autoRename.undo', 'Undo'), run: undo }]
+              : []),
+          ],
+        })
+        return
+      }
+      case 'unchanged':
+        notification.notify({
+          severity: Severity.Info,
+          message: localize(
+            'agent.autoRename.unchanged',
+            'Title already reflects the current topic: "{title}"',
+            { title: result.title },
+          ),
+        })
+        return
+      case 'no-model':
+        notification.notify({
+          severity: Severity.Info,
+          message: localize(
+            'agent.autoRename.noModel',
+            'No session title model is configured. Choose a model to auto-rename sessions from the conversation.',
+          ),
+          actions: [
+            {
+              label: localize('acp.sessionTitle.selectModel', 'Select Model'),
+              run: () => {
+                void commands.executeCommand('ai.sessionTitle.pickModel')
+              },
+            },
+          ],
+        })
+        return
+      case 'no-content':
+        notification.notify({
+          severity: Severity.Info,
+          message: localize(
+            'agent.autoRename.noContent',
+            'This session has no conversation content to summarize yet.',
+          ),
+        })
+        return
+      case 'unavailable':
+        notification.notify({
+          severity: Severity.Warning,
+          message: localize(
+            'agent.autoRename.unavailable',
+            'This session does not support auto rename.',
+          ),
+        })
+        return
+      case 'failed':
+        notification.notify({
+          severity: Severity.Warning,
+          message: localize('agent.autoRename.failed', 'Auto rename failed. Please try again.'),
+        })
+        return
+      case 'load-failed':
+      case 'in-progress':
+        return
+    }
   }
 }
 

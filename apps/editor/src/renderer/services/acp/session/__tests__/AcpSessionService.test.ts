@@ -6061,6 +6061,9 @@ class FixedTitleService implements IAcpSessionTitleService {
   generateTitle(): Promise<string | undefined> {
     return Promise.resolve(this._title)
   }
+  generateConversationTitle(): Promise<{ kind: 'title'; title: string }> {
+    return Promise.resolve({ kind: 'title', title: this._title })
+  }
 }
 
 describe('AcpSessionService — AI session title push-back', () => {
@@ -6306,6 +6309,7 @@ describe('AcpSessionService — AI session title push-back', () => {
         titleCalls += 1
         return Promise.resolve('AI Title')
       },
+      generateConversationTitle: () => Promise.resolve({ kind: 'failed' as const }),
     }
     const { svc, history } = makeServiceWithTitle(client, titleService)
     try {
@@ -6412,6 +6416,7 @@ describe('AcpSessionService — AI session title push-back', () => {
         new Promise<string | undefined>((resolve) => {
           resolveTitle = resolve
         }),
+      generateConversationTitle: () => Promise.resolve({ kind: 'failed' as const }),
     }
     const { svc, history } = makeServiceWithTitle(client, deferred)
     try {
@@ -6487,6 +6492,7 @@ describe('AcpSessionService — AI session title push-back', () => {
     const flaky: IAcpSessionTitleService = {
       _serviceBrand: undefined,
       generateTitle: () => Promise.resolve(++calls === 1 ? undefined : 'Retry Title'),
+      generateConversationTitle: () => Promise.resolve({ kind: 'failed' as const }),
     }
     const { svc, history } = makeServiceWithTitle(client, flaky)
     try {
@@ -6543,6 +6549,7 @@ describe('AcpSessionService — AI session title push-back', () => {
         seen = options
         return Promise.resolve('Side Title')
       },
+      generateConversationTitle: () => Promise.resolve({ kind: 'failed' as const }),
     }
     const { svc } = makeServiceWithTitle(client, recording)
     try {

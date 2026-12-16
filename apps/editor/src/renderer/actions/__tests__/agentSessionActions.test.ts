@@ -13,12 +13,14 @@ import {
   ContextKeyService,
   Event,
   GroupDirection,
+  ICommandService,
   IConfigurationService,
   IContextKeyService,
   IDialogService,
   IEditorGroupsService,
   IEditorService,
   IInstantiationService,
+  INotificationService,
   IQuickInputService,
   IUriIdentityService,
   IWorkspaceService,
@@ -27,6 +29,7 @@ import {
   MenuId,
   MenuRegistry,
   ServiceCollection,
+  Severity,
   constObservable,
   observableValue,
   registerAction2,
@@ -36,6 +39,7 @@ import {
 } from '@universe-editor/platform'
 import {
   ArchiveAgentSessionAction,
+  AutoRenameAgentSessionAction,
   DeleteAgentSessionAction,
   FocusAgentInputAction,
   FocusAgentTimelineAction,
@@ -62,6 +66,10 @@ import {
   IAcpSessionHistoryService,
   type AcpSessionHistoryEntry,
 } from '../../services/acp/session/acpSessionHistory.js'
+import {
+  IAcpSessionAutoRenameService,
+  type AcpSessionAutoRenameResult,
+} from '../../services/acp/session/acpSessionAutoRenameService.js'
 import {
   IAcpChatWidgetService,
   type AcpChatWidget,
@@ -1372,5 +1380,151 @@ describe('agent focus commands', () => {
     await expect(h.run(ToggleAgentFocusAction.ID)).resolves.toBeUndefined()
     await expect(h.run(FocusAgentInputAction.ID)).resolves.toBeUndefined()
     await expect(h.run(FocusAgentTimelineAction.ID)).resolves.toBeUndefined()
+  })
+})
+
+interface AutoRenameNotified {
+  severity?: unknown
+  message?: string
+  actions?: { label: string; run: () => void }[]
+}
+
+function makeAutoRenameHarness(result: AcpSessionAutoRenameResult) {
+  const notified: AutoRenameNotified[] = []
+  const notify = vi.fn((opts: AutoRenameNotified) => {
+    notified.push(opts)
+    return {
+      id: 'n',
+      progress: { report: () => {}, done: () => {} },
+      updateMessage: () => {},
+      updateSeverity: () => {},
+      dispose: () => {},
+    }
+  })
+  const input = vi.fn(async (): Promise<string | undefined> => undefined)
+  const executeCommand = vi.fn(async () => undefined)
+  const renameSession = vi.fn((_id: string, _title: string) => true)
+  let currentTitle = result.kind === 'renamed' ? result.title : 'Old Title'
+  const history = {
+    get: (id: string) => (id === 'durable-1' ? { title: currentTitle } : undefined),
+  }
+  const autoRename = vi.fn(async () => result)
+  const sessions = {
+    _serviceBrand: undefined,
+    activeSession: observableValue<IAcpSession | undefined>('t.active', undefined),
+    getById: () => undefined,
+    renameSession: (id: string, title: string) => {
+      currentTitle = title
+      return renameSession(id, title)
+    },
+  }
+  const services = new ServiceCollection()
+  services.set(IAcpSessionService, sessions as never)
+  services.set(IAcpSessionHistoryService, history as never)
+  services.set(IAcpSessionAutoRenameService, {
+    _serviceBrand: undefined,
+    autoRename,
+    pending: observableValue<ReadonlySet<string>>('t.pending', new Set<string>()),
+  } as never)
+  services.set(IEditorService, {
+    activeEditor: observableValue('t.editor', undefined),
+  } as unknown as IEditorService)
+  services.set(IQuickInputService, {
+    _serviceBrand: undefined,
+    input,
+  } as unknown as IQuickInputService)
+  services.set(INotificationService, {
+    _serviceBrand: undefined,
+    notify,
+  } as unknown as INotificationService)
+  services.set(ICommandService, {
+    _serviceBrand: undefined,
+    executeCommand,
+  } as unknown as ICommandService)
+  const inst = new InstantiationService(services)
+  const registration = registerAction2(AutoRenameAgentSessionAction)
+  return {
+    notified,
+    input,
+    executeCommand,
+    renameSession,
+    autoRename,
+    run: async (arg?: unknown) => {
+      await inst.invokeFunction((accessor) =>
+        Promise.resolve(
+          CommandsRegistry.getCommand(AutoRenameAgentSessionAction.ID)!.handler(accessor, arg),
+        ),
+      )
+    },
+    dispose: () => registration.dispose(),
+  }
+}
+
+describe('AutoRenameAgentSessionAction', () => {
+  it('registers in the chat and session-tab context menus next to Rename', () => {
+    const h = makeAutoRenameHarness({ kind: 'in-progress' })
+    try {
+      const chat = MenuRegistry.getMenuItems(MenuId.AcpChatContext).find(
+        (entry) => 'command' in entry && entry.command === AutoRenameAgentSessionAction.ID,
+      )
+      expect(chat).toMatchObject({ group: '3_session', order: 3.5 })
+      const tab = MenuRegistry.getMenuItems(MenuId.EditorTabContext).find(
+        (entry) => 'command' in entry && entry.command === AutoRenameAgentSessionAction.ID,
+      )
+      expect(tab).toMatchObject({ group: '1_session', order: 1.5 })
+    } finally {
+      h.dispose()
+    }
+  })
+
+  it('applies the renamed result notification with Edit and Undo actions', async () => {
+    const h = makeAutoRenameHarness({
+      kind: 'renamed',
+      title: 'New Title',
+      previousTitle: 'Old Title',
+    })
+    try {
+      await h.run({ sessionId: 'durable-1' })
+      expect(h.autoRename).toHaveBeenCalledWith('durable-1')
+      expect(h.notified).toHaveLength(1)
+      expect(h.notified[0]?.severity).toBe(Severity.Info)
+      expect(h.notified[0]?.message).toContain('New Title')
+      const actions = h.notified[0]?.actions ?? []
+      expect(actions.map((action) => action.label)).toEqual(['Edit', 'Undo'])
+
+      h.input.mockResolvedValueOnce('Edited Title')
+      actions[0]!.run()
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(h.input).toHaveBeenCalledWith(expect.objectContaining({ value: 'New Title' }))
+      expect(h.renameSession).toHaveBeenCalledWith('durable-1', 'Edited Title')
+
+      actions[1]!.run()
+      expect(h.renameSession).toHaveBeenCalledWith('durable-1', 'Old Title')
+    } finally {
+      h.dispose()
+    }
+  })
+
+  it('guides to the session-title model picker when no model is configured', async () => {
+    const h = makeAutoRenameHarness({ kind: 'no-model' })
+    try {
+      await h.run({ sessionId: 'durable-1' })
+      const actions = h.notified[0]?.actions ?? []
+      expect(actions).toHaveLength(1)
+      actions[0]!.run()
+      expect(h.executeCommand).toHaveBeenCalledWith('ai.sessionTitle.pickModel')
+    } finally {
+      h.dispose()
+    }
+  })
+
+  it('stays silent while a rename is already in progress', async () => {
+    const h = makeAutoRenameHarness({ kind: 'in-progress' })
+    try {
+      await h.run({ sessionId: 'durable-1' })
+      expect(h.notified).toHaveLength(0)
+    } finally {
+      h.dispose()
+    }
   })
 })
