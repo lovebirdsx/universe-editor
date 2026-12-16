@@ -100,6 +100,8 @@ import { FakeExcludeService } from '../../../services/exclude/testing/fakeExclud
 import { IFocusScopeService } from '../../../services/focus/FocusScopeService.js'
 import { FakeFocusScopeService } from '../../../services/focus/testing/fakeFocusScopeService.js'
 import { IAcpPromptHistoryService } from '../../../services/acp/session/acpPromptHistoryService.js'
+import { IAcpSlashCommandUsageService } from '../../../services/acp/session/acpSlashCommandUsageService.js'
+import { recordSlashCommandUsage } from '../../../services/acp/session/slashCommandUsage.js'
 import {
   AcpChatWidgetService,
   IAcpChatWidgetService,
@@ -138,6 +140,7 @@ afterEach(() => {
   AcpPromptReplaceInbox._resetForTests()
   AcpPromptRefInbox._resetForTests()
   stubHistoryEntries.set([], undefined)
+  setSlashUsage([])
   // Only the user-guide category loaded: the # panel's docs entry stays a
   // single item in these fixtures, matching the pre-category behavior.
   initUserDocsForTests({ 'zh-CN': { index: '# 指南' }, 'en-US': {} })
@@ -189,6 +192,32 @@ const stubHistoryService: IAcpPromptHistoryService = {
   _serviceBrand: undefined,
   entries: stubHistoryEntries,
   push: () => {},
+}
+
+const stubSlashUsageEntries = observableValue<readonly string[]>('test.slashUsage', [])
+const stubSlashUsageService: IAcpSlashCommandUsageService = {
+  _serviceBrand: undefined,
+  entries: stubSlashUsageEntries,
+  record: () => {},
+}
+
+function setSlashUsage(entries: readonly string[]): void {
+  act(() => {
+    stubSlashUsageEntries.set(entries, undefined)
+  })
+}
+
+function makeSlashUsageService(initial: readonly string[] = []) {
+  const entries = observableValue<readonly string[]>('test.slashUsage', initial)
+  const record = vi.fn((name: string) => {
+    entries.set(recordSlashCommandUsage(entries.get(), name), undefined)
+  })
+  const service: IAcpSlashCommandUsageService = {
+    _serviceBrand: undefined,
+    entries,
+    record,
+  }
+  return { service, entries, record }
 }
 
 const notifySpy = vi.fn()
@@ -449,6 +478,7 @@ function renderWithServices(
     focus?: IFocusScopeService
     widget?: IAcpChatWidgetService
     chatContext?: IChatContextServiceType
+    slashUsage?: IAcpSlashCommandUsageService
   } = {},
 ) {
   const services = new ServiceCollection()
@@ -460,6 +490,7 @@ function renderWithServices(
   services.set(IConfigurationService, opts.config ?? stubConfigurationService)
   services.set(IDialogService, opts.dialog ?? stubDialogService)
   services.set(IAcpPromptHistoryService, stubHistoryService)
+  services.set(IAcpSlashCommandUsageService, opts.slashUsage ?? stubSlashUsageService)
   services.set(INotificationService, stubNotificationService)
   services.set(IFileService, stubFileService)
   services.set(IHostService, stubHostService)
@@ -964,6 +995,147 @@ describe('PromptInput — submit and cancel', () => {
       session.commandsObs.set(COMMANDS, undefined)
     })
     expect(screen.getByTestId('acp-slash-popover')).toBeTruthy()
+  })
+})
+
+describe('PromptInput — slash command recency', () => {
+  it('orders the `/` list by recent usage while keeping local commands first', () => {
+    const session = makeSession({ commands: COMMANDS, forkSupported: true })
+    setSlashUsage(['clear', 'help'])
+    renderWithServices(<PromptInput session={session} />)
+    fireEvent.change(getTextarea(), { target: { value: '/' } })
+    const texts = screen.getAllByRole('option').map((option) => option.textContent ?? '')
+    expect(texts[0]).toContain('/fork')
+    expect(texts[1]).toContain('/clear')
+    expect(texts[2]).toContain('/help')
+    expect(texts[3]).toContain('/diff')
+  })
+
+  it('breaks equal fuzzy scores by recent usage without overriding higher scores', () => {
+    const tieCommands: readonly AvailableCommand[] = [
+      { name: 'diff', description: 'show diff' },
+      { name: 'doff', description: 'other' },
+    ]
+    const session = makeSession({ commands: tieCommands })
+    setSlashUsage(['doff'])
+    renderWithServices(<PromptInput session={session} />)
+    const ta = getTextarea()
+    fireEvent.change(ta, { target: { value: '/d' } })
+    expect(screen.getAllByRole('option')[0]?.textContent).toContain('/doff')
+
+    cleanup()
+    const rankedCommands: readonly AvailableCommand[] = [
+      { name: 'diff', description: 'show diff' },
+      { name: 'xdiff', description: 'other' },
+    ]
+    const rankedSession = makeSession({ commands: rankedCommands })
+    renderWithServices(<PromptInput session={rankedSession} />)
+    fireEvent.change(getTextarea(), { target: { value: '/dif' } })
+    expect(screen.getAllByRole('option')[0]?.textContent).toContain('/diff')
+  })
+
+  it('reorders a mounted input when usage changes', () => {
+    const usage = makeSlashUsageService()
+    const session = makeSession({ commands: COMMANDS })
+    renderWithServices(<PromptInput session={session} />, { slashUsage: usage.service })
+    fireEvent.change(getTextarea(), { target: { value: '/' } })
+    expect(screen.getAllByRole('option')[0]?.textContent).toContain('/help')
+
+    act(() => {
+      usage.entries.set(['clear'], undefined)
+    })
+    expect(screen.getAllByRole('option')[0]?.textContent).toContain('/clear')
+  })
+
+  it('records a sent command with arguments using its advertised name', () => {
+    const usage = makeSlashUsageService()
+    const session = makeSession({ commands: COMMANDS })
+    renderWithServices(<PromptInput session={session} />, { slashUsage: usage.service })
+    const ta = getTextarea()
+    fireEvent.change(ta, { target: { value: '/diff now' } })
+    fireEvent.keyDown(ta, { key: 'Enter' })
+    expect(usage.record).toHaveBeenCalledWith('diff')
+  })
+
+  it('records `$skill` commands with the `$` prefix intact', () => {
+    const usage = makeSlashUsageService()
+    const session = makeSession({
+      commands: [{ name: '$build', description: 'build skill' }],
+    })
+    renderWithServices(<PromptInput session={session} />, { slashUsage: usage.service })
+    const ta = getTextarea()
+    fireEvent.change(ta, { target: { value: '/$build now' } })
+    fireEvent.keyDown(ta, { key: 'Enter' })
+    expect(usage.record).toHaveBeenCalledWith('$build')
+  })
+
+  it('does not record plain text or an unadvertised command', () => {
+    const usage = makeSlashUsageService()
+    const session = makeSession({ commands: COMMANDS })
+    renderWithServices(<PromptInput session={session} />, { slashUsage: usage.service })
+    const ta = getTextarea()
+    fireEvent.change(ta, { target: { value: 'hello' } })
+    fireEvent.keyDown(ta, { key: 'Enter' })
+    fireEvent.change(ta, { target: { value: '/nope now' } })
+    fireEvent.keyDown(ta, { key: 'Enter' })
+    expect(usage.record).not.toHaveBeenCalled()
+  })
+
+  it('does not record when the short-message confirmation is cancelled', async () => {
+    const usage = makeSlashUsageService()
+    const confirmSpy = vi.fn(() => Promise.resolve({ confirmed: false }))
+    const dialog = { ...stubDialogService, confirm: confirmSpy } as unknown as IDialogServiceType
+    const config = {
+      ...stubConfigurationService,
+      get: ((key: string) => {
+        if (key === 'acp.prompt.confirmShortFirstMessageLength') return 20
+        if (key === 'acp.prompt.image.maxSizeMB') return 5
+        if (key === 'acp.prompt.image.maxCount') return 20
+        return 0
+      }) as never,
+    } as unknown as IConfigurationServiceType
+    const session = makeSession({ commands: COMMANDS })
+    renderWithServices(<PromptInput session={session} />, {
+      slashUsage: usage.service,
+      config,
+      dialog,
+    })
+    const ta = getTextarea()
+    fireEvent.change(ta, { target: { value: '/diff please' } })
+    fireEvent.keyDown(ta, { key: 'Enter' })
+    await waitFor(() => expect(confirmSpy).toHaveBeenCalledTimes(1))
+    expect(session.sendPrompt).not.toHaveBeenCalled()
+    expect(usage.record).not.toHaveBeenCalled()
+  })
+
+  it('does not record in a read-only session', () => {
+    const usage = makeSlashUsageService()
+    const session = makeSession({ commands: COMMANDS, readOnly: true })
+    renderWithServices(<PromptInput session={session} />, { slashUsage: usage.service })
+    const ta = getTextarea()
+    fireEvent.change(ta, { target: { value: '/diff now' } })
+    fireEvent.keyDown(ta, { key: 'Enter' })
+    expect(usage.record).not.toHaveBeenCalled()
+  })
+
+  it('does not record editor-local commands', async () => {
+    const usage = makeSlashUsageService()
+    const handleRef = makeHandleRef()
+    const session = makeSession({ forkSupported: true })
+    const executeCommand = vi.fn().mockResolvedValue(true)
+    renderWithServices(<PromptInput session={session} handleRef={handleRef} />, {
+      slashUsage: usage.service,
+      commands: {
+        _serviceBrand: undefined,
+        executeCommand,
+      } as unknown as ICommandServiceType,
+    })
+    const ta = getTextarea()
+    fireEvent.change(ta, { target: { value: '/fork' } })
+    act(() => handleRef.current.popoverHide())
+    fireEvent.keyDown(ta, { key: 'Enter' })
+    await waitFor(() => expect(executeCommand).toHaveBeenCalledWith(ForkAgentSessionAction.ID))
+    expect(usage.record).not.toHaveBeenCalled()
   })
 })
 

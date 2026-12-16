@@ -162,6 +162,11 @@ import { AcpPromptTextInbox } from '../../services/acp/session/acpPromptTextInbo
 import { AcpPromptRefInbox } from '../../services/acp/session/acpPromptRefInbox.js'
 import { AcpPromptReplaceInbox } from '../../services/acp/session/acpPromptReplaceInbox.js'
 import { IAcpPromptHistoryService } from '../../services/acp/session/acpPromptHistoryService.js'
+import { IAcpSlashCommandUsageService } from '../../services/acp/session/acpSlashCommandUsageService.js'
+import {
+  matchSentSlashCommand,
+  orderSlashCommandsByUsage,
+} from '../../services/acp/session/slashCommandUsage.js'
 import { useSessionTimer, formatRunningTime } from './useSessionTimer.js'
 import { UsageIndicator } from './UsageIndicator.js'
 import { CompactionThresholdChip } from './CompactionThresholdChip.js'
@@ -378,6 +383,7 @@ export function PromptInput({
   const editorService = useService(IEditorService)
   const instantiation = useService(IInstantiationService)
   const historyService = useService(IAcpPromptHistoryService)
+  const slashCommandUsageService = useService(IAcpSlashCommandUsageService)
   const notification = useService(INotificationService)
   const fileService = useService(IFileService)
   const contextKeyService = useService(IContextKeyService)
@@ -445,6 +451,7 @@ export function PromptInput({
   // no turn to stop yet, and `cancelTurn()` is a no-op until it attaches.
   const running = useTurnInFlight(session)
   const commands = useObservable(session.availableCommands)
+  const slashUsage = useObservable(slashCommandUsageService.entries)
   const forkSupported = useObservable(session.forkSupported)
   const rewindSupported = useObservable(session.rewindSupported)
   const localSlashCommands = useMemo(
@@ -456,9 +463,13 @@ export function PromptInput({
       }),
     [forkSupported, rewindSupported, session.readOnly],
   )
+  const orderedCommands = useMemo(
+    () => orderSlashCommandsByUsage(commands, slashUsage),
+    [commands, slashUsage],
+  )
   const slashCommands = useMemo(
-    () => mergeSlashCommands(commands, localSlashCommands),
-    [commands, localSlashCommands],
+    () => mergeSlashCommands(orderedCommands, localSlashCommands),
+    [orderedCommands, localSlashCommands],
   )
   const timeline = useObservable(session.timeline)
   const historyEntries = useObservable(historyService.entries)
@@ -1593,6 +1604,12 @@ export function PromptInput({
     setMentionIndex(0)
     setHashIndex(0)
     historyService.push(value)
+    // sendPrompt is fire-and-forget and optimistic, so the submit point is the
+    // only reliable place to record the command the user actually sent.
+    if (!session.readOnly) {
+      const sentCommand = matchSentSlashCommand(value, commands)
+      if (sentCommand !== undefined) slashCommandUsageService.record(sentCommand.name)
+    }
     if (attachedFiles.length > 0) {
       void session.sendPrompt(value, refs, attached, attachedImages, attachedFiles)
     } else {

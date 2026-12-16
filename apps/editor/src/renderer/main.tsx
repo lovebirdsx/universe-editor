@@ -227,6 +227,10 @@ import {
   AcpPromptHistoryService,
   IAcpPromptHistoryService,
 } from './services/acp/session/acpPromptHistoryService.js'
+import {
+  AcpSlashCommandUsageService,
+  IAcpSlashCommandUsageService,
+} from './services/acp/session/acpSlashCommandUsageService.js'
 // Side-effect import: registers IAcpSessionFilterService before the
 // getSingletonServiceDescriptors() snapshot below picks it up.
 import './services/acp/session/acpSessionFilterService.js'
@@ -1024,6 +1028,12 @@ async function bootstrapWorkbench(): Promise<void> {
     instantiation.createInstance(AcpPromptHistoryService),
   )
   services.set(IAcpPromptHistoryService, acpPromptHistoryService)
+
+  // Recently-sent slash command names: persisted globally to rank completions.
+  const acpSlashCommandUsageService = workbenchStore.add(
+    instantiation.createInstance(AcpSlashCommandUsageService),
+  )
+  services.set(IAcpSlashCommandUsageService, acpSlashCommandUsageService)
 
   // Renderer-only ACP chat UI state. ChatWidget tracks focused ChatBody for
   // single-target action dispatch and session-specific focusing.

@@ -81,6 +81,7 @@ import { EditorGroupsService } from '../../../services/editor/EditorGroupsServic
 import { EditorGroupContext } from '../../editor/EditorGroupContext.js'
 import styles from '../agents.module.css'
 import { IAcpPromptHistoryService } from '../../../services/acp/session/acpPromptHistoryService.js'
+import { IAcpSlashCommandUsageService } from '../../../services/acp/session/acpSlashCommandUsageService.js'
 import { ISessionBookmarkService } from '../../../services/acp/session/sessionBookmarkService.js'
 import { IFocusScopeService } from '../../../services/focus/FocusScopeService.js'
 import { FakeFocusScopeService } from '../../../services/focus/testing/fakeFocusScopeService.js'
@@ -323,6 +324,11 @@ function makeInstantiation(
     entries: observableValue<readonly string[]>('t.history', []),
     push: () => {},
   } as IAcpPromptHistoryService)
+  services.set(IAcpSlashCommandUsageService, {
+    _serviceBrand: undefined,
+    entries: observableValue<readonly string[]>('t.slashUsage', []),
+    record: () => {},
+  } as IAcpSlashCommandUsageService)
   services.set(ISessionBookmarkService, {
     _serviceBrand: undefined,
     revision: observableValue<number>('t.bookmarks.revision', 0),
