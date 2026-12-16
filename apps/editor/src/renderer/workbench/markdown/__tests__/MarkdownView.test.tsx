@@ -1168,6 +1168,19 @@ describe('MarkdownView file link locations', () => {
     expect(setSelection.mock.calls[0]?.[0]).toMatchObject({ startLineNumber: 196 })
   })
 
+  it('opens the first line of a slash-separated line list', async () => {
+    const { setSelection, resolverOpen } = renderFileLink(
+      'see `FragmentPlaceholderPanel.tsx:389/392`',
+      ['/repo/docs/FragmentPlaceholderPanel.tsx'],
+    )
+
+    screen.getByTestId('md-filepath').click()
+
+    await waitFor(() => expect(setSelection).toHaveBeenCalledTimes(1))
+    expect(setSelection.mock.calls[0]?.[0]).toMatchObject({ startLineNumber: 389 })
+    expect(resolverOpen).not.toHaveBeenCalled()
+  })
+
   it('does not turn an image fragment into a text editor selection', async () => {
     const { setSelection, resolverOpen } = renderFileLink('[x](/repo/docs/logo.png#L1)', [
       '/repo/docs/logo.png',

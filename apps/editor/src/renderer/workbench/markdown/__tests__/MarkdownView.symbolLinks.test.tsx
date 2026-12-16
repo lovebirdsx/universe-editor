@@ -131,6 +131,29 @@ describe('MarkdownView symbol links', () => {
     expect(screen.queryByTestId('md-symbol')).toBeNull()
   })
 
+  it('renders slash-separated line lists as file links, not symbols', () => {
+    renderSymbol(
+      'see `FragmentPlaceholderPanel.tsx:389/392` and `P4ClientDataManager.ts:841/843/899`',
+      { symbolLinks: true },
+    )
+    expect([...screen.getAllByTestId('md-filepath')].map((el) => el.textContent)).toEqual([
+      'FragmentPlaceholderPanel.tsx:389/392',
+      'P4ClientDataManager.ts:841/843/899',
+    ])
+    expect(screen.queryByTestId('md-symbol')).toBeNull()
+  })
+
+  it('renders call expressions as symbol anchors with the original text', () => {
+    renderSymbol(
+      "call `CapabilityUnavailableError('DataWrite.G3')` and `SurfaceProvider.handleRequest('revert')`",
+      { symbolLinks: true },
+    )
+    expect([...screen.getAllByTestId('md-symbol')].map((el) => el.textContent)).toEqual([
+      "CapabilityUnavailableError('DataWrite.G3')",
+      "SurfaceProvider.handleRequest('revert')",
+    ])
+  })
+
   it('still leaves spaced prose in backticks as plain code', () => {
     const { container } = renderSymbol('open `my file.md`', { symbolLinks: true })
     expect(screen.queryByTestId('md-filepath')).toBeNull()
@@ -160,6 +183,14 @@ describe('MarkdownView symbol links', () => {
     renderSymbol('`Foo.bar`', { symbolLinks: true })
     screen.getByTestId('md-symbol').click()
     expect(openSymbolLink).toHaveBeenCalledWith('Foo.bar', { target: 'default' })
+  })
+
+  it('passes the original call text to the symbol opener', () => {
+    renderSymbol("`SurfaceProvider.handleRequest('revert')`", { symbolLinks: true })
+    screen.getByTestId('md-symbol').click()
+    expect(openSymbolLink).toHaveBeenCalledWith("SurfaceProvider.handleRequest('revert')", {
+      target: 'default',
+    })
   })
 
   it('passes ctrl-click to the side group and alt-click to a new window', () => {

@@ -187,6 +187,21 @@ describe('matchFilePathAt', () => {
     })
   })
 
+  it('matches a slash-separated line list and takes the first line', () => {
+    expect(matchFilePathAt('P4ClientDataManager.ts:841/843/899', 0)).toEqual({
+      full: 'P4ClientDataManager.ts:841/843/899',
+      path: 'P4ClientDataManager.ts',
+      line: 841,
+      col: undefined,
+      endLine: undefined,
+    })
+    expect(matchFilePathAt('src/a.ts:10/20', 0)).toMatchObject({
+      full: 'src/a.ts:10/20',
+      path: 'src/a.ts',
+      line: 10,
+    })
+  })
+
   it('does not start a bare filename inside CJK prose or a URL', () => {
     // The bare-filename branch requires an ASCII first character and the normal
     // preceding-word guards, so a CJK prefix is never swallowed.
@@ -418,6 +433,30 @@ describe('matchFullFilePath', () => {
     // href (`[x](<my doc.md>)`) or a directory separator.
     expect(matchFullFilePath('my file.md')).toBeNull()
   })
+
+  it('accepts slash-separated line lists anywhere in a whole-span path', () => {
+    expect(matchFullFilePath('FragmentPlaceholderPanel.tsx:389/392')).toEqual({
+      full: 'FragmentPlaceholderPanel.tsx:389/392',
+      path: 'FragmentPlaceholderPanel.tsx',
+      line: 389,
+      col: undefined,
+      endLine: undefined,
+    })
+    expect(matchFullFilePath('P4ClientDataManager.ts:841/843/899')).toEqual({
+      full: 'P4ClientDataManager.ts:841/843/899',
+      path: 'P4ClientDataManager.ts',
+      line: 841,
+      col: undefined,
+      endLine: undefined,
+    })
+  })
+
+  it('rejects malformed slash line lists', () => {
+    expect(matchFullFilePath('a.ts:1/x')).toBeNull()
+    expect(matchFullFilePath('a.ts:1/2:3')).toBeNull()
+    expect(matchFullFilePath('a.ts:1/2-3')).toBeNull()
+    expect(matchFullFilePath('a.ts:389/392/')).toBeNull()
+  })
 })
 
 describe('looksLikeFilePath', () => {
@@ -432,6 +471,13 @@ describe('looksLikeFilePath', () => {
     expect(looksLikeFilePath('a.ts:196')).toBe(true)
     expect(looksLikeFilePath('a.ts:196:8')).toBe(true)
     expect(looksLikeFilePath('a.ts#L196')).toBe(true)
+  })
+
+  it('accepts a bare filename with a slash-separated line list', () => {
+    expect(looksLikeFilePath('FragmentPlaceholderPanel.tsx:389/392')).toBe(true)
+    expect(looksLikeFilePath('P4ClientDataManager.ts:841/843/899')).toBe(true)
+    expect(looksLikeFilePath('a.ts:1/x')).toBe(false)
+    expect(looksLikeFilePath('a.ts:1/2:3')).toBe(false)
   })
 
   it('accepts cross-file markdown fragments and @ file mentions', () => {
@@ -501,6 +547,21 @@ describe('splitFilePathLocation', () => {
     })
   })
 
+  it('splits a slash-separated line list to its first line', () => {
+    expect(splitFilePathLocation('FragmentPlaceholderPanel.tsx:389/392')).toEqual({
+      path: 'FragmentPlaceholderPanel.tsx',
+      line: 389,
+      col: undefined,
+      endLine: undefined,
+    })
+    expect(splitFilePathLocation('P4ClientDataManager.ts:841/843/899')).toEqual({
+      path: 'P4ClientDataManager.ts',
+      line: 841,
+      col: undefined,
+      endLine: undefined,
+    })
+  })
+
   it('returns the path unchanged when no location', () => {
     expect(splitFilePathLocation('../foo.md')).toEqual({
       path: '../foo.md',
@@ -532,6 +593,14 @@ describe('splitFilePathTarget', () => {
       path: 'src/a.ts',
       line: 9,
       endLine: 17,
+      fragment: 'hello',
+    })
+  })
+
+  it('keeps the first line of a slash list before the fragment', () => {
+    expect(splitFilePathTarget('src/a.ts:10/20#hello')).toEqual({
+      path: 'src/a.ts',
+      line: 10,
       fragment: 'hello',
     })
   })
@@ -592,6 +661,27 @@ describe('findFilePaths', () => {
     ).toEqual([
       { full: 'Foo.ts:12:5', line: 12, col: 5, endLine: undefined },
       { full: 'Foo.ts:12-34', line: 12, col: undefined, endLine: 34 },
+    ])
+  })
+
+  it('recognizes a slash-separated line list in prose and bare filenames', () => {
+    expect(findFilePaths('see src/a.ts:10/20 now').map((m) => m.full)).toEqual(['src/a.ts:10/20'])
+    expect(
+      findFilePaths('see Foo.ts:12/34/56 now', { allowBareFileLocation: true }).map((m) => ({
+        full: m.full,
+        path: m.path,
+        line: m.line,
+        col: m.col,
+        endLine: m.endLine,
+      })),
+    ).toEqual([
+      {
+        full: 'Foo.ts:12/34/56',
+        path: 'Foo.ts',
+        line: 12,
+        col: undefined,
+        endLine: undefined,
+      },
     ])
   })
 

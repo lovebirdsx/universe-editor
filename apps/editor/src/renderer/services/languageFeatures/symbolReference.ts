@@ -21,6 +21,8 @@ import type { ILanguageFeaturesService } from './LanguageFeaturesService.js'
 
 /** Long enough for deeply qualified names, short enough to skip prose. */
 const MAX_REFERENCE_LENGTH = 200
+/** Total inline-code cap including call arguments, to keep the scan bounded. */
+const MAX_REFERENCE_TEXT_LENGTH = 1000
 /** Per-provider budget; a workspace-scanning provider must not block a click. */
 export const SYMBOL_PROVIDER_TIMEOUT_MS = 5_000
 const CACHE_TTL_MS = 10_000
@@ -54,20 +56,60 @@ export interface SymbolReferenceParts {
 }
 
 /**
- * Split a backticked identifier into its name/qualifier parts. Returns
- * undefined for anything that is not identifier-shaped — including bare file
- * names like `package.json`, which `looksLikeFilePath` already classifies.
+ * Strip a trailing call's argument list (`Foo.bar()` / `Foo('x', 1) → Foo`).
+ * Brackets inside quoted strings do not count, and the call must close at the
+ * very end of the span so trailing expressions or chained calls stay plain.
+ */
+function stripTrailingCall(text: string): string | undefined {
+  const open = text.indexOf('(')
+  if (open === -1) return text
+  let depth = 0
+  let quote: string | undefined
+  for (let i = open; i < text.length; i++) {
+    const ch = text[i]
+    if (quote !== undefined) {
+      if (ch === '\\') {
+        i++
+        continue
+      }
+      if (ch === quote) quote = undefined
+      continue
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      quote = ch
+      continue
+    }
+    if (ch === '(') {
+      depth++
+      continue
+    }
+    if (ch === ')') {
+      depth--
+      if (depth === 0) return i === text.length - 1 ? text.slice(0, open) : undefined
+    }
+  }
+  return undefined
+}
+
+/**
+ * Split a backticked identifier into its name/qualifier parts. Trailing call
+ * arguments (`Foo.bar()`, `Foo('x')`) are stripped first. Returns undefined
+ * for anything that is not identifier-shaped — including bare file names like
+ * `package.json`, which `looksLikeFilePath` already classifies.
  */
 export function parseSymbolReference(text: string): SymbolReferenceParts | undefined {
   const trimmed = text.trim()
-  if (trimmed.length === 0 || trimmed.length > MAX_REFERENCE_LENGTH) return undefined
+  if (trimmed.length === 0 || trimmed.length > MAX_REFERENCE_TEXT_LENGTH) return undefined
+  const callee = stripTrailingCall(trimmed)
+  if (callee === undefined || callee.length === 0 || callee.length > MAX_REFERENCE_LENGTH) {
+    return undefined
+  }
   if (looksLikeFilePath(trimmed)) return undefined
-  const full = trimmed.endsWith('()') ? trimmed.slice(0, -2) : trimmed
-  if (!PLAIN_REFERENCE.test(full)) return undefined
-  const parts = full.split(SEPARATOR)
+  if (!PLAIN_REFERENCE.test(callee)) return undefined
+  const parts = callee.split(SEPARATOR)
   const name = parts.pop()
   if (name === undefined) return undefined
-  return { name, container: parts, full }
+  return { name, container: parts, full: callee }
 }
 
 export function isSymbolReference(text: string): boolean {
@@ -106,12 +148,12 @@ export function symbolQueryForProviders(text: string): ProviderSymbolQuery {
       full: parsed.full,
     }
   }
-  const full = trimmed.endsWith('()') ? trimmed.slice(0, -2) : trimmed
-  const segments = full.split(SEPARATOR)
+  const withoutCall = stripTrailingCall(trimmed) ?? trimmed
+  const segments = withoutCall.split(SEPARATOR)
   if (segments.length > 1) {
     const name = segments.pop()
     if (name === '' && segments.every((segment) => IDENTIFIER_SEGMENT.test(segment))) {
-      return { query: '', filterText: '', container: segments, full }
+      return { query: '', filterText: '', container: segments, full: withoutCall }
     }
   }
   return { query: trimmed, filterText: trimmed, container: [], full: trimmed }

@@ -51,9 +51,9 @@
 
 ## 内联代码符号跳转（跨语言工作区符号）
 
-反引号里是标识符形态（`Foo`、`Foo.bar`、`Foo::bar`、`foo()`）时，预览和 ACP 聊天把它渲染成 `a[href]` 并交给工作区符号解析；源码编辑器里的 Monaco definition provider 共用同一份核心。核心在 `services/languageFeatures/symbolReference.ts`，渲染接线是 `MarkdownView.tsx` 的 `InlineCode` + `SymbolLinkContext` + `useMarkdownSymbolLink.ts`，源码侧是 `contributions/MarkdownInlineCodeSymbolContribution.ts`。
+反引号里是标识符形态（`Foo`、`Foo.bar`、`Foo::bar`、`foo()`）或带实参的调用形态（`SurfaceProvider.handleRequest('revert')`、`CapabilityUnavailableError('DataWrite.G3')`）时，预览和 ACP 聊天把它渲染成 `a[href]` 并交给工作区符号解析；源码编辑器里的 Monaco definition provider 共用同一份核心。核心在 `services/languageFeatures/symbolReference.ts`，渲染接线是 `MarkdownView.tsx` 的 `InlineCode` + `SymbolLinkContext` + `useMarkdownSymbolLink.ts`，源码侧是 `contributions/MarkdownInlineCodeSymbolContribution.ts`。
 
-- **识别**（`symbolReference.ts`）：先去尾部 `()`，要求整体匹配 Unicode 标识符形态（`\p{ID_Start}`/`\p{ID_Continue}`，中文符号名也可用，`__init__` 不会被当成强调剥壳），并先用 `looksLikeFilePath` 排除裸文件名（`package.json`、`foo.ts`）。预览分支里整段文件路径（含裸文件名）会先被 `matchFullFilePath` 拦到文件链接；只认单行、大小写敏感的精确匹配。
+- **识别**（`symbolReference.ts`）：先剥离尾部调用实参列表（空 `()` 或 `('x', …)`；扫描时跳过单/双/反引号字符串和转义、支持嵌套括号，闭合括号必须在整段末尾，否则拒绝），剩余部分要求整体匹配 Unicode 标识符形态（`\p{ID_Start}`/`\p{ID_Continue}`，中文符号名也可用，`__init__` 不会被当成强调剥壳）。采用通用平衡剥离而非仅限字面量，故 `map((x) => x)` 也会识别为 `map`（点击后才查询，不自动跳转）。长度只限制符号部分 ≤200，整段（含实参）上限 1000。`looksLikeFilePath(trimmed)` 必须检查原始整段（不能检查剥离后的 callee，否则 `foo.ts()`、`Response.json()` 会从符号变成路径）以排除裸文件名（`package.json`、`foo.ts`）。预览分支里整段文件路径（含裸文件名）会先被 `matchFullFilePath` 拦到文件链接，位置后缀支持 `:行/行/…`（取首个行号，如 `FragmentPlaceholderPanel.tsx:389/392`）；只认单行、大小写敏感的精确匹配。
 - **查询**：`getWorkspaceSymbolProviders()` 全量并行；单 provider 5s 超时、异常降级为空、遵守父 token。查询串只用限定名最后一段（`Foo.bar` 查 `bar`），拿到结果后 `matchSymbolEntries` 再校验 exact name 与 container 后缀（Markdown 标题符号带 `# ` 前缀，比较前剥掉）。TS 的 `containerName` 依赖 vendored `typescript-language-server/patch.mjs` 透传（上游 `workspaceSymbol` 会丢弃它，补丁不生效则限定名必 0 命中）。去重键 `uri|line|col|containerName|name`——只按位置去重会把不同容器下的同名符号误删。10s 缓存只存非空结果 + in-flight 去重：Monaco 的 Ctrl+hover 会反复调用 definition provider，空结果可能只是扩展还没激活，不能钉死。缓存 key 用完整限定名，否则 `Foo.bar` / `Baz.bar` 会互相污染。
 - **实时选择器**（`Ctrl+T` / `#` / ACP `#` / 手机桥）：共用 `symbolQueryForProviders` 拆最后一段，用 `entryMatchesContainer` / `entryNameMatchesFullQuery` 做容器过滤（同时兼容 TS 的 `containerName` 与 Markdown 标题的自限定 `name`）；尾分隔符（`Foo.`）不发 provider 查询（tsserver 空 query = match-all），直接清空列表。description 有容器时显示 `Container · path`。
 - **预览**：唯一命中 → `openSymbolLocation`（复用已打开 tab，侧组/辅助窗口手势齐全）；多个 → `quickAccess.show('#<full>')` 预填“转到工作区中的符号”（预填完整限定名，选择器才能按容器收窄；`Foo.bar()` 预填 `#Foo.bar`）；零命中 → `markdown.symbolNotFound` 警告。`insideLink` / `linkHandler`（宿主自己管链接，如 Release Notes）/ 非标识符形态保持普通 `<code>`。`symbolLinks` 是 opt-in prop，由 `MarkdownPreviewEditor`、`DocEditor` 与 ACP 聊天的 `MessageContent` 打开；Release Notes 等静态消费方仍保持普通 `<code>`。链接提示零改动：`a[href]` 自动进入 `f` 扫描。
@@ -66,9 +66,9 @@
 
 `mermaidLinks.ts` 在 SVG 提交后做三阶段 DOM 后处理，每阶段重新收集文本节点：
 
-1. **内联反引号 span**：按 Markdown 行内 code span 规则（`scanInlineCodeSpans`，等长反引号 run 配对、同行、首尾单空格归一）扫描文本节点。span 内容直接 `parseSymbolReference` 校验为符号（不要求源码候选集，反引号本身即显式声明）后，替换成锚点并去掉反引号；整段是文件路径的 span 用 `matchFullFilePath` 一并消费；其余 span 保留字面。SVG 用 `<a><tspan>`，新 tspan 不带 `x/y/dx/dy/text-anchor` 定位属性，只包符号本身，不跨 tspan 配对。
+1. **内联反引号 span**：按 Markdown 行内 code span 规则（`scanInlineCodeSpans`，等长反引号 run 配对、同行、首尾单空格归一）扫描文本节点。span 内容直接 `parseSymbolReference` 校验为符号（不要求源码候选集，反引号本身即显式声明）后，替换成锚点并去掉反引号；带实参的调用用 `.full`（剥离后符号名）做 `data-symbol`，锚点显示文本仍是 span 原文；整段是文件路径的 span 用 `matchFullFilePath` 一并消费；其余 span 保留字面。SVG 用 `<a><tspan>`，新 tspan 不带 `x/y/dx/dy/text-anchor` 定位属性，只包符号本身，不跨 tspan 配对。
 2. **整标签符号**：flowchart 等图由 Mermaid 把整段反引号当 markdown string 定界符消费掉，渲染后反引号消失；这类标签从源码反引号提取候选，再把整段标签文本与候选匹配、包成符号 anchor。候选与 DOM 文本用同一套归一化（`parseSymbolReference`）；`**Foo**` 这类真实强调会剥壳匹配，`__init__` 保持原样。
-3. **文件路径**：走共享 `findFilePaths` 分段替换，并开启 `allowBareFileLocation` / `allowBareFileName`：带位置后缀的裸文件名（`Foo.ts:12`、`Foo.ts:12-34`）在任意位置可识别，无位置时仅识别“整个文本节点就是文件名”（`package.json`）。未消费的反引号 span 内不切路径，避免留下孤立反引号。
+3. **文件路径**：走共享 `findFilePaths` 分段替换，并开启 `allowBareFileLocation` / `allowBareFileName`：带位置后缀的裸文件名（`Foo.ts:12`、`Foo.ts:12-34`、`Foo.ts:12/34`，斜杠列表取首个行号）在任意位置可识别，无位置时仅识别“整个文本节点就是文件名”（`package.json`）。未消费的反引号 span 内不切路径，避免留下孤立反引号。
 
 正文 / 代码块 / 终端现在也开启 `allowBareFileLocation`（无位置裸名仍不识别）；反引号整段裸文件名由 `matchFullFilePath` 的 `allowBareFileName` 处理。HTML label 用 `document.createElement('a')`，SVG 用 `createElementNS(SVG_NS, 'a'/'tspan')`；anchor 带 `href="#"` + `data-*`，现有 `f` 链接提示自动收集。点击 / 修饰键 Enter 由 content 容器事件委托解析：文件走 `useMarkdownFileLink`，符号走共享 `useMarkdownSymbolLink`（与内联反引号符号共用 `symbolReference.ts`、`openSymbolLocation.ts` 与唯一 / 多命中 / 未找到交互）。
 

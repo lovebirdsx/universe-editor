@@ -154,6 +154,23 @@ describe('useMarkdownSymbolLink', () => {
     await waitFor(() => expect(show).toHaveBeenCalledWith('#Foo.bar'))
   })
 
+  it('prefills the stripped qualified name for a call with arguments', async () => {
+    mocks.resolveSymbolReference.mockResolvedValue([
+      entry('file:///ws/a.ts', 1, 1),
+      entry('file:///ws/b.ts', 2, 1),
+    ])
+    mocks.parseSymbolReference.mockReturnValue({
+      name: 'handleRequest',
+      container: ['SurfaceProvider'],
+      full: 'SurfaceProvider.handleRequest',
+    })
+    const { click, show } = mount()
+
+    click("SurfaceProvider.handleRequest('revert')")
+
+    await waitFor(() => expect(show).toHaveBeenCalledWith('#SurfaceProvider.handleRequest'))
+  })
+
   it('warns when no provider knows the symbol', async () => {
     mocks.resolveSymbolReference.mockResolvedValue([])
     const { click, notify, show } = mount()

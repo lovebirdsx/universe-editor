@@ -186,10 +186,11 @@ const REL_NO_EXT = `(?:${CJK_REL_SEG}{1,255}[/\\\\])+${CJK_REL_SEG}{1,255}`
 const WIN_ABS_DIR = `[A-Za-z]:[/\\\\](?:${CJK_REL_SEG}+[/\\\\])*${CJK_REL_SEG}+`
 const UNIX_ABS_DIR = `\\.{0,2}/(?:${CJK_REL_SEG}+/)*${CJK_REL_SEG}+`
 
-// Optional :line[:col] | :line-endLine | (line,col). The colon form accepts either
-// a column (`:9:17`) or an end line for a range (`:9-17`); the paren form stays
-// `(line,col)` only — a `(9,17)` range would be ambiguous with column 17.
-const LOC_BODY = '(?::(\\d+)(?::(\\d+)|-(\\d+))?|\\((\\d+)(?:,(\\d+))?\\))'
+// Optional :line[:col] | :line-endLine | :line/line… | (line,col). The colon form
+// accepts a column (`:9:17`), an end line for a range (`:9-17`), or a slash list
+// that targets the first line (`:389/392/455`); the paren form stays `(line,col)`
+// only — a `(9,17)` range would be ambiguous with column 17.
+const LOC_BODY = '(?::(\\d+)(?:(?:/\\d+)+|:(\\d+)|-(\\d+))?|\\((\\d+)(?:,(\\d+))?\\))'
 const LOC = `(?:${LOC_BODY})?`
 
 /**

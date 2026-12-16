@@ -75,6 +75,11 @@ describe('linkifyMermaidContent symbols', () => {
     const call = container('<p>openFileLink()</p>')
     linkify(call, new Set(['openFileLink']))
     expect(call.querySelector('a[data-symbol="openFileLink"]')).not.toBeNull()
+
+    const withArgs = container("<p>CapabilityUnavailableError('DataWrite.G3')</p>")
+    linkify(withArgs, new Set(['CapabilityUnavailableError']))
+    const argsAnchor = withArgs.querySelector('a[data-symbol="CapabilityUnavailableError"]')
+    expect(argsAnchor?.textContent).toBe("CapabilityUnavailableError('DataWrite.G3')")
   })
 
   it('keeps dunder identifiers intact', () => {
@@ -132,6 +137,17 @@ describe('linkifyMermaidContent inline code spans', () => {
     expect(anchor?.namespaceURI).not.toBe(SVG_NS)
     expect(anchor?.getAttribute('data-symbol')).toBe('UiRenderServiceAdapter.DispatchEvent')
     expect(root.textContent).toBe('调用 UiRenderServiceAdapter.DispatchEvent 结束')
+  })
+
+  it('links a qualified call span without its arguments', () => {
+    const root = container(
+      "<svg><text>调用 `SurfaceProvider.handleRequest('revert')` 结束</text></svg>",
+    )
+    linkify(root, EMPTY, 'ref', true)
+    const anchor = root.querySelector('a[data-mermaid-link="symbol"]')
+    expect(anchor?.getAttribute('data-symbol')).toBe('SurfaceProvider.handleRequest')
+    expect(anchor?.textContent).toBe("SurfaceProvider.handleRequest('revert')")
+    expect(root.textContent).toBe("调用 SurfaceProvider.handleRequest('revert') 结束")
   })
 
   it('keeps emphasis markers inside backticks literal', () => {
@@ -218,6 +234,15 @@ describe('linkifyMermaidContent file paths', () => {
     expect(anchor?.getAttribute('data-path')).toBe('ShowTimelineConfigOperation.ts')
     expect(anchor?.textContent).toBe('ShowTimelineConfigOperation.ts')
     expect(root.querySelectorAll('a')).toHaveLength(1)
+  })
+
+  it('links a slash-separated line list to its first line', () => {
+    const root = container('<p>P4ClientDataManager.ts:841/843/899</p>')
+    linkify(root)
+    const anchor = root.querySelector('a[data-mermaid-link="file"]')
+    expect(anchor?.getAttribute('data-path')).toBe('P4ClientDataManager.ts')
+    expect(anchor?.getAttribute('data-line')).toBe('841')
+    expect(anchor?.textContent).toBe('P4ClientDataManager.ts:841/843/899')
   })
 
   it('leaves a bare filename inside a sentence alone', () => {

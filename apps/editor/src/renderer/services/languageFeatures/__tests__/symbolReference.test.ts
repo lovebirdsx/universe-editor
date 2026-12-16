@@ -84,10 +84,48 @@ describe('parseSymbolReference / isSymbolReference', () => {
     '[label](target.md)',
     '# Heading',
     'Foo<Bar>',
+    'foo(',
+    'foo(a) + 1',
+    'foo()()',
+    'foo(a))',
+    'foo (x)',
+    "new Foo('x')",
+    "foo('x",
+    'foo.bar(x).baz',
     'a'.repeat(201),
   ])('rejects %s', (text) => {
     expect(isSymbolReference(text)).toBe(false)
     expect(parseSymbolReference(text)).toBeUndefined()
+  })
+
+  it.each([
+    [
+      "CapabilityUnavailableError('DataWrite.G3')",
+      'CapabilityUnavailableError',
+      'CapabilityUnavailableError',
+      [],
+    ],
+    [
+      "SurfaceProvider.handleRequest('revert')",
+      'SurfaceProvider.handleRequest',
+      'handleRequest',
+      ['SurfaceProvider'],
+    ],
+    ["foo('x')", 'foo', 'foo', []],
+    ['foo("x")', 'foo', 'foo', []],
+    ['foo(`x`)', 'foo', 'foo', []],
+    ["foo('a)b', 2)", 'foo', 'foo', []],
+    ["foo(bar(1), 'x')", 'foo', 'foo', []],
+    ["foo('it\\'s')", 'foo', 'foo', []],
+    ['foo( )', 'foo', 'foo', []],
+  ])('strips call arguments from %s', (text, full, name, container) => {
+    expect(parseSymbolReference(text)).toEqual({ name, container, full })
+    expect(isSymbolReference(text)).toBe(true)
+  })
+
+  it('caps the callee at 200 chars but allows long arguments within the total bound', () => {
+    expect(isSymbolReference(`foo('${'x'.repeat(900)}')`)).toBe(true)
+    expect(isSymbolReference(`foo('${'x'.repeat(1000)}')`)).toBe(false)
   })
 })
 
@@ -168,6 +206,21 @@ describe('symbolQueryForProviders', () => {
       filterText: '',
       container: ['Foo'],
       full: text,
+    })
+  })
+
+  it('strips call arguments from qualified queries', () => {
+    expect(symbolQueryForProviders("SurfaceProvider.handleRequest('revert')")).toEqual({
+      query: 'handleRequest',
+      filterText: 'handleRequest',
+      container: ['SurfaceProvider'],
+      full: 'SurfaceProvider.handleRequest',
+    })
+    expect(symbolQueryForProviders("CapabilityUnavailableError('DataWrite.G3')")).toEqual({
+      query: 'CapabilityUnavailableError',
+      filterText: 'CapabilityUnavailableError',
+      container: [],
+      full: 'CapabilityUnavailableError',
     })
   })
 

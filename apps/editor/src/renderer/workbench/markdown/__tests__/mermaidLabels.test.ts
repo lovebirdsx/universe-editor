@@ -82,6 +82,17 @@ describe('extractMermaidSymbolLabels', () => {
     ])
   })
 
+  it('extracts call labels without their arguments', () => {
+    const code = source([
+      'graph TD',
+      '  A["`CapabilityUnavailableError(\'DataWrite.G3\')`"] --> B["`SurfaceProvider.handleRequest(\'revert\')`"]',
+    ])
+    expect([...extractMermaidSymbolLabels(code)].sort()).toEqual([
+      'CapabilityUnavailableError',
+      'SurfaceProvider.handleRequest',
+    ])
+  })
+
   it('accepts non-ASCII identifiers', () => {
     const labels = extractMermaidSymbolLabels(source(['graph TD', '  A["`价格计算`"]']))
     expect([...labels]).toEqual(['价格计算'])
