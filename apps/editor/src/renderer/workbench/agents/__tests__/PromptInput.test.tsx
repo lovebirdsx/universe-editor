@@ -5,6 +5,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { MAX_IMAGE_ORIGINAL_BYTES } from '@universe-editor/mobile-protocol'
 import {
   render,
   screen,
@@ -119,6 +120,11 @@ import { MonacoLoader } from '../../editor/monaco/MonacoLoader.js'
 import { initUserDocsForTests } from '../../../services/editor/docRegistry.js'
 import styles from '../agents.module.css'
 
+const downscaleMock = vi.hoisted(() => vi.fn<(blob: Blob) => Promise<Blob>>(async (blob) => blob))
+vi.mock('../../../services/acp/promptImageCompression.js', () => ({
+  downscaleImage: downscaleMock,
+}))
+
 // Preload Monaco once so <PromptMonacoEditor> mounts its (stubbed) editor
 // synchronously — the wrapper mounts sync when MonacoLoader.peek() is warm, so
 // tests can query `acp-prompt-input` right after render like the old textarea.
@@ -129,6 +135,12 @@ beforeAll(async () => {
 afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
+  downscaleMock.mockReset()
+  downscaleMock.mockImplementation(async (blob) => blob)
+  stubFileBytes = new Uint8Array([1, 2, 3, 4])
+  stubFileReportedSize = undefined
+  stubFileReadSpy.mockClear()
+  stubFileStatSpy.mockClear()
   notifySpy.mockClear()
   showOpenDialogSpy.mockClear()
   readClipboardImageSpy.mockClear()
@@ -226,9 +238,20 @@ const stubNotificationService: INotificationServiceType = {
   notify: notifySpy,
 } as unknown as INotificationServiceType
 
+let stubFileBytes = new Uint8Array([1, 2, 3, 4])
+let stubFileReportedSize: number | undefined
+const stubFileReadSpy = vi.fn(async () => stubFileBytes)
+const stubFileStatSpy = vi.fn(async (resource: URI) => ({
+  resource,
+  isFile: true,
+  isDirectory: false,
+  size: stubFileReportedSize ?? stubFileBytes.byteLength,
+  mtime: 0,
+}))
 const stubFileService: IFileServiceType = {
   _serviceBrand: undefined,
-  readFile: async () => new Uint8Array([1, 2, 3, 4]),
+  readFile: stubFileReadSpy,
+  stat: stubFileStatSpy,
 } as unknown as IFileServiceType
 
 // Host stub: readClipboardImage backs the EditContext paste fallback (the
@@ -1569,6 +1592,18 @@ function makeImageFile(name = 'shot.png', type = 'image/png', size = 128): File 
   // happy-dom's File doesn't always reflect byte length in `size`; force it.
   Object.defineProperty(file, 'size', { value: size })
   return file
+}
+
+function makeSizedImageFile(name = 'shot.png', type = 'image/png', size = 128): File {
+  const file = new File([new Uint8Array([1, 2, 3, 4])], name, { type })
+  Object.defineProperty(file, 'size', { value: size })
+  return file
+}
+
+function sizedBlob(size: number, type = 'image/webp'): Blob {
+  const blob = new Blob([new Uint8Array([1, 2, 3, 4])], { type })
+  Object.defineProperty(blob, 'size', { value: size })
+  return blob
 }
 
 function pasteImage(ta: HTMLTextAreaElement, file: File): void {
@@ -3053,6 +3088,165 @@ describe('PromptInput — draft persistence', () => {
         undone = handleRef.current.undoPromptImage()
       })
       expect(undone).toBe(false)
+    })
+
+    it('compresses an over-5MB pasted image before attaching', async () => {
+      const session = makeSession({ imageSupported: true })
+      const compressed = sizedBlob(200 * 1024, 'image/webp')
+      downscaleMock.mockImplementationOnce(async () => compressed)
+      renderWithServices(<PromptInput session={session} />)
+      const ta = getTextarea()
+      const file = makeSizedImageFile('big.png', 'image/png', 8 * 1024 * 1024)
+      pasteImage(ta, file)
+      expect(await screen.findByTestId('acp-prompt-image-chips')).toBeTruthy()
+      expect(notifySpy).not.toHaveBeenCalled()
+      expect(downscaleMock).toHaveBeenCalledWith(file)
+
+      fireEvent.change(ta, { target: { value: 'send' } })
+      fireEvent.keyDown(ta, { key: 'Enter' })
+      const images = session.sendPrompt.mock.calls[0]?.[3]
+      expect(images).toHaveLength(1)
+      expect(images?.[0]?.mimeType).toBe('image/webp')
+      expect(images?.[0]?.byteSize).toBe(200 * 1024)
+    })
+
+    it('rejects an original over 50 MB without compressing it', async () => {
+      const session = makeSession({ imageSupported: true })
+      renderWithServices(<PromptInput session={session} />)
+      pasteImage(
+        getTextarea(),
+        makeSizedImageFile('huge.png', 'image/png', MAX_IMAGE_ORIGINAL_BYTES + 1),
+      )
+      await waitFor(() => expect(notifySpy).toHaveBeenCalledTimes(1))
+      expect(notifySpy.mock.calls[0]?.[0]).toMatchObject({
+        message: expect.stringContaining('50 MB'),
+      })
+      expect(downscaleMock).not.toHaveBeenCalled()
+      expect(screen.queryByTestId('acp-prompt-image-chips')).toBeNull()
+    })
+
+    it('rejects when the compressed image is still over the limit', async () => {
+      const session = makeSession({ imageSupported: true })
+      downscaleMock.mockImplementationOnce(async () => sizedBlob(6 * 1024 * 1024))
+      renderWithServices(<PromptInput session={session} />)
+      pasteImage(getTextarea(), makeSizedImageFile('big.png', 'image/png', 8 * 1024 * 1024))
+      await waitFor(() => expect(notifySpy).toHaveBeenCalledTimes(1))
+      expect(notifySpy.mock.calls[0]?.[0]).toMatchObject({
+        message: expect.stringContaining('still exceeds 5 MB'),
+      })
+      expect(screen.queryByTestId('acp-prompt-image-chips')).toBeNull()
+    })
+
+    it('rejects a >5MB GIF because GIFs are not compressed', async () => {
+      const session = makeSession({ imageSupported: true })
+      renderWithServices(<PromptInput session={session} />)
+      pasteImage(getTextarea(), makeSizedImageFile('anim.gif', 'image/gif', 8 * 1024 * 1024))
+      await waitFor(() => expect(notifySpy).toHaveBeenCalledTimes(1))
+      expect(notifySpy.mock.calls[0]?.[0]).toMatchObject({
+        message: expect.stringContaining('GIFs are not compressed'),
+      })
+      expect(screen.queryByTestId('acp-prompt-image-chips')).toBeNull()
+    })
+
+    it('compresses an over-5MB dragged image URI', async () => {
+      const session = makeSession({ imageSupported: true })
+      const compressed = sizedBlob(300 * 1024, 'image/webp')
+      stubFileBytes = new Uint8Array(6 * 1024 * 1024)
+      downscaleMock.mockImplementationOnce(async () => compressed)
+      renderWithServices(<PromptInput session={session} />)
+      const uri = URI.file('/repo/assets/big.png').toString()
+      fireEvent.drop(getTextarea(), {
+        dataTransfer: {
+          files: [],
+          types: ['text/uri-list'],
+          getData: (mime: string) => (mime === 'text/uri-list' ? uri : ''),
+        },
+      })
+      expect(await screen.findByTestId('acp-prompt-image-chips')).toBeTruthy()
+      expect(notifySpy).not.toHaveBeenCalled()
+      expect(stubFileStatSpy).toHaveBeenCalledTimes(1)
+      expect(stubFileReadSpy).toHaveBeenCalledTimes(1)
+      expect(downscaleMock).toHaveBeenCalledTimes(1)
+      expect(downscaleMock.mock.calls[0]?.[0]?.size).toBe(6 * 1024 * 1024)
+    })
+
+    it('rejects a >50MB dragged image URI before reading it', async () => {
+      const session = makeSession({ imageSupported: true })
+      stubFileReportedSize = MAX_IMAGE_ORIGINAL_BYTES + 1
+      renderWithServices(<PromptInput session={session} />)
+      const uri = URI.file('/repo/assets/huge.png').toString()
+      fireEvent.drop(getTextarea(), {
+        dataTransfer: {
+          files: [],
+          types: ['text/uri-list'],
+          getData: (mime: string) => (mime === 'text/uri-list' ? uri : ''),
+        },
+      })
+      await waitFor(() => expect(notifySpy).toHaveBeenCalledTimes(1))
+      expect(notifySpy.mock.calls[0]?.[0]).toMatchObject({
+        message: expect.stringContaining('50 MB'),
+      })
+      expect(stubFileStatSpy).toHaveBeenCalledTimes(1)
+      expect(stubFileReadSpy).not.toHaveBeenCalled()
+      expect(downscaleMock).not.toHaveBeenCalled()
+      expect(screen.queryByTestId('acp-prompt-image-chips')).toBeNull()
+    })
+
+    it('compresses an over-5MB host clipboard image', async () => {
+      const session = makeSession({ imageSupported: true })
+      nextClipboardImage = {
+        dataBase64: btoa('fake-png-bytes'),
+        mimeType: 'image/png',
+        byteSize: 8 * 1024 * 1024,
+      }
+      const compressed = sizedBlob(200 * 1024, 'image/webp')
+      downscaleMock.mockImplementationOnce(async () => compressed)
+      renderWithServices(<PromptInput session={session} />)
+      fireEvent.paste(getTextarea(), { clipboardData: { items: [], files: [] } })
+      expect(await screen.findByTestId('acp-prompt-image-chips')).toBeTruthy()
+      expect(notifySpy).not.toHaveBeenCalled()
+      expect(downscaleMock).toHaveBeenCalledTimes(1)
+    })
+
+    it('rejects a >50MB host clipboard image without compressing it', async () => {
+      const session = makeSession({ imageSupported: true })
+      nextClipboardImage = {
+        dataBase64: btoa('fake-png-bytes'),
+        mimeType: 'image/png',
+        byteSize: MAX_IMAGE_ORIGINAL_BYTES + 1,
+      }
+      renderWithServices(<PromptInput session={session} />)
+      fireEvent.paste(getTextarea(), { clipboardData: { items: [], files: [] } })
+      await waitFor(() => expect(notifySpy).toHaveBeenCalledTimes(1))
+      expect(notifySpy.mock.calls[0]?.[0]).toMatchObject({
+        message: expect.stringContaining('50 MB'),
+      })
+      expect(downscaleMock).not.toHaveBeenCalled()
+      expect(screen.queryByTestId('acp-prompt-image-chips')).toBeNull()
+    })
+
+    it('reports one warning for a mixed batch and still attaches accepted images', async () => {
+      const session = makeSession({ imageSupported: true })
+      const compressed = sizedBlob(200 * 1024, 'image/webp')
+      downscaleMock.mockImplementation(async () => compressed)
+      renderWithServices(<PromptInput session={session} />)
+      const huge = makeSizedImageFile('huge.png', 'image/png', MAX_IMAGE_ORIGINAL_BYTES + 1)
+      const ok = makeSizedImageFile('ok.png', 'image/png', 8 * 1024 * 1024)
+      fireEvent.paste(getTextarea(), {
+        clipboardData: {
+          items: [
+            { kind: 'file', type: huge.type, getAsFile: () => huge },
+            { kind: 'file', type: ok.type, getAsFile: () => ok },
+          ],
+          files: [huge, ok],
+        },
+      })
+      expect(await screen.findByTestId('acp-prompt-image-chip')).toBeTruthy()
+      await waitFor(() => expect(notifySpy).toHaveBeenCalledTimes(1))
+      expect(notifySpy.mock.calls[0]?.[0]).toMatchObject({
+        message: expect.stringContaining('50 MB'),
+      })
+      expect(downscaleMock).toHaveBeenCalledTimes(1)
     })
   })
 })

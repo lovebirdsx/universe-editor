@@ -1,9 +1,13 @@
 import type {
+  MobileAttachmentKind,
   MobileAttachmentUploadResult,
   MobilePromptRefSuggestion,
   ResolvePromptRefResult,
 } from '@universe-editor/mobile-protocol'
-import { MAX_IMAGE_ATTACHMENTS_PER_PROMPT } from '@universe-editor/mobile-protocol'
+import {
+  MAX_IMAGE_ATTACHMENTS_PER_PROMPT,
+  MAX_IMAGE_ORIGINAL_BYTES,
+} from '@universe-editor/mobile-protocol'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { strings } from '../../strings.js'
@@ -11,25 +15,32 @@ import { Composer, draftKey, legacyDraftKey, readDraft, writeDraft } from '../Co
 import type { ComposerProps } from '../Composer.js'
 import { SLASH_USAGE_STORAGE_KEY } from '../slashUsage.js'
 
+const downscaleMock = vi.hoisted(() => vi.fn<(blob: Blob) => Promise<Blob>>(async (blob) => blob))
+vi.mock('../imageCompression.js', () => ({ downscaleImage: downscaleMock }))
+
 beforeEach(() => {
   sessionStorage.clear()
 })
 
 afterEach(() => {
   vi.restoreAllMocks()
+  downscaleMock.mockReset()
+  downscaleMock.mockImplementation(async (blob) => blob)
 })
 
 function renderComposer(overrides: Partial<Parameters<typeof Composer>[0]> = {}) {
   const onSend = vi.fn(async () => undefined)
   const onStop = vi.fn(async () => undefined)
-  const onUploadAttachment = vi.fn(async () => ({
-    id: 'att-1',
-    kind: 'image' as const,
-    name: 'shot.png',
-    mimeType: 'image/png',
-    size: 3,
-    createdAt: 1,
-  }))
+  const onUploadAttachment = vi.fn(
+    async (_file: File, _kind: MobileAttachmentKind): Promise<MobileAttachmentUploadResult> => ({
+      id: 'att-1',
+      kind: 'image' as const,
+      name: 'shot.png',
+      mimeType: 'image/png',
+      size: 3,
+      createdAt: 1,
+    }),
+  )
   const onNotice = vi.fn()
   const onDraftChange = vi.fn()
   const searchPromptRefs = vi.fn(async () => [])
@@ -72,6 +83,18 @@ function pickFile(name: string, type: string): void {
   fireEvent.change(screen.getByTestId('composer-attachment-input'), {
     target: { files: [new File(['abc'], name, { type })] },
   })
+}
+
+function pickFiles(...files: File[]): void {
+  fireEvent.change(screen.getByTestId('composer-attachment-input'), {
+    target: { files },
+  })
+}
+
+function makeSizedFile(name: string, type: string, size: number): File {
+  const file = new File(['abc'], name, { type })
+  Object.defineProperty(file, 'size', { value: size })
+  return file
 }
 
 async function previewSrc(): Promise<string> {
@@ -251,6 +274,92 @@ describe('Composer', () => {
       expect(onUploadAttachment).toHaveBeenCalledTimes(MAX_IMAGE_ATTACHMENTS_PER_PROMPT),
     )
     expect(onNotice).toHaveBeenCalledWith(strings.attachmentTooManyImages)
+  })
+
+  it('compresses an over-5MB image before uploading', async () => {
+    const { onUploadAttachment, onNotice } = renderComposer()
+    const compressed = new Blob([new Uint8Array(200 * 1024)], { type: 'image/webp' })
+    downscaleMock.mockImplementationOnce(async () => compressed)
+    pickFiles(makeSizedFile('big.png', 'image/png', 8 * 1024 * 1024))
+
+    await waitFor(() => expect(onUploadAttachment).toHaveBeenCalledTimes(1))
+    const [file, kind] = onUploadAttachment.mock.calls[0]!
+    expect(kind).toBe('image')
+    expect(file.type).toBe('image/webp')
+    expect(file.size).toBe(200 * 1024)
+    expect(onNotice).not.toHaveBeenCalled()
+  })
+
+  it('rejects an original over 50 MB without compressing or uploading it', async () => {
+    const { onUploadAttachment, onNotice } = renderComposer()
+    pickFiles(makeSizedFile('huge.png', 'image/png', MAX_IMAGE_ORIGINAL_BYTES + 1))
+
+    await waitFor(() =>
+      expect(onNotice).toHaveBeenCalledWith(strings.attachmentImageSourceTooLarge),
+    )
+    expect(downscaleMock).not.toHaveBeenCalled()
+    expect(onUploadAttachment).not.toHaveBeenCalled()
+  })
+
+  it('rejects when the compressed image still exceeds the limit', async () => {
+    const { onUploadAttachment, onNotice } = renderComposer()
+    const compressed = new Blob([new Uint8Array(6 * 1024 * 1024)], { type: 'image/webp' })
+    downscaleMock.mockImplementationOnce(async () => compressed)
+    pickFiles(makeSizedFile('big.png', 'image/png', 8 * 1024 * 1024))
+
+    await waitFor(() => expect(onNotice).toHaveBeenCalledWith(strings.attachmentImageTooLarge))
+    expect(onUploadAttachment).not.toHaveBeenCalled()
+  })
+
+  it('rejects a >5MB GIF because GIFs are not compressed', async () => {
+    const { onUploadAttachment, onNotice } = renderComposer()
+    pickFiles(makeSizedFile('anim.gif', 'image/gif', 8 * 1024 * 1024))
+
+    await waitFor(() => expect(onNotice).toHaveBeenCalledWith(strings.attachmentImageTooLarge))
+    expect(onUploadAttachment).not.toHaveBeenCalled()
+  })
+
+  it('rejects a >50MB pasted image', async () => {
+    const { onUploadAttachment, onNotice } = renderComposer()
+    const file = makeSizedFile('huge.png', 'image/png', MAX_IMAGE_ORIGINAL_BYTES + 1)
+    fireEvent.paste(screen.getByTestId('composer-input'), {
+      clipboardData: { items: [], files: [file] },
+    })
+
+    await waitFor(() =>
+      expect(onNotice).toHaveBeenCalledWith(strings.attachmentImageSourceTooLarge),
+    )
+    expect(downscaleMock).not.toHaveBeenCalled()
+    expect(onUploadAttachment).not.toHaveBeenCalled()
+  })
+
+  it('counts compressed size toward the per-prompt total', async () => {
+    let seq = 0
+    const onUploadAttachment = vi.fn(
+      async (_file: File, _kind: MobileAttachmentKind): Promise<MobileAttachmentUploadResult> => ({
+        id: `att-${++seq}`,
+        kind: 'image' as const,
+        name: 'shot.png',
+        mimeType: 'image/png',
+        size: 24.5 * 1024 * 1024,
+        createdAt: 1,
+      }),
+    )
+    const { onNotice } = renderComposer({ onUploadAttachment })
+    const compressed = new Blob([new Uint8Array(512 * 1024)], { type: 'image/webp' })
+    downscaleMock.mockImplementation(async () => compressed)
+
+    pickFiles(makeSizedFile('first.png', 'image/png', 128))
+    await waitFor(() => expect(onUploadAttachment).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(screen.getAllByTestId('composer-attachment-image')).toHaveLength(1))
+    pickFiles(makeSizedFile('second.png', 'image/png', 128))
+    await waitFor(() => expect(onUploadAttachment).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(screen.getAllByTestId('composer-attachment-image')).toHaveLength(2))
+
+    // 49 MB already used; the 8 MB original compresses to 512 KB and fits.
+    pickFiles(makeSizedFile('third.png', 'image/png', 8 * 1024 * 1024))
+    await waitFor(() => expect(onUploadAttachment).toHaveBeenCalledTimes(3))
+    expect(onNotice).not.toHaveBeenCalledWith(strings.attachmentTotalTooLarge)
   })
 
   it('limits remote sessions to images and rejects other files', () => {

@@ -5,14 +5,14 @@
 ## 三入口、能力降级与限额
 
 - 三入口：Ctrl+V 粘贴（EditContext 下由主进程剪贴板兜底 `acceptClipboardImage`）/ OS 拖入图片文件（`acceptImageFiles`）/ 应用内拖入图片 URI（`acceptImageUris`）。渲染侧本来就支持（`MessageContent` 的 ImageBlock 渲染），本功能**只补输入侧**；整条管线镜像 SelectionContext 套路。
-- 核心纯函数集中 `services/acp/promptImage.ts`：`PromptImage` / `ImageLimits` / `validateImage`（→ `ImageRejectReason`：`unsupported-type` / `too-large` / `too-many`）/ `composeImageBlocks` / `blobToPromptImage`（OS File）/ `bytesToPromptImage`（URI 读取）/ `mimeTypeForFileName` / `isSupportedImageMime`（`SUPPORTED_IMAGE_MIME`）。发送链路 `sendPrompt(text, refs, contexts, images)`。
+- 核心纯函数集中 `services/acp/promptImage.ts`：`PromptImage` / `ImageLimits` / `validateImageSource`（→ `unsupported-type` / `original-too-large` / `too-many`）/ `validateImageResult`（→ `too-large`）/ `prepareImageBlob`（三入口共用：预检 → 压缩 → 压缩后大小校验）/ `composeImageBlocks` / `blobToPromptImage`（File/Blob → PromptImage）/ `bytesToPromptImage`（保留的字节转换 helper）/ `mimeTypeForFileName` / `isSupportedImageMime`（`SUPPORTED_IMAGE_MIME`）。发送链路 `sendPrompt(text, refs, contexts, images)`。
 - 能力降级：agent `promptCapabilities.image !== true` → 三入口禁用 + Info 通知（`acp.image.unsupported`）。observable `session.imageSupported` 在 `session/acpSession.ts` 从 initialize 响应里 `caps?.image === true` 缓存。
-- 限额可配：`acp.prompt.image.maxSizeMB`（默认 5）/ `acp.prompt.image.maxCount`（默认 20、最大 50），`PromptInput.tsx` 读成 `ImageLimits`（`maxBytes` / `maxCount`）。一批多文件按「接受即增长」的计数裁剪（快照起始数、逐个 accepted 增长），超限只报**一条** Warning（第一个拒绝原因），不逐条刷屏。限额针对**原图**；通过后先经 `promptImageCompression.ts` 压缩（长边 1568、WebP 0.82，超目标再按 1024 / 0.7 重压；GIF 跳过），压缩后的字节才进入 state 与 wire，MIME 也随之改为压缩产物（PNG 截图可能变 WebP）。
+- 限额可配：`acp.prompt.image.maxSizeMB`（默认 5）/ `acp.prompt.image.maxCount`（默认 20、最大 50），`PromptInput.tsx` 读成 `ImageLimits`（`maxBytes` / `maxCount`）。一批多文件按「接受即增长」的计数裁剪（快照起始数、逐个 accepted 增长），超限只报**一条** Warning（第一个拒绝原因），不逐条刷屏。限额语义：**原图硬上限 50MB**（`MAX_IMAGE_ORIGINAL_BYTES`，超限直接 `original-too-large`；File/URI 在读取/解码前拦截，URI 先 `stat` 避免 `readFile`；剪贴板路径主进程已编码跨 IPC，渲染侧在 `toBlob`/解码前按 `byteSize` 拒绝），通过后先经 `promptImageCompression.ts` 压缩（长边 1568、WebP 0.82，超目标再按 1024 / 0.7 重压；GIF 跳过），**压缩产物**再按 `maxBytes` 校验（超限 `too-large`；GIF 不压缩，按原图大小计入上限），MIME 也随之改为压缩产物（PNG 截图可能变 WebP）。
 
 ## 拖拽落输入框：两个必踩坑
 
 - **坑 A（早 return 未 preventDefault）**：早期 `onPromptDrop` 未命中时直接 return，drag 事件继续冒泡到 `EditorGroupView` → 拖进输入框反而**打开了图片文件**。
-- **坑 B（Explorer 内部拖拽没有 File）**：应用内拖拽只带 `text/uri-list`，`dataTransfer.files` 为空 → 必须走 `IFileService.readFile` 读字节（`acceptImageUris` + `bytesToPromptImage`）。反过来，OS 外部拖入时 `files` 里有真 File（走 `acceptImageFiles`），此时**不能再按 URI 读一遍**（会双附件）。
+- **坑 B（Explorer 内部拖拽没有 File）**：应用内拖拽只带 `text/uri-list`，`dataTransfer.files` 为空 → 必须走 `IFileService.readFile` 读字节（`acceptImageUris` + `prepareImageBlob`；先 `stat` 判 50MB 上限避免读入超大文件）。反过来，OS 外部拖入时 `files` 里有真 File（走 `acceptImageFiles`），此时**不能再按 URI 读一遍**（会双附件）。
 - 修法（`PromptInput.tsx` 的 `onPromptDrop`）：开头先 `if (!dragContainsResources(e.dataTransfer)) return`，命中后**立即** `preventDefault() + stopPropagation()`——即便这次 drop 最终不被消费，也绝不能冒泡到编辑器组 body（打开文件）或触发浏览器 navigate-to-file 默认行为。
 - 对照：`onPromptDragOver` 只 `preventDefault()`、**刻意不 stopPropagation**——同屏托管在编辑器组里时，body 的 dragover 还要跑，好让它判断指针在输入框内并清掉「open here」高亮；两处都 stop 会两处同时发亮（该分工写在 `PromptInput.tsx` 的注释里）。
 

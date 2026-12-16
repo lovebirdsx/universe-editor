@@ -373,7 +373,7 @@ export class AgentsConfigurationContribution extends Disposable implements IWork
             maximum: 50,
             description: localize(
               'settings.acp.prompt.image.maxSizeMB',
-              'Maximum size in megabytes for a single image pasted, dropped, or attached to a prompt. Larger images are rejected.',
+              'Maximum size in megabytes for a single image attached to a prompt, measured after automatic compression. Originals over 50 MB are rejected; GIFs are not compressed and count at their original size.',
             ),
           },
           'acp.prompt.image.maxCount': {

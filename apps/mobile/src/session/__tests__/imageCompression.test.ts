@@ -35,6 +35,14 @@ describe('downscaleImage (phone)', () => {
     )
   })
 
+  it('still compresses a large file whose dimensions already fit the max edge', async () => {
+    const original = new Blob([new Uint8Array(6 * 1024 * 1024)], { type: 'image/png' })
+    const compressed = new Blob([new Uint8Array(256 * 1024)], { type: 'image/webp' })
+    const compressionDeps = deps(bitmap(1200, 800), compressed)
+    await expect(downscaleImage(original, compressionDeps)).resolves.toBe(compressed)
+    expect(compressionDeps.createImageBitmap).toHaveBeenCalledWith(original)
+  })
+
   it('passes GIFs through to preserve animation', async () => {
     const createImageBitmap = vi.fn()
     const gif = new Blob([new Uint8Array(4 * 1024 * 1024)], { type: 'image/gif' })

@@ -29,6 +29,8 @@ export const MAX_ATTACHMENTS_PER_PROMPT =
 export const MAX_IMAGE_ATTACHMENT_BYTES = 5 * 1024 * 1024
 export const MAX_FILE_ATTACHMENT_BYTES = 25 * 1024 * 1024
 export const MAX_ATTACHMENT_BYTES_PER_PROMPT = 50 * 1024 * 1024
+/** Largest original image accepted before compression; larger sources are rejected outright. */
+export const MAX_IMAGE_ORIGINAL_BYTES = 50 * 1024 * 1024
 
 /** Prompt images are downscaled before they leave the renderer/PWA. 1568px is
  *  the largest edge models sample at, so anything above it only costs bytes. */

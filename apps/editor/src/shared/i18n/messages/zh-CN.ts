@@ -1583,7 +1583,7 @@ export const ZH_CN_MESSAGES: MessageMap = {
     '全局保存的提示词历史条数上限（所有工作区共享）。达到上限后会丢弃较早的条目。',
   'settings.acp.prompt.image.maxCount': '单条提示词可附加的图片数量上限。',
   'settings.acp.prompt.image.maxSizeMB':
-    '粘贴、拖放或附加到提示词的单张图片大小上限（MB）。超过的图片会被拒绝。',
+    '粘贴、拖放或附加到提示词的单张图片在自动压缩后的大小上限（MB）。原图超过 50 MB 会被直接拒绝；GIF 不压缩，按原图大小计入上限。',
   'settings.acp.prompt.richMarkdown.enabled':
     '在 Agent 输入框和已发送的用户消息中渲染 Markdown。默认关闭；关闭时使用现有的纯文本输入框。',
   'settings.acp.sessions.confirmDelete': '删除会话前是否请求确认。',
@@ -3720,7 +3720,8 @@ export const ZH_CN_MESSAGES: MessageMap = {
   'acp.image.copy': '复制图片',
   'acp.image.preview': '图片预览',
   'acp.image.reject.count': '附加的图片过多（最多 {n} 张）。',
-  'acp.image.reject.size': '图片过大（最大 {mb} MB）。',
+  'acp.image.reject.originalSize': '原图超过 {mb} MB，无法附加。',
+  'acp.image.reject.size': '图片过大（压缩失败或压缩后仍超过 {mb} MB；GIF 不压缩）。',
   'acp.image.reject.type': '不支持的图片类型。请使用 PNG、JPEG、WebP 或 GIF。',
   'acp.image.remove': '移除图片',
   'acp.image.unsupported': '当前 Agent 不支持图片输入。',

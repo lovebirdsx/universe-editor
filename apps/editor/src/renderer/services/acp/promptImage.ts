@@ -12,7 +12,11 @@
  *--------------------------------------------------------------------------------------------*/
 
 import type { ContentBlock } from '@agentclientprotocol/sdk'
-import type { MobileMessageAttachment } from '@universe-editor/mobile-protocol'
+import {
+  MAX_IMAGE_ORIGINAL_BYTES,
+  type MobileMessageAttachment,
+} from '@universe-editor/mobile-protocol'
+import { downscaleImage } from './promptImageCompression.js'
 
 export interface PromptImage {
   /** Stable id for React keys + removal, unique within one draft. */
@@ -21,7 +25,7 @@ export interface PromptImage {
   readonly mimeType: string
   /** Raw image bytes as a base64 string (no `data:` prefix). */
   readonly dataBase64: string
-  /** Decoded byte size, used for the size-limit check and the chip tooltip. */
+  /** Decoded byte size of the stored image, used for the chip tooltip and mobile metadata. */
   readonly byteSize: number
   /** Original file name when available from a drop; absent for pastes. */
   readonly name?: string
@@ -106,22 +110,66 @@ export async function toPngBase64(src: string): Promise<string> {
   return dataUrl.slice(dataUrl.indexOf(',') + 1)
 }
 
-export type ImageRejectReason = 'unsupported-type' | 'too-large' | 'too-many'
+export type ImageRejectReason = 'unsupported-type' | 'original-too-large' | 'too-large' | 'too-many'
 
 /**
- * Validate one candidate image against the limits and the current attachment
- * count. Pure — returns `null` when acceptable, else the reject reason so the
- * caller can surface a specific message.
+ * Validate a candidate before reading/decoding its bytes. Pure — returns `null`
+ * when acceptable, else the reject reason (type → original size → count).
  */
-export function validateImage(
+export function validateImageSource(
   candidate: { readonly mimeType: string; readonly byteSize: number },
   existingCount: number,
   limits: ImageLimits,
 ): ImageRejectReason | null {
   if (!isSupportedImageMime(candidate.mimeType)) return 'unsupported-type'
-  if (candidate.byteSize > limits.maxBytes) return 'too-large'
+  if (candidate.byteSize > MAX_IMAGE_ORIGINAL_BYTES) return 'original-too-large'
   if (existingCount >= limits.maxCount) return 'too-many'
   return null
+}
+
+/** Validate the post-compression bytes against the configured per-image limit. */
+export function validateImageResult(
+  candidate: { readonly byteSize: number },
+  limits: ImageLimits,
+): ImageRejectReason | null {
+  if (candidate.byteSize > limits.maxBytes) return 'too-large'
+  return null
+}
+
+export interface ImageBlobSource {
+  readonly mimeType: string
+  readonly byteSize: number
+  /** Called only after the source checks pass, so oversized sources are never materialised. */
+  readonly toBlob: () => Blob
+}
+
+export type PreparedImageBlob =
+  | { readonly ok: true; readonly blob: Blob }
+  | { readonly ok: false; readonly reason: ImageRejectReason }
+
+/**
+ * Shared image-accept pipeline for every prompt entry point: validate source
+ * (type / 50MB ceiling / count), compress, then check the compressed size
+ * against `limits.maxBytes`. Compression failures fall back to the original.
+ */
+export async function prepareImageBlob(
+  source: ImageBlobSource,
+  existingCount: number,
+  limits: ImageLimits,
+  compress: (blob: Blob) => Promise<Blob> = downscaleImage,
+): Promise<PreparedImageBlob> {
+  const sourceReason = validateImageSource(source, existingCount, limits)
+  if (sourceReason !== null) return { ok: false, reason: sourceReason }
+  const original = source.toBlob()
+  let result = original
+  try {
+    result = await compress(original)
+  } catch {
+    // Keep the original; the result check below still applies.
+  }
+  const resultReason = validateImageResult({ byteSize: result.size }, limits)
+  if (resultReason !== null) return { ok: false, reason: resultReason }
+  return { ok: true, blob: result }
 }
 
 /**
@@ -151,8 +199,8 @@ export function composeImageBlocks(images: readonly PromptImage[]): readonly Con
 
 /**
  * Read a browser File/Blob (from paste or drop) into a
- * {@link PromptImage}. Rejects if the reader fails. Does NOT validate — the
- * caller runs {@link validateImage} first (it needs the current count).
+ * {@link PromptImage}. Rejects if the reader fails. Does NOT validate — callers
+ * run {@link prepareImageBlob} first.
  */
 export async function blobToPromptImage(
   file: Blob,

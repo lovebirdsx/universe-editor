@@ -879,7 +879,8 @@ base64 塞进 `sendPrompt` 会在重连重发时放大内存与耗时。
 统一 404，不泄露存在性。
 
 **发送链路**：`sendPrompt.payload.attachmentIds`（≤28 个，其中图片 ≤20 张、文件 ≤8 个、
-单图原图 ≤5MB、单文件 ≤25MB、单 prompt 合计 ≤50MB；图片在 PWA 侧上传前已压缩）→ hub 用设备
+单图上传体积 ≤5MB（GIF 按原图 ≤5MB）、单文件 ≤25MB、单 prompt 合计 ≤50MB；图片原图 ≤50MB，在 PWA 侧压缩后上传，
+GIF 不压缩）→ hub 用设备
 身份解析 → 图片读盘转 base64（ACP `image` block），
 普通文件生成 PC 本机 `file:` URI（ACP `resource_link`，与桌面 @ 文件一致）→ renderer 桥映射为
 `PromptImage` / `PromptFileAttachment`。网关命令成功返回后才把附件标记 sent；网关报错 / 超时仍为

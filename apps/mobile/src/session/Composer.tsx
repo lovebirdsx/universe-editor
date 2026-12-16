@@ -4,6 +4,7 @@ import {
   MAX_FILE_ATTACHMENT_BYTES,
   MAX_IMAGE_ATTACHMENTS_PER_PROMPT,
   MAX_IMAGE_ATTACHMENT_BYTES,
+  MAX_IMAGE_ORIGINAL_BYTES,
   MAX_PROMPT_LENGTH,
   isMobileImageMimeType,
   type MobileAttachmentKind,
@@ -1163,17 +1164,21 @@ export function Composer({
           onNotice(strings.attachmentTooManyImages)
           continue
         }
-        if (file.size > MAX_IMAGE_ATTACHMENT_BYTES) {
-          onNotice(strings.attachmentImageTooLarge)
+        if (file.size > MAX_IMAGE_ORIGINAL_BYTES) {
+          onNotice(strings.attachmentImageSourceTooLarge)
           continue
         }
       } else if (file.size > MAX_FILE_ATTACHMENT_BYTES) {
         onNotice(strings.attachmentFileTooLarge)
         continue
       }
-      // Limits above apply to the picked file; the stored/uploaded bytes are
-      // downscaled so a 20-image prompt stays under the per-prompt budget.
+      // The original only needs to fit the hard ceiling; the stored/uploaded
+      // bytes are compressed first and must then fit the per-image limit.
       const stored = kind === 'image' ? await compressImageFile(file) : file
+      if (kind === 'image' && stored.size > MAX_IMAGE_ATTACHMENT_BYTES) {
+        onNotice(strings.attachmentImageTooLarge)
+        continue
+      }
       if (totalBytes + stored.size > MAX_ATTACHMENT_BYTES_PER_PROMPT) {
         onNotice(strings.attachmentTotalTooLarge)
         continue

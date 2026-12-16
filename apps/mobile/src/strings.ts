@@ -8,6 +8,7 @@ import {
   MAX_FILE_ATTACHMENT_BYTES,
   MAX_IMAGE_ATTACHMENTS_PER_PROMPT,
   MAX_IMAGE_ATTACHMENT_BYTES,
+  MAX_IMAGE_ORIGINAL_BYTES,
 } from '@universe-editor/mobile-protocol'
 
 export const strings = {
@@ -401,7 +402,8 @@ export const strings = {
   attachmentImageLoadFailed: '图片加载失败',
   attachmentTooMany: `最多添加 ${MAX_ATTACHMENTS_PER_PROMPT} 个附件`,
   attachmentTooManyImages: `最多添加 ${MAX_IMAGE_ATTACHMENTS_PER_PROMPT} 张图片`,
-  attachmentImageTooLarge: `单张图片不能超过 ${MAX_IMAGE_ATTACHMENT_BYTES / 1024 / 1024} MB`,
+  attachmentImageTooLarge: `图片过大（压缩失败或压缩后仍超过 ${MAX_IMAGE_ATTACHMENT_BYTES / 1024 / 1024} MB；GIF 不压缩）`,
+  attachmentImageSourceTooLarge: `原图超过 ${MAX_IMAGE_ORIGINAL_BYTES / 1024 / 1024} MB，无法添加`,
   attachmentFileTooLarge: `单个文件不能超过 ${MAX_FILE_ATTACHMENT_BYTES / 1024 / 1024} MB`,
   attachmentTotalTooLarge: `附件总大小不能超过 ${MAX_ATTACHMENT_BYTES_PER_PROMPT / 1024 / 1024} MB`,
   attachmentUnsupportedImage: '仅支持 PNG、JPEG、WebP、GIF 图片',

@@ -59,6 +59,7 @@ import {
   requestOwnerFrame,
   useCtrlNavigationLayer,
 } from '@universe-editor/workbench-ui'
+import { MAX_IMAGE_ORIGINAL_BYTES } from '@universe-editor/mobile-protocol'
 import { readDroppedResources, toMentionName } from '../../services/dnd/resourceDropTransfer.js'
 import { IExcludeService } from '../../services/exclude/ExcludeService.js'
 import { IFocusScopeService } from '../../services/focus/FocusScopeService.js'
@@ -71,12 +72,12 @@ import type { IAcpSession, SelectionContext } from '../../services/acp/session/a
 import {
   blobToPromptImage,
   mimeTypeForFileName,
-  validateImage,
+  prepareImageBlob,
+  validateImageSource,
   type ImageLimits,
   type ImageRejectReason,
   type PromptImage,
 } from '../../services/acp/promptImage.js'
-import { downscaleImage } from '../../services/acp/promptImageCompression.js'
 import type { PromptFileAttachment } from '../../services/acp/promptAttachment.js'
 import { FileEditorInput } from '../../services/editor/FileEditorInput.js'
 import {
@@ -912,20 +913,19 @@ export function PromptInput({
       // that exceeds maxCount is capped correctly.
       let count = images.length
       for (const file of fileList) {
-        // Limits apply to the original file; compression only shrinks the bytes
-        // that reach state and the wire.
-        const reason = validateImage(
-          { mimeType: file.type, byteSize: file.size },
+        const prepared = await prepareImageBlob(
+          { mimeType: file.type, byteSize: file.size, toBlob: () => file },
           count,
           imageLimits,
         )
-        if (reason !== null) {
-          rejection ??= reason
+        if (!prepared.ok) {
+          rejection ??= prepared.reason
           continue
         }
         try {
-          const compressed = await downscaleImage(file)
-          accepted.push(await blobToPromptImage(compressed, generateUuid(), file.name || undefined))
+          accepted.push(
+            await blobToPromptImage(prepared.blob, generateUuid(), file.name || undefined),
+          )
           count++
         } catch {
           rejection ??= 'unsupported-type'
@@ -979,18 +979,42 @@ export function PromptInput({
       for (const uri of uris) {
         const fileName = uri.path.slice(uri.path.lastIndexOf('/') + 1)
         try {
-          const bytes = await fileService.readFile(uri)
           const mimeType = mimeTypeForFileName(fileName)
-          const reason = validateImage({ mimeType, byteSize: bytes.byteLength }, count, imageLimits)
-          if (reason !== null) {
-            rejection ??= reason
+          if (mimeType === '') {
+            rejection ??= 'unsupported-type'
             continue
           }
-          const raw = new Blob([bytes as Uint8Array<ArrayBuffer>], { type: mimeType })
+          const stat = await fileService.stat(uri)
+          const sourceReason = validateImageSource(
+            { mimeType, byteSize: stat.size },
+            count,
+            imageLimits,
+          )
+          if (sourceReason !== null) {
+            rejection ??= sourceReason
+            continue
+          }
+          const bytes = await fileService.readFile(uri)
+          const prepared = await prepareImageBlob(
+            {
+              mimeType,
+              byteSize: bytes.byteLength,
+              toBlob: () => new Blob([bytes as Uint8Array<ArrayBuffer>], { type: mimeType }),
+            },
+            count,
+            imageLimits,
+          )
+          if (!prepared.ok) {
+            rejection ??= prepared.reason
+            continue
+          }
           // Compression may change the MIME (PNG → WebP), so derive it from the
           // resulting blob rather than the file name.
-          const compressed = await downscaleImage(raw)
-          const image = await blobToPromptImage(compressed, generateUuid(), fileName || undefined)
+          const image = await blobToPromptImage(
+            prepared.blob,
+            generateUuid(),
+            fileName || undefined,
+          )
           accepted.push(image)
           count++
         } catch {
@@ -1943,22 +1967,25 @@ export function PromptInput({
       }
       // Capture the version before the first await: the attach belongs to the
       // moment the user pasted, not to when compression finishes.
-      const reason = validateImage(
-        { mimeType: image.mimeType, byteSize: image.byteSize },
+      const altVersion = editorHandleRef.current?.getAlternativeVersionId()
+      const undoGeneration = imageUndo.generation
+      const prepared = await prepareImageBlob(
+        {
+          mimeType: image.mimeType,
+          byteSize: image.byteSize,
+          toBlob: () => base64ToBlob(image.dataBase64, image.mimeType),
+        },
         images.length,
         imageLimits,
       )
-      if (reason !== null) {
+      if (!prepared.ok) {
         notification.notify({
           severity: Severity.Warning,
-          message: imageRejectMessage(reason, imageLimits),
+          message: imageRejectMessage(prepared.reason, imageLimits),
         })
         return
       }
-      const altVersion = editorHandleRef.current?.getAlternativeVersionId()
-      const undoGeneration = imageUndo.generation
-      const compressed = await downscaleImage(base64ToBlob(image.dataBase64, image.mimeType))
-      const added = await blobToPromptImage(compressed, generateUuid())
+      const added = await blobToPromptImage(prepared.blob, generateUuid())
       commitImages((prev) => [...prev, added])
       imageUndo.recordAttach([added], altVersion, undoGeneration)
       syncImageUndoState()
@@ -2227,10 +2254,18 @@ function imageRejectMessage(reason: ImageRejectReason, limits: ImageLimits): str
         'acp.image.reject.type',
         'Unsupported image type. Use PNG, JPEG, WebP, or GIF.',
       )
+    case 'original-too-large':
+      return localize(
+        'acp.image.reject.originalSize',
+        'The original image exceeds {mb} MB and cannot be attached.',
+        { mb: Math.round(MAX_IMAGE_ORIGINAL_BYTES / (1024 * 1024)) },
+      )
     case 'too-large':
-      return localize('acp.image.reject.size', 'Image is too large (max {mb} MB).', {
-        mb: Math.round(limits.maxBytes / (1024 * 1024)),
-      })
+      return localize(
+        'acp.image.reject.size',
+        'Image is too large (compression failed or the result still exceeds {mb} MB; GIFs are not compressed).',
+        { mb: Math.round(limits.maxBytes / (1024 * 1024)) },
+      )
     case 'too-many':
       return localize('acp.image.reject.count', 'Too many images attached (max {n}).', {
         n: limits.maxCount,

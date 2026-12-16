@@ -72,6 +72,18 @@ describe('downscaleImage', () => {
     )
   })
 
+  it('still compresses a large file whose dimensions already fit the max edge', async () => {
+    const bitmap = makeBitmap(1200, 800)
+    const original = new Blob([new Uint8Array(IMAGE_COMPRESS_TARGET_BYTES + 1)], {
+      type: 'image/png',
+    })
+    const compressed = new Blob([new Uint8Array(300 * 1024)], { type: 'image/webp' })
+    const deps = depsFor(bitmap, compressed)
+    await expect(downscaleImage(original, deps)).resolves.toBe(compressed)
+    expect(deps.createImageBitmap).toHaveBeenCalledWith(original)
+    expect(deps.drawImage).toHaveBeenCalled()
+  })
+
   it('falls back to the smaller pass when the first encode is still too large', async () => {
     const bitmap = makeBitmap(4000, 3000)
     const original = new Blob([new Uint8Array(2 * 1024 * 1024)], { type: 'image/png' })
