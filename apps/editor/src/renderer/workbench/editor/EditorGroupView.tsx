@@ -913,7 +913,8 @@ export const EditorGroupView = memo(function EditorGroupView({
     if (!isActiveGroup) groupsService.activateGroup(group)
   }
 
-  // When the active tab changes or tabs are added/removed, ensure the active tab is visible.
+  // Reveal the active tab when the active editor changes (open, switch, or
+  // closing the active tab). Closing a background tab keeps the user's scroll.
   useEffect(() => {
     const el = tabBarRef.current
     if (!el) return
@@ -928,7 +929,7 @@ export const EditorGroupView = memo(function EditorGroupView({
     } else if (tabRight > elRight) {
       el.scrollLeft = tabRight - el.clientWidth
     }
-  }, [groupVersion])
+  }, [group, group.activeEditor?.id])
 
   // Keep scroll-arrow visibility in sync with the tab bar's scroll state.
   const updateScrollButtons = useCallback(() => {
