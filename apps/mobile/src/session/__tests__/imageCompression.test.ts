@@ -38,9 +38,17 @@ describe('downscaleImage (phone)', () => {
   it('still compresses a large file whose dimensions already fit the max edge', async () => {
     const original = new Blob([new Uint8Array(6 * 1024 * 1024)], { type: 'image/png' })
     const compressed = new Blob([new Uint8Array(256 * 1024)], { type: 'image/webp' })
-    const compressionDeps = deps(bitmap(1200, 800), compressed)
+    const createImageBitmap = vi.fn<(blob: Blob) => Promise<ImageBitmap>>(async () =>
+      bitmap(1200, 800),
+    )
+    const compressionDeps: ImageCompressionDeps = {
+      createImageBitmap,
+      createCanvas: () => canvasFor(compressed),
+    }
     await expect(downscaleImage(original, compressionDeps)).resolves.toBe(compressed)
-    expect(compressionDeps.createImageBitmap).toHaveBeenCalledWith(original)
+    expect(createImageBitmap).toHaveBeenCalledTimes(1)
+    // toHaveBeenCalledWith deep-compares Blobs byte-for-byte and exceeds the 5s test timeout on CI.
+    expect(createImageBitmap.mock.calls[0]?.[0]).toBe(original)
   })
 
   it('passes GIFs through to preserve animation', async () => {
