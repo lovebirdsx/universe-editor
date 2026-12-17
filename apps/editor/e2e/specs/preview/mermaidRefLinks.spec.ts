@@ -17,6 +17,7 @@ const PREVIEW = '[data-testid="markdown-preview"]'
 const OVERLAY = '[data-testid="mermaid-overlay"]'
 const OVERLAY_STAGE = '[data-testid="mermaid-overlay-stage"]'
 const LINK_HINT = '[data-testid="md-link-hint"]'
+const LINK_DETAILS = '[data-link-details-card]'
 const CONTROL_KEYS = new Set(['i', 'o', 'r', 'e'])
 
 function writeWorkspace(): { readonly markdown: string; readonly source: string } {
@@ -276,5 +277,39 @@ test.describe('mermaid reference links', () => {
     await page.keyboard.press(label![0]!)
     await expect(page.locator(OVERLAY)).toHaveCount(0)
     await expectFooOpenedAtLine2(page)
+  })
+
+  test('does not open link details when the keyboard opens the viewer under a resting pointer @p1', async ({
+    page,
+    workbench,
+  }) => {
+    await workbench.waitForRestored()
+    const markdown = writeOverlayWorkspace()
+    await openPreview(page, workbench, markdown, 1)
+
+    await page.locator('[data-testid="mermaid-diagram"]').first().hover()
+    await page.locator('[data-testid="mermaid-expand"]').first().click()
+    const overlayLink = page.locator(`${OVERLAY} ${FILE_LINK}`).first()
+    await expect(overlayLink).toBeVisible()
+    const box = await overlayLink.boundingBox()
+    expect(box).not.toBeNull()
+    await page.keyboard.press('q')
+    await expect(page.locator(OVERLAY)).toHaveCount(0)
+
+    await focusPreview(page)
+    const x = box!.x + box!.width / 2
+    const y = box!.y + box!.height / 2
+    await page.mouse.move(x, y)
+    await showLinkHints(page)
+    await page.keyboard.press('e')
+    await expect(page.locator(OVERLAY)).toBeVisible()
+
+    // The pointer is already over where the viewer renders its link. The
+    // browser re-hit-tests the new subtree, but that is not a hover gesture.
+    await page.waitForTimeout(500)
+    await expect(page.locator(LINK_DETAILS)).toHaveCount(0)
+
+    await page.mouse.move(x + 1, y)
+    await expect(page.locator(LINK_DETAILS)).toBeVisible()
   })
 })

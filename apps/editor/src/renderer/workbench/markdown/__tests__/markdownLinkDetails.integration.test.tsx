@@ -57,7 +57,7 @@ describe('MarkdownView link details integration', () => {
     renderReader('[site](https://example.com) and [install](#install)\n\n## Install\n')
     const link = screen.getByRole('link', { name: 'site' })
 
-    fireEvent.mouseOver(link, { clientX: 10, clientY: 10 })
+    fireEvent.pointerMove(link, { clientX: 10, clientY: 10 })
     act(() => vi.advanceTimersByTime(350))
     const card = screen.getByRole('tooltip')
     expect(card.textContent).toContain('example.com')
@@ -77,7 +77,7 @@ describe('MarkdownView link details integration', () => {
     renderReader('[install](#install)\n\n## Install\n\nBody')
     const link = screen.getByRole('link', { name: 'install' })
 
-    fireEvent.mouseOver(link, { clientX: 10, clientY: 10 })
+    fireEvent.pointerMove(link, { clientX: 10, clientY: 10 })
     act(() => vi.advanceTimersByTime(350))
     const card = screen.getByRole('tooltip')
     expect(card.textContent).toContain('Install')

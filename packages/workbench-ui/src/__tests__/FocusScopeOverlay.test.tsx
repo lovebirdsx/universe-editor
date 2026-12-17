@@ -18,6 +18,20 @@ describe('FocusScopeOverlay', () => {
     document.body.querySelectorAll('[data-floating-ui-portal]').forEach((n) => n.remove())
   })
 
+  it('focuses the designated element instead of the first tabbable link', () => {
+    function Host() {
+      const initialFocusRef = useRef<HTMLDivElement>(null)
+      return (
+        <FocusScopeOverlay visible initialFocusRef={initialFocusRef}>
+          <a href="#target">link</a>
+          <div ref={initialFocusRef} tabIndex={-1} data-testid="initial" />
+        </FocusScopeOverlay>
+      )
+    }
+    render(<Host />)
+    expect(document.activeElement).toBe(screen.getByTestId('initial'))
+  })
+
   it('closes on Escape from inside the overlay', () => {
     const onEscape = vi.fn()
     render(

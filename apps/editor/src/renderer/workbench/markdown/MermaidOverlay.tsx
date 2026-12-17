@@ -110,7 +110,12 @@ function MermaidOverlayBody({
     onClose()
   }
   return (
-    <FocusScopeOverlay visible onEscape={onClose} targetDocument={targetDocument}>
+    <FocusScopeOverlay
+      visible
+      onEscape={onClose}
+      targetDocument={targetDocument}
+      initialFocusRef={panelRef}
+    >
       <div
         className={styles['mermaidOverlayBackdrop']}
         data-testid="mermaid-overlay-backdrop"

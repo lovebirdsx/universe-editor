@@ -15,7 +15,7 @@
  *  focus from the underlying workbench Part and must restore it on close.
  *--------------------------------------------------------------------------------------------*/
 
-import { useEffect, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, type ReactNode, type RefObject } from 'react'
 import { FocusScope } from '@react-aria/focus'
 import { useFocusRestore } from './focusRestore.js'
 import { useOwnerDocument } from './ownerDocumentContext.js'
@@ -34,6 +34,8 @@ export interface FocusScopeOverlayProps {
    * another window (react-aria restores after the pick handler already moved it).
    */
   shouldRestoreFocus?: (() => boolean) | undefined
+  /** Focus this element instead of letting React Aria pick the first tabbable. */
+  initialFocusRef?: RefObject<HTMLElement | null> | undefined
   children: ReactNode
 }
 
@@ -42,6 +44,7 @@ export function FocusScopeOverlay({
   onEscape,
   targetDocument,
   shouldRestoreFocus,
+  initialFocusRef,
   children,
 }: FocusScopeOverlayProps) {
   const doc = useOwnerDocument(targetDocument)
@@ -58,11 +61,16 @@ export function FocusScopeOverlay({
     shouldRestore: () => ownsRestore && (shouldRestoreFocus?.() ?? true),
   })
 
+  useLayoutEffect(() => {
+    if (!visible || initialFocusRef === undefined) return
+    initialFocusRef.current?.focus({ preventScroll: true })
+  }, [visible, initialFocusRef])
+
   useDocumentEscape(visible, onEscape, doc)
 
   if (!visible) return null
   return (
-    <FocusScope contain restoreFocus={!ownsRestore} autoFocus>
+    <FocusScope contain restoreFocus={!ownsRestore} autoFocus={initialFocusRef === undefined}>
       {children}
     </FocusScope>
   )

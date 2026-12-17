@@ -74,7 +74,7 @@ export class LinkDetailsController {
 
   start(): void {
     const doc = this.doc
-    doc.addEventListener('mouseover', this.onMouseOver, true)
+    doc.addEventListener('pointermove', this.onPointerMove, true)
     doc.addEventListener('mouseout', this.onMouseOut, true)
     doc.addEventListener('focusin', this.onFocusIn, true)
     doc.addEventListener('focusout', this.onFocusOut, true)
@@ -87,7 +87,7 @@ export class LinkDetailsController {
     win?.addEventListener('resize', this.onResize)
     win?.addEventListener('blur', this.onWindowBlur)
     this.disposers.push(
-      () => doc.removeEventListener('mouseover', this.onMouseOver, true),
+      () => doc.removeEventListener('pointermove', this.onPointerMove, true),
       () => doc.removeEventListener('mouseout', this.onMouseOut, true),
       () => doc.removeEventListener('focusin', this.onFocusIn, true),
       () => doc.removeEventListener('focusout', this.onFocusOut, true),
@@ -138,8 +138,13 @@ export class LinkDetailsController {
     return { anchor: anchor as HTMLAnchorElement, surface }
   }
 
-  private readonly onMouseOver = (event: MouseEvent): void => {
+  // Layout changes under a resting pointer also emit mouseover; only real
+  // pointer motion is a hover gesture.
+  private readonly onPointerMove = (event: PointerEvent): void => {
+    if (event.pointerType === 'touch') return
     if (isCardTarget(event.target)) {
+      this.pointerAnchor = undefined
+      this.pointerPoint = undefined
       this.onCardEnter()
       return
     }
@@ -149,7 +154,18 @@ export class LinkDetailsController {
       return
     }
     const hit = this.hitTest(event.target)
-    if (!hit) return
+    if (!hit) {
+      const anchor = this.pointerAnchor
+      if (!anchor) return
+      this.pointerAnchor = undefined
+      this.pointerPoint = undefined
+      if (this.suppressedAnchor === anchor && this.focusedAnchor !== anchor) {
+        this.suppressedAnchor = undefined
+      }
+      this.cancelPending()
+      if (!this.isActiveHeld()) this.scheduleHide()
+      return
+    }
     if (hit.anchor === this.pointerAnchor) {
       this.pointerPoint = { x: event.clientX, y: event.clientY }
       return

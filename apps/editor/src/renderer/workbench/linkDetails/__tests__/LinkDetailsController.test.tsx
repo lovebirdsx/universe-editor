@@ -53,6 +53,13 @@ function setup(
 
 function hover(element: Element): void {
   element.dispatchEvent(
+    new MouseEvent('pointermove', { bubbles: true, clientX: 10, clientY: 10, buttons: 0 }),
+  )
+}
+
+/** A mouseover produced by a layout change under a resting pointer. */
+function mouseOver(element: Element): void {
+  element.dispatchEvent(
     new MouseEvent('mouseover', { bubbles: true, clientX: 10, clientY: 10, buttons: 0 }),
   )
 }
@@ -290,5 +297,20 @@ describe('LinkDetailsController', () => {
     hover(fixture.first)
     vi.advanceTimersByTime(LINK_DETAILS_HOVER_DELAY_MS)
     expect(fixture.controller.getSnapshot()).toBeNull()
+  })
+
+  it('ignores a link that appears under a stationary pointer until the pointer moves', () => {
+    vi.useFakeTimers()
+    fixture = setup()
+    hover(document.body)
+    // Replacing the content under a resting pointer makes the browser emit
+    // mouseover without any pointer movement.
+    mouseOver(fixture.first)
+    vi.advanceTimersByTime(LINK_DETAILS_HOVER_DELAY_MS)
+    expect(fixture.controller.getSnapshot()).toBeNull()
+
+    hover(fixture.first)
+    vi.advanceTimersByTime(LINK_DETAILS_HOVER_DELAY_MS)
+    expect(fixture.controller.getSnapshot()?.anchor).toBe(fixture.first)
   })
 })
