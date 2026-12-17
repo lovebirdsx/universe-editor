@@ -17,11 +17,12 @@ import {
   auxWindows,
   clearFocusRequests,
   focusRequests,
+  grantNativeFocus,
   installFocusProbe,
   markDocumentUnfocused,
   waitForAuxWindow,
 } from '../../pages/auxiliaryWindow.js'
-import { setVimEnabled } from '../../pages/vimHelpers.js'
+import { selectedTreeRow, setVimEnabled } from '../../pages/vimHelpers.js'
 
 function seedFile(name: string, content: string): string {
   const dir = mkTempDir('universe-editor-e2e-nav-')
@@ -175,6 +176,7 @@ test.describe('@p1 auxiliary window direction navigation', () => {
     await expect
       .poll(async () => (await focusRequests(electronApp)).some((request) => request.auxiliary))
       .toBe(true)
+    await grantNativeFocus(child)
     await expect
       .poll(async () => {
         const snapshot = await page.evaluate(() => window.__E2E__!.getWorkbenchWindows())
@@ -207,6 +209,7 @@ test.describe('@p1 auxiliary window direction navigation', () => {
     await expect
       .poll(async () => (await focusRequests(electronApp)).some((request) => !request.auxiliary))
       .toBe(true)
+    await grantNativeFocus(page)
     await expect
       .poll(async () => {
         const snapshot = await page.evaluate(() => window.__E2E__!.getWorkbenchWindows())
@@ -346,6 +349,7 @@ test.describe('@p1 auxiliary window direction navigation', () => {
     await expect
       .poll(async () => (await focusRequests(electronApp)).some((request) => !request.auxiliary))
       .toBe(true)
+    await grantNativeFocus(page)
     await expect
       .poll(async () => {
         const snapshot = await page.evaluate(() => window.__E2E__!.getWorkbenchWindows())
@@ -366,6 +370,125 @@ test.describe('@p1 auxiliary window direction navigation', () => {
         ),
       )
       .toBe(true)
+
+    await page.evaluate((t) => window.__E2E__!.requestCloseAuxiliaryWindow(t), token)
+    await expect.poll(async () => (await auxWindows(page)).length).toBe(0)
+  })
+})
+
+test.describe('@regression auxiliary window vim explorer handoff', () => {
+  test.use({
+    workspaceSeeder: {
+      seed(dir) {
+        writeFileSync(join(dir, 'handoff-a.txt'), 'alpha line 1\nalpha line 2\nalpha line 3\n')
+        writeFileSync(join(dir, 'handoff-b.txt'), 'beta line 1\nbeta line 2\nbeta line 3\n')
+        writeFileSync(join(dir, 'handoff-c.txt'), 'gamma line 1\ngamma line 2\ngamma line 3\n')
+      },
+    },
+  })
+
+  test('space+e from an auxiliary editor leaves the first j/k with the main Explorer', async ({
+    electronApp,
+    workbench,
+    page,
+    launchWorkspace,
+  }) => {
+    test.slow()
+    if (!launchWorkspace) throw new Error('workspaceSeeder 未生效')
+    await workbench.waitForRestored()
+    await workbench.waitForBootstrapFocusSettled()
+    await setVimEnabled(page, true)
+
+    await page.evaluate(
+      (p) => window.__E2E__!.openFileUri(p),
+      launchWorkspace.file('handoff-a.txt'),
+    )
+    await expect(workbench.editor.monacoEditor).toBeVisible()
+    const child = await waitForAuxWindow(
+      electronApp,
+      workbench,
+      'workbench.action.moveEditorToNewWindow',
+    )
+    const token = (await auxWindows(page))[0]!.token
+    await expect
+      .poll(async () => (await auxWindows(page))[0]?.groups.flatMap((g) => g.editorUris) ?? [])
+      .toContainEqual(expect.stringContaining('handoff-a.txt'))
+
+    // Main window gets its own editor and a selected Explorer row.
+    await activateMainWindow(page)
+    await workbench.showExplorer()
+    const betaRow = page.locator('[role="treeitem"]', { hasText: 'handoff-b.txt' })
+    await expect(betaRow).toBeVisible({ timeout: 10_000 })
+    await betaRow.click()
+    await expect
+      .poll(() => page.evaluate(() => window.__E2E__!.getActiveEditorUri()))
+      .toContain('handoff-b.txt')
+    await expect
+      .poll(() => page.evaluate(() => window.__E2E__!.setActiveEditorCursor(2, 1)))
+      .toBe(true)
+    await expect.poll(() => selectedTreeRow(page).textContent()).toContain('handoff-b.txt')
+
+    await placeWithWideMainWindow(electronApp)
+    await expectSideBySide(page, child)
+    await installFocusProbe(electronApp)
+    await clearFocusRequests(electronApp)
+
+    // The auxiliary editor is the keyboard owner and Vim target.
+    await child.locator('[data-testid="part-editorArea"] .monaco-editor').first().click()
+    await expect.poll(() => workbench.getContextKey<string>('vimMode')).toBe('normal')
+    await expect
+      .poll(() =>
+        page.evaluate(() => window.__E2E__!.getWorkbenchWindows().find((w) => !w.isMain)?.active),
+      )
+      .toBe(true)
+    await expect
+      .poll(() => page.evaluate(() => window.__E2E__!.setActiveEditorCursor(1, 1)))
+      .toBe(true)
+    const auxCursorBefore = await page.evaluate(() => window.__E2E__!.getActiveEditorCursor())
+    if (!auxCursorBefore) throw new Error('auxiliary editor cursor unavailable')
+
+    // space+e focuses the main Explorer while native focus is still pending.
+    await child.keyboard.press('Space')
+    await child.keyboard.press('e')
+    await expect
+      .poll(async () => (await focusRequests(electronApp)).some((request) => !request.auxiliary))
+      .toBe(true)
+    await expect
+      .poll(() => page.evaluate(() => document.activeElement?.closest('[role="tree"]') !== null))
+      .toBe(true)
+    // Until the OS confirms the switch, keys still belong to the auxiliary
+    // window: j moves the auxiliary editor, not the main editor/Explorer.
+    const selectionBefore = (await selectedTreeRow(page).textContent()) ?? ''
+    // Explorer auto-revealed the auxiliary window's last-used editor (a.txt).
+    expect(selectionBefore).toContain('handoff-a.txt')
+    await expect
+      .poll(() =>
+        page.evaluate(() => window.__E2E__!.getWorkbenchWindows().find((w) => !w.isMain)?.active),
+      )
+      .toBe(true)
+    await child.keyboard.press('j')
+    await expect
+      .poll(() => page.evaluate(() => window.__E2E__!.getActiveEditorCursor()))
+      .toEqual({ lineNumber: auxCursorBefore.lineNumber + 1, column: auxCursorBefore.column })
+    expect((await selectedTreeRow(page).textContent()) ?? '').toBe(selectionBefore)
+
+    // Native focus confirmation switches ownership without stealing DOM focus
+    // from Explorer; the next j/k must move the tree rather than the main
+    // editor's Vim session.
+    await grantNativeFocus(page)
+    await expect
+      .poll(() =>
+        page.evaluate(() => window.__E2E__!.getWorkbenchWindows().find((w) => w.isMain)?.active),
+      )
+      .toBe(true)
+    await expect
+      .poll(() => page.evaluate(() => document.activeElement?.closest('[role="tree"]') !== null))
+      .toBe(true)
+    await page.keyboard.press('j')
+    await expect.poll(() => selectedTreeRow(page).textContent()).toContain('handoff-b.txt')
+    await expect
+      .poll(() => page.evaluate(() => window.__E2E__!.getActiveEditorCursor()?.lineNumber))
+      .toBe(2)
 
     await page.evaluate((t) => window.__E2E__!.requestCloseAuxiliaryWindow(t), token)
     await expect.poll(async () => (await auxWindows(page)).length).toBe(0)

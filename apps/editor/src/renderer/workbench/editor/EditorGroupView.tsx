@@ -1032,16 +1032,17 @@ export const EditorGroupView = memo(function EditorGroupView({
     if (activeEditor === undefined) {
       // Closing the last editor moves DOM focus out of the removed editor; hand
       // it to the blank group body so the editorArea Vim surface stays live.
-      // Only when focus was in this group (now on <body> or detached) — a user
-      // working in the Explorer or a picker must not lose focus.
-      if (hadActiveEditor && isTargetGroup) {
+      // Only when this part owns the keyboard and focus was in this group (now
+      // on <body> or detached) — a user working in the Explorer or a picker must
+      // not lose focus, and a background auxiliary document's activeElement is
+      // stale after an OS window switch.
+      const ownsKeyboard =
+        workbenchWindows === undefined || workbenchWindows.activeWindow.part === group.part
+      if (hadActiveEditor && isTargetGroup && ownsKeyboard) {
         const body = bodyRef.current
         const doc = body?.ownerDocument
-        const documentFocused =
-          workbenchWindows?.getWindowForPart(group.part)?.document.hasFocus() ?? true
         const focused = doc?.activeElement ?? null
         if (
-          documentFocused &&
           body !== null &&
           doc !== undefined &&
           (focused === null ||
@@ -1059,26 +1060,20 @@ export const EditorGroupView = memo(function EditorGroupView({
     }
     if (!isTargetGroup) return
     const focusActivation = (editor: EditorInput): void => {
-      const targetWindow = workbenchWindows?.getWindowForPart(group.part)
-      // An open can reveal the editor before this effect runs, which moves DOM
-      // focus into the target document and makes it the active window even when
-      // the native window is still in the background. Active-window identity
-      // alone would then skip the native focus request, leaving keystrokes in a
-      // background window; the document's own focus state is the reliable guard.
-      const targetDocumentFocused = targetWindow?.document.hasFocus() ?? true
-      if (
-        workbenchWindows &&
-        (workbenchWindows.activeWindow.part !== group.part || !targetDocumentFocused)
-      ) {
+      // Active window identity is the keyboard-owner projection: if another
+      // part owns the keyboard, an explicit open intent must bring this window
+      // to the front. Never consult document.hasFocus() — auxiliary documents
+      // in this shared renderer report true even while in the background.
+      if (workbenchWindows && workbenchWindows.activeWindow.part !== group.part) {
         // Closing/detaching a tab in a background window auto-activates its
         // replacement (watcher deletes a file, a terminal process exits). That
         // is not a window-focus intent: bringing the window forward would steal
         // focus from whatever the user is doing elsewhere.
         if (group.lastActivationWasOpenIntent === false) return
         windowFocus?.focusGroup(group)
-        // focusGroup activates the target part with preserveFocus (window
-        // activation is not an editor-focus intent). This path *is* an open
-        // intent, so clear the flag before a late-mounted editor reads it.
+        // focusGroup only requests native focus asynchronously. Clear the flag
+        // so the editor focus installed below (and any late-mounted editor)
+        // is not vetoed by a later ownership confirmation.
         group.preserveFocusOnActivation?.(false)
       }
       focusEditorInput(editor, contextKeyService, group.id)

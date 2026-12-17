@@ -1,7 +1,7 @@
 /*---------------------------------------------------------------------------------------------
  *  Copyright (c) Universe Editor Authors. All rights reserved.
- *  Cross-window focus routing: main vs auxiliary IPC targets, the DOM-focus
- *  guard and failure isolation.
+ *  Cross-window focus requests: main vs auxiliary IPC targets, request-only
+ *  semantics (no keyboard ownership claims) and failure isolation.
  *--------------------------------------------------------------------------------------------*/
 
 import { describe, expect, it, vi } from 'vitest'
@@ -10,24 +10,36 @@ import type { IAuxiliaryWindowsService } from '../../../../shared/ipc/auxiliaryW
 import { WindowFocusService } from '../windowFocusService.js'
 import { WorkbenchWindowService } from '../workbenchWindowService.js'
 
+class FakeDocument extends EventTarget {
+  defaultView: Window | null
+
+  constructor(private readonly focused: () => boolean) {
+    super()
+    const view = new EventTarget() as unknown as Window
+    Object.assign(view, { document: this })
+    this.defaultView = view
+  }
+
+  hasFocus(): boolean {
+    return this.focused()
+  }
+}
+
+class FakeWindow extends EventTarget {
+  constructor(readonly document: FakeDocument) {
+    super()
+    document.defaultView = this as unknown as Window
+  }
+}
+
 function fakeDocument(hasFocus: boolean | (() => boolean)): Document {
-  return {
-    hasFocus: typeof hasFocus === 'function' ? hasFocus : () => hasFocus,
-    addEventListener() {},
-    removeEventListener() {},
-    defaultView: {
-      addEventListener() {},
-      removeEventListener() {},
-    },
-  } as unknown as Document
+  return new FakeDocument(
+    typeof hasFocus === 'function' ? hasFocus : () => hasFocus,
+  ) as unknown as Document
 }
 
 function fakeWindow(doc: Document): Window {
-  return {
-    document: doc,
-    addEventListener() {},
-    removeEventListener() {},
-  } as unknown as Window
+  return new FakeWindow(doc as unknown as FakeDocument) as unknown as Window
 }
 
 function makePart(id: number): IEditorPart {
@@ -75,7 +87,6 @@ describe('WindowFocusService', () => {
     expect(ctx.windowsService.getCurrentWindowId).toHaveBeenCalledTimes(1)
     expect(ctx.windowsService.focusWindow).toHaveBeenCalledWith(42)
     expect(ctx.aux.focusWindow).not.toHaveBeenCalled()
-    // Renderer-side activation must be updated even when the native call is async.
     expect(ctx.windows.activeWindow.isMain).toBe(true)
   })
 
@@ -95,26 +106,31 @@ describe('WindowFocusService', () => {
     expect(ctx.windowsService.focusWindow).toHaveBeenCalledTimes(2)
   })
 
-  it('skips the native call when the document already has focus', async () => {
+  it('asks the native layer even when the document claims to have focus', async () => {
     const ctx = setup(true)
 
     ctx.service.focusGroup(makeGroup(ctx.mainPart))
     await flush()
 
-    expect(ctx.windowsService.focusWindow).not.toHaveBeenCalled()
+    // DOM hasFocus is not proof of native focus in the shared renderer.
+    expect(ctx.windowsService.focusWindow).toHaveBeenCalledWith(42)
   })
 
-  it('routes auxiliary windows through their capability token', async () => {
+  it('requests auxiliary focus without claiming keyboard ownership', async () => {
     const ctx = setup()
     const auxPart = makePart(9)
     const auxDoc = fakeDocument(false)
-    ctx.windows.registerAuxiliaryWindow(auxPart, fakeWindow(auxDoc), 'token-9')
+    const auxWin = fakeWindow(auxDoc)
+    ctx.windows.registerAuxiliaryWindow(auxPart, auxWin, 'token-9')
 
     ctx.service.focusGroup(makeGroup(auxPart))
     await flush()
 
     expect(ctx.aux.focusWindow).toHaveBeenCalledWith('token-9')
     expect(ctx.windowsService.focusWindow).not.toHaveBeenCalled()
+    expect(ctx.windows.activeWindow.isMain).toBe(true)
+
+    auxWin.dispatchEvent(new Event('focus'))
     expect(ctx.windows.activeWindow.token).toBe('token-9')
   })
 
@@ -153,18 +169,5 @@ describe('WindowFocusService', () => {
     expect(() => ctx.service.focusGroup(makeGroup(auxPart))).not.toThrow()
     await flush()
     expect(ctx.aux.focusWindow).toHaveBeenCalledWith('token-9')
-  })
-
-  it('treats a throwing hasFocus probe as unfocused', async () => {
-    const ctx = setup()
-    const mainDoc = ctx.mainDoc as unknown as { hasFocus: () => boolean }
-    mainDoc.hasFocus = () => {
-      throw new Error('destroyed')
-    }
-
-    ctx.service.focusMainWindow()
-    await flush()
-
-    expect(ctx.windowsService.focusWindow).toHaveBeenCalledWith(42)
   })
 })

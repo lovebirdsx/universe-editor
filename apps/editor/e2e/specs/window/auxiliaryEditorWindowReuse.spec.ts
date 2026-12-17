@@ -10,6 +10,12 @@ import { join } from 'node:path'
 import type { Page } from '@playwright/test'
 import { URI } from '@universe-editor/platform'
 import { test, expect } from '../../fixtures/electronApp.js'
+import {
+  clearFocusRequests,
+  focusRequests,
+  grantNativeFocus,
+  installFocusProbe,
+} from '../../pages/auxiliaryWindow.js'
 
 const RESTORE_WINDOW_MS = 1700
 
@@ -121,6 +127,7 @@ test.describe('@p1 auxiliary window reuse', () => {
   test('Alt+Enter focuses the auxiliary window already showing the file', async ({
     page,
     workbench,
+    electronApp,
     launchWorkspace,
   }) => {
     if (!launchWorkspace) throw new Error('workspaceSeeder 未生效')
@@ -129,7 +136,10 @@ test.describe('@p1 auxiliary window reuse', () => {
     await focusExplorerRow(page, 'alpha.ts')
 
     const alphaUri = URI.file(launchWorkspace.file('alpha.ts')).toString()
+    const windowPromise = electronApp.waitForEvent('window')
     await page.keyboard.press('Alt+Enter')
+    const child = await windowPromise
+    await child.waitForLoadState('domcontentloaded')
     await expect
       .poll(() => page.evaluate(() => window.__E2E__!.getAuxiliaryWindows().length), {
         timeout: 20_000,
@@ -144,8 +154,14 @@ test.describe('@p1 auxiliary window reuse', () => {
 
     await workbench.showExplorer()
     await focusExplorerRow(page, 'alpha.ts')
+    await installFocusProbe(electronApp)
+    await clearFocusRequests(electronApp)
     await page.keyboard.press('Alt+Enter')
 
+    await expect
+      .poll(async () => (await focusRequests(electronApp)).some((request) => request.auxiliary))
+      .toBe(true)
+    await grantNativeFocus(child)
     await expect
       .poll(async () => (await workbenchWindows(page)).find((window) => !window.isMain)?.active, {
         timeout: 20_000,

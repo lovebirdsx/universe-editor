@@ -32,12 +32,11 @@ export function activateGroupAndFocus(
   if (editor && group.activeEditor !== editor) group.setActive(editor)
   ctx.groups.activateGroup(group)
   ctx.focusStack?.push({ partId: PartId.EditorArea, groupId: group.id })
-  // Fire-and-forget: window focus is asynchronous, DOM focus is not.
+  // The native request and DOM focus are allowed to land in either order:
+  // ownership follows the confirmed focus event, not this DOM focus.
   ctx.windowFocus.focusGroup(group)
-  // focusGroup → setActiveWindow → AuxiliaryEditorWindowService.activatePart(
-  // preserveFocus: true) writes the window-activation intent synchronously. This
-  // helper is an explicit reveal, so that intent must not veto the late-mounted
-  // editor's focus (same invariant as EditorGroupView's cross-window branch).
+  // An explicit reveal must not inherit a background window's preserve-focus
+  // intent, or the late-mounted editor refuses the focus installed above.
   group.preserveFocusOnActivation?.(false)
   const active = group.activeEditor
   if (!active) return

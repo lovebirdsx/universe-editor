@@ -318,9 +318,10 @@ export class AuxiliaryEditorWindowService
         if (!entry) return
         entry.geometry = state.geometry
         this._onDidChangeWindows.fire()
-        // Window focus is the authoritative signal — the DOM focus listener also
-        // runs, but offscreen/E2E windows may never receive real OS focus.
-        if (state.isFocused) this._activateEntry(entry)
+        // Native focus reported by main is authoritative ownership evidence even
+        // when the renderer never receives a DOM focus event (offscreen/E2E
+        // windows). Route it through the same keyboard-owner path as input.
+        if (state.isFocused) this._workbenchWindows.noteKeyboardOwner(entry.window.document)
       }),
     )
     this._register(
@@ -336,13 +337,15 @@ export class AuxiliaryEditorWindowService
       }),
     )
     this._register(
-      this._groups.onDidActivePartChange((part) => {
-        // Main is a real window too: activating its part (interaction in the
-        // main editor area) must make the main window active as well.
-        // `getWindowForPart` enumerates the main entry.
-        const window = this._workbenchWindows.getWindowForPart(part)
-        if (!window) return
-        this._workbenchWindows.setActiveWindow(window)
+      // Input in a window always retargets commands there, even when another
+      // command had just activated a part in a different window without
+      // receiving the keyboard.
+      this._workbenchWindows.onDidAcquireKeyboard((window) => {
+        const entry = this._entryForWindow(window)
+        if (entry) this._rememberFocusedEntry(entry)
+        this._groups.setKeyboardOwnerPart(window.part, {
+          updateOpenTarget: !window.isMain,
+        })
       }),
     )
     this._register(
@@ -355,8 +358,7 @@ export class AuxiliaryEditorWindowService
         // window).
         const entry = this._entryForWindow(window)
         if (entry) this._rememberFocusedEntry(entry)
-        this._groups.activatePart(window.part, {
-          preserveFocus: true,
+        this._groups.setKeyboardOwnerPart(window.part, {
           updateOpenTarget: !window.isMain,
         })
       }),
@@ -872,7 +874,6 @@ export class AuxiliaryEditorWindowService
       if (!this._salvagePart(part, target)) continue
       this._groups.removePart(part, { force: true })
     }
-    this._workbenchWindows.setActiveWindow(this._workbenchWindows.mainWindow)
     this._groups.activatePart(this._groups.mainPart, {
       preserveFocus: true,
       updateOpenTarget: true,
@@ -944,11 +945,7 @@ export class AuxiliaryEditorWindowService
         }
         if (i === state.activeIndex) activeEntry = entry
       }
-      if (activeEntry) this._activateEntry(activeEntry)
-      else if (state.windows.length > 0) {
-        const first = this._entries[0]
-        if (first) this._activateEntry(first)
-      }
+      if (activeEntry) this._restoreActiveEntry(activeEntry)
     } finally {
       this._restoring = false
     }
@@ -1054,10 +1051,25 @@ export class AuxiliaryEditorWindowService
     return this._workbenchWindows.activeWindow
   }
 
+  /**
+   * Preselect a freshly created window as the command/open target while its
+   * native focus request is in flight. Ownership still changes only on native
+   * confirmation; input delivered to another window reasserts that window's
+   * part in the meantime.
+   */
   private _activateEntry(entry: WindowEntry): void {
     this._rememberFocusedEntry(entry)
-    this._workbenchWindows.setActiveWindow(entry.window)
     this._groups.activatePart(entry.part, { preserveFocus: true, updateOpenTarget: true })
+  }
+
+  /**
+   * Restored windows are created with `activate: false`, so the saved active
+   * window is only preselected for focus MRU and asked for native focus. The
+   * part/open target follow when the OS confirms ownership, never before.
+   */
+  private _restoreActiveEntry(entry: WindowEntry): void {
+    this._rememberFocusedEntry(entry)
+    this._windowFocus.focusWindow(entry.window)
   }
 
   private _cloneForCopy(editor: EditorInput): EditorInput | undefined {

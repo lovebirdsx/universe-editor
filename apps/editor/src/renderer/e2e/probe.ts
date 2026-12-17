@@ -866,11 +866,13 @@ export function installE2EProbeIfEnabled(services: E2EProbeServices): IDisposabl
         preserveFocus: true,
         updateOpenTarget: true,
       })
-      services.workbenchWindowService.setActiveWindow(entry.window)
+      services.workbenchWindowService.noteKeyboardOwner(entry.window.document)
       entry.window.window.focus()
     },
     focusMainWindow: async () => {
-      services.workbenchWindowService.setActiveWindow(services.workbenchWindowService.mainWindow)
+      services.workbenchWindowService.noteKeyboardOwner(
+        services.workbenchWindowService.mainWindow.document,
+      )
     },
     requestCloseAuxiliaryWindow: async (token) => {
       const entry = services.auxiliaryEditorWindowService.getWindowForToken(token)

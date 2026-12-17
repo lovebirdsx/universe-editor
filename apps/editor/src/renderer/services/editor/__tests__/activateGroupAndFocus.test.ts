@@ -1,18 +1,18 @@
 /*---------------------------------------------------------------------------------------------
  *  Explicit reveals (`activateGroupAndFocus`) must win over the window-activation
- *  intent written when bringing another window forward.
+ *  preserve intent written when bringing another window forward, even when the
+ *  native focus confirmation arrives after the reveal cleared that intent.
  *
  *  Repro: main window shows a and b (b active), an auxiliary window owns focus.
- *  Ctrl+Tab selects the background tab a in the main window. `focusGroup` asks
- *  WorkbenchWindowService to activate the main window, whose bridge calls
- *  `activatePart(..., { preserveFocus: true })` synchronously — overwriting the
- *  reveal intent `setActive(a)` just wrote. The late-mounted FileEditor then sees
- *  `lastActivationPreservedFocus === true` and never focuses, leaving DOM focus
- *  on the group body (no caret, arrow keys dead).
+ *  Ctrl+Tab selects the background tab a in the main window. The native focus
+ *  request is asynchronous, so `setKeyboardOwnerPart` runs later; it must keep
+ *  the reveal's focus intent instead of overwriting it with preserveFocus=true.
+ *  Otherwise a late-mounted FileEditor sees `lastActivationPreservedFocus === true`
+ *  and never focuses, leaving DOM focus on the group body (no caret, arrow keys dead).
  *--------------------------------------------------------------------------------------------*/
 
 import { beforeEach, describe, expect, it } from 'vitest'
-import { ContextKeyService, EditorInput, URI, type IEditorGroup } from '@universe-editor/platform'
+import { ContextKeyService, EditorInput, URI } from '@universe-editor/platform'
 import { EditorGroupsService } from '../EditorGroupsService.js'
 import { activateGroupAndFocus } from '../activateGroupAndFocus.js'
 import { FileEditorRegistry } from '../FileEditorRegistry.js'
@@ -31,22 +31,6 @@ class FakeEditor extends EditorInput {
   }
   getName() {
     return this._name
-  }
-}
-
-/** Mirrors WindowFocusService.focusWindow → WorkbenchWindowService.setActiveWindow
- *  → AuxiliaryEditorWindowService.onDidChangeActiveWindow, which is synchronous. */
-class BridgingWindowFocusService extends FakeWindowFocusService {
-  preserveAfterBridge: boolean | undefined
-
-  constructor(private readonly _groups: EditorGroupsService) {
-    super()
-  }
-
-  override focusGroup(group: IEditorGroup): void {
-    super.focusGroup(group)
-    this._groups.activatePart(group.part, { preserveFocus: true, updateOpenTarget: false })
-    this.preserveAfterBridge = group.lastActivationPreservedFocus
   }
 }
 
@@ -70,36 +54,39 @@ describe('activateGroupAndFocus — explicit reveal vs window activation', () =>
 
   // Regression: Ctrl+Tab from an auxiliary window to a background tab in the
   // main window ended with the tab active but no caret in Monaco.
-  it('clears the preserve intent written by bringing the target window forward', () => {
+  it('keeps the explicit focus intent across a late native focus confirmation', () => {
     const groups = new EditorGroupsService()
+    groups.setKeyboardOwnerPart(groups.mainPart)
     const mainGroup = groups.mainPart.activeGroup
     const target = new FakeEditor('target-background')
     const mounted = new FakeEditor('currently-mounted')
     mainGroup.openEditor(target, { activate: false })
     mainGroup.openEditor(mounted)
 
-    // An auxiliary part must be the active part, otherwise the window bridge
-    // sees changed=false and never writes the intent this test is about.
+    // An auxiliary part must be the active part, otherwise the reveal does not
+    // have to move the keyboard-owner target across windows.
     groups.createAuxiliaryPart({ activate: true })
     expect(groups.activePart).not.toBe(groups.mainPart)
     expect(mainGroup.activeEditor).toBe(mounted)
 
     const body = mountGroupBody(mainGroup.id)
-    const windowFocus = new BridgingWindowFocusService(groups)
+    const windowFocus = new FakeWindowFocusService()
     const contextKeyService = new ContextKeyService()
 
     activateGroupAndFocus(mainGroup, { groups, contextKeyService, windowFocus }, target)
 
-    // The bridge did run and wrote the window-activation intent...
     expect(windowFocus.focusedGroups).toEqual([mainGroup])
-    expect(windowFocus.preserveAfterBridge).toBe(true)
-    expect(groups.activePart).toBe(groups.mainPart)
+    expect(groups.activePart).not.toBe(groups.mainPart)
     expect(mainGroup.activeEditor).toBe(target)
-    // ...but the explicit reveal must clear it before any late-mounted editor
-    // (double-rAF applyModel) reads the flag.
     expect(mainGroup.lastActivationPreservedFocus).toBe(false)
     // The target editor is not registered yet, so the synchronous fallback parks
     // focus on the group body; the late focus path above must not be vetoed.
     expect(document.activeElement).toBe(body)
+
+    // The asynchronous native-focus confirmation now arrives for the same part;
+    // it must not turn the explicit reveal back into preserveFocus=true.
+    groups.setKeyboardOwnerPart(groups.mainPart)
+    expect(groups.activePart).toBe(groups.mainPart)
+    expect(mainGroup.lastActivationPreservedFocus).toBe(false)
   })
 })

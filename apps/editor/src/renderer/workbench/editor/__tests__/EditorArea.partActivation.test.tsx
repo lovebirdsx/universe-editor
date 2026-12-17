@@ -16,6 +16,10 @@ import {
 } from '@universe-editor/platform'
 import { EditorArea } from '../EditorArea.js'
 import { EditorGroupsService } from '../../../services/editor/EditorGroupsService.js'
+import {
+  registerWorkbenchDocument,
+  setActiveWorkbenchDocument,
+} from '../../../services/windows/workbenchDocuments.js'
 import { ServicesContext } from '../../useService.js'
 
 vi.mock('../WelcomeEditor.js', () => ({ WelcomeEditor: () => null }))
@@ -45,6 +49,22 @@ describe('EditorArea part activation', () => {
     expect(groups.activePart).toBe(groups.mainPart)
     expect(groups.openTargetPart).toBe(groups.mainPart)
     expect(groups.mainPart.activeGroup.lastActivationPreservedFocus).toBe(true)
+  })
+
+  it('focus in a background document does not retarget its part', () => {
+    const { groups, aux, area } = setup()
+    const auxDoc = document.implementation.createHTMLDocument('aux')
+    const mainRegistration = registerWorkbenchDocument(document)
+    const auxRegistration = registerWorkbenchDocument(auxDoc)
+    try {
+      setActiveWorkbenchDocument(auxDoc)
+      fireEvent.focusIn(area)
+      expect(groups.activePart).toBe(aux)
+      expect(groups.openTargetPart).toBe(aux)
+    } finally {
+      auxRegistration.dispose()
+      mainRegistration.dispose()
+    }
   })
 
   it('pointerdown in the main editor area activates the main part', () => {

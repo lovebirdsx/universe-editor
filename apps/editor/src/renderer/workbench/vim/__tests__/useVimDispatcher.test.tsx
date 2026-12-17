@@ -147,6 +147,44 @@ describe('useVimDispatcher across workbench documents', () => {
     view.unmount()
   })
 
+  it('publishes the new owner surface when ownership changes without DOM focus', () => {
+    const mainWin = new Window()
+    const auxWin = new Window()
+    const mainDoc = mainWin.document as unknown as Document
+    const auxDoc = auxWin.document as unknown as Document
+    const registrations = [registerWorkbenchDocument(mainDoc), registerWorkbenchDocument(auxDoc)]
+    cleanups.push(() => registrations.forEach((registration) => registration.dispose()))
+    setActiveWorkbenchDocument(mainDoc)
+
+    const mainEl = mainDoc.createElement('div')
+    mainEl.tabIndex = 0
+    mainDoc.body.appendChild(mainEl)
+    const auxEl = auxDoc.createElement('div')
+    auxEl.tabIndex = 0
+    auxDoc.body.appendChild(auxEl)
+    registerVimSurface(listSurface(mainEl, 'list:main'), mainDoc)
+    registerVimSurface(listSurface(auxEl, 'list:aux'), auxDoc)
+    mainEl.focus()
+
+    const vim = {
+      activateSurface: vi.fn(),
+      setSequencePendingKeys: vi.fn(),
+      setWhichKey: vi.fn(),
+    }
+    const view = mountDocument(mainDoc, vim)
+    mountDocument(auxDoc, vim)
+
+    // A background command may focus the auxiliary editor before the window
+    // receives the keys. That focus must not publish its surface yet.
+    auxEl.focus()
+    expect(surfaceKeyOf(vim.activateSurface.mock.calls.at(-1) ?? [])).toBe('list:main')
+
+    // Alt-tab changes ownership with no focusin in either document.
+    setActiveWorkbenchDocument(auxDoc)
+    expect(surfaceKeyOf(vim.activateSurface.mock.calls.at(-1) ?? [])).toBe('list:aux')
+    view.unmount()
+  })
+
   it('publishes coordinator-managed input-method fields', () => {
     vi.useFakeTimers()
     const win = new Window()

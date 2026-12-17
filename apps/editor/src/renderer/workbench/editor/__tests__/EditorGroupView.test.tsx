@@ -210,6 +210,37 @@ describe('EditorGroupView — tab switching', () => {
     svc.dispose()
   })
 
+  it('does not focus the editor when keyboard ownership returns to the window', () => {
+    const svc = new EditorGroupsService()
+    const group = svc.activeGroup
+    const editor = new TabTestInput('Main', URI.file('/test/main.txt'))
+    group.openEditor(editor)
+    svc.setKeyboardOwnerPart(svc.mainPart)
+    svc.createAuxiliaryPart({ activate: true })
+    expect(svc.activeGroup).not.toBe(group)
+
+    render(
+      <ServicesContext.Provider value={makeFakeInstantiation()}>
+        <EditorGroupView
+          group={group}
+          groupsService={svc}
+          resolveComponent={(k) => componentMap.get(k)}
+        />
+      </ServicesContext.Provider>,
+    )
+    focusEditorInputMock.mockClear()
+
+    // A plain OS window switch/key press reacquires the keyboard but did not
+    // activate any editor; it must leave DOM focus where the window had it
+    // (e.g. Explorer), not pull it back into the editor.
+    act(() => svc.setKeyboardOwnerPart(svc.mainPart))
+
+    expect(svc.activeGroup).toBe(group)
+    expect(group.lastActivationPreservedFocus).toBe(true)
+    expect(focusEditorInputMock).not.toHaveBeenCalled()
+    svc.dispose()
+  })
+
   it('renders file icons in tabs from the shared resolver', () => {
     const svc = new EditorGroupsService()
     const group = svc.activeGroup

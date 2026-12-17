@@ -85,8 +85,11 @@ import {
 import { installEditorFocusDerivation } from '../services/editor/editorFocus.js'
 import { closestAttr, closestPartId } from '../services/focus/FocusStackService.js'
 import { installDocumentFocusReconcile } from '../services/focus/documentFocusReconcile.js'
-import { isPartFocusedInActiveDocument } from '../services/focus/partFocus.js'
-import { getActiveWorkbenchDocument } from '../services/windows/workbenchDocuments.js'
+import { getPartDocument, isPartFocusedInActiveDocument } from '../services/focus/partFocus.js'
+import {
+  getActiveWorkbenchDocument,
+  isWorkbenchDocumentActive,
+} from '../services/windows/workbenchDocuments.js'
 import { isAcpPromptInputFocused } from '../workbench/agents/acpPromptSurface.js'
 import { isWebviewElement } from '../workbench/vim/webviewFocus.js'
 
@@ -179,7 +182,16 @@ export class FocusContextKeyContribution extends Disposable implements IWorkbenc
     const bindPart = (partId: PartId): void => {
       const part = layoutService.getPart(partId)
       if (!part) return
-      this._register(part.onDidFocus(() => perPart.get(partId)?.set(true)))
+      this._register(
+        part.onDidFocus(() => {
+          // A programmatic focus in a background document still fires this
+          // intent (via Part.focus() or the FocusTracker); only the active
+          // document's focus may flip its global xxxFocus key.
+          const doc = getPartDocument(part)
+          if (doc !== undefined && !isWorkbenchDocumentActive(doc)) return
+          perPart.get(partId)?.set(true)
+        }),
+      )
       reconcile()
     }
     for (const part of layoutService.getParts()) bindPart(part.id)

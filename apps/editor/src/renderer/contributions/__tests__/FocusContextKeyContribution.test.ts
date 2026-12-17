@@ -305,6 +305,41 @@ describe('FocusContextKeyContribution — per-part keys', () => {
     }
   })
 
+  it('ignores Part.onDidFocus intent from a background document', () => {
+    const { layout } = makeLayout()
+    const { contribution, context } = makeContribution(layout)
+    const part = new TestPart(PartId.SideBar, 'sidebar', layout)
+    const trigger = document.createElement('button')
+    mountPart(part, partRoot('part-sidebar', trigger))
+    trigger.focus()
+    expect(context.get('sideBarFocus')).toBe(true)
+
+    const win = new Window()
+    const auxDoc = win.document
+    const mainRegistration = registerWorkbenchDocument(document)
+    const registration = registerWorkbenchDocument(auxDoc as unknown as Document)
+    try {
+      const auxButton = auxDoc.createElement('button')
+      auxDoc.body.appendChild(auxButton)
+      auxButton.focus()
+      setActiveWorkbenchDocument(auxDoc as unknown as Document)
+      expect(context.get('sideBarFocus')).toBe(false)
+
+      // space+e focuses the main Explorer programmatically while the auxiliary
+      // window still receives keys. Neither the tracker bridge nor Part.focus()
+      // may write the global focus key for the background document.
+      ;(part as unknown as { _notifyFocusChange(focused: boolean): void })._notifyFocusChange(true)
+      expect(context.get('sideBarFocus')).toBe(false)
+      part.focus()
+      expect(context.get('sideBarFocus')).toBe(false)
+    } finally {
+      setActiveWorkbenchDocument(document)
+      registration.dispose()
+      mainRegistration.dispose()
+      contribution.dispose()
+    }
+  })
+
   it('re-derives focused keys on active document changes without a focus event', () => {
     const { layout } = makeLayout()
     const { contribution, context } = makeContribution(layout)

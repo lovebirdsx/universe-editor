@@ -900,12 +900,15 @@ export class WindowMainService implements IWindowMainService {
       this._noteFocused(id)
       // focus() on a minimized window is a no-op on Windows; restore first so
       // "reveal this editor" can bring a minimized workspace window back.
-      if (entry.win.isMinimized()) entry.win.restore()
+      const minimized = entry.win.isMinimized()
+      if (minimized) entry.win.restore()
       if (this._hiddenSeq.has(id)) {
         this.revealWindow(id)
         if (!this._opts.silentE2E) entry.win.focus()
       } else if (this._opts.silentE2E) entry.win.showInactive()
-      else entry.win.focus()
+      else if (typeof entry.win.isFocused !== 'function' || minimized || !entry.win.isFocused()) {
+        entry.win.focus()
+      }
       this._opts.logService.createLogger({ id: 'window', name: 'Window' }).debug(`focus id=${id}`)
     }
   }

@@ -70,6 +70,7 @@ vi.mock('electron', () => ({
       isDestroyed: vi.fn().mockReturnValue(false),
       isMinimized: vi.fn().mockReturnValue(false),
       isMaximized: vi.fn().mockReturnValue(false),
+      isFocused: vi.fn().mockReturnValue(false),
       isFullScreen: vi.fn().mockReturnValue(false),
       getNormalBounds: vi.fn().mockReturnValue({ x: 0, y: 0, width: 1280, height: 800 }),
       getBounds: vi.fn().mockReturnValue({ x: 0, y: 0, width: 1280, height: 800 }),
@@ -196,6 +197,7 @@ function lastWindow(): {
   focus: ReturnType<typeof vi.fn>
   restore: ReturnType<typeof vi.fn>
   isMinimized: ReturnType<typeof vi.fn>
+  isFocused: ReturnType<typeof vi.fn>
 } {
   return vi.mocked(BrowserWindow).mock.results.at(-1)?.value as never
 }
@@ -1118,6 +1120,31 @@ describe('WindowMainService', () => {
       expect(win.restore.mock.invocationCallOrder[0]).toBeLessThan(
         win.focus.mock.invocationCallOrder[0]!,
       )
+    })
+
+    it('focusWindow still focuses a minimized window that reports focused', async () => {
+      const svc = makeService()
+      const id = await svc.createWindow()
+      const win = lastWindow()
+      win.isMinimized.mockReturnValue(true)
+      win.isFocused.mockReturnValue(true)
+
+      svc.focusWindow(id)
+
+      expect(win.restore).toHaveBeenCalledTimes(1)
+      expect(win.focus).toHaveBeenCalledTimes(1)
+    })
+
+    it('focusWindow skips the native call when the window is already focused', async () => {
+      const svc = makeService()
+      const id = await svc.createWindow()
+      const win = lastWindow()
+      win.isFocused.mockReturnValue(true)
+
+      svc.focusWindow(id)
+
+      expect(win.restore).not.toHaveBeenCalled()
+      expect(win.focus).not.toHaveBeenCalled()
     })
   })
 

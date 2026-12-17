@@ -21,6 +21,7 @@ import { IVimModeService } from '../../services/vim/vimModeService.js'
 import {
   currentWorkbenchDocumentOrUndefined,
   onDidAddWorkbenchDocument,
+  onDidChangeActiveWorkbenchDocument,
   onDidRemoveWorkbenchDocument,
 } from '../../services/windows/workbenchDocuments.js'
 import { VimDispatcher } from './vimDispatcher.js'
@@ -106,6 +107,14 @@ export function useVimDispatcher(targetDocument: Document = document): void {
     // a focusin on it; re-evaluate on registry changes too.
     const addDocumentSubscription = onDidAddWorkbenchDocument(scheduleRefresh)
     const removeDocumentSubscription = onDidRemoveWorkbenchDocument(scheduleRefresh)
+    // Alt-tab delivers no focusin. The window that actually receives the next
+    // key may already hold DOM focus from an earlier command in the background,
+    // so its Vim mode has to be published when ownership changes, not when DOM
+    // focus moves.
+    const activeDocumentSubscription = onDidChangeActiveWorkbenchDocument(() => {
+      dispatcher.resetAll(targetDocument)
+      refresh()
+    })
     refresh()
 
     return () => {
@@ -117,6 +126,7 @@ export function useVimDispatcher(targetDocument: Document = document): void {
       surfaceSubscription.dispose()
       addDocumentSubscription.dispose()
       removeDocumentSubscription.dispose()
+      activeDocumentSubscription.dispose()
       unpin.dispose()
       dispatcher.dispose(targetDocument)
       dispatcherRef.current = null

@@ -244,7 +244,17 @@ export interface IEditorGroupsService {
   findGroup(scope: IFindGroupScope, source?: IEditorGroup, wrap?: boolean): IEditorGroup | undefined
 
   activateGroup(group: IEditorGroup | number): IEditorGroup
+  /**
+   * Activate a part for opening editors and preserving focus intent.
+   */
   activatePart(part: IEditorPart | number, options?: IActivatePartOptions): IEditorPart
+  /**
+   * Restore `activePart` to the part whose window actually owns the keyboard
+   * (native focus or an input event delivered to its window). Input entry
+   * points use this before routing, so a programmatic activation in another
+   * window cannot leave commands aimed at the background part.
+   */
+  setKeyboardOwnerPart(part: IEditorPart | number, options?: { updateOpenTarget?: boolean }): void
   addGroup(location: IEditorGroup | number, direction: GroupDirection): IEditorGroup
   removeGroup(group: IEditorGroup | number): void
   /**

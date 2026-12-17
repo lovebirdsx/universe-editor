@@ -15,16 +15,27 @@ export class FakeWindowFocusService implements IWindowFocusService {
   readonly focusedGroups: IEditorGroup[] = []
   focusMainWindowCalls = 0
 
+  constructor(
+    private readonly _confirmFocus?: (win: IWorkbenchWindow) => void,
+    private readonly _confirmGroup?: (group: IEditorGroup) => void,
+  ) {}
+
   focusWindow(win: IWorkbenchWindow): void {
     this.focusedWindows.push(win)
+    // Optionally let the fake OS accept activation at once. The request itself
+    // does not claim ownership; confirming native focus does.
+    this._confirmFocus?.(win)
   }
 
   focusGroup(group: IEditorGroup): void {
     this.focusedGroups.push(group)
+    this._confirmGroup?.(group)
   }
 
   focusMainWindow(): void {
     this.focusMainWindowCalls++
-    this.focusedWindows.push({ isMain: true, token: undefined } as unknown as IWorkbenchWindow)
+    const main = { isMain: true, token: undefined } as unknown as IWorkbenchWindow
+    this.focusedWindows.push(main)
+    this._confirmFocus?.(main)
   }
 }

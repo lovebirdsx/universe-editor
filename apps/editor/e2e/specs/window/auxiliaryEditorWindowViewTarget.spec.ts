@@ -19,6 +19,7 @@ import {
   auxWindows,
   clearFocusRequests,
   focusRequests,
+  grantNativeFocus,
   installFocusProbe,
   markDocumentUnfocused,
   waitForAuxWindow,
@@ -102,6 +103,7 @@ test.describe('auxiliary window view target', () => {
     await expect
       .poll(async () => (await focusRequests(electronApp)).some((request) => request.auxiliary))
       .toBe(true)
+    await grantNativeFocus(child)
     await expect.poll(() => workbench.getActiveEditorUri()).toContain('bravo.md')
     await expect
       .poll(() => page.evaluate(() => window.__E2E__!.getActiveEditorSelection()?.startLineNumber))

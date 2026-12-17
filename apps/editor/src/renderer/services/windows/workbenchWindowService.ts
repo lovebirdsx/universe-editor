@@ -8,8 +8,10 @@
  *
  *  This service is the single source of truth for:
  *  - which editor part belongs to which DOM document / Window;
- *  - which window is focused (keybindings, dialogs and quick input open there);
+ *  - which window owns the keyboard (native focus or input delivered there);
  *  - mapping a DOM node or document back to its window (anchor-based overlays).
+ *    DOM focus and activation requests never change the owner: a background
+ *    window can select its next focus target while another receives the keys.
  *--------------------------------------------------------------------------------------------*/
 
 import {
@@ -38,18 +40,29 @@ export interface IWorkbenchWindowService {
 
   readonly mainWindow: IWorkbenchWindow
   readonly windows: readonly IWorkbenchWindow[]
+  /** The window that actually owns keyboard input (not merely the focus target). */
   readonly activeWindow: IWorkbenchWindow
 
   readonly onDidAddWindow: Event<IWorkbenchWindow>
   readonly onDidRemoveWindow: Event<IWorkbenchWindow>
   readonly onDidChangeActiveWindow: Event<IWorkbenchWindow>
+  /**
+   * Fires on every piece of evidence that a window has the keyboard, including
+   * repeated input in the window that already owned it. Input routing uses this
+   * to reassert the owner's part before reading command targets.
+   */
+  readonly onDidAcquireKeyboard: Event<IWorkbenchWindow>
 
   registerMainWindow(part: IEditorPart, doc: Document): IWorkbenchWindow
   registerAuxiliaryWindow(part: IEditorPart, win: Window, token: string): IWorkbenchWindow
   unregisterWindow(win: IWorkbenchWindow): void
 
-  setActiveWindow(win: IWorkbenchWindow): void
-  activatePart(part: IEditorPart | number): IWorkbenchWindow | undefined
+  /**
+   * Record evidence that `doc` owns the keyboard: a native window focus or an
+   * input event actually delivered to that document. Intentions (activating a
+   * window, moving DOM focus there) are not evidence and must not use this.
+   */
+  noteKeyboardOwner(doc: Document): void
 
   getWindowForPart(part: IEditorPart | number): IWorkbenchWindow | undefined
   getWindowForDocument(doc: Document | null | undefined): IWorkbenchWindow | undefined
@@ -77,6 +90,8 @@ export class WorkbenchWindowService extends Disposable implements IWorkbenchWind
   readonly onDidRemoveWindow: Event<IWorkbenchWindow> = this._onDidRemoveWindow.event
   private readonly _onDidChangeActiveWindow = this._register(new Emitter<IWorkbenchWindow>())
   readonly onDidChangeActiveWindow: Event<IWorkbenchWindow> = this._onDidChangeActiveWindow.event
+  private readonly _onDidAcquireKeyboard = this._register(new Emitter<IWorkbenchWindow>())
+  readonly onDidAcquireKeyboard: Event<IWorkbenchWindow> = this._onDidAcquireKeyboard.event
 
   get mainWindow(): IWorkbenchWindow {
     if (!this._mainWindow) throw new Error('main workbench window is not registered yet')
@@ -124,18 +139,14 @@ export class WorkbenchWindowService extends Disposable implements IWorkbenchWind
     this._onDidRemoveWindow.fire(entry)
   }
 
-  setActiveWindow(win: IWorkbenchWindow): void {
-    const entry = this._allEntries().find((candidate) => candidate.id === win.id)
-    if (!entry) return
-    this._setActive(entry)
+  noteKeyboardOwner(doc: Document): void {
+    const entry = this._allEntries().find((candidate) => candidate.document === doc)
+    if (entry) this._acquireKeyboard(entry)
   }
 
-  activatePart(part: IEditorPart | number): IWorkbenchWindow | undefined {
-    const id = typeof part === 'number' ? part : part.id
-    const entry = this._allEntries().find((candidate) => candidate.part.id === id)
-    if (!entry) return undefined
+  private _acquireKeyboard(entry: WindowEntry): void {
     this._setActive(entry)
-    return entry
+    this._onDidAcquireKeyboard.fire(entry)
   }
 
   getWindowForPart(part: IEditorPart | number): IWorkbenchWindow | undefined {
@@ -169,25 +180,34 @@ export class WorkbenchWindowService extends Disposable implements IWorkbenchWind
     doc: Document,
   ): WindowEntry {
     const focusDisposables: IDisposable[] = []
-    const focus = (): void => {
-      const entry = this._allEntries().find((candidate) => candidate.document === doc)
-      if (entry) this._setActive(entry)
+    const entry: WindowEntry = {
+      id,
+      isMain,
+      part,
+      document: doc,
+      window: win,
+      token,
+      focusDisposables,
     }
-    // Capture phase: a click anywhere in a window proves it is the active one
-    // even when the OS (or offscreen X) never grants real focus.
-    doc.addEventListener('pointerdown', focus, true)
-    doc.addEventListener('focusin', focus, true)
-    win.addEventListener('focus', focus)
+    const ownsKeyboard = (): void => this._acquireKeyboard(entry)
+    // Window capture, not document capture: Vim and Ctrl-navigation listen on
+    // the window in capture phase. Ownership must be restored before those
+    // listeners resolve a surface or a command target. Only evidence changes
+    // ownership; a programmatic focusin in another document does not mean the
+    // OS now sends that window the keys.
+    win.addEventListener('keydown', ownsKeyboard, true)
+    win.addEventListener('pointerdown', ownsKeyboard, true)
+    win.addEventListener('focus', ownsKeyboard)
     focusDisposables.push({
       dispose: () => {
-        doc.removeEventListener('pointerdown', focus, true)
-        doc.removeEventListener('focusin', focus, true)
-        win.removeEventListener('focus', focus)
+        win.removeEventListener('keydown', ownsKeyboard, true)
+        win.removeEventListener('pointerdown', ownsKeyboard, true)
+        win.removeEventListener('focus', ownsKeyboard)
       },
     })
     const registration = registerWorkbenchDocument(doc)
     focusDisposables.push(registration)
-    return { id, isMain, part, document: doc, window: win, token, focusDisposables }
+    return entry
   }
 
   private _setActive(entry: WindowEntry): void {

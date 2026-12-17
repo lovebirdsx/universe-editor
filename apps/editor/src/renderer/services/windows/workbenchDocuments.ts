@@ -25,10 +25,11 @@ const onDidChangeActiveDocumentEmitter = new Emitter<Document | undefined>()
 export const onDidAddWorkbenchDocument: Event<Document> = onDidAddDocumentEmitter.event
 export const onDidRemoveWorkbenchDocument: Event<Document> = onDidRemoveDocumentEmitter.event
 /**
- * Fires when the document that owns keyboard input changes (OS window switch,
- * pointerdown/focusin in another window, aux close falling back to main).
+ * Fires when the document that owns keyboard input changes (native window
+ * focus, input delivered to another window, aux close falling back to main).
  * Focus-derived global state must re-derive from this, because switching OS
- * windows never delivers a `focusout` to the old document.
+ * windows never delivers a `focusout` to the old document. Programmatic focus
+ * in a background document is not an ownership change.
  */
 export const onDidChangeActiveWorkbenchDocument: Event<Document | undefined> =
   onDidChangeActiveDocumentEmitter.event

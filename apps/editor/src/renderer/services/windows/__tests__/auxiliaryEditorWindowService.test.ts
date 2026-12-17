@@ -17,9 +17,11 @@ import {
   type ILoggerService,
   type INotificationService,
   type IEditorGroupsService,
+  type ServicesAccessor,
 } from '@universe-editor/platform'
 import {
   AUXILIARY_WINDOW_MARKER_KEY,
+  type AuxiliaryWindowState,
   type IAuxiliaryWindowsService,
   type PreparedAuxiliaryWindow,
 } from '../../../../shared/ipc/auxiliaryWindowService.js'
@@ -79,6 +81,7 @@ function makeLogger() {
 
 interface FakeAux extends IAuxiliaryWindowsService {
   closeEmitter: Emitter<{ token: string }>
+  stateEmitter: Emitter<AuxiliaryWindowState>
   prepareOpen: ReturnType<typeof vi.fn>
   cancelPrepared: ReturnType<typeof vi.fn>
   finalizeClose: ReturnType<typeof vi.fn>
@@ -88,13 +91,15 @@ interface FakeAux extends IAuxiliaryWindowsService {
 function makeAux(): FakeAux {
   let seq = 0
   const closeEmitter = new Emitter<{ token: string }>()
+  const stateEmitter = new Emitter<AuxiliaryWindowState>()
   return {
     _serviceBrand: undefined,
     onDidCreateWindow: Event.None,
     onDidCloseWindow: closeEmitter.event,
     onDidRequestClose: Event.None,
-    onDidChangeWindowState: Event.None,
+    onDidChangeWindowState: stateEmitter.event,
     closeEmitter,
+    stateEmitter,
     prepareOpen: vi.fn(async (): Promise<PreparedAuxiliaryWindow> => {
       const token = `token-${++seq}`
       return { token, frameName: token }
@@ -137,7 +142,16 @@ function setup() {
   const windows = new WorkbenchWindowService()
   windows.registerMainWindow(groups.mainPart, mainDoc)
   const aux = makeAux()
-  const windowFocus = new FakeWindowFocusService()
+  const windowFocus = new FakeWindowFocusService(
+    (win) => {
+      const target = win.isMain ? windows.mainWindow : win
+      windows.noteKeyboardOwner(target.document)
+    },
+    (group) => {
+      const target = windows.getWindowForPart(group.part)
+      if (target) windows.noteKeyboardOwner(target.document)
+    },
+  )
   const instantiation = new InstantiationService(new ServiceCollection())
   const notifications = {
     _serviceBrand: undefined,
@@ -465,26 +479,126 @@ describe('AuxiliaryEditorWindowService failure paths', () => {
     expect(ctx.groups.mainPart.activeGroup.lastActivationPreservedFocus).toBe(false)
   })
 
-  it('syncs the active part and window in both directions', async () => {
+  it('input restores the command target after a programmatic activation elsewhere', async () => {
     const window = (await ctx.service.createEmptyWindow({ explicitEmpty: true, activate: false }))
       .window!
-    ctx.windows.setActiveWindow(window.window)
+    ctx.windows.noteKeyboardOwner(window.window.document)
     expect(ctx.groups.activePart).toBe(window.part)
 
+    // A command that selects a part in another window leaves the global target
+    // there until input proves which window actually has the keyboard.
     ctx.groups.activatePart(ctx.groups.mainPart)
+    expect(ctx.groups.activePart).toBe(ctx.groups.mainPart)
+
+    ctx.windows.noteKeyboardOwner(window.window.document)
+    expect(ctx.groups.activePart).toBe(window.part)
+    expect(ctx.windows.activeWindow).toBe(window.window)
+  })
+
+  it('native window-state focus acts as keyboard ownership evidence', async () => {
+    const window = (await ctx.service.createEmptyWindow({ explicitEmpty: true, activate: false }))
+      .window!
     expect(ctx.windows.activeWindow).toBe(ctx.windows.mainWindow)
+
+    ctx.aux.stateEmitter.fire({
+      token: window.token,
+      title: '',
+      geometry: {} as never,
+      isFocused: true,
+      isVisible: true,
+    })
+
+    expect(ctx.windows.activeWindow).toBe(window.window)
+    expect(ctx.groups.activePart).toBe(window.part)
+  })
+
+  it('repeated input in the active auxiliary window restores its open target', async () => {
+    const window = (await ctx.service.createEmptyWindow({ explicitEmpty: true })).window!
+    ctx.windows.noteKeyboardOwner(window.window.document)
+    ctx.groups.activatePart(ctx.groups.mainPart, { updateOpenTarget: true })
+    expect(ctx.groups.openTargetPart).toBe(ctx.groups.mainPart)
+
+    ctx.windows.noteKeyboardOwner(window.window.document)
+
+    expect(ctx.groups.activePart).toBe(window.part)
+    expect(ctx.groups.openTargetPart).toBe(window.part)
+  })
+
+  it('restore requests native focus and waits for ownership before retargeting parts', async () => {
+    const registration = EditorRegistry.registerEditorProvider({
+      typeId: TestInput.TYPE_ID,
+      componentKey: TestInput.TYPE_ID,
+      deserialize: (data) => new TestInput((data as { path: string }).path),
+    })
+    try {
+      const seed = new EditorGroupsService()
+      const seedAux = seed.createAuxiliaryPart({ activate: false })
+      seedAux.activeGroup.openEditor(new TestInput('/restored-active'))
+      const state = {
+        windows: [{ state: seedAux.toJSON() }],
+        activeIndex: 0,
+      }
+      seed.dispose()
+      const requests: unknown[] = []
+      const focusSpy = vi
+        .spyOn(ctx.windowFocus, 'focusWindow')
+        .mockImplementation((win) => requests.push(win))
+      const accessor = { get: () => undefined } as unknown as ServicesAccessor
+
+      const restored = await ctx.service.restore(state, accessor)
+
+      expect(restored).toHaveLength(1)
+      expect(ctx.service.windows).toHaveLength(1)
+      expect(requests).toEqual([ctx.service.windows[0]!.window])
+      expect(ctx.groups.activePart).toBe(ctx.groups.mainPart)
+      expect(ctx.groups.openTargetPart).toBe(ctx.groups.mainPart)
+
+      const window = ctx.service.windows[0]!
+      ctx.windows.noteKeyboardOwner(window.window.document)
+      expect(ctx.groups.activePart).toBe(window.part)
+      expect(ctx.groups.openTargetPart).toBe(window.part)
+      focusSpy.mockRestore()
+    } finally {
+      registration.dispose()
+    }
+  })
+
+  it('restore without a saved active window leaves main as the target', async () => {
+    const registration = EditorRegistry.registerEditorProvider({
+      typeId: TestInput.TYPE_ID,
+      componentKey: TestInput.TYPE_ID,
+      deserialize: (data) => new TestInput((data as { path: string }).path),
+    })
+    try {
+      const seed = new EditorGroupsService()
+      const seedAux = seed.createAuxiliaryPart({ activate: false })
+      seedAux.activeGroup.openEditor(new TestInput('/restored-background'))
+      const state = { windows: [{ state: seedAux.toJSON() }] }
+      seed.dispose()
+      const focusSpy = vi.spyOn(ctx.windowFocus, 'focusWindow')
+      const accessor = { get: () => undefined } as unknown as ServicesAccessor
+
+      const restored = await ctx.service.restore(state, accessor)
+
+      expect(restored).toHaveLength(1)
+      expect(focusSpy).not.toHaveBeenCalled()
+      expect(ctx.groups.activePart).toBe(ctx.groups.mainPart)
+      expect(ctx.groups.openTargetPart).toBe(ctx.groups.mainPart)
+    } finally {
+      registration.dispose()
+    }
   })
 
   it('window activation moves focus but only auxiliary activation retargets opens', async () => {
     const window = (await ctx.service.createEmptyWindow({ explicitEmpty: true, activate: false }))
       .window!
-    ctx.windows.setActiveWindow(window.window)
+    ctx.windows.noteKeyboardOwner(window.window.document)
     expect(ctx.groups.activePart).toBe(window.part)
     expect(ctx.groups.openTargetPart).toBe(window.part)
 
     // Focusing the main sidebar (Ctrl+Shift+E → focusMainWindow) only moves the
     // active window; opens keep following the last-used editor surface.
-    ctx.windows.setActiveWindow(ctx.windows.mainWindow)
+    ctx.windows.noteKeyboardOwner(ctx.windows.mainWindow.document)
     expect(ctx.windows.activeWindow).toBe(ctx.windows.mainWindow)
     expect(ctx.groups.activePart).toBe(ctx.groups.mainPart)
     expect(ctx.groups.openTargetPart).toBe(window.part)
@@ -505,7 +619,7 @@ describe('AuxiliaryEditorWindowService failure paths', () => {
     const focused = (await ctx.service.createEmptyWindow({ explicitEmpty: true })).window!
     const target = (await ctx.service.createEmptyWindow({ explicitEmpty: true, activate: false }))
       .window!
-    ctx.windows.setActiveWindow(focused.window)
+    ctx.windows.noteKeyboardOwner(focused.window.document)
     // Tab activation in another window retargets opens without moving focus.
     ctx.groups.activateGroup(target.part.activeGroup)
     expect(ctx.groups.activePart).toBe(focused.part)
@@ -540,6 +654,8 @@ describe('AuxiliaryEditorWindowService failure paths', () => {
     expect(first.contains(kept)).toBe(true)
     expect(second.contains(moved)).toBe(true)
     expect(second.lastActivationPreservedFocus).toBe(false)
+    expect(ctx.groups.activePart).toBe(ctx.groups.mainPart)
+    expect(ctx.windows.activeWindow).toBe(ctx.windows.mainWindow)
     // The normal path leaves no orphan part/window or failure notification.
     expect(ctx.groups.parts).toHaveLength(1)
     expect(ctx.service.serialize().windows).toHaveLength(0)
@@ -838,8 +954,6 @@ describe('AuxiliaryEditorWindowService failure paths', () => {
       expect(destination.part.activeGroup.contains(input)).toBe(true)
       expect(destination.part.activeGroup.activeEditor).toBe(input)
       expect(source.contains(input)).toBe(false)
-      expect(ctx.groups.activePart).toBe(destination.part)
-      expect(ctx.windows.activeWindow).toBe(destination.window)
       expect(ctx.windowFocus.focusedWindows).toContain(destination.window)
       // A transfer is an explicit reveal: the window-activation preserve intent
       // must not survive it, or the moved editor refuses DOM focus until Esc.
@@ -887,7 +1001,6 @@ describe('AuxiliaryEditorWindowService failure paths', () => {
         expect(clones).toHaveLength(1)
         expect(clones[0]).not.toBe(input)
         expect(destination.part.activeGroup.isSticky(clones[0]!)).toBe(true)
-        expect(ctx.windows.activeWindow).toBe(destination.window)
         expect(destination.part.activeGroup.lastActivationPreservedFocus).toBe(false)
       } finally {
         registration.dispose()
@@ -957,7 +1070,6 @@ describe('AuxiliaryEditorWindowService failure paths', () => {
       expect(target.isSticky(first)).toBe(true)
       expect(target.activeEditor).toBe(first)
       expect(source.count).toBe(0)
-      expect(ctx.windows.activeWindow).toBe(destination.window)
       expect(ctx.windowFocus.focusedWindows).toContain(destination.window)
       expect(target.lastActivationPreservedFocus).toBe(false)
     })
@@ -1008,7 +1120,6 @@ describe('AuxiliaryEditorWindowService failure paths', () => {
         expect(target.activeEditor).toBe(copies[1])
         expect(source.contains(first)).toBe(true)
         expect(source.contains(second)).toBe(true)
-        expect(ctx.windows.activeWindow).toBe(destination.window)
         expect(target.lastActivationPreservedFocus).toBe(false)
       } finally {
         registration.dispose()
@@ -1132,7 +1243,7 @@ describe('AuxiliaryEditorWindowService failure paths', () => {
       const firstWindow = await openAux(first)
       // Return to the main window, then Alt-open another file: the auxiliary
       // part is the open target but main is the focused part.
-      ctx.windows.setActiveWindow(ctx.windows.mainWindow)
+      ctx.windows.noteKeyboardOwner(ctx.windows.mainWindow.document)
       const second = new TestInput('/reuse-focus-second')
 
       const result = await ctx.service.openEditorInNewWindow(second, { reuseExisting: true })
@@ -1152,7 +1263,7 @@ describe('AuxiliaryEditorWindowService failure paths', () => {
       const input = new TestInput('/reuse-exact')
       const window = await openAux(input)
       const source = window.part.activeGroup
-      ctx.windows.setActiveWindow(ctx.windows.mainWindow)
+      ctx.windows.noteKeyboardOwner(ctx.windows.mainWindow.document)
       const focusCount = ctx.windowFocus.focusedWindows.length
 
       const result = await ctx.service.openEditorInNewWindow(input, {
@@ -1166,7 +1277,7 @@ describe('AuxiliaryEditorWindowService failure paths', () => {
       expect(ctx.aux.prepareOpen).toHaveBeenCalledTimes(1)
       expect(result.window.token).toBe(window.token)
       expect(source.contains(input)).toBe(true)
-      expect(ctx.windows.activeWindow).toBe(window.window)
+      expect(ctx.windowFocus.focusedWindows).toContain(window.window)
       expect(ctx.windowFocus.focusedWindows.length).toBe(focusCount + 1)
     })
 
@@ -1191,8 +1302,6 @@ describe('AuxiliaryEditorWindowService failure paths', () => {
       const firstWindow = await openAux(first)
       const second = new TestInput('/prefer-target-second')
       const secondWindow = await openAux(second, false)
-      expect(ctx.windows.activeWindow).toBe(secondWindow.window)
-
       const fresh = new TestInput('/prefer-target-first')
       const result = await ctx.service.openEditorInNewWindow(fresh, { reuseExisting: true })
 
@@ -1200,7 +1309,7 @@ describe('AuxiliaryEditorWindowService failure paths', () => {
       if (!result.ok) return
       expect(result.window.token).toBe(firstWindow.token)
       expect(ctx.service.windows).toHaveLength(2)
-      expect(ctx.windows.activeWindow).toBe(firstWindow.window)
+      expect(ctx.windowFocus.focusedWindows).toContain(firstWindow.window)
       expect(secondWindow.part.activeGroup.activeEditor).toBe(second)
     })
 
@@ -1209,8 +1318,8 @@ describe('AuxiliaryEditorWindowService failure paths', () => {
       const firstWindow = await openAux(first)
       const second = new TestInput('/mru-second')
       await openAux(second, false)
-      ctx.windows.setActiveWindow(firstWindow.window)
-      ctx.windows.setActiveWindow(ctx.windows.mainWindow)
+      ctx.windows.noteKeyboardOwner(firstWindow.window.document)
+      ctx.windows.noteKeyboardOwner(ctx.windows.mainWindow.document)
       const third = new TestInput('/mru-third')
 
       const result = await ctx.service.openEditorInNewWindow(third, { reuseExisting: true })
@@ -1219,7 +1328,7 @@ describe('AuxiliaryEditorWindowService failure paths', () => {
       if (!result.ok) return
       expect(result.window.token).toBe(firstWindow.token)
       expect(firstWindow.part.activeGroup.contains(third)).toBe(true)
-      expect(ctx.windows.activeWindow).toBe(firstWindow.window)
+      expect(ctx.windowFocus.focusedWindows).toContain(firstWindow.window)
     })
 
     it('falls back to the newest live window without any focus history', async () => {
@@ -1269,6 +1378,7 @@ describe('AuxiliaryEditorWindowService failure paths', () => {
       const first = new TestInput('/reuse-inactive-first')
       const window = await openAux(first)
       const focusedBefore = ctx.windowFocus.focusedWindows.length
+      const ownerBefore = ctx.windows.activeWindow
       const second = new TestInput('/reuse-inactive-second')
 
       const result = await ctx.service.openEditorInNewWindow(second, {
@@ -1281,7 +1391,7 @@ describe('AuxiliaryEditorWindowService failure paths', () => {
       expect(window.part.activeGroup.contains(second)).toBe(true)
       expect(window.part.activeGroup.activeEditor).toBe(first)
       expect(ctx.windowFocus.focusedWindows).toHaveLength(focusedBefore)
-      expect(ctx.windows.activeWindow).toBe(window.window)
+      expect(ctx.windows.activeWindow).toBe(ownerBefore)
       expect(result.group).toBe(window.part.activeGroup)
     })
 

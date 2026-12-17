@@ -133,6 +133,91 @@ describe('EditorGroupsService — parts', () => {
     expect(groupSpy).toHaveBeenLastCalledWith(mainGroup)
   })
 
+  it('input restores the part that owns the keyboard after a background activation', () => {
+    const svc = new EditorGroupsService()
+    const aux = svc.createAuxiliaryPart({ activate: false })
+
+    svc.activatePart(aux)
+    expect(svc.activePart).toBe(aux)
+
+    svc.setKeyboardOwnerPart(svc.mainPart)
+    expect(svc.activePart).toBe(svc.mainPart)
+    expect(svc.activeGroup).toBe(svc.mainPart.activeGroup)
+  })
+
+  it('reacquiring the keyboard preserves focus when the active editor did not change', () => {
+    const svc = new EditorGroupsService()
+    const aux = svc.createAuxiliaryPart({ activate: false })
+    svc.setKeyboardOwnerPart(svc.mainPart)
+
+    svc.setKeyboardOwnerPart(aux)
+    svc.mainPart.activeGroup.preserveFocusOnActivation?.(false)
+    svc.setKeyboardOwnerPart(svc.mainPart)
+
+    expect(svc.activePart).toBe(svc.mainPart)
+    expect(svc.mainPart.activeGroup.lastActivationPreservedFocus).toBe(true)
+  })
+
+  it('a late native-focus confirmation keeps an explicit focus intent recorded while away', () => {
+    const svc = new EditorGroupsService()
+    const aux = svc.createAuxiliaryPart({ activate: false })
+    svc.setKeyboardOwnerPart(svc.mainPart)
+    svc.setKeyboardOwnerPart(aux)
+
+    // The explicit reveal ran while the auxiliary window owned the keyboard
+    // and cleared the preserve intent before native focus was confirmed.
+    svc.activateGroup(svc.mainPart.activeGroup)
+    svc.mainPart.activeGroup.preserveFocusOnActivation?.(false)
+    svc.setKeyboardOwnerPart(svc.mainPart)
+
+    expect(svc.activePart).toBe(svc.mainPart)
+    expect(svc.mainPart.activeGroup.lastActivationPreservedFocus).toBe(false)
+  })
+
+  it('explicit reveal while away wins over an earlier auto activation', () => {
+    const svc = new EditorGroupsService()
+    const mainGroup = svc.mainPart.activeGroup
+    const a = make('a')
+    const b = make('b')
+    mainGroup.openEditor(a)
+    mainGroup.openEditor(b)
+    svc.setKeyboardOwnerPart(svc.mainPart)
+
+    // Closing the active tab auto-activates a with openIntent=false.
+    mainGroup.closeEditor(b)
+    expect(mainGroup.activeEditor).toBe(a)
+    expect(mainGroup.lastActivationWasOpenIntent).toBe(false)
+
+    const aux = svc.createAuxiliaryPart({ activate: false })
+    svc.setKeyboardOwnerPart(aux)
+
+    // Reveal the same active editor explicitly while the aux window owns the
+    // keyboard: only the group activation revision changes, not the activation
+    // id, and the explicit reveal clears the preserve intent.
+    svc.activateGroup(mainGroup)
+    mainGroup.preserveFocusOnActivation?.(false)
+    svc.setKeyboardOwnerPart(svc.mainPart)
+
+    expect(svc.activePart).toBe(svc.mainPart)
+    expect(mainGroup.lastActivationPreservedFocus).toBe(false)
+  })
+
+  it('activations while the window owns the keyboard become its return baseline', () => {
+    const svc = new EditorGroupsService()
+    const mainGroup = svc.mainPart.activeGroup
+    svc.setKeyboardOwnerPart(svc.mainPart)
+    const aux = svc.createAuxiliaryPart({ activate: false })
+
+    // Opening a file while main owns the keyboard is live, not an away
+    // activation: returning later must preserve the current window focus.
+    mainGroup.openEditor(make('live'))
+    svc.setKeyboardOwnerPart(aux)
+    svc.setKeyboardOwnerPart(svc.mainPart)
+
+    expect(svc.activePart).toBe(svc.mainPart)
+    expect(mainGroup.lastActivationPreservedFocus).toBe(true)
+  })
+
   it('activating a group in another part retargets opens without moving focus', () => {
     const svc = new EditorGroupsService()
     const aux = svc.createAuxiliaryPart({ activate: false })

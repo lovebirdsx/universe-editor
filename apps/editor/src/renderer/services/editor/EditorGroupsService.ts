@@ -19,6 +19,7 @@ import {
   GroupOrientation,
   GroupsArrangement,
   GroupsOrder,
+  type IDisposable,
   NullLogger,
   type Grid,
   type GridAxis,
@@ -49,8 +50,29 @@ export class EditorGroupsService extends Disposable implements IEditorGroupsServ
   private readonly _parts: EditorPart[] = []
   private _activePart: EditorPart
   private _openTargetPart: EditorPart
+  private _keyboardOwnerPart: EditorPart
   private readonly _globalMru: IEditorGroup[] = []
   private readonly _partStores = new Map<EditorPart, DisposableStore>()
+  /**
+   * Activation baseline of the part when it last owned the keyboard and was the
+   * active command target. Live activations update it, so merely returning to a
+   * window after working in it preserves its current DOM focus; changes that
+   * happened while the part was backgrounded are compared against this
+   * baseline when ownership is confirmed.
+   */
+  private readonly _keyboardOwnerSnapshots = new WeakMap<
+    IEditorPart,
+    { group: IEditorGroup; activationId: number; groupActivationRevision: number }
+  >()
+  private readonly _groupActivationRevisions = new WeakMap<IEditorGroup, number>()
+  /**
+   * activationId observed at the latest explicit `activateGroup` call. Lets the
+   * owner confirmation distinguish a trailing explicit group activation (read
+   * the group's current focus intent) from a later auto activation
+   * (openIntent=false, preserve focus).
+   */
+  private readonly _groupActivationActivationIds = new WeakMap<IEditorGroup, number>()
+  private readonly _groupModelWatchers = new Map<IEditorGroup, IDisposable>()
 
   private readonly _onDidActiveGroupChange = this._register(new Emitter<IEditorGroup>())
   readonly onDidActiveGroupChange: Event<IEditorGroup> = this._onDidActiveGroupChange.event
@@ -79,6 +101,9 @@ export class EditorGroupsService extends Disposable implements IEditorGroupsServ
 
   private readonly _host = {
     activateGroup: (part: IEditorPart, group: IEditorGroup, previousGroup: IEditorGroup): void => {
+      this._bumpGroupActivation(group)
+      this._groupActivationActivationIds.set(group, group.activationId)
+      this._maybeRefreshKeyboardOwnerSnapshot(part as EditorPart, group)
       this._setOpenTarget(part as EditorPart, group, true, previousGroup)
     },
     isPartActive: (part: IEditorPart): boolean => this._activePart === part,
@@ -95,7 +120,9 @@ export class EditorGroupsService extends Disposable implements IEditorGroupsServ
     this._parts.push(this._mainPart)
     this._activePart = this._mainPart
     this._openTargetPart = this._mainPart
+    this._keyboardOwnerPart = this._mainPart
     this._trackPart(this._mainPart)
+    this._rememberKeyboardOwnerSnapshot(this._mainPart)
     this._globalMru.push(this._mainPart.activeGroup)
   }
 
@@ -203,6 +230,48 @@ export class EditorGroupsService extends Disposable implements IEditorGroupsServ
       options?.silentOpenTarget !== true,
     )
     return target
+  }
+
+  setKeyboardOwnerPart(part: IEditorPart | number, options?: { updateOpenTarget?: boolean }): void {
+    const target = this._resolvePart(part)
+    if (!target) return
+    const group = target.activeGroup
+    const snapshot = this._keyboardOwnerSnapshots.get(target)
+    const groupActivationRevision = this._groupActivationRevision(group)
+    const activatedWhileAway =
+      snapshot === undefined ||
+      snapshot.group !== group ||
+      snapshot.activationId !== group.activationId ||
+      snapshot.groupActivationRevision !== groupActivationRevision
+    let preserveFocus = true
+    if (activatedWhileAway) {
+      // An explicit group activation after the last editor activation decides
+      // the intent by the group's current focus flag — reading the stale
+      // `lastActivationWasOpenIntent` from an earlier auto activation would
+      // overwrite an explicit reveal's `preserveFocusOnActivation(false)`.
+      const groupActivatedLast =
+        snapshot === undefined || snapshot.group === group
+          ? this._groupActivationWasLatest(group)
+          : false
+      preserveFocus = groupActivatedLast
+        ? group.lastActivationPreservedFocus
+        : group.lastActivationWasOpenIntent === false || group.lastActivationPreservedFocus
+    }
+    this._rememberKeyboardOwnerSnapshot(target, group)
+    this._keyboardOwnerPart = target
+    // Merely reacquiring the keyboard must not move DOM focus inside the window
+    // (returning to a window with Explorer focused must keep Explorer focused).
+    // Only an explicit activation/open that happened while the window did not
+    // own the keyboard may apply its focus intent; background auto-activation
+    // (closing a watcher-deleted editor) must not steal focus on return either.
+    this._setActivePart(
+      target,
+      true,
+      preserveFocus,
+      options?.updateOpenTarget === true,
+      true,
+      preserveFocus,
+    )
   }
 
   getPart(id: number): IEditorPart | undefined {
@@ -370,14 +439,27 @@ export class EditorGroupsService extends Disposable implements IEditorGroupsServ
     // Registered under the service (not a bare store): on page unload the
     // service is a singleton root, while an unparented store reads as a leak.
     const store = this._register(new DisposableStore())
+    const watchGroup = (group: IEditorGroup): void => {
+      if (this._groupModelWatchers.has(group)) return
+      const sub = group.onDidChangeModel((event) => {
+        if (event.kind !== 'active') return
+        this._maybeRefreshKeyboardOwnerSnapshot(part, group)
+      })
+      this._groupModelWatchers.set(group, sub)
+      store.add(sub)
+    }
+    for (const group of part.groups) watchGroup(group)
     store.add(
       part.onDidAddGroup((group) => {
+        watchGroup(group)
         this._globalMru.push(group)
         this._onDidAddGroup.fire(group)
       }),
     )
     store.add(
       part.onDidRemoveGroup((group) => {
+        this._groupModelWatchers.get(group)?.dispose()
+        this._groupModelWatchers.delete(group)
         const idx = this._globalMru.indexOf(group)
         if (idx !== -1) this._globalMru.splice(idx, 1)
         this._onDidRemoveGroup.fire(group)
@@ -386,6 +468,7 @@ export class EditorGroupsService extends Disposable implements IEditorGroupsServ
     store.add(part.onDidMoveGroup((group) => this._onDidMoveGroup.fire(group)))
     store.add(
       part.onDidActiveGroupChange((group) => {
+        this._maybeRefreshKeyboardOwnerSnapshot(part)
         // A part only announces an active-group change after focusing itself,
         // so this is a global active-group change. Still guard: restore/clear
         // may drive a background part directly. The open target is handled by
@@ -396,6 +479,33 @@ export class EditorGroupsService extends Disposable implements IEditorGroupsServ
       }),
     )
     this._partStores.set(part, store)
+  }
+
+  private _groupActivationRevision(group: IEditorGroup): number {
+    return this._groupActivationRevisions.get(group) ?? 0
+  }
+
+  private _bumpGroupActivation(group: IEditorGroup): void {
+    this._groupActivationRevisions.set(group, this._groupActivationRevision(group) + 1)
+  }
+
+  private _groupActivationWasLatest(group: IEditorGroup): boolean {
+    return this._groupActivationActivationIds.get(group) === group.activationId
+  }
+
+  private _rememberKeyboardOwnerSnapshot(part: EditorPart, group = part.activeGroup): void {
+    this._keyboardOwnerSnapshots.set(part, {
+      group,
+      activationId: group.activationId,
+      groupActivationRevision: this._groupActivationRevision(group),
+    })
+  }
+
+  private _maybeRefreshKeyboardOwnerSnapshot(part: EditorPart, group?: IEditorGroup): void {
+    if (this._keyboardOwnerPart !== part || this._activePart !== part) return
+    const activeGroup = part.activeGroup
+    if (group !== undefined && group !== activeGroup) return
+    this._rememberKeyboardOwnerSnapshot(part, activeGroup)
   }
 
   private _setOpenTarget(
@@ -423,6 +533,7 @@ export class EditorGroupsService extends Disposable implements IEditorGroupsServ
     preserveFocus = false,
     updateOpenTarget = false,
     announceOpenTarget = true,
+    writeFocusIntent = true,
   ): boolean {
     const changed = this._activePart !== part
     const group = part.activeGroup
@@ -431,8 +542,12 @@ export class EditorGroupsService extends Disposable implements IEditorGroupsServ
     // Write the focus-preservation intent before announcing anything:
     // EditorGroupView reads it synchronously in the same task. An explicit open
     // routed into another window must not inherit a stale window-activation
-    // intent, and vice versa.
-    if ((changed && fireGroupChange) || openTargetChanged) {
+    // intent, and vice versa. Keyboard-owner sync decides `writeFocusIntent`:
+    // a plain window reacquire writes preserve=true, while an explicit reveal
+    // made while the window was in the background keeps its own intent.
+    const writesFocusIntent =
+      writeFocusIntent && ((changed && fireGroupChange) || openTargetChanged)
+    if (writesFocusIntent) {
       group.preserveFocusOnActivation?.(preserveFocus)
     }
     if (changed) {
@@ -448,7 +563,7 @@ export class EditorGroupsService extends Disposable implements IEditorGroupsServ
     }
     if (changed || openTargetChanged) {
       this._logger.debug(
-        `activatePart id=${part.id}${preserveFocus ? ' preserveFocus' : ''}${updateOpenTarget ? ' openTarget' : ''}`,
+        `activatePart id=${part.id}${writesFocusIntent && preserveFocus ? ' preserveFocus' : ''}${updateOpenTarget ? ' openTarget' : ''}`,
       )
     }
     return changed
@@ -471,6 +586,8 @@ export class EditorGroupsService extends Disposable implements IEditorGroupsServ
     }
     const groups = [...part.groups]
     for (const group of groups) {
+      this._groupModelWatchers.get(group)?.dispose()
+      this._groupModelWatchers.delete(group)
       const mruIdx = this._globalMru.indexOf(group)
       if (mruIdx !== -1) this._globalMru.splice(mruIdx, 1)
       this._onDidRemoveGroup.fire(group)

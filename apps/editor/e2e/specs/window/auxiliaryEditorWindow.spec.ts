@@ -20,6 +20,7 @@ import {
   auxWindows,
   clearFocusRequests,
   focusRequests,
+  grantNativeFocus,
   installFocusProbe,
   markDocumentUnfocused,
   waitForAuxWindow,
@@ -118,6 +119,9 @@ async function expectAuxiliaryFocus(
   await expect
     .poll(async () => (await focusRequests(electronApp)).some((request) => request.auxiliary))
     .toBe(true)
+  // Silent E2E never receives the OS focus transition; confirm it explicitly so
+  // ownership (activePart) follows the request as it does in the real app.
+  await grantNativeFocus(child)
   await expect.poll(() => workbench.getActiveEditorUri()).toContain(fileName)
   await expect
     .poll(() =>
@@ -464,6 +468,10 @@ test.describe('@p0 auxiliary editor windows', () => {
         ),
       ).not.toContainEqual(expect.stringContaining('pick-into-b.txt'))
 
+      await expect
+        .poll(async () => (await focusRequests(electronApp)).some((request) => request.auxiliary))
+        .toBe(true)
+      await grantNativeFocus(child)
       const destination = (await page.evaluate(() => window.__E2E__!.getWorkbenchWindows())).find(
         (candidate) => !candidate.isMain,
       )!
@@ -1033,6 +1041,10 @@ test.describe('@p0 auxiliary editor windows', () => {
       // auxiliary window forward, but still lands there.
       await child.keyboard.press('Control+Shift+E')
       await expect
+        .poll(async () => (await focusRequests(electronApp)).some((request) => !request.auxiliary))
+        .toBe(true)
+      await grantNativeFocus(page)
+      await expect
         .poll(() =>
           page.evaluate(() => window.__E2E__!.getWorkbenchWindows().find((w) => w.isMain)?.active),
         )
@@ -1058,6 +1070,10 @@ test.describe('@p0 auxiliary editor windows', () => {
       // Ctrl+Enter splits inside the auxiliary window, not the main one.
       await clearFocusRequests(electronApp)
       await child.keyboard.press('Control+Shift+E')
+      await expect
+        .poll(async () => (await focusRequests(electronApp)).some((request) => !request.auxiliary))
+        .toBe(true)
+      await grantNativeFocus(page)
       await expect
         .poll(() =>
           page.evaluate(() => window.__E2E__!.getWorkbenchWindows().find((w) => w.isMain)?.active),
@@ -1128,6 +1144,8 @@ test.describe('@p0 auxiliary editor windows', () => {
       await expect(
         page.locator('[role="treeitem"][aria-selected="true"]', { hasText: 'focus-b.txt' }),
       ).toBeVisible()
+      await installFocusProbe(electronApp)
+      await clearFocusRequests(electronApp)
       const pagePromise = electronApp.waitForEvent('window')
       await page.keyboard.press('Alt+Enter')
       const child = (await pagePromise) as Page
@@ -1138,6 +1156,10 @@ test.describe('@p0 auxiliary editor windows', () => {
       await expect.poll(auxUris).toContainEqual(expect.stringContaining('focus-b.txt'))
       expect(await mainUris()).toContainEqual(expect.stringContaining('focus-a.txt'))
       expect(await mainUris()).not.toContainEqual(expect.stringContaining('focus-b.txt'))
+      await expect
+        .poll(async () => (await focusRequests(electronApp)).some((request) => request.auxiliary))
+        .toBe(true)
+      await grantNativeFocus(child)
       await expect.poll(async () => (await windows()).find((w) => !w.isMain)?.active).toBe(true)
 
       // Alt+Tab 回主窗口：焦点切到主 part，打开落点仍是辅助窗口。
@@ -1161,9 +1183,14 @@ test.describe('@p0 auxiliary editor windows', () => {
       await expect(
         page.locator('[role="treeitem"][aria-selected="true"]', { hasText: 'focus-c.txt' }),
       ).toBeVisible()
+      await clearFocusRequests(electronApp)
       await page.keyboard.press('Enter')
       await expect.poll(auxUris).toContainEqual(expect.stringContaining('focus-c.txt'))
       expect(await mainUris()).not.toContainEqual(expect.stringContaining('focus-c.txt'))
+      await expect
+        .poll(async () => (await focusRequests(electronApp)).some((request) => request.auxiliary))
+        .toBe(true)
+      await grantNativeFocus(child)
       await expect.poll(async () => (await windows()).find((w) => !w.isMain)?.active).toBe(true)
 
       await page.evaluate((t) => window.__E2E__!.requestCloseAuxiliaryWindow(t), token)
@@ -1644,6 +1671,7 @@ test.describe('@p0 auxiliary editor windows', () => {
       // locked switcher, Enter hands the field over, and releasing Ctrl then
       // cannot accept the highlighted row.
       const quickInput = new QuickInputPO(child)
+      await installFocusProbe(electronApp)
       await child.keyboard.down('Control')
       await child.keyboard.press('Tab')
       await quickInput.waitForVisible()
@@ -1655,8 +1683,13 @@ test.describe('@p0 auxiliary editor windows', () => {
       const rows = quickInput.dialog.getByRole('option')
       await expect.poll(() => rows.count()).toBe(1)
       await expect(rows.first()).toHaveAttribute('aria-selected', 'true')
+      await clearFocusRequests(electronApp)
       await child.keyboard.press('Enter')
       await quickInput.waitForHidden()
+      await expect
+        .poll(async () => (await focusRequests(electronApp)).some((request) => !request.auxiliary))
+        .toBe(true)
+      await grantNativeFocus(page)
 
       // Regression: focus must land in the late-mounted Monaco of the background
       // tab, not on the group body. The probe's setActiveEditorCursor calls
@@ -1729,6 +1762,7 @@ test.describe('@p0 auxiliary editor windows', () => {
       await expect
         .poll(async () => (await focusRequests(electronApp)).some((request) => !request.auxiliary))
         .toBe(true)
+      await grantNativeFocus(page)
       await workbench.panel.waitForVisible()
       await workbench.panel.waitForActiveTab('workbench.view.terminal')
       await page
@@ -1788,7 +1822,13 @@ test.describe('@p0 auxiliary editor windows', () => {
         )
         .toBe(true)
 
+      await installFocusProbe(electronApp)
+      await clearFocusRequests(electronApp)
       await child.keyboard.press('Control+Shift+E')
+      await expect
+        .poll(async () => (await focusRequests(electronApp)).some((request) => !request.auxiliary))
+        .toBe(true)
+      await grantNativeFocus(page)
 
       // 命令必须显示并聚焦 Explorer（切回主窗口且侧栏仍可见）；旧逻辑会误收起。
       await expect.poll(sidebarPaneVisible).toBe(true)
@@ -2856,7 +2896,12 @@ test.describe('search reveals matches in auxiliary windows', () => {
 
     // Go Back from the auxiliary window must focus the main window's Search view
     // on the row that was opened — not the query input and not an older row.
+    await clearFocusRequests(electronApp)
     await child.keyboard.press('Alt+ArrowLeft')
+    await expect
+      .poll(async () => (await focusRequests(electronApp)).some((request) => !request.auxiliary))
+      .toBe(true)
+    await grantNativeFocus(page)
     await expect
       .poll(async () => {
         const windows = await page.evaluate(() => window.__E2E__!.getWorkbenchWindows())

@@ -15,7 +15,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test, expect } from '../../fixtures/coreTypescriptApp.js'
-import { auxWindows, waitForAuxWindow } from '../../pages/auxiliaryWindow.js'
+import { auxWindows, grantNativeFocus, waitForAuxWindow } from '../../pages/auxiliaryWindow.js'
 
 const CHANNELS = [
   'export interface IRenderChannel {',
@@ -169,7 +169,15 @@ test.describe('@p1 auxiliary window peek escape', () => {
         })
         .toContain('IRenderChannel')
 
-      await waitForAuxWindow(electronApp, workbench, 'workbench.action.moveEditorToNewWindow')
+      const created = await waitForAuxWindow(
+        electronApp,
+        workbench,
+        'workbench.action.moveEditorToNewWindow',
+      )
+      // In real use the new window owns the keyboard; silent E2E suppresses OS
+      // focus, so confirm it explicitly before the reload persists window state.
+      await grantNativeFocus(created)
+      await expect.poll(async () => (await auxWindows(page))[0]?.active ?? false).toBe(true)
       await expect.poll(async () => (await auxWindows(page)).length).toBe(1)
 
       // Reload with the auxiliary window persisted: restore registers it with
@@ -182,6 +190,12 @@ test.describe('@p1 auxiliary window peek escape', () => {
         timeout: 30_000,
       })
       await expect.poll(async () => (await auxWindows(page)).length, { timeout: 15_000 }).toBe(1)
+      // The saved active window asks main for focus; silent E2E never reports
+      // that confirmation back, so grant it here. Until then the active part is
+      // still main's and the restored aux editor is not the active document
+      // mirrored to the extension host.
+      await grantNativeFocus(child)
+      await expect.poll(async () => (await auxWindows(page))[0]?.active ?? false).toBe(true)
 
       // The reload also restarts the extension host, so `waitForRestartRestore`
       // (layout only) can finish before the reference provider is registered.

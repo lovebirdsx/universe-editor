@@ -85,14 +85,26 @@ export async function focusRequests(electronApp: ElectronApplication): Promise<F
 
 /**
  * Playwright enables focus emulation, so `document.hasFocus()` reports true for
- * every page it drives. The main-window focus guard still consults it, so mark
- * the main document unfocused before asserting that a request reaches it.
- * Auxiliary-window requests no longer need this: the focus service always sends
- * them and the main process dedupes with `BrowserWindow.isFocused()`.
+ * every page it drives. Cross-window activation itself now follows native
+ * ownership (main dedupes requests with `BrowserWindow.isFocused()`), but focus
+ * consumers that still read `document.hasFocus()` may need the main document
+ * marked unfocused in these tests.
  */
 export async function markDocumentUnfocused(window: Page): Promise<void> {
   await window.evaluate(() => {
     Document.prototype.hasFocus = () => false
+  })
+}
+
+/**
+ * Simulate the OS granting native focus to a workbench window. Silent E2E
+ * routes focus requests through `showInactive()`, so no native `focus` event
+ * confirms keyboard ownership; tests asserting activation after a request must
+ * grant it explicitly.
+ */
+export async function grantNativeFocus(target: Page): Promise<void> {
+  await target.evaluate(() => {
+    globalThis.dispatchEvent(new Event('focus'))
   })
 }
 

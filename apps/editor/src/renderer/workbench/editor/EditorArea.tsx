@@ -15,6 +15,7 @@ import { useService } from '../useService.js'
 import { usePartContainer } from '../usePartContainer.js'
 import { WelcomeEditor } from './WelcomeEditor.js'
 import { EditorComponentRegistry } from '../../services/editor/EditorComponentRegistry.js'
+import { isWorkbenchDocumentActive } from '../../services/windows/workbenchDocuments.js'
 import { EditorGroupView } from './EditorGroupView.js'
 import type { EditorGroup } from '../../services/editor/EditorGroup.js'
 import styles from './EditorArea.module.css'
@@ -38,6 +39,9 @@ export function EditorArea({
     const el = containerRef.current
     if (!el) return
     const activate = (): void => {
+      // Programmatic focus in a background window still fires focusin; only the
+      // document that owns the keyboard may retarget commands/opens.
+      if (!isWorkbenchDocumentActive(el.ownerDocument)) return
       if (groupsService.activePart === layoutPart && groupsService.openTargetPart === layoutPart) {
         return
       }

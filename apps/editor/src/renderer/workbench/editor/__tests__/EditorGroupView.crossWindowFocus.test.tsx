@@ -47,16 +47,17 @@ function setup() {
   const aux = groups.createAuxiliaryPart({ activate: false })
   const auxGroup = aux.activeGroup as EditorGroup
   auxGroup.openEditor(new FakeEditor('a'))
-  let activePart: IEditorPart = groups.mainPart
-  let auxDocumentFocused = true
+  let activeWindowPart: IEditorPart = groups.mainPart
   const windows = {
     get activeWindow() {
-      return { part: activePart }
+      return { part: activeWindowPart }
     },
+    // Unreliable by design: auxiliary documents in the shared renderer report
+    // hasFocus() === true for every window. The focus decision must ignore it.
     getWindowForPart(part: IEditorPart | number) {
       const id = typeof part === 'number' ? part : part.id
       if (id !== aux.id) return undefined
-      return { part: aux, document: { hasFocus: () => auxDocumentFocused } }
+      return { part: aux, document: { hasFocus: () => false } }
     },
   } as unknown as IWorkbenchWindowServiceType
   const focus = new FakeWindowFocusService()
@@ -76,8 +77,7 @@ function setup() {
     aux,
     auxGroup,
     focus,
-    setActiveWindowPart: (p: IEditorPart) => (activePart = p),
-    setAuxDocumentFocused: (focused: boolean) => (auxDocumentFocused = focused),
+    setActiveWindowPart: (p: IEditorPart) => (activeWindowPart = p),
   }
 }
 
@@ -103,14 +103,13 @@ describe('EditorGroupView cross-window activation focus', () => {
     expect(focus.focusedGroups).toHaveLength(0)
   })
 
-  it('requests window focus when the target document is not focused even if its part became active', () => {
-    const { groups, aux, auxGroup, focus, setActiveWindowPart, setAuxDocumentFocused } = setup()
-    // The open path can move DOM focus into the background window before this
-    // effect runs, so the part is already active while the native window is not.
+  it('uses keyboard ownership, not document.hasFocus(), to decide native focus', () => {
+    const { groups, aux, auxGroup, focus, setActiveWindowPart } = setup()
+    // The mock document reports hasFocus() === false even though the part owns
+    // the keyboard; the ownership projection must win.
     setActiveWindowPart(aux)
-    setAuxDocumentFocused(false)
     act(() => groups.activateGroup(auxGroup))
-    expect(focus.focusedGroups).toEqual([auxGroup])
+    expect(focus.focusedGroups).toHaveLength(0)
   })
 
   it('does not bring a background window forward for a close-driven activation', () => {
