@@ -346,8 +346,10 @@ export class VimDispatcher {
     }
 
     // Editor and terminal own editable DOM by design (Monaco's textarea, the
-    // xterm textarea); everything else yields so an inline search box types.
-    if (kind !== 'editor' && kind !== 'terminal') {
+    // xterm textarea); menus keep virtual focus and have no text input, so a
+    // lingering editor textarea behind an open menu must not steal its keys.
+    // Everything else yields so an inline search box types.
+    if (kind !== 'editor' && kind !== 'terminal' && kind !== 'menu') {
       const activeElement = doc.activeElement
       if (activeElement !== null && isEditableElement(activeElement)) {
         if (debug?.enabled) debug.append(formatVimPassThrough(trace, 'editable target'))

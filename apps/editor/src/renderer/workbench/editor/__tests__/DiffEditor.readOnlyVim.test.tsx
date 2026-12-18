@@ -161,7 +161,7 @@ vi.mock('../vim/attachVim.js', () => ({
 
 vi.mock('../monaco/attachDiffContextMenu.js', { spy: true })
 
-import { cleanup, render } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import {
   ICommandService,
   IConfigurationService,
@@ -355,6 +355,31 @@ describe('DiffEditor read-only Vim', () => {
     expect(openAtCursor).toHaveBeenCalledWith(modified, { lineNumber: 3, column: 5 })
     expect(showContextMenu?.({ line: 3, column: 5 })).toBe(false)
     expect(modified.trigger).not.toHaveBeenCalled()
+  })
+
+  it('renders the Diff context menu through workbench ListMenu and runs the picked entry', async () => {
+    const run = vi.fn()
+    renderDiff(
+      createInput(true),
+      createInstantiationService({ vim: createVimServices() }),
+      createGroup(20),
+    )
+    await waitForAttachment()
+
+    const onOpen = vi.mocked(attachDiffContextMenu).mock.calls.at(-1)![7]
+    act(() =>
+      onOpen({
+        entries: [{ kind: 'item', id: 'copy', label: 'Copy', run }],
+        anchor: { x: 10, y: 20 },
+        keyboard: true,
+        targetDocument: document,
+      }),
+    )
+    const item = screen.getByRole('menuitem', { name: 'Copy' })
+    expect(item.closest('[role="menu"]')).not.toBeNull()
+    fireEvent.click(item)
+    expect(run).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole('menu')).toBeNull()
   })
 
   it('falls back to the modified pane’s native menu for m without an editor group', async () => {

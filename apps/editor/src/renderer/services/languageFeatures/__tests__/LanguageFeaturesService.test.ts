@@ -8,6 +8,9 @@ import { DisposableTracker, setDisposableTracker } from '@universe-editor/platfo
 const registerDocumentSymbolProvider = vi.fn(() => ({ dispose: vi.fn() }))
 const registerDefinitionProvider = vi.fn(() => ({ dispose: vi.fn() }))
 const registerReferenceProvider = vi.fn(() => ({ dispose: vi.fn() }))
+const registerRenameProvider = vi.fn(() => ({ dispose: vi.fn() }))
+const registerDocumentFormattingEditProvider = vi.fn(() => ({ dispose: vi.fn() }))
+const registerDocumentRangeFormattingEditProvider = vi.fn(() => ({ dispose: vi.fn() }))
 
 vi.mock('../../../workbench/editor/monaco/MonacoLoader.js', () => ({
   MonacoLoader: {
@@ -16,6 +19,9 @@ vi.mock('../../../workbench/editor/monaco/MonacoLoader.js', () => ({
         registerDocumentSymbolProvider,
         registerDefinitionProvider,
         registerReferenceProvider,
+        registerRenameProvider,
+        registerDocumentFormattingEditProvider,
+        registerDocumentRangeFormattingEditProvider,
       },
     }),
   },
@@ -73,6 +79,46 @@ describe('LanguageFeaturesService', () => {
     svc.registerReferenceProvider('markdown', fakeProvider)
     expect(registerDefinitionProvider).toHaveBeenCalledTimes(1)
     expect(registerReferenceProvider).toHaveBeenCalledTimes(1)
+    svc.dispose()
+  })
+
+  it('mirrors rename and formatting providers and reports them via has* queries', () => {
+    registerRenameProvider.mockClear()
+    registerDocumentFormattingEditProvider.mockClear()
+    registerDocumentRangeFormattingEditProvider.mockClear()
+    const svc = new LanguageFeaturesService()
+    const symbolEvents = vi.fn()
+    svc.onDidChangeDocumentSymbolProviders(symbolEvents)
+    const providerEvents = vi.fn()
+    svc.onDidChangeProviders(providerEvents)
+    expect(svc.hasRenameProvider('typescript')).toBe(false)
+    expect(svc.hasDocumentFormattingProvider('typescript')).toBe(false)
+    expect(svc.hasDocumentRangeFormattingProvider('typescript')).toBe(false)
+
+    const rename = svc.registerRenameProvider('typescript', fakeProvider)
+    const docFormat = svc.registerDocumentFormattingEditProvider('typescript', fakeProvider)
+    const rangeFormat = svc.registerDocumentRangeFormattingEditProvider('typescript', fakeProvider)
+    expect(registerRenameProvider).toHaveBeenCalledWith('typescript', fakeProvider)
+    expect(registerDocumentFormattingEditProvider).toHaveBeenCalledWith('typescript', fakeProvider)
+    expect(registerDocumentRangeFormattingEditProvider).toHaveBeenCalledWith(
+      'typescript',
+      fakeProvider,
+    )
+    expect(svc.hasRenameProvider('typescript')).toBe(true)
+    expect(svc.hasDocumentFormattingProvider('typescript')).toBe(true)
+    expect(svc.hasDocumentRangeFormattingProvider('typescript')).toBe(true)
+    expect(svc.hasRenameProvider('plaintext')).toBe(false)
+    expect(symbolEvents).not.toHaveBeenCalled()
+    expect(providerEvents).toHaveBeenCalledTimes(3)
+
+    rename.dispose()
+    docFormat.dispose()
+    rangeFormat.dispose()
+    expect(svc.hasRenameProvider('typescript')).toBe(false)
+    expect(svc.hasDocumentFormattingProvider('typescript')).toBe(false)
+    expect(svc.hasDocumentRangeFormattingProvider('typescript')).toBe(false)
+    expect(symbolEvents).not.toHaveBeenCalled()
+    expect(providerEvents).toHaveBeenCalledTimes(6)
     svc.dispose()
   })
 

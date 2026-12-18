@@ -746,6 +746,8 @@ export function FileEditor({ input }: { input: IEditorInput }) {
           keyboard={contextMenu.keyboard}
           commandService={commandService}
           contextKeyService={contextKeyService}
+          input={fileInput}
+          groupId={group?.id}
           targetDocument={containerRef.current?.ownerDocument}
           onClose={() => {
             setContextMenu(null)

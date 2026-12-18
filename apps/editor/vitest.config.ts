@@ -29,6 +29,8 @@ const hoverStub = fileURLToPath(new URL('./test-stubs/monaco-hover.ts', import.m
 const rendererDomTests = [
   'src/renderer/workbench/editor/monaco/__tests__/overrideServicesInit.test.ts',
   'src/renderer/workbench/editor/monaco/__tests__/contextKeyServiceMultiWindow.test.ts',
+  'src/renderer/workbench/editor/monaco/__tests__/attachEditorContextMenu.test.ts',
+  'src/renderer/workbench/editor/monaco/__tests__/attachDiffContextMenu.test.ts',
   'src/renderer/workbench/panel/terminal/__tests__/terminalClipboard.test.ts',
   'src/renderer/actions/__tests__/agentActions.test.ts',
   'src/renderer/actions/__tests__/agentPromptActions.test.ts',

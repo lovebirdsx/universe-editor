@@ -3,8 +3,9 @@
  *
  *  FileEditor replaced Monaco's native menu with the MenuRegistry-driven one, so
  *  `m` must raise the same menu Shift+F10 does: under the Normal caret, and for
- *  a Visual selection with the selection-only entries. Diff / Output keep the
- *  native menu, which can only anchor at the cursor.
+ *  a Visual selection with the selection-only entries. Diff / Output also render
+ *  their context menu through workbench ListMenu, so Vim navigation works there
+ *  too.
  *--------------------------------------------------------------------------------------------*/
 
 import { writeFileSync } from 'node:fs'
@@ -32,6 +33,7 @@ test.describe('@p1 vim editor context menu', () => {
     await page.evaluate(() => window.__E2E__!.setActiveEditorCursor(1, 1))
 
     const menu = page.getByRole('menu')
+    const active = page.locator('[role="menuitem"][data-active]')
 
     await test.step('Normal m opens at the caret without selection entries', async () => {
       await page.keyboard.press('m')
@@ -40,12 +42,32 @@ test.describe('@p1 vim editor context menu', () => {
       await expect(page.getByRole('menuitem', { name: SORT_ASC })).toHaveCount(0)
       // Keyboard-raised: the first row is active and the editor keeps text focus
       // while the menu only paints virtual focus.
-      await expect(page.locator('[role="menuitem"][data-active]')).toHaveCount(1)
+      await expect(active).toHaveCount(1)
       await expect.poll(() => workbench.getContextKey<boolean>('editorTextFocus')).toBe(true)
+    })
 
-      await page.keyboard.press('Escape')
+    await test.step('j/k, gg/G, p and Esc drive the menu without editing the buffer', async () => {
+      const first = await active.textContent()
+      await page.keyboard.press('j')
+      await expect.poll(() => active.textContent()).not.toBe(first)
+      await page.keyboard.press('k')
+      await expect.poll(() => active.textContent()).toBe(first)
+      await page.keyboard.press('G')
+      await expect(active).toContainText(MENU_LABEL)
+      await page.keyboard.press('g')
+      await page.keyboard.press('g')
+      await expect.poll(() => active.textContent()).toBe(first)
+      await expect.poll(() => text(page)).toBe(BODY)
+
+      await page.keyboard.press('G')
+      await page.keyboard.press('p')
       await expect(menu).toHaveCount(0)
+      await workbench.quickInput.waitForVisible()
+      await expect.poll(() => text(page)).toBe(BODY)
+      await page.keyboard.press('Escape')
+      await workbench.quickInput.waitForHidden()
       await expect.poll(() => statusText(page)).toBe('NORMAL')
+      await expect.poll(() => workbench.getContextKey<boolean>('editorTextFocus')).toBe(true)
     })
 
     await test.step('Visual m keeps V-LINE and offers selection commands', async () => {
@@ -78,7 +100,10 @@ test.describe('@p1 vim editor context menu', () => {
     })
   })
 
-  test('m opens Monaco’s native menu in diff and Output editors', async ({ page, workbench }) => {
+  test('m opens the workbench menu with Vim navigation in diff and Output editors', async ({
+    page,
+    workbench,
+  }) => {
     test.slow()
     await workbench.waitForRestored()
     await workbench.waitForBootstrapFocusSettled()
@@ -91,7 +116,25 @@ test.describe('@p1 vim editor context menu', () => {
     await workbench.openWorkspace(dir)
     await setVimEnabled(page, true)
 
-    const nativeMenu = page.locator('.context-view .monaco-menu')
+    const menu = page.getByRole('menu')
+    const active = page.locator('[role="menuitem"][data-active]')
+
+    const expectMenuNavigates = async (): Promise<void> => {
+      await expect(menu).toBeVisible({ timeout: 10_000 })
+      await expect(menu.getByRole('menuitem', { name: /^Copy\b|复制/ }).first()).toBeVisible()
+      const first = await active.textContent()
+      await page.keyboard.press('j')
+      await expect.poll(() => active.textContent()).not.toBe(first)
+      await page.keyboard.press('k')
+      await expect.poll(() => active.textContent()).toBe(first)
+      await page.keyboard.press('G')
+      await expect.poll(() => active.textContent()).not.toBe(first)
+      await page.keyboard.press('g')
+      await page.keyboard.press('g')
+      await expect.poll(() => active.textContent()).toBe(first)
+      await page.keyboard.press('Escape')
+      await expect(menu).toHaveCount(0)
+    }
 
     await test.step('diff modified pane', async () => {
       await workbench.runCommand('_workbench.openDiff', {
@@ -110,8 +153,10 @@ test.describe('@p1 vim editor context menu', () => {
         .toBeTruthy()
 
       await page.keyboard.press('m')
-      await expect(nativeMenu).toBeVisible({ timeout: 10_000 })
-      await page.keyboard.press('Escape')
+      await expectMenuNavigates()
+      expect((await page.evaluate(() => window.__E2E__!.getActiveDiffContent()))?.modified).toBe(
+        'alpha\ngamma\n',
+      )
     })
 
     await test.step('Output editor', async () => {
@@ -137,8 +182,7 @@ test.describe('@p1 vim editor context menu', () => {
         .toBe(true)
 
       await page.keyboard.press('m')
-      await expect(nativeMenu).toBeVisible({ timeout: 10_000 })
-      await page.keyboard.press('Escape')
+      await expectMenuNavigates()
     })
   })
 })

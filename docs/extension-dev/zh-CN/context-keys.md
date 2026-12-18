@@ -66,7 +66,7 @@
 | `editorLangId` | 字符串,活动编辑器语言(Monaco parity) |
 | `editorReadonly` | 布尔,活动编辑器只读 |
 | `editorColumnSelection` | 布尔,编辑器列选择模式 |
-| `editorHasDefinitionProvider` / `editorHasImplementationProvider` / `editorHasReferenceProvider` | 布尔,该语言是否注册了对应 provider |
+| `editorHasDefinitionProvider` / `editorHasDeclarationProvider` / `editorHasTypeDefinitionProvider` / `editorHasImplementationProvider` / `editorHasReferenceProvider` / `editorHasRenameProvider` / `editorHasDocumentFormattingProvider` / `editorHasDocumentSelectionFormattingProvider` | 布尔,该语言是否注册了对应 provider |
 
 ### 编辑器组
 

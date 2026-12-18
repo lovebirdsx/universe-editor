@@ -101,7 +101,7 @@ test.describe('@p1 output context menu', () => {
       }
     })
     await outputLines.click({ button: 'right', position })
-    await expect(page.locator('.context-view .monaco-menu')).toBeVisible({ timeout: 10_000 })
+    await expect(page.getByRole('menu')).toBeVisible({ timeout: 10_000 })
     expect(disposedErrors).toEqual([])
 
     await page.keyboard.press('Escape')

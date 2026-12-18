@@ -47,6 +47,7 @@ import {
   type ServicesAccessor,
 } from '@universe-editor/platform'
 import { FileEditorRegistry } from '../../../services/editor/FileEditorRegistry.js'
+import { isEditorActionTarget, isLiveEditorActionTarget } from './editorActionTarget.js'
 import { MONACO_COMPAT_KEYBINDINGS } from './monacoCompatKeybindings.js'
 import {
   registerMonacoCommandKeybindings,
@@ -137,6 +138,23 @@ export function getAllMonacoDefaultKeybindings(): ReadonlyMap<string, DecodedKey
   return _defaults
 }
 
+const mirroredCommandCounts = new Map<string, number>()
+
+export function isMirroredMonacoCommand(commandId: string): boolean {
+  return mirroredCommandCounts.has(commandId)
+}
+
+function trackMirroredCommand(commandId: string): IDisposable {
+  mirroredCommandCounts.set(commandId, (mirroredCommandCounts.get(commandId) ?? 0) + 1)
+  return {
+    dispose() {
+      const next = (mirroredCommandCounts.get(commandId) ?? 0) - 1
+      if (next <= 0) mirroredCommandCounts.delete(commandId)
+      else mirroredCommandCounts.set(commandId, next)
+    },
+  }
+}
+
 /** Convert one decoded chord stroke into the registry key-space string. */
 function strokeToRegistryKey(stroke: string): string {
   return decodedToRegistryKeyString({ key: stroke })
@@ -180,7 +198,23 @@ function nlsLookup(key: string, fallback: string): string {
 
 function makeHandler(commandId: string) {
   return (accessor: ServicesAccessor, ...args: unknown[]): void => {
+    const first = args[0]
     const groups = accessor.get(IEditorGroupsService)
+    if (isEditorActionTarget(first)) {
+      const group =
+        groups.activeGroup.id === first.groupId
+          ? groups.activeGroup
+          : groups.getGroup(first.groupId)
+      if (
+        !isLiveEditorActionTarget(first, group, (input, groupId) =>
+          FileEditorRegistry.get(input, groupId),
+        )
+      )
+        return
+      first.editor.focus()
+      first.editor.trigger('', commandId, args[1] ?? {})
+      return
+    }
     const activeInput = groups.activeGroup.activeEditor
     // Capability-based, not instanceof FileEditorInput: untitled buffers (and any
     // other text input mounted through FileEditor) register here too, and Monaco
@@ -201,7 +235,7 @@ function makeHandler(commandId: string) {
     // open it (Go to Line / Go to Symbol) throw without a focused editor.
     // Focus the target editor first, same as gotoLocationActions does.
     editor.focus()
-    editor.trigger('', commandId, args[0] ?? {})
+    editor.trigger('', commandId, first ?? {})
   }
 }
 
@@ -401,6 +435,7 @@ export function bridgeMonacoActionsForTests(
         metadata: { description: action.label, category: 'Editor' },
         handler: makeHandler(action.id),
       }),
+      trackMirroredCommand(action.id),
     )
 
     recordDefaults(
@@ -420,6 +455,7 @@ export function bridgeMonacoActionsForTests(
         metadata: { description: label, category: 'Editor' },
         handler: makeHandler(core.id),
       }),
+      trackMirroredCommand(core.id),
     )
     recordDefaults(core.id, coreKeybindingsOf(core, platform))
   }

@@ -61,6 +61,11 @@ export interface ContextMenuProps {
    */
   renderIcon?: (icon: string | undefined) => ReactNode
   /**
+   * Resolves the right-aligned keybinding hint for an item from its command id.
+   * Omit to render no hints.
+   */
+  resolveHint?: (commandId: string) => string | undefined
+  /**
    * Highlights the first row on open, so a menu the user raised with the
    * ContextMenu key is immediately drivable by Enter (VSCode parity). Left off
    * for mouse-opened menus, where an unsolicited highlight reads as a pending
@@ -109,6 +114,7 @@ export function ContextMenu({
   contextKeyService,
   groupFilter,
   renderIcon,
+  resolveHint,
   autoFocusFirst = false,
   memory,
   contextTag,
@@ -162,11 +168,13 @@ export function ContextMenu({
         } else {
           const cmd = CommandsRegistry.getCommand(entry.command)
           const commandId = entry.command
+          const hint = resolveHint?.(commandId)
           row = {
             kind: 'item',
             id: commandId,
             label: entry.title ?? cmd?.metadata?.description ?? commandId,
             icon: entry.icon,
+            ...(hint !== undefined ? { hint } : {}),
             run: () => runCommand(commandId),
           }
         }
@@ -182,7 +190,7 @@ export function ContextMenu({
     }
 
     return build(menuId, new Set([menuId]), true)
-  }, [menuId, contextKeyService, groupFilter, runCommand])
+  }, [menuId, contextKeyService, groupFilter, runCommand, resolveHint])
 
   const uid = useId()
   const hasRows = rows.length > 0

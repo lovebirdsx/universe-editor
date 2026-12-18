@@ -24,9 +24,12 @@ import {
   type SwarmCommentDto,
 } from '@universe-editor/extensions-common'
 import { useOptionalService, useService } from '../useService.js'
+import { ListMenu } from '@universe-editor/workbench-ui'
+import { renderMenuIcon } from '../icons/menuIcon.js'
 import type { monaco } from '../editor/monaco/MonacoLoader.js'
 import { MonacoLoader } from '../editor/monaco/MonacoLoader.js'
 import { attachDiffContextMenu } from '../editor/monaco/attachDiffContextMenu.js'
+import type { EditorContextMenuState } from '../editor/monaco/attachEditorContextMenu.js'
 import { attachVim, type VimAttachment } from '../editor/vim/attachVim.js'
 import { openNativeEditorContextMenu } from '../editor/vim/nativeContextMenu.js'
 import { editorVimSurfaceKey } from '../editor/vim/vimSurfaceKeys.js'
@@ -83,6 +86,7 @@ export function SwarmDiffEditor({ input }: { input: IEditorInput }) {
   const modifiedModelRef = useRef<monaco.editor.ITextModel | null>(null)
   const controllerRef = useRef<SwarmInlineCommentController | null>(null)
   const [monacoNs, setMonacoNs] = useState<typeof monaco | null>(null)
+  const [contextMenuState, setContextMenuState] = useState<EditorContextMenuState | null>(null)
   const [inlineCommentsEnabled, setInlineCommentsEnabled] = useState(
     () => configService.get<boolean>(INLINE_COMMENTS_CONFIG_KEY) ?? false,
   )
@@ -257,6 +261,7 @@ export function SwarmDiffEditor({ input }: { input: IEditorInput }) {
           monacoNs,
           commands,
           contextKeyService,
+          setContextMenuState,
         )
       : undefined
 
@@ -388,6 +393,16 @@ export function SwarmDiffEditor({ input }: { input: IEditorInput }) {
   return (
     <div className={styles['diffEditor']} data-testid="swarm-diff-editor">
       <div ref={containerRef} className={styles['monacoContainer']} />
+      {contextMenuState && (
+        <ListMenu
+          items={contextMenuState.entries}
+          anchor={contextMenuState.anchor}
+          autoFocusFirst={contextMenuState.keyboard}
+          renderIcon={renderMenuIcon}
+          targetDocument={contextMenuState.targetDocument}
+          onClose={() => setContextMenuState(null)}
+        />
+      )}
     </div>
   )
 }

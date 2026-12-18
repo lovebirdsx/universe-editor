@@ -1439,4 +1439,22 @@ describe('ContextMenu submenus', () => {
       expect(screen.getByTestId('context-menu-submenu').style.visibility).toBe('')
     })
   })
+
+  it('renders hints resolved from command ids', () => {
+    const root = asMenuId('test.hint.root')
+    track(MenuRegistry.addMenuItem(root, { command: 'copy.cmd', title: 'Copy' }))
+    track(MenuRegistry.addMenuItem(root, { command: 'plain.cmd', title: 'Plain' }))
+
+    render(
+      <ContextMenu
+        menuId={root}
+        anchor={{ x: 0, y: 0 }}
+        commandService={makeCommandService([])}
+        resolveHint={(commandId) => (commandId === 'copy.cmd' ? 'Ctrl+C' : undefined)}
+        onClose={vi.fn()}
+      />,
+    )
+
+    expect(screen.getByText('Ctrl+C')).toBeDefined()
+  })
 })

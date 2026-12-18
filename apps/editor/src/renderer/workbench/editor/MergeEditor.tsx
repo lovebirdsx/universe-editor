@@ -19,9 +19,16 @@ import {
   type IEditorInput,
 } from '@universe-editor/platform'
 import { useService } from '../useService.js'
+import { ListMenu } from '@universe-editor/workbench-ui'
 import type { monaco } from './monaco/MonacoLoader.js'
 import { MonacoLoader } from './monaco/MonacoLoader.js'
 import { createWorkbenchEditor } from './monaco/workbenchEditorFactory.js'
+import {
+  attachEditorContextMenu,
+  buildKeepMonacoContextMenuEntries,
+  type EditorContextMenuState,
+} from './monaco/attachEditorContextMenu.js'
+import { renderMenuIcon } from '../icons/menuIcon.js'
 import { languageForResource } from '../files/resourceLanguage.js'
 import { MergeEditorInput } from '../../services/editor/MergeEditorInput.js'
 import { MergeEditorRegistry } from '../../services/editor/MergeEditorRegistry.js'
@@ -48,6 +55,7 @@ export function MergeEditor({ input }: { input: IEditorInput }) {
   const resultRef = useRef<HTMLDivElement | null>(null)
   const [monacoNs, setMonacoNs] = useState<typeof monaco | null>(null)
   const [unresolved, setUnresolved] = useState(0)
+  const [contextMenuState, setContextMenuState] = useState<EditorContextMenuState | null>(null)
 
   useEffect(() => {
     let cancelled = false
@@ -124,6 +132,30 @@ export function MergeEditor({ input }: { input: IEditorInput }) {
       MonacoLoader.trackEditorDispose(resultEditor),
     ]
 
+    const attachMenu = (
+      container: HTMLElement,
+      editors: () => readonly monaco.editor.ICodeEditor[],
+    ) =>
+      attachEditorContextMenu({
+        container,
+        ns: monacoNs,
+        editors,
+        build: buildKeepMonacoContextMenuEntries,
+        show: setContextMenuState,
+        close: () => setContextMenuState(null),
+      })
+    const contextMenus = [
+      attachMenu(currentRef.current!, () => [
+        currentDiff.getOriginalEditor(),
+        currentDiff.getModifiedEditor(),
+      ]),
+      attachMenu(incomingRef.current!, () => [
+        incomingDiff.getOriginalEditor(),
+        incomingDiff.getModifiedEditor(),
+      ]),
+      attachMenu(resultRef.current!, () => [resultEditor]),
+    ]
+
     // Bridge the editable Result pane's text focus → global `editorTextFocus`,
     // like FileEditor. With editContext: true (Monaco 0.55 default) the focus
     // host is not DOM-editable, so the global keybinding handler relies on this
@@ -156,6 +188,8 @@ export function MergeEditor({ input }: { input: IEditorInput }) {
       textBlurSub.dispose()
       controller.dispose()
       MergeEditorRegistry.unregister(mergeInput, resultEditor)
+      for (const menu of contextMenus) menu.dispose()
+      setContextMenuState(null)
       for (const g of hoverGuards) g.dispose()
       currentDiff.dispose()
       incomingDiff.dispose()
@@ -222,6 +256,16 @@ export function MergeEditor({ input }: { input: IEditorInput }) {
         <div className={styles['paneTitle']}>{localize('mergeEditor.result', 'Result')}</div>
         <div ref={resultRef} className={styles['paneBody']} />
       </div>
+      {contextMenuState && (
+        <ListMenu
+          items={contextMenuState.entries}
+          anchor={contextMenuState.anchor}
+          autoFocusFirst={contextMenuState.keyboard}
+          renderIcon={renderMenuIcon}
+          targetDocument={contextMenuState.targetDocument}
+          onClose={() => setContextMenuState(null)}
+        />
+      )}
     </div>
   )
 }

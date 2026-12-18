@@ -1,4 +1,4 @@
-import { act, cleanup, render } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { monaco } from '../../editor/monaco/MonacoLoader.js'
 
@@ -550,6 +550,32 @@ describe('SwarmDiffEditor', () => {
     const modified = editor.getModifiedEditor() as { trigger: ReturnType<typeof vi.fn> }
     expect(openAtCursor).toHaveBeenCalledWith(modified, { lineNumber: 4, column: 2 })
     expect(modified.trigger).not.toHaveBeenCalled()
+  })
+
+  it('renders the snapshot context menu through workbench ListMenu', async () => {
+    const run = vi.fn()
+    render(
+      <ServicesContext.Provider value={createInstantiationService({ vim: createVimServices() })}>
+        <EditorGroupContext.Provider value={createGroup(21) as never}>
+          <SwarmDiffEditor input={createInput()} />
+        </EditorGroupContext.Provider>
+      </ServicesContext.Provider>,
+    )
+    await waitForDiffEditor()
+
+    const onOpen = vi.mocked(attachDiffContextMenu).mock.calls.at(-1)![7]
+    act(() =>
+      onOpen({
+        entries: [{ kind: 'item', id: 'copy', label: 'Copy', run }],
+        anchor: { x: 10, y: 20 },
+        keyboard: true,
+        targetDocument: document,
+      }),
+    )
+    const item = screen.getByRole('menuitem', { name: 'Copy' })
+    fireEvent.click(item)
+    expect(run).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole('menu')).toBeNull()
   })
 
   it('keeps Vim symbol navigation off depot snapshots while routing change navigation', async () => {

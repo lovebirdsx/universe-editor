@@ -38,6 +38,8 @@ export interface OutputVimControllerOptions {
    * this to release its follow-tail lock before the next append arrives.
    */
   readonly onViewportScroll?: () => void
+  /** Opens the host workbench menu; false falls back to Monaco's native menu. */
+  readonly showContextMenu?: () => boolean
 }
 
 export function createOutputVimController(
@@ -113,6 +115,7 @@ export function createOutputVimController(
       }
       case 'context-menu':
         try {
+          if (options.showContextMenu?.() === true) return
           editor.trigger('vim', 'editor.action.showContextMenu', null)
         } catch (error) {
           console.error('[vim] output context menu failed', error)

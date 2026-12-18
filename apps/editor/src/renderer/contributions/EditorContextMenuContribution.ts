@@ -20,11 +20,42 @@ import {
   AddSelectionToExistingAgentChatAction,
   AddSelectionToNewAgentChatAction,
 } from '../actions/agentContextActions.js'
+import { NAVIGATION_COMMANDS } from '../actions/gotoLocationActions.js'
 import { ShowCommandsAction } from '../actions/layoutActions.js'
+
+const NAVIGATION_ICONS = new Map<string, string>([
+  ['editor.action.revealDefinition', 'go-to-definition'],
+  ['editor.action.revealDefinitionAside', 'open-preview-side'],
+  ['editor.action.peekDefinition', 'open-preview'],
+  ['editor.action.revealDeclaration', 'symbol-interface'],
+  ['editor.action.peekDeclaration', 'open-preview'],
+  ['editor.action.goToTypeDefinition', 'type-hierarchy'],
+  ['editor.action.peekTypeDefinition', 'open-preview'],
+  ['editor.action.goToImplementation', 'symbol-method'],
+  ['editor.action.peekImplementation', 'open-preview'],
+  ['editor.action.goToReferences', 'references'],
+  ['editor.action.referenceSearch.trigger', 'open-preview'],
+])
+
+const NAVIGATION_BLOCKED_SCHEMES =
+  "resourceScheme != 'text-snapshot' && resourceScheme != 'schema-viewer'"
 
 export class EditorContextMenuContribution extends Disposable implements IWorkbenchContribution {
   constructor() {
     super()
+
+    NAVIGATION_COMMANDS.forEach((def, index) => {
+      this._register(
+        MenuRegistry.addMenuItem(MenuId.EditorContext, {
+          command: def.id,
+          icon: NAVIGATION_ICONS.get(def.id) ?? 'go-to-definition',
+          title: def.title.value,
+          when: `${def.provider} && ${NAVIGATION_BLOCKED_SCHEMES}`,
+          group: '0_navigation',
+          order: index + 1,
+        }),
+      )
+    })
 
     this._register(
       MenuRegistry.addMenuItem(MenuId.EditorContext, {
@@ -81,6 +112,37 @@ export class EditorContextMenuContribution extends Disposable implements IWorkbe
         when: 'editorHasSelection && !editorReadonly',
         group: '2_sort',
         order: 2,
+      }),
+    )
+
+    this._register(
+      MenuRegistry.addMenuItem(MenuId.EditorContext, {
+        command: 'editor.action.rename',
+        icon: 'edit',
+        title: localize('action.renameSymbol.title', 'Rename Symbol'),
+        when: '!editorReadonly && editorHasRenameProvider',
+        group: '3_modification',
+        order: 1,
+      }),
+    )
+    this._register(
+      MenuRegistry.addMenuItem(MenuId.EditorContext, {
+        command: 'editor.action.formatDocument',
+        icon: 'wand',
+        title: localize('action.formatDocument.title', 'Format Document'),
+        when: '!editorReadonly && editorHasDocumentFormattingProvider',
+        group: '3_modification',
+        order: 2,
+      }),
+    )
+    this._register(
+      MenuRegistry.addMenuItem(MenuId.EditorContext, {
+        command: 'editor.action.formatSelection',
+        icon: 'wand',
+        title: localize('action.formatSelection.title', 'Format Selection'),
+        when: '!editorReadonly && editorHasSelection && editorHasDocumentSelectionFormattingProvider',
+        group: '3_modification',
+        order: 3,
       }),
     )
 

@@ -18,8 +18,18 @@
  *  outside the viewport the editor scrolls it to the centre first (revealRange).
  *--------------------------------------------------------------------------------------------*/
 
+import { createElement } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
 import { Disposable, DisposableStore, localize } from '@universe-editor/platform'
+import { ListMenu } from '@universe-editor/workbench-ui'
 import { MonacoLoader, type monaco } from '../../editor/monaco/MonacoLoader.js'
+import {
+  attachEditorContextMenu,
+  buildKeepMonacoContextMenuEntries,
+  type EditorContextMenuAttachment,
+  type EditorContextMenuState,
+} from '../../editor/monaco/attachEditorContextMenu.js'
+import { renderMenuIcon } from '../../icons/menuIcon.js'
 import type { DirtyDiffRegion } from '../../../contributions/dirtyDiff.js'
 
 export interface InlineDirtyDiffCallbacks {
@@ -56,6 +66,9 @@ export class InlineDirtyDiffController extends Disposable {
   private _headText = ''
   /** Current panel height in text lines (header included); drag-resizable. */
   private _heightInLines = 0
+  private _menuAttachment: EditorContextMenuAttachment | undefined
+  private _menuHost: HTMLElement | undefined
+  private _menuRoot: Root | undefined
   private readonly _sessionStore = this._register(new DisposableStore())
 
   constructor(
@@ -230,6 +243,14 @@ export class InlineDirtyDiffController extends Disposable {
     this._diffEditor = diffEditor
     this._sessionStore.add(MonacoLoader.trackEditorDispose(diffEditor))
     diffEditor.setModel({ original, modified })
+    this._menuAttachment = attachEditorContextMenu({
+      container: body,
+      ns: m,
+      editors: () => [diffEditor.getOriginalEditor(), diffEditor.getModifiedEditor()],
+      build: buildKeepMonacoContextMenuEntries,
+      show: (state) => this._showContextMenu(state),
+      close: () => this._closeContextMenu(),
+    })
     this._layoutDiff(panelHeight)
 
     // The diff is computed asynchronously; reveal the change once it lands so a
@@ -446,7 +467,42 @@ export class InlineDirtyDiffController extends Disposable {
     return handle
   }
 
+  private _showContextMenu(state: EditorContextMenuState): void {
+    this._closeContextMenu()
+    const host = state.targetDocument.createElement('div')
+    state.targetDocument.body.appendChild(host)
+    const root = createRoot(host)
+    this._menuHost = host
+    this._menuRoot = root
+    root.render(
+      createElement(ListMenu, {
+        items: state.entries,
+        anchor: state.anchor,
+        autoFocusFirst: state.keyboard,
+        renderIcon: renderMenuIcon,
+        targetDocument: state.targetDocument,
+        onClose: () => this._closeContextMenu(),
+      }),
+    )
+  }
+
+  private _closeContextMenu(): void {
+    const root = this._menuRoot
+    const host = this._menuHost
+    this._menuRoot = undefined
+    this._menuHost = undefined
+    if (!root && !host) return
+    if (root) {
+      root.render(null)
+      queueMicrotask(() => root.unmount())
+    }
+    if (host) queueMicrotask(() => host.remove())
+  }
+
   private _teardown(): void {
+    this._menuAttachment?.dispose()
+    this._menuAttachment = undefined
+    this._closeContextMenu()
     if (this._diffEditor) {
       this._diffEditor.setModel(null)
       this._diffEditor.dispose()

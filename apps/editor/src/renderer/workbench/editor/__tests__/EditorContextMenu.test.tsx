@@ -3,16 +3,20 @@
  *  clicked editor and passes the document URI as the first command arg.
  *--------------------------------------------------------------------------------------------*/
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import {
   CommandsRegistry,
   ContextKeyService,
+  KeybindingsRegistry,
   MenuId,
   MenuRegistry,
   URI,
+  type EditorInput,
   type ICommandService,
 } from '@universe-editor/platform'
+import { initializeEditorKeybindingContext } from '../monaco/editorKeybindingContext.js'
+import { bridgeMonacoActionsForTests } from '../monaco/monacoActionsBridge.js'
 import type { monaco } from '../monaco/MonacoLoader.js'
 import { EditorContextMenu } from '../EditorContextMenu.js'
 
@@ -45,6 +49,10 @@ function fakeEditor(
 }
 
 afterEach(() => cleanup())
+
+beforeAll(async () => {
+  await initializeEditorKeybindingContext()
+})
 
 describe('EditorContextMenu', () => {
   it('passes the document URI as the first arg and executes on click', () => {
@@ -269,6 +277,254 @@ describe('EditorContextMenu', () => {
       render(<EditorContextMenu {...props} keyboard={true} />)
       expect(active()?.textContent).toBe('First')
     } finally {
+      contextKeyService.dispose()
+      menu.dispose()
+      cmd.dispose()
+    }
+  })
+
+  it('reads language provider keys from the clicked pane context over the root fallback', () => {
+    const cmdId = 'test.editorContext.paneProvider'
+    const cmd = CommandsRegistry.registerCommand(cmdId, () => {}, { description: 'Provider' })
+    const menu = MenuRegistry.addMenuItem(MenuId.EditorContext, {
+      command: cmdId,
+      title: 'Provider Only',
+      when: 'editorHasRenameProvider',
+    })
+    const contextKeyService = new ContextKeyService()
+    contextKeyService.set('editorHasRenameProvider', false)
+    const makeEditor = (paneValue: boolean | undefined) =>
+      ({
+        getSelection: () => ({ isEmpty: () => false }),
+        getSelections: () => [{ isEmpty: () => false }],
+        getModel: () => ({ getLanguageId: () => 'typescript' }),
+        invokeWithinContext: (fn: (accessor: { get(id: unknown): unknown }) => unknown) =>
+          fn({
+            get: () => ({
+              getContextKeyValue: (key: string) =>
+                key === 'editorHasRenameProvider' ? paneValue : undefined,
+              getContext: () => ({ getValue: () => false }),
+              onDidChangeContext: () => ({ dispose: () => {} }),
+            }),
+          }),
+      }) as unknown as monaco.editor.IStandaloneCodeEditor
+
+    try {
+      const commandService = new FakeCommandService()
+      const renderWith = (editor: monaco.editor.IStandaloneCodeEditor) =>
+        render(
+          <EditorContextMenu
+            x={0}
+            y={0}
+            resource={URI.file('/ws/src/main.ts')}
+            editor={editor}
+            isReadonly={false}
+            keyboard={false}
+            commandService={commandService as unknown as ICommandService}
+            contextKeyService={contextKeyService}
+            onClose={() => {}}
+          />,
+        )
+
+      const enabled = renderWith(makeEditor(true))
+      expect(screen.getByText('Provider Only')).toBeDefined()
+      enabled.unmount()
+      // Pane context wins even when the root context says true.
+      contextKeyService.set('editorHasRenameProvider', true)
+      const disabledByPane = renderWith(makeEditor(false))
+      expect(screen.queryByText('Provider Only')).toBeNull()
+      disabledByPane.unmount()
+      // An explicit pane context treats an unset key as no provider.
+      const paneUnset = renderWith(makeEditor(undefined))
+      expect(screen.queryByText('Provider Only')).toBeNull()
+      paneUnset.unmount()
+      // Without any pane context the root key is the fallback.
+      const rootFallback = renderWith(fakeEditor({ langId: 'typescript' }))
+      expect(screen.getByText('Provider Only')).toBeDefined()
+      rootFallback.unmount()
+      contextKeyService.set('editorHasRenameProvider', false)
+      const rootDisabled = renderWith(fakeEditor({ langId: 'typescript' }))
+      expect(screen.queryByText('Provider Only')).toBeNull()
+      rootDisabled.unmount()
+    } finally {
+      contextKeyService.dispose()
+      menu.dispose()
+      cmd.dispose()
+    }
+  })
+
+  it('routes navigation and mirrored commands to the clicked editor target', () => {
+    const mirroredId = 'editor.action.testMirroredMenuCommand'
+    const mirrored = bridgeMonacoActionsForTests(
+      { getEditorActions: () => [{ id: mirroredId, label: 'Mirrored' }] },
+      [],
+      'linux',
+      [],
+    )
+    const navId = 'editor.action.revealDefinition'
+    const menu = MenuRegistry.addMenuItem(MenuId.EditorContext, {
+      command: navId,
+      title: 'Go to Definition',
+    })
+    const menuMirrored = MenuRegistry.addMenuItem(MenuId.EditorContext, {
+      command: mirroredId,
+      title: 'Mirrored Action',
+    })
+    const contextKeyService = new ContextKeyService()
+
+    try {
+      const commandService = new FakeCommandService()
+      const model = {
+        getLanguageId: () => 'typescript',
+        isDisposed: () => false,
+      }
+      const editor = {
+        getSelection: () => ({ isEmpty: () => false }),
+        getSelections: () => [{ isEmpty: () => false }],
+        getModel: () => model,
+      } as unknown as monaco.editor.IStandaloneCodeEditor
+      const input = {} as EditorInput
+      const resource = URI.file('/ws/src/main.ts')
+
+      const view = render(
+        <EditorContextMenu
+          x={0}
+          y={0}
+          resource={resource}
+          editor={editor}
+          isReadonly={false}
+          keyboard={false}
+          commandService={commandService as unknown as ICommandService}
+          contextKeyService={contextKeyService}
+          input={input}
+          groupId={4}
+          onClose={() => {}}
+        />,
+      )
+      fireEvent.click(screen.getByText('Go to Definition'))
+      const target = commandService.calls.at(-1)?.args[0] as {
+        input?: unknown
+        groupId?: number
+        editor?: unknown
+        model?: unknown
+      }
+      expect(target).toEqual({ input, groupId: 4, editor, model })
+
+      fireEvent.click(screen.getByText('Mirrored Action'))
+      expect(commandService.calls.at(-1)?.args[0]).toEqual({
+        input,
+        groupId: 4,
+        editor,
+        model,
+      })
+      view.unmount()
+    } finally {
+      contextKeyService.dispose()
+      menuMirrored.dispose()
+      menu.dispose()
+      mirrored.dispose()
+    }
+  })
+
+  it('keeps the resource argument for regular commands and drops navigation commands without a live target', () => {
+    const navId = 'editor.action.revealDefinition'
+    const plainId = 'test.editorContext.plain'
+    const navMenu = MenuRegistry.addMenuItem(MenuId.EditorContext, {
+      command: navId,
+      title: 'Go to Definition',
+    })
+    const plainMenu = MenuRegistry.addMenuItem(MenuId.EditorContext, {
+      command: plainId,
+      title: 'Plain',
+    })
+    const contextKeyService = new ContextKeyService()
+
+    try {
+      const commandService = new FakeCommandService()
+      let disposed = false
+      const model = {
+        getLanguageId: () => 'typescript',
+        isDisposed: () => disposed,
+      }
+      const editor = {
+        getSelection: () => ({ isEmpty: () => false }),
+        getSelections: () => [{ isEmpty: () => false }],
+        getModel: () => model,
+      } as unknown as monaco.editor.IStandaloneCodeEditor
+      const input = {} as EditorInput
+      const resource = URI.file('/ws/src/main.ts')
+
+      const view = render(
+        <EditorContextMenu
+          x={0}
+          y={0}
+          resource={resource}
+          editor={editor}
+          isReadonly={false}
+          keyboard={false}
+          commandService={commandService as unknown as ICommandService}
+          contextKeyService={contextKeyService}
+          input={input}
+          groupId={4}
+          onClose={() => {}}
+        />,
+      )
+      fireEvent.click(screen.getByText('Plain'))
+      expect(commandService.calls).toHaveLength(1)
+      expect((commandService.calls[0]?.args[0] as URI).toString()).toBe(resource.toString())
+
+      disposed = true
+      fireEvent.click(screen.getByText('Go to Definition'))
+      expect(commandService.calls).toHaveLength(1)
+      view.unmount()
+
+      disposed = false
+      render(
+        <EditorContextMenu
+          x={0}
+          y={0}
+          resource={resource}
+          editor={editor}
+          isReadonly={false}
+          keyboard={false}
+          commandService={commandService as unknown as ICommandService}
+          contextKeyService={contextKeyService}
+          onClose={() => {}}
+        />,
+      )
+      fireEvent.click(screen.getByText('Go to Definition'))
+      expect(commandService.calls).toHaveLength(1)
+    } finally {
+      contextKeyService.dispose()
+      plainMenu.dispose()
+      navMenu.dispose()
+    }
+  })
+
+  it('renders shortcut hints from the platform keybinding registry', () => {
+    const cmdId = 'test.editorContext.hint'
+    const cmd = CommandsRegistry.registerCommand(cmdId, () => {}, { description: 'Hinted' })
+    const menu = MenuRegistry.addMenuItem(MenuId.EditorContext, { command: cmdId, title: 'Hinted' })
+    const binding = KeybindingsRegistry.registerKeybinding({ command: cmdId, key: 'ctrl+alt+h' })
+    const contextKeyService = new ContextKeyService()
+
+    try {
+      render(
+        <EditorContextMenu
+          x={0}
+          y={0}
+          resource={URI.file('/ws/src/main.ts')}
+          editor={fakeEditor()}
+          isReadonly={false}
+          keyboard={false}
+          commandService={new FakeCommandService() as unknown as ICommandService}
+          contextKeyService={contextKeyService}
+          onClose={() => {}}
+        />,
+      )
+      expect(screen.getByText('Ctrl+Alt+H')).toBeDefined()
+    } finally {
+      binding.dispose()
       contextKeyService.dispose()
       menu.dispose()
       cmd.dispose()

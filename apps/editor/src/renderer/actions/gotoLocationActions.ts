@@ -25,29 +25,28 @@ import {
   localize,
   localize2,
   type IAction2Options,
-  type EditorInput,
   type ILocalizedString,
   type ServicesAccessor,
 } from '@universe-editor/platform'
-import { FileEditorInput } from '../services/editor/FileEditorInput.js'
 import { FileEditorRegistry } from '../services/editor/FileEditorRegistry.js'
 import { DiffEditorInput } from '../services/editor/DiffEditorInput.js'
 import { DiffEditorRegistry } from '../services/editor/DiffEditorRegistry.js'
 import { ILanguageFeaturesService } from '../services/languageFeatures/LanguageFeaturesService.js'
-import { MonacoLoader, type monaco } from '../workbench/editor/monaco/MonacoLoader.js'
+import { MonacoLoader } from '../workbench/editor/monaco/MonacoLoader.js'
 import {
   getMountedEditorGroupId,
   getPaneContext,
 } from '../workbench/editor/monaco/editorKeybindingContext.js'
+import {
+  isEditorActionTarget,
+  isLiveEditorActionTarget,
+  type EditorActionTarget,
+  type EditorActionTargetGroup,
+} from '../workbench/editor/monaco/editorActionTarget.js'
 
-export interface SymbolNavigationContext {
-  readonly input: EditorInput
-  readonly groupId: number
-  readonly editor: monaco.editor.ICodeEditor
-  readonly model: monaco.editor.ITextModel
-}
+export type SymbolNavigationContext = EditorActionTarget
 
-interface NavCommandDef {
+export interface NavCommandDef {
   /** Monaco/VSCode command id, reused verbatim as our Action2 id. */
   readonly id: string
   readonly provider: string
@@ -62,7 +61,7 @@ interface NavCommandDef {
 // Command ids / default keys mirror VSCode's goToCommands.js verbatim. Definition,
 // Declaration, Type Definition, Implementation and References each get a Go-to +
 // Peek pair; Definition additionally has "Open to the Side" (Ctrl+K F12).
-const NAVIGATION_COMMANDS: readonly NavCommandDef[] = [
+export const NAVIGATION_COMMANDS: readonly NavCommandDef[] = [
   {
     id: 'editor.action.revealDefinition',
     provider: 'editorHasDefinitionProvider',
@@ -155,19 +154,15 @@ function runMonacoNavAction(
   const resolveEditor = () =>
     active instanceof DiffEditorInput
       ? DiffEditorRegistry.getSymbolNavigationEditor(active, group.id)
-      : active instanceof FileEditorInput
+      : active
         ? FileEditorRegistry.get(active, group.id)
         : undefined
   const editor = resolveEditor()
   if (!editor) return
   if (explicit) {
     if (
-      explicit.input !== active ||
-      explicit.groupId !== group.id ||
-      explicit.editor !== editor ||
-      !explicit.model ||
-      explicit.model !== editor.getModel() ||
-      explicit.model.isDisposed()
+      !isEditorActionTarget(explicit) ||
+      !isLiveEditorActionTarget(explicit, group as EditorActionTargetGroup, () => editor)
     )
       return
   } else {
@@ -203,7 +198,7 @@ function runMonacoNavAction(
 }
 
 function createNavAction(def: NavCommandDef): new () => Action2 {
-  const available = `(activeEditorTypeId == 'file' || diffEditorHasSymbolNavigation) && ${def.provider}`
+  const available = `(activeEditorTypeId == 'file' || activeEditorTypeId == 'untitled' || diffEditorHasSymbolNavigation) && ${def.provider}`
   const options: IAction2Options = {
     id: def.id,
     title: def.title,

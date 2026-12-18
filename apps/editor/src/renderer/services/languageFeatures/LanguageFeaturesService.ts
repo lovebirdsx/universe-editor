@@ -143,6 +143,9 @@ export interface ILanguageFeaturesService {
   hasDefinitionProvider(languageId: string): boolean
   hasImplementationProvider(languageId: string): boolean
   hasReferenceProvider(languageId: string): boolean
+  hasRenameProvider(languageId: string): boolean
+  hasDocumentFormattingProvider(languageId: string): boolean
+  hasDocumentRangeFormattingProvider(languageId: string): boolean
   getWorkspaceSymbolProviders(): readonly IWorkspaceSymbolProvider[]
   /**
    * Lifecycle state of a language server, keyed by id (e.g. `'typescript'`),
@@ -201,6 +204,14 @@ export class LanguageFeaturesService extends Disposable implements ILanguageFeat
     Set<monaco.languages.SignatureHelpProvider>
   >()
   private readonly _renameProviders = new Map<string, Set<monaco.languages.RenameProvider>>()
+  private readonly _documentFormattingProviders = new Map<
+    string,
+    Set<monaco.languages.DocumentFormattingEditProvider>
+  >()
+  private readonly _documentRangeFormattingProviders = new Map<
+    string,
+    Set<monaco.languages.DocumentRangeFormattingEditProvider>
+  >()
   private readonly _foldingRangeProviders = new Map<
     string,
     Set<monaco.languages.FoldingRangeProvider>
@@ -408,6 +419,21 @@ export class LanguageFeaturesService extends Disposable implements ILanguageFeat
     return set !== undefined && set.size > 0
   }
 
+  hasRenameProvider(languageId: string): boolean {
+    const set = this._renameProviders.get(languageId)
+    return set !== undefined && set.size > 0
+  }
+
+  hasDocumentFormattingProvider(languageId: string): boolean {
+    const set = this._documentFormattingProviders.get(languageId)
+    return set !== undefined && set.size > 0
+  }
+
+  hasDocumentRangeFormattingProvider(languageId: string): boolean {
+    const set = this._documentRangeFormattingProviders.get(languageId)
+    return set !== undefined && set.size > 0
+  }
+
   registerWorkspaceSymbolProvider(provider: IWorkspaceSymbolProvider): IDisposable {
     this._workspaceSymbolProviders.add(provider)
     return toDisposable(() => {
@@ -462,18 +488,25 @@ export class LanguageFeaturesService extends Disposable implements ILanguageFeat
     languageId: string,
     provider: monaco.languages.DocumentFormattingEditProvider,
   ): IDisposable {
-    // Not mirrored (no Outline consumer); forward straight to Monaco, which owns
-    // the format-document command dispatch.
-    return MonacoLoader.get().languages.registerDocumentFormattingEditProvider(languageId, provider)
+    return this._add(
+      this._documentFormattingProviders,
+      languageId,
+      provider,
+      (m) => m.languages.registerDocumentFormattingEditProvider(languageId, provider),
+      false,
+    )
   }
 
   registerDocumentRangeFormattingEditProvider(
     languageId: string,
     provider: monaco.languages.DocumentRangeFormattingEditProvider,
   ): IDisposable {
-    return MonacoLoader.get().languages.registerDocumentRangeFormattingEditProvider(
+    return this._add(
+      this._documentRangeFormattingProviders,
       languageId,
       provider,
+      (m) => m.languages.registerDocumentRangeFormattingEditProvider(languageId, provider),
+      false,
     )
   }
 

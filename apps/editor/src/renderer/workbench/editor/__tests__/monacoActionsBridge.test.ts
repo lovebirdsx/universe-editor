@@ -23,6 +23,7 @@ import {
   CORE_COMMANDS,
   getAllMonacoDefaultKeybindings,
   getMonacoDefaultKeybinding,
+  isMirroredMonacoCommand,
   resolvePlatformRule,
   effectivePrimariesOf,
   type CoreCommand,
@@ -413,15 +414,21 @@ describe('bridgeMonacoActionsForTests', () => {
       }
     }
 
-    function setup(activeEditor: EditorInput | null) {
+    function setup(
+      activeEditor: EditorInput | null,
+      groupsById: Record<number, { id: number; activeEditor: EditorInput | null }> = {},
+    ) {
       const calls: string[] = []
       const trigger = vi.fn(() => calls.push('trigger'))
       const focus = vi.fn(() => calls.push('focus'))
       const status = vi.fn()
       const services = new ServiceCollection()
+      const activeGroup = { id: 1, activeEditor }
       services.set(IEditorGroupsService, {
         _serviceBrand: undefined,
-        activeGroup: { id: 1, activeEditor },
+        activeGroup,
+        getGroup: (id: number) =>
+          groupsById[id] ?? (id === activeGroup.id ? activeGroup : undefined),
       } as never)
       services.set(INotificationService, { _serviceBrand: undefined, status } as never)
       const inst = new InstantiationService(services)
@@ -462,6 +469,123 @@ describe('bridgeMonacoActionsForTests', () => {
         CommandsRegistry.getCommand('editor.action.insertCursorBelow')!.handler(accessor)
       })
       expect(status).toHaveBeenCalledTimes(1)
+    })
+
+    it('dispatches an explicit editor target without consulting the active group', () => {
+      registered = bridge(
+        makeRegistry([{ id: 'editor.action.insertCursorBelow', label: 'Add Cursor Below' }]),
+        [],
+      )
+      const input = new FakeTextInput()
+      const { inst, calls, status } = setup(null, { 4: { id: 4, activeEditor: input } })
+      const model = { isDisposed: () => false }
+      const focus = vi.fn(() => calls.push('focus'))
+      const trigger = vi.fn(() => calls.push('trigger'))
+      const editor = { getModel: () => model, focus, trigger }
+      FileEditorRegistry.register(input, editor as never, 4)
+      const target = { input, groupId: 4, editor, model }
+
+      inst.invokeFunction((accessor) => {
+        CommandsRegistry.getCommand('editor.action.insertCursorBelow')!.handler(accessor, target, {
+          payload: 1,
+        })
+      })
+      expect(calls).toEqual(['focus', 'trigger'])
+      expect(trigger).toHaveBeenCalledWith('', 'editor.action.insertCursorBelow', { payload: 1 })
+      expect(status).not.toHaveBeenCalled()
+
+      inst.invokeFunction((accessor) => {
+        CommandsRegistry.getCommand('editor.action.insertCursorBelow')!.handler(accessor, target)
+      })
+      expect(trigger).toHaveBeenLastCalledWith('', 'editor.action.insertCursorBelow', {})
+    })
+
+    it('ignores an explicit target whose group, input, editor or model is stale', () => {
+      registered = bridge(
+        makeRegistry([{ id: 'editor.action.insertCursorBelow', label: 'Add Cursor Below' }]),
+        [],
+      )
+      const input = new FakeTextInput()
+      const otherInput = new FakeTextInput()
+      const { inst, focus, trigger, status } = setup(null, {
+        4: { id: 4, activeEditor: input },
+      })
+      const model = { isDisposed: () => false }
+      const editor = { getModel: () => model, focus, trigger }
+      FileEditorRegistry.register(input, editor as never, 4)
+      const target = { input, groupId: 4, editor, model }
+      const run = (value: unknown) =>
+        inst.invokeFunction((accessor) => {
+          CommandsRegistry.getCommand('editor.action.insertCursorBelow')!.handler(accessor, value)
+        })
+
+      run({ ...target, input: otherInput })
+      run({ ...target, groupId: 9 })
+      run({ ...target, editor: { getModel: () => model, focus, trigger } })
+      expect(focus).not.toHaveBeenCalled()
+      expect(trigger).not.toHaveBeenCalled()
+      expect(status).not.toHaveBeenCalled()
+
+      const { inst: inst2, focus: focus2, trigger: trigger2 } = setup(null)
+      inst2.invokeFunction((accessor) => {
+        CommandsRegistry.getCommand('editor.action.insertCursorBelow')!.handler(accessor, {
+          ...target,
+          editor: { getModel: () => model, focus: focus2, trigger: trigger2 },
+        })
+      })
+      expect(focus2).not.toHaveBeenCalled()
+      expect(trigger2).not.toHaveBeenCalled()
+    })
+
+    it('ignores an explicit target whose model is disposed or detached', () => {
+      registered = bridge(
+        makeRegistry([{ id: 'editor.action.insertCursorBelow', label: 'Add Cursor Below' }]),
+        [],
+      )
+      const input = new FakeTextInput()
+      const { inst, focus, trigger, status } = setup(null, {
+        4: { id: 4, activeEditor: input },
+      })
+      let disposed = true
+      const model = { isDisposed: () => disposed }
+      const editor = { getModel: () => model, focus, trigger }
+      FileEditorRegistry.register(input, editor as never, 4)
+      const target = { input, groupId: 4, editor, model }
+
+      inst.invokeFunction((accessor) => {
+        CommandsRegistry.getCommand('editor.action.insertCursorBelow')!.handler(accessor, target)
+      })
+      expect(focus).not.toHaveBeenCalled()
+      expect(trigger).not.toHaveBeenCalled()
+
+      disposed = false
+      editor.getModel = () => ({ isDisposed: () => false })
+      inst.invokeFunction((accessor) => {
+        CommandsRegistry.getCommand('editor.action.insertCursorBelow')!.handler(accessor, target)
+      })
+      expect(focus).not.toHaveBeenCalled()
+      expect(trigger).not.toHaveBeenCalled()
+      expect(status).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('isMirroredMonacoCommand', () => {
+    it('tracks editor actions and core commands until the bridge disposes', () => {
+      registered = bridge(makeRegistry([{ id: 'editor.action.mirrored', label: 'Mirrored' }]), [
+        {
+          id: 'undo',
+          label: 'Undo',
+          primary: CtrlCmd | KC_KeyZ,
+        },
+      ])
+      expect(isMirroredMonacoCommand('editor.action.mirrored')).toBe(true)
+      expect(isMirroredMonacoCommand('undo')).toBe(true)
+      expect(isMirroredMonacoCommand('missing.command')).toBe(false)
+
+      registered.dispose()
+      registered = undefined
+      expect(isMirroredMonacoCommand('editor.action.mirrored')).toBe(false)
+      expect(isMirroredMonacoCommand('undo')).toBe(false)
     })
   })
 })

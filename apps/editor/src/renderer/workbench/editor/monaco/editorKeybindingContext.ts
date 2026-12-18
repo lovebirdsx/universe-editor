@@ -14,6 +14,9 @@ export const symbolProviderKeys = new Set([
   'editorHasTypeDefinitionProvider',
   'editorHasImplementationProvider',
   'editorHasReferenceProvider',
+  'editorHasRenameProvider',
+  'editorHasDocumentFormattingProvider',
+  'editorHasDocumentSelectionFormattingProvider',
 ])
 
 interface MonacoContext {

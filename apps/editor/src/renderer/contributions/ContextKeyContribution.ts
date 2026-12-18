@@ -225,6 +225,18 @@ export class ContextKeyContribution extends Disposable implements IWorkbenchCont
       'editorHasReferenceProvider',
       false,
     )
+    const editorHasRenameProvider = contextKeyService.createKey<boolean>(
+      'editorHasRenameProvider',
+      false,
+    )
+    const editorHasDocumentFormattingProvider = contextKeyService.createKey<boolean>(
+      'editorHasDocumentFormattingProvider',
+      false,
+    )
+    const editorHasDocumentSelectionFormattingProvider = contextKeyService.createKey<boolean>(
+      'editorHasDocumentSelectionFormattingProvider',
+      false,
+    )
     contextKeyService.createKey<boolean>('editorHasCodeActionsProvider', false)
     contextKeyService.createKey<boolean>('isInEmbeddedEditor', false)
     contextKeyService.createKey<boolean>('inReferenceSearchEditor', false)
@@ -280,6 +292,18 @@ export class ContextKeyContribution extends Disposable implements IWorkbenchCont
       editorHasReferenceProvider.set(
         context?.getContextKeyValue('editorHasReferenceProvider') ??
           (lang !== '' && languageFeaturesService.hasReferenceProvider(lang)),
+      )
+      editorHasRenameProvider.set(
+        context?.getContextKeyValue('editorHasRenameProvider') ??
+          (lang !== '' && languageFeaturesService.hasRenameProvider(lang)),
+      )
+      editorHasDocumentFormattingProvider.set(
+        context?.getContextKeyValue('editorHasDocumentFormattingProvider') ??
+          (lang !== '' && languageFeaturesService.hasDocumentFormattingProvider(lang)),
+      )
+      editorHasDocumentSelectionFormattingProvider.set(
+        context?.getContextKeyValue('editorHasDocumentSelectionFormattingProvider') ??
+          (lang !== '' && languageFeaturesService.hasDocumentRangeFormattingProvider(lang)),
       )
     }
     const languageStore = this._register(new DisposableStore())

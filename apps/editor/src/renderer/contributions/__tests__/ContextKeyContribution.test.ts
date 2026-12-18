@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import {
   ContextKeyService,
   Emitter,
@@ -25,6 +25,7 @@ import type {
   IAcpSessionHistoryService,
 } from '../../services/acp/session/acpSessionHistory.js'
 import type { IAcpChatWidgetService } from '../../services/acp/session/acpChatWidgetService.js'
+import { initializeEditorKeybindingContext } from '../../workbench/editor/monaco/editorKeybindingContext.js'
 
 function makeLayoutStub(initial?: Partial<Record<PartId, boolean>>) {
   const visible = observableValue<Readonly<Record<PartId, boolean>>>('layout', {
@@ -115,6 +116,9 @@ function makeLanguageFeaturesStub() {
     hasImplementationProvider: () => false,
     hasDefinitionProvider: () => false,
     hasReferenceProvider: () => false,
+    hasRenameProvider: () => false,
+    hasDocumentFormattingProvider: () => false,
+    hasDocumentRangeFormattingProvider: () => false,
     _providersEmitter: onDidChangeProviders,
   }
 }
@@ -296,6 +300,10 @@ function makeGroupsStub(groups: FakeGroup[] = [makeGroup(0, [])]) {
 
 describe('ContextKeyContribution', () => {
   let contribution: ContextKeyContribution | undefined
+
+  beforeAll(async () => {
+    await initializeEditorKeybindingContext()
+  })
 
   afterEach(() => {
     contribution?.dispose()
@@ -589,6 +597,9 @@ describe('ContextKeyContribution', () => {
     expect(ctx.get('editorHasDefinitionProvider')).toBe(false)
     expect(ctx.get('editorHasImplementationProvider')).toBe(false)
     expect(ctx.get('editorHasReferenceProvider')).toBe(false)
+    expect(ctx.get('editorHasRenameProvider')).toBe(false)
+    expect(ctx.get('editorHasDocumentFormattingProvider')).toBe(false)
+    expect(ctx.get('editorHasDocumentSelectionFormattingProvider')).toBe(false)
     expect(ctx.get('editorHasCodeActionsProvider')).toBe(false)
     expect(ctx.get('isInEmbeddedEditor')).toBe(false)
     expect(ctx.get('inReferenceSearchEditor')).toBe(false)
@@ -655,6 +666,84 @@ describe('ContextKeyContribution', () => {
       input.dispose()
     }
     context.dispose()
+  })
+
+  it('syncs rename and formatting provider keys from pane context and provider changes', async () => {
+    await initializeEditorKeybindingContext()
+    const ctx = new ContextKeyService()
+    const editor = makeFileEditorStub()
+    const input = new FileEditorInput(URI.file('/ws/a.ts'), makeFileService())
+    const group = Object.assign(makeGroup(0, [input]), { id: 7 })
+    const providers = { rename: false, format: true, range: true }
+    const features = {
+      ...makeLanguageFeaturesStub(),
+      hasRenameProvider: (lang: string) => lang === 'typescript' && providers.rename,
+      hasDocumentFormattingProvider: (lang: string) => lang === 'typescript' && providers.format,
+      hasDocumentRangeFormattingProvider: (lang: string) =>
+        lang === 'typescript' && providers.range,
+    }
+    const paneChange = new Emitter<{ affectsSome(keys: ReadonlySet<string>): boolean }>()
+    let paneValues: Record<string, boolean | undefined> = {
+      editorHasRenameProvider: true,
+      editorHasDocumentFormattingProvider: false,
+      editorHasDocumentSelectionFormattingProvider: undefined,
+    }
+    const pane = {
+      hasTextFocus: () => false,
+      onDidFocusEditorText: Event.None,
+      onDidBlurEditorText: Event.None,
+      onDidChangeModelLanguage: Event.None,
+      onDidChangeModel: Event.None,
+      invokeWithinContext: (fn: (accessor: { get(id: unknown): unknown }) => unknown) =>
+        fn({
+          get: () => ({
+            getContextKeyValue: (key: string) => paneValues[key],
+            onDidChangeContext: paneChange.event,
+          }),
+        }),
+    } as never
+    contribution = new ContextKeyContribution(
+      ctx,
+      makeHostStub('win32') as never,
+      makeLayoutStub() as never,
+      editor as never,
+      makeGroupsStub([group]) as never,
+      new LifecycleService(),
+      features as never,
+      makeWorkspaceStub() as never,
+      makeWorkbenchWindowsStub() as never,
+    )
+    FileEditorRegistry.register(input, pane, group.id)
+    try {
+      editor.activeEditor.set(input, undefined)
+      expect(ctx.get('editorHasRenameProvider')).toBe(true)
+      expect(ctx.get('editorHasDocumentFormattingProvider')).toBe(false)
+      expect(ctx.get('editorHasDocumentSelectionFormattingProvider')).toBe(true)
+
+      paneValues = {
+        editorHasRenameProvider: undefined,
+        editorHasDocumentFormattingProvider: true,
+        editorHasDocumentSelectionFormattingProvider: false,
+      }
+      paneChange.fire({ affectsSome: (keys) => keys.has('editorHasRenameProvider') })
+      expect(ctx.get('editorHasRenameProvider')).toBe(false)
+      expect(ctx.get('editorHasDocumentFormattingProvider')).toBe(true)
+      expect(ctx.get('editorHasDocumentSelectionFormattingProvider')).toBe(false)
+
+      paneValues = {}
+      paneChange.fire({ affectsSome: (keys) => keys.has('editorHasRenameProvider') })
+      expect(ctx.get('editorHasRenameProvider')).toBe(false)
+      providers.rename = true
+      features._providersEmitter.fire()
+      expect(ctx.get('editorHasRenameProvider')).toBe(true)
+      expect(ctx.get('editorHasDocumentFormattingProvider')).toBe(true)
+      expect(ctx.get('editorHasDocumentSelectionFormattingProvider')).toBe(true)
+    } finally {
+      FileEditorRegistry.unregister(input, pane)
+      paneChange.dispose()
+      ctx.dispose()
+      input.dispose()
+    }
   })
 
   it('derives live Diff text focus and provider keys for the current side, including after palette blur', () => {

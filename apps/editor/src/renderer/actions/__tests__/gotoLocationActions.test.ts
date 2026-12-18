@@ -21,6 +21,7 @@ import {
 } from '@universe-editor/platform'
 import { gotoLocationActions } from '../gotoLocationActions.js'
 import { FileEditorInput } from '../../services/editor/FileEditorInput.js'
+import { UntitledEditorInput } from '../../services/editor/UntitledEditorInput.js'
 import { FileEditorRegistry } from '../../services/editor/FileEditorRegistry.js'
 import { DiffEditorInput } from '../../services/editor/DiffEditorInput.js'
 import { DiffEditorRegistry } from '../../services/editor/DiffEditorRegistry.js'
@@ -200,9 +201,41 @@ describe('gotoLocationActions', () => {
     expect(resolve()).toMatchObject({ kind: 'execute', command: 'editor.action.revealDefinition' })
     keys.set('activeEditorTypeId', 'merge')
     expect(resolve().kind).toBe('no-match')
+    keys.set('activeEditorTypeId', 'untitled')
+    expect(resolve()).toMatchObject({ kind: 'execute', command: 'editor.action.revealDefinition' })
+    keys.set('activeEditorTypeId', 'merge')
+    expect(resolve().kind).toBe('no-match')
     keys.set('editorTextFocus', false)
     keys.set('diffEditorTextFocus', true)
     expect(resolve()).toMatchObject({ kind: 'execute', command: 'editor.action.revealDefinition' })
+  })
+
+  it('routes navigation to an untitled editor target and rejects malformed or stale targets', () => {
+    const { inst, services } = setup({ hasActive: false })
+    const input = new UntitledEditorInput('Untitled-1', 'const x = 1')
+    disposables.push(input)
+    const model = { isDisposed: () => false }
+    const trigger = vi.fn()
+    const focus = vi.fn()
+    const editor = { getModel: () => model, trigger, focus }
+    const group = { id: 3, activeEditor: input }
+    services.set(IEditorGroupsService, {
+      activeGroup: group,
+      getGroup: () => group,
+    } as never)
+    FileEditorRegistry.register(input, editor as never, group.id)
+    const id = 'editor.action.revealDefinition'
+    disposables.push(registerAction2(gotoLocationActions.find((c) => new c().desc.id === id)!))
+    const run = (...args: unknown[]) =>
+      inst.invokeFunction((accessor) => CommandsRegistry.getCommand(id)!.handler(accessor, ...args))
+
+    run({ input, groupId: group.id, editor, model })
+    expect(focus).toHaveBeenCalledTimes(1)
+    expect(trigger).toHaveBeenCalledWith('universe', id, {})
+    run({ input, groupId: 9, editor, model })
+    run({ input })
+    run({ input, groupId: group.id, editor, model: { isDisposed: () => true } })
+    expect(trigger).toHaveBeenCalledTimes(1)
   })
 
   it('binds Open Definition to the Side as a Ctrl+K F12 chord', () => {

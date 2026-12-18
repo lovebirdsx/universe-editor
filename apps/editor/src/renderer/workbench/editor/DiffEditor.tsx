@@ -23,9 +23,12 @@ import {
   localize,
 } from '@universe-editor/platform'
 import { useOptionalService, useService } from '../useService.js'
+import { ListMenu } from '@universe-editor/workbench-ui'
+import { renderMenuIcon } from '../icons/menuIcon.js'
 import type { monaco } from './monaco/MonacoLoader.js'
 import { MonacoLoader } from './monaco/MonacoLoader.js'
 import { attachDiffContextMenu } from './monaco/attachDiffContextMenu.js'
+import type { EditorContextMenuState } from './monaco/attachEditorContextMenu.js'
 import { attachVim, type VimAttachment } from './vim/attachVim.js'
 import { openNativeEditorContextMenu } from './vim/nativeContextMenu.js'
 import { editorVimSurfaceKey } from './vim/vimSurfaceKeys.js'
@@ -116,6 +119,7 @@ export function DiffEditor({ input }: { input: IEditorInput }) {
   // create-effect cleanup (which disposes the editor) ahead of the set-model one.
   const vimRef = useRef<VimAttachment | null>(null)
   const [monacoNs, setMonacoNs] = useState<typeof monaco | null>(null)
+  const [contextMenuState, setContextMenuState] = useState<EditorContextMenuState | null>(null)
 
   // Load Monaco on demand.
   useEffect(() => {
@@ -286,6 +290,7 @@ export function DiffEditor({ input }: { input: IEditorInput }) {
             monacoNs,
             commandService,
             contextKeyService,
+            setContextMenuState,
           )
         : undefined
 
@@ -454,6 +459,16 @@ export function DiffEditor({ input }: { input: IEditorInput }) {
   return (
     <div className={styles['diffEditor']} data-testid="diff-editor">
       <div ref={containerRef} className={styles['monacoContainer']} />
+      {contextMenuState && (
+        <ListMenu
+          items={contextMenuState.entries}
+          anchor={contextMenuState.anchor}
+          autoFocusFirst={contextMenuState.keyboard}
+          renderIcon={renderMenuIcon}
+          targetDocument={contextMenuState.targetDocument}
+          onClose={() => setContextMenuState(null)}
+        />
+      )}
     </div>
   )
 }

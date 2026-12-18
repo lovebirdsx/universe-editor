@@ -132,11 +132,31 @@ describe('createOutputVimController', () => {
     expect(h.positions.at(-1)).toEqual({ lineNumber: 5, column: 3 })
   })
 
-  it('opens Monaco’s native context menu on m', () => {
+  it('falls back to Monaco’s native context menu on m when no host menu handles it', () => {
     const h = setup()
     h.focus()
 
     expect(h.controller.handleKeyDown(keyEvent('m'))).toBe(true)
+    expect(h.trigger).toHaveBeenCalledWith('vim', 'editor.action.showContextMenu', null)
+  })
+
+  it('uses the host workbench menu on m and skips the native fallback', () => {
+    const showContextMenu = vi.fn(() => true)
+    const h = setup(100, { showContextMenu })
+    h.focus()
+
+    expect(h.controller.handleKeyDown(keyEvent('m'))).toBe(true)
+    expect(showContextMenu).toHaveBeenCalledTimes(1)
+    expect(h.trigger).not.toHaveBeenCalled()
+  })
+
+  it('falls back to the native menu when the host menu is unavailable', () => {
+    const showContextMenu = vi.fn(() => false)
+    const h = setup(100, { showContextMenu })
+    h.focus()
+
+    expect(h.controller.handleKeyDown(keyEvent('m'))).toBe(true)
+    expect(showContextMenu).toHaveBeenCalledTimes(1)
     expect(h.trigger).toHaveBeenCalledWith('vim', 'editor.action.showContextMenu', null)
   })
 

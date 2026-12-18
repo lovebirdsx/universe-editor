@@ -408,10 +408,19 @@ describe('VimDispatcher', () => {
   it('passes when an editable target owns the keyboard', () => {
     const input = element('input')
     input.focus()
-    registerVimSurface(surface('menu', null), doc)
+    registerVimSurface(surface('list', null), doc)
     const { dispatcher, commands } = createDispatcher()
     expect(dispatcher.handleKeyDown(doc, press('j'))).toBe(false)
     expect(commands).not.toHaveBeenCalled()
+  })
+
+  it('keeps menu keys even when an editable target still has DOM focus', () => {
+    const input = element('input')
+    input.focus()
+    registerVimSurface(surface('menu', null), doc)
+    const { dispatcher, commands } = createDispatcher()
+    expect(dispatcher.handleKeyDown(doc, press('j'))).toBe(true)
+    expect(commands).toHaveBeenCalledWith('list.focusDown', { count: 1 })
   })
 
   it('yields to a User binding that is not reserved', () => {

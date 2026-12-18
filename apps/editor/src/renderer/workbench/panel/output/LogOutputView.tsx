@@ -15,10 +15,17 @@ import {
   localize,
   type IDisposable,
 } from '@universe-editor/platform'
-import { useVimSurface, useVimSurfaceKey } from '@universe-editor/workbench-ui'
+import { ListMenu, useVimSurface, useVimSurfaceKey } from '@universe-editor/workbench-ui'
 import type { monaco } from '../../editor/monaco/MonacoLoader.js'
 import { MonacoLoader } from '../../editor/monaco/MonacoLoader.js'
 import { createWorkbenchEditor } from '../../editor/monaco/workbenchEditorFactory.js'
+import {
+  attachEditorContextMenu,
+  buildKeepMonacoContextMenuEntries,
+  type EditorContextMenuAttachment,
+  type EditorContextMenuState,
+} from '../../editor/monaco/attachEditorContextMenu.js'
+import { renderMenuIcon } from '../../icons/menuIcon.js'
 import { IOutputModelService } from '../../../services/output/OutputModelService.js'
 import { bridgeEditorFocus } from '../../../services/editor/editorFocus.js'
 import { useObservable, useOptionalService, useService } from '../../useService.js'
@@ -54,6 +61,7 @@ export function LogOutputView({
   const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | null>(null)
   const vimControllerRef = useRef<IOutputVimController | null>(null)
   const [editorReady, setEditorReady] = useState(false)
+  const [contextMenuState, setContextMenuState] = useState<EditorContextMenuState | null>(null)
   const autoScrollRef = useRef(autoScroll)
   autoScrollRef.current = autoScroll
   const hiddenAreasDisposableRef = useRef<IDisposable | null>(null)
@@ -143,8 +151,10 @@ export function LogOutputView({
   useEffect(() => {
     let disposed = false
     let hoverGuard: IDisposable | undefined
+    let menuAttachment: EditorContextMenuAttachment | undefined
+    const host = containerRef.current
     void MonacoLoader.ensureInitialized().then((m) => {
-      if (disposed || !containerRef.current) return
+      if (disposed || !host || !containerRef.current) return
       const ed = createWorkbenchEditor(
         m,
         containerRef.current,
@@ -174,10 +184,19 @@ export function LogOutputView({
         MonacoLoader.getOverrideServices(),
       )
       editorRef.current = ed
+      menuAttachment = attachEditorContextMenu({
+        container: host,
+        ns: m,
+        editors: () => [ed],
+        build: (editor, model) => buildKeepMonacoContextMenuEntries(editor, model),
+        show: setContextMenuState,
+        close: () => setContextMenuState(null),
+      })
       vimControllerRef.current = createOutputVimController(ed, {
         // Ctrl+E/Y leaves the cursor in place; without this the next append
         // would see autoScroll still on and yank the viewport back to the tail.
         onViewportScroll: () => outputModels.setAutoScroll(false),
+        showContextMenu: () => menuAttachment?.openAtCursor(ed) ?? false,
       })
       hoverGuard = MonacoLoader.trackEditorDispose(ed)
       setEditorReady(true)
@@ -189,12 +208,15 @@ export function LogOutputView({
       hiddenAreasDisposableRef.current = null
       settledRevealDisposableRef.current?.dispose()
       settledRevealDisposableRef.current = null
+      menuAttachment?.dispose()
+      menuAttachment = undefined
       // Before the editor: its focus subscriptions must not observe a
       // half-disposed instance.
       vimControllerRef.current?.dispose()
       vimControllerRef.current = null
       editorRef.current?.dispose()
       editorRef.current = null
+      setContextMenuState(null)
       setEditorReady(false)
     }
     // Intentionally empty: editor is created once per mount; model switching is
@@ -334,5 +356,19 @@ export function LogOutputView({
     editorRef.current?.updateOptions({ fontSize, fontFamily })
   }, [fontSize, fontFamily])
 
-  return <div ref={containerRef} className={styles['logOutput']} />
+  return (
+    <>
+      <div ref={containerRef} className={styles['logOutput']} />
+      {contextMenuState && (
+        <ListMenu
+          items={contextMenuState.entries}
+          anchor={contextMenuState.anchor}
+          autoFocusFirst={contextMenuState.keyboard}
+          renderIcon={renderMenuIcon}
+          targetDocument={contextMenuState.targetDocument}
+          onClose={() => setContextMenuState(null)}
+        />
+      )}
+    </>
+  )
 }
