@@ -196,6 +196,71 @@ describe('linkifyMermaidContent inline code spans', () => {
   })
 })
 
+describe('linkifyMermaidContent composite labels', () => {
+  it('links several symbol spans inside one composite HTML label', () => {
+    const root = container(
+      '<p><span>EditorServiceRegistration</span><br>收集 <span>clientChannelServices</span></p>',
+    )
+    linkify(root, new Set(['EditorServiceRegistration', 'clientChannelServices']))
+    const anchors = Array.from(root.querySelectorAll('a[data-mermaid-link="symbol"]'))
+    expect(anchors.map((anchor) => anchor.getAttribute('data-symbol'))).toEqual([
+      'EditorServiceRegistration',
+      'clientChannelServices',
+    ])
+    expect(anchors.map((anchor) => anchor.textContent)).toEqual([
+      'EditorServiceRegistration',
+      'clientChannelServices',
+    ])
+    expect(anchors.map((anchor) => anchor.getAttribute('href'))).toEqual(['#', '#'])
+    expect(root.textContent).toBe('EditorServiceRegistration收集 clientChannelServices')
+  })
+
+  it('keeps symbol and file-path links working in the same composite label', () => {
+    const root = container(
+      '<p>见 <span>Foo</span> 的 <span>src/foo.ts:42</span> 与 src/bar.ts:7<br>结束</p>',
+    )
+    linkify(root, new Set(['Foo']))
+    const symbol = root.querySelector('a[data-mermaid-link="symbol"]')
+    const files = Array.from(root.querySelectorAll('a[data-mermaid-link="file"]'))
+    expect(symbol?.getAttribute('data-symbol')).toBe('Foo')
+    expect(files.map((anchor) => anchor.getAttribute('data-path'))).toEqual([
+      'src/foo.ts',
+      'src/bar.ts',
+    ])
+    expect(files.map((anchor) => anchor.getAttribute('data-line'))).toEqual(['42', '7'])
+    expect(root.textContent).toBe('见 Foo 的 src/foo.ts:42 与 src/bar.ts:7结束')
+  })
+
+  it('leaves non-symbol backticks literal and ordinary labels untouched', () => {
+    const root = container('<p>运行 `npm install` 完成 <span>Foo</span><br>普通描述</p>')
+    linkify(root, new Set(['Foo']))
+    expect(root.querySelectorAll('a')).toHaveLength(1)
+    expect(root.querySelector('a')?.getAttribute('data-symbol')).toBe('Foo')
+    expect(root.textContent).toBe('运行 `npm install` 完成 Foo普通描述')
+  })
+
+  it('keeps symbol spans inert when symbols are disabled but links paths', () => {
+    const root = container('<p>调用 <span>Foo</span> 完成 <span>src/foo.ts:2</span></p>')
+    linkify(root, new Set(['Foo']), 'ref', false)
+    expect(root.querySelector('a[data-mermaid-link="symbol"]')).toBeNull()
+    expect(root.querySelector('a[data-mermaid-link="file"]')?.getAttribute('data-path')).toBe(
+      'src/foo.ts',
+    )
+    expect(root.textContent).toBe('调用 Foo 完成 src/foo.ts:2')
+  })
+
+  it('is idempotent for composite spans', () => {
+    const root = container(
+      '<p><span>Foo</span><br>收集 <span>Bar</span> <span>src/foo.ts:2</span></p>',
+    )
+    const symbols = new Set(['Foo', 'Bar'])
+    linkify(root, symbols)
+    linkify(root, symbols)
+    expect(root.querySelectorAll('a[data-mermaid-link="symbol"]')).toHaveLength(2)
+    expect(root.querySelectorAll('a[data-mermaid-link="file"]')).toHaveLength(1)
+  })
+})
+
 describe('linkifyMermaidContent file paths', () => {
   it('splits a path with line info inside HTML text', () => {
     const root = container('<p>See src/foo.ts:42 now</p>')

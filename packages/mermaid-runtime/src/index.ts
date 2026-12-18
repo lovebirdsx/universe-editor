@@ -6,3 +6,4 @@ export {
   type MermaidModule,
   type MermaidTheme,
 } from './mermaidLoader.js'
+export { prepareMermaidSource } from './mermaidSource.js'

@@ -24,6 +24,7 @@
     "clean": "tsgo --build --clean"
   },
   "dependencies": {
+    "@universe-editor/acp-view-model": "workspace:*",
     "mermaid": "catalog:"
   },
   "devDependencies": {

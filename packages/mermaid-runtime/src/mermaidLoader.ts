@@ -7,6 +7,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import type { Mermaid } from 'mermaid'
+import { prepareMermaidSource } from './mermaidSource.js'
 
 export type MermaidTheme = 'dark' | 'default'
 
@@ -79,7 +80,7 @@ export function createMermaidLoader(importMermaid: MermaidImporter): MermaidLoad
         // every diagram in sync with the active colour theme.
         mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme })
         const id = `mermaid-render-${renderSeq++}`
-        const { svg } = await mermaid.render(id, code)
+        const { svg } = await mermaid.render(id, prepareMermaidSource(code))
         return svg
       })
     },

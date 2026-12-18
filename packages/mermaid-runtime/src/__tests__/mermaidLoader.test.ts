@@ -106,4 +106,26 @@ describe('createMermaidLoader', () => {
     await expect(loader.render('good', 'default')).resolves.toBe('<svg/>')
     expect(render).toHaveBeenCalledTimes(2)
   })
+
+  it('prepares composite flowchart labels before rendering', async () => {
+    const { fake, render } = makeFakeMermaid()
+    const loader = createMermaidLoader(async () => ({ default: fake }))
+
+    await loader.render('flowchart TD\n  A["`Foo` 描述 `Bar`"]', 'default')
+
+    expect(render).toHaveBeenCalledWith(
+      expect.any(String),
+      'flowchart TD\n  A["<span>Foo</span> 描述 <span>Bar</span>"]',
+    )
+  })
+
+  it('passes non-flowchart diagrams to mermaid unchanged', async () => {
+    const { fake, render } = makeFakeMermaid()
+    const loader = createMermaidLoader(async () => ({ default: fake }))
+    const code = 'sequenceDiagram\n  P->>P: 调用 `run()` 完成'
+
+    await loader.render(code, 'default')
+
+    expect(render).toHaveBeenCalledWith(expect.any(String), code)
+  })
 })

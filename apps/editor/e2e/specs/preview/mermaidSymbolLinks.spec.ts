@@ -44,6 +44,8 @@ test.use({
           '  run(): void {}',
           '  openDialog(): void {}',
           '}',
+          'export function clientChannelServices(): void {}',
+          'export class EditorServiceRegistration {}',
           '',
         ].join('\n'),
       )
@@ -55,6 +57,22 @@ test.use({
           '```mermaid',
           'graph TD',
           '  A["`EditorService`"]',
+          '```',
+          '',
+        ].join('\n'),
+      )
+      writeFileSync(
+        join(dir, 'composite.md'),
+        [
+          '# Mermaid composite symbol',
+          '',
+          '```mermaid',
+          'flowchart TD',
+          '  EREG["`EditorService`<br/>收集 `clientChannelServices`"] -->|"调用 `openDialog()` 完成"| TARGET["见 src/editorService.ts:3 与 `src/editorService.ts:4` 和 `run`"]',
+          '  NOTE["`npm install` 描述 `run`"]',
+          '  subgraph S["`EditorServiceRegistration` 组"]',
+          '    TARGET',
+          '  end',
           '```',
           '',
         ].join('\n'),
@@ -152,6 +170,78 @@ test.describe('mermaid symbol links', () => {
     await expect
       .poll(() => page.evaluate(() => window.__E2E__!.getActiveEditorUri()), { timeout: 10_000 })
       .toContain(SYMBOL_URI)
+  })
+
+  test('links composite labels in nodes, edges and subgraph titles @p1', async ({
+    page,
+    workbench,
+    launchWorkspace,
+  }) => {
+    test.slow()
+    if (!launchWorkspace) throw new Error('workspaceSeeder must provide launchWorkspace')
+    await workbench.waitForRestored()
+
+    await page.evaluate(
+      (fsPath) => window.__E2E__!.openFileUri(fsPath),
+      launchWorkspace.file('src/editorService.ts'),
+    )
+    await expect
+      .poll(() => workbench.getContextKey<string>('activeEditorLanguageId'), { timeout: 30_000 })
+      .toBe('typescript')
+    await waitForSymbolProvider(page)
+
+    const diagramPath = launchWorkspace.file('composite.md')
+    const fileLink = '[data-testid="mermaid-filepath-link"]'
+    const openComposite = async () => {
+      await openPreview(page, workbench, diagramPath, 6)
+      const diagram = page.locator(DIAGRAM).first()
+      await expect(diagram.locator('[data-testid="mermaid-content"] svg')).toBeVisible()
+      await expect(diagram.locator(SYMBOL_LINK)).toHaveCount(6)
+      await expect(diagram.locator(fileLink)).toHaveCount(2)
+      const text = (await diagram.textContent()) ?? ''
+      expect(text).toContain('`npm install` 描述 run')
+      expect(text.match(/`/g)).toHaveLength(2)
+      return diagram
+    }
+    const expectOpenedAtLine = async (line: number) => {
+      await expect
+        .poll(() => page.evaluate(() => window.__E2E__!.getActiveEditorUri()), { timeout: 10_000 })
+        .toContain(SYMBOL_URI)
+      await expect
+        .poll(
+          () => page.evaluate(() => window.__E2E__!.getActiveEditorSelection()?.startLineNumber),
+          { timeout: 10_000 },
+        )
+        .toBe(line)
+    }
+
+    let diagram = await openComposite()
+    await diagram.locator(`${SYMBOL_LINK}[data-symbol="EditorService"]`).click()
+    await expectOpenedAtLine(1)
+
+    diagram = await openComposite()
+    await diagram.locator(`${SYMBOL_LINK}[data-symbol="openDialog"]`).click()
+    await expectOpenedAtLine(3)
+
+    diagram = await openComposite()
+    await diagram.locator(`${SYMBOL_LINK}[data-symbol="EditorServiceRegistration"]`).click()
+    await expectOpenedAtLine(6)
+
+    diagram = await openComposite()
+    await diagram.locator(`${fileLink}[data-line="4"]`).click()
+    await expectOpenedAtLine(4)
+
+    diagram = await openComposite()
+    await diagram.hover()
+    await page.locator('[data-testid="mermaid-expand"]').first().click()
+    await expect(page.locator(OVERLAY)).toBeVisible()
+    await expect(page.locator(`${OVERLAY_CONTENT} ${SYMBOL_LINK}`)).toHaveCount(6)
+    await expect(page.locator(`${OVERLAY_CONTENT} ${fileLink}`)).toHaveCount(2)
+    await page
+      .locator(`${OVERLAY_CONTENT} ${SYMBOL_LINK}[data-symbol="clientChannelServices"]`)
+      .click()
+    await expect(page.locator(OVERLAY)).toHaveCount(0)
+    await expectOpenedAtLine(5)
   })
 
   test('links inline symbols in sequence labels without breaking layout @p1', async ({
