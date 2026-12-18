@@ -190,7 +190,7 @@
 - **未映射键**：Normal 模式下，列表 / 菜单 / 浮层 / 终端 / 空白编辑区里未映射的可打印键会被 Vim 吞掉，不会触发 Quick Open 或输入到别处，并在状态栏短暂提示 `Unsupported: <键>`；功能键和组合键照常交给工作台。把 `vim.passThroughUnmappedKeys` 设为 `true` 可让这些可打印键继续下传。
 - **计数与前缀**：支持数字前缀（如 `3j`、`2dd`）。键位表里的多段序列（leader、列表命令等）在 `vim.sequenceTimeoutMs`（默认 800ms）内等待下一键；编辑器内核的 `g` / `z` / `[` / `]` / `>` / `<` 前缀同 Vim 内置命令，无限等待下一键。`Esc` 会取消待定状态，焦点移出 surface 时计数与前缀重置。
 - **`G` / `gg` 的计数**：所有列表、树、标签栏等 surface 与编辑器一致——不带数字 `gg` 是首项、`G` 是末项；带数字则跳到第 N 项（`3G` / `3gg` 是第 3 项，`1G` 是首项）。终端 Normal 的 `NG` / `Ngg` 跳到第 N 行（buffer 行号），Markdown 预览与扩展详情 README 的 `NG` / `Ngg` 跳到第 N 行**源码**（预览里没有源码行信息时退回首 / 末）；发行说明由多个版本段落组成，源码行号在每个版本内重新计数，`NG` / `Ngg` 只保证命中第一个匹配的段落，版本间跳转请用页面顶部的版本索引。**例外**：Chat 时间线与通知中心的 `G` / `gg` 忽略数字，始终是首 / 末项。
-- **which-key 提示**：leader 等工作台多键序列、以及编辑器内核的 `g` / `z` / `[` / `]`、操作符等待（`d` / `y` / `c` / `>` / `<`）、`i` / `a` 文本对象等前缀，按下后停顿约 0.3 秒，屏幕上会列出可用的下一个键与对应命令；打开期间不会超时，按 `Esc`、继续输入或切换焦点才结束。补全弹窗可见时暂不显示（状态栏仍显示待定键），离开 Insert 时补全弹窗会自动关闭。`vim.whichKey` 设为 `false` 可关闭。
+- **which-key 提示**：leader 等工作台多键序列、以及编辑器内核的 `g` / `z` / `[` / `]`、操作符等待（`d` / `y` / `c` / `>` / `<`）、`i` / `a` 文本对象等前缀，按下后停顿约 0.3 秒，屏幕上会列出可用的下一个键与对应命令；`vim.keymap` 里的自定义映射也会出现在提示里（工作台前缀与编辑器内核前缀都支持）。打开期间不会超时，按 `Esc`、继续输入或切换焦点才结束。补全弹窗可见时暂不显示（状态栏仍显示待定键），离开 Insert 时补全弹窗会自动关闭。`vim.whichKey` 设为 `false` 可关闭。
 - **键位速查表**：命令「Vim：显示键位速查」（`workbench.action.vim.showKeymapCheatSheet`，默认 `Space ?`）列出每类界面当前生效的键位（已合并你的 `vim.keymap`，当前界面排在最前），编辑器部分还包含全部内核键位说明；可输入文字过滤。
 
 ### 编辑器
@@ -314,7 +314,7 @@
 
 `K` / `gh` 打开的 hover 是临时浮层：之后任意移动、操作符或 leader 命令都会关闭它；再按一次 `K` 会把焦点移进 hover，可用方向键滚动内容。
 
-`g`、`[`、`]`、`>`、`<`、`z`、`f` `t` `r`、`"` 等是待定前缀，无限等待下一键（同 Vim 内置命令，不受 `vim.sequenceTimeoutMs` 影响）。待定期间按功能键（`F1`–`F12`）会取消前缀并照常交给工作台；按 `Backspace` / `Delete` / `Enter` / `Tab` / 方向键等编辑或移动类按键则取消前缀并**吞掉这一击**（不会误删字符或换行）。`r<Space>`（替换成空格）、`r<Enter>`（换行）、`f<Tab>` 这类「把该键当字符参数」的用法照常可用；等待字符参数期间 `Space` 也是参数，不会触发 leader。`AltGr` / macOS `Option` 组合出来的字符（如 `@`、`€`）作为普通字符键处理。这些原生前缀键由编辑器内核处理，其中 `]c` / `[c` / `]d` / `[d` 四个条目可以按 id（`editor.nextChange` / `editor.previousChange` / `editor.nextDiagnostic` / `editor.previousDiagnostic`）用 `vim.keymap` 覆盖或解绑；其余原生前缀键不能用 `vim.keymap` 覆盖，需要自定义时使用下文的 leader 别名（折叠父级也可用 `<leader>z`）。`dz*`、`dH` 这类「操作符 + 视口 / 折叠命令」组合不支持，会取消操作符。`d}` / `d{` 遵循 Vim 规则：终点落在下一段空行行首时收到上一行行尾，起点在缩进里则按整行删除。
+`g`、`[`、`]`、`>`、`<`、`z`、`f` `t` `r`、`"` 等是待定前缀，无限等待下一键（同 Vim 内置命令，不受 `vim.sequenceTimeoutMs` 影响）。待定期间按功能键（`F1`–`F12`）会取消前缀并照常交给工作台；按 `Backspace` / `Delete` / `Enter` / `Tab` / 方向键等编辑或移动类按键则取消前缀并**吞掉这一击**（不会误删字符或换行）。`r<Space>`（替换成空格）、`r<Enter>`（换行）、`f<Tab>` 这类「把该键当字符参数」的用法照常可用；等待字符参数期间 `Space` 也是参数，不会触发 leader。`AltGr` / macOS `Option` 组合出来的字符（如 `@`、`€`）作为普通字符键处理。这些原生前缀键由编辑器内核处理：`vim.keymap` 中显式声明或继承 `surfaces: ["editor"]` 的普通键序列（如 `["g", "e"]`、`["d", "q"]`、`["d", "i", "q"]`、`["y", "s", "i", "q"]`）可以在既有待定前缀后追加或覆盖一个终止键——仅允许「现有前缀 + 单个可打印键（不含数字 / 修饰键 / `<leader>`）」，不能新建顶层裸键，也不能覆盖仍在等待后续按键的结构键（如 `di`、`g~`、`ys i` 等作为更长命令前缀的键）；若某模式下该序列是完整命令（如 Visual 下的 `g~`）则可以覆盖。`]c` / `[c` / `]d` / `[d` 四个条目另可按 id（`editor.nextChange` / `editor.previousChange` / `editor.nextDiagnostic` / `editor.previousDiagnostic`）改绑为 `[x` / `]x` 两段序列、leader / 修饰键别名或解绑。不符合规则的内核映射不会生效，并会在 **Vim Keymap** 输出通道里列为问题。其余原生前缀键的自定义写法仍可使用下文的 leader 别名（折叠父级也可用 `<leader>z`）。`dz*`、`dH` 这类「操作符 + 视口 / 折叠命令」组合不支持，会取消操作符。`d}` / `d{` 遵循 Vim 规则：终点落在下一段空行行首时收到上一行行尾，起点在缩进里则按整行删除。
 
 Normal 模式下**未实现的字符键会被吞掉**，不会输入到缓冲区；`F1`–`F12`、媒体键、输入法组合键等非文本功能键不拦截，仍交给工作台和编辑器处理。
 
@@ -414,7 +414,7 @@ Panel / 辅助侧边栏的**标签式**容器标题聚焦时：`h` / `l` 切换�
 | `<leader> b` | 聚焦主侧边栏 |
 | `<leader> j` | 聚焦底栏 |
 | `<leader> t` | 聚焦终端 |
-| `<leader> o` | 聚焦大纲 |
+| `<leader> O` | 聚焦大纲（所有 Normal surface） |
 | `<leader> q` | 关闭当前编辑器 |
 | `<leader> n` / `<leader> N` | 下一个 / 上一个编辑器 |
 | `<leader> w h/j/k/l` | 向左 / 下 / 上 / 右移动焦点：先在编辑器组之间移动，到边缘后进入该方向的侧栏 / 底栏 / 辅助侧栏，再到窗口边缘时按屏幕方位进入该方向的辅助编辑器窗口；从辅助窗口回到主窗口时落到该方向最近的侧栏视图（如右侧大纲），没有更近的视图才回到编辑器组（命令 `workbench.action.navigateLeft/Down/Up/Right`）；在 Explorer 里 `<leader> w l` 回到编辑器 |
@@ -434,7 +434,7 @@ Panel / 辅助侧边栏的**标签式**容器标题聚焦时：`h` / `l` 切换�
 | `<leader> F` | 编辑器内：格式化文档 |
 | `<leader> I` | 编辑器内：组织导入 |
 | `<leader> G` | 编辑器内：转到行 |
-| `<leader> O` / `<leader> S` | 编辑器内：文件内符号 / 工作区符号 |
+| `<leader> o` / `<leader> S` | 编辑器内：文件内符号 / 工作区符号 |
 | `<leader> h` / `<leader> l` | 编辑器内：后退 / 前进 |
 | `<leader> z` | 编辑器内：跳到父级折叠 |
 
@@ -479,8 +479,10 @@ Normal Mode 是只读的：写命令（`d`、`c`、`p`、`x` 等）会提示不�
   - **追加**：`id` 不是内置时，必须同时写 `keys` 与 `command`；
   - **解绑**：`command` 以 `-` 开头（同 keybindings.json），用 `id` 或 `keys` 指明目标，如 `{ "id": "list.activate.o", "command": "-list.activate" }`，`{ "keys": ["x"], "command": "-" }` 表示该键任意命令，可加 `surfaces` 限定；
   - **编辑器内核条目**：`editor.nextChange` / `editor.previousChange` / `editor.nextDiagnostic` / `editor.previousDiagnostic` 可按 `id` 重映射为 `[` / `]` 开头的两段序列（如 `["]", "n"]`），也可以改成 leader / 修饰键别名（如 `["<leader>", "N"]`）或解绑。覆盖表示**替换**默认键；想保留默认再加别名时用新的 `user.*` id；
+  - **编辑器内核自定义映射**：显式声明或继承 `surfaces: ["editor"]` 的普通键序列（如 `["g", "e"]`、`["d", "q"]`、`["d", "i", "q"]`、`["y", "s", "i", "q"]`、`["]", "n"]`）会交给编辑器内核，在既有待定前缀（`g` / `z` / `[` / `]`、操作符等待、`i` / `a` 文本对象、`ys` 目标等）后追加或覆盖**一个**终止键（单个可打印键，不含数字、修饰键与 `<leader>`）。只能扩展现有前缀：不能新增顶层裸键或更深序列，也不能覆盖仍在等待后续按键的结构键（如 `di`、`g~`、`ys i`；若某个模式下该序列是完整命令，则在那个模式可覆盖，如 Visual 下的 `g~`）。无需内置 `id` 即可覆盖已有的完整内核命令（如 `["g", "d"]`）；带 `when` 的条目每次按键时动态求值，不成立时回退内置行为；
+  - **执行与计数**：自定义命令只执行一次，参数会与输入的数字计数合并——`count` 为已输入计数（操作符计数 × 普通计数），只有真正键入数字时才带 `hasCount: true`，对象型 `args` 的其它字段保留；Visual 下先让命令作用于当前选区再回到 Normal；不进入 `.` 重放，也不会自动传入寄存器；命令不存在或执行失败时状态栏提示 `Unsupported: <序列>`，不会回退执行内置键；
   - **token 写法**：可打印键保持大小写（`g` 与 `G` 不同），特殊键用小写名（`escape`、`enter`、`space`、`up`），组合键写 `ctrl+d`（修饰键小写，顺序为 `ctrl+alt+meta+shift`），`<leader>` 代表 `vim.leader`；
-  - 省略 `surfaces` 时对所有非编辑器 surface 生效（编辑器只处理以 leader 开头的序列）；写错的条目会被忽略并在 Output 的 **Vim Keymap** 通道里列为问题（执行「Vim：显示当前键位映射」查看）。
+  - 省略 `surfaces` 时对所有非编辑器 surface 生效（编辑器只处理以 leader 开头的序列）；写错的条目会被忽略并在 Output 的 **Vim Keymap** 通道里列为问题（执行「Vim：显示当前键位映射」查看）；新增条目的键与内置条目重复时也会告警，此时应改用内置条目的 `id` 覆盖（不改 `id` 时内置键位优先）。
 
   例如：
 
@@ -528,7 +530,7 @@ Quick Pick 的输入法切换独立于 Vim：`quickInput.autoSwitchInputMethod`�
 
 ### 排障：当前键位与分发轨迹
 
-- **Vim：显示当前键位映射**（命令 id `workbench.action.vim.showActiveKeymap`）把当前生效的键位表写入 Output 的 **Vim Keymap** 通道，包括：全局开关 / leader、当前活跃 surface 与模式、合并后的有效 keymap、`vim.keymap` 用户覆盖、保留集，以及被 User 绑定遮蔽的键。先聚焦目标界面再执行，才能看到该 surface 的键位。
+- **Vim：显示当前键位映射**（命令 id `workbench.action.vim.showActiveKeymap`）把当前生效的键位表写入 Output 的 **Vim Keymap** 通道，包括：全局开关 / leader、当前活跃 surface 与模式、合并后的有效 keymap、`vim.keymap` 用户覆盖、保留集、被 User 绑定遮蔽的键，以及 `vim.keymap` 的解析问题与编辑器内核映射的编译问题（不支持的序列形状、不可覆盖的结构键等）。先聚焦目标界面再执行，才能看到该 surface 的键位。
 - **键盘快捷方式故障排查**：执行「开发人员：切换键盘快捷方式故障排查」（`Developer: Toggle Keyboard Shortcuts Troubleshooting`），会在 Output 的 **Keyboard Shortcuts Troubleshooting** 通道逐键记录分发结果。开启 Vim 后同样会记录 Vim 的决策，常见行：
 
 ```text

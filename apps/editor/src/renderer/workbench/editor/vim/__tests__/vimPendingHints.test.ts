@@ -3,8 +3,12 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { describe, expect, it } from 'vitest'
+import { resolveUserEditorEntries } from '../../../../services/vim/vimKeymapMerge.js'
 import { buildPrefixTables, reduceVimKey } from '../vimKeymap.js'
+import { PREFIX_TABLES } from '../vimKeymap.js'
 import { computeVimPendingHint } from '../vimPendingHints.js'
+import { vimCoreContextKey, type VimCoreUserMapping } from '../vimUserKeymap.js'
+import { compileVimCoreUserKeymap } from '../vimUserKeymapCompile.js'
 import { INITIAL_VIM_STATE, type VimKeyInput, type VimState } from '../vimTypes.js'
 
 function press(state: VimState, key: string): VimState {
@@ -190,3 +194,103 @@ describe('computeVimPendingHint: surround', () => {
     expect(computeVimPendingHint(after('2ys'))?.prefix).toBe('2ys')
   })
 })
+
+describe('computeVimPendingHint user mappings', () => {
+  const mapping = (
+    mode: VimState['mode'],
+    path: readonly string[],
+    lastKey: string,
+    command: string,
+  ) => ({
+    id: `user:${command}`,
+    keys: [...path, lastKey],
+    mode,
+    prefix: path,
+    lastKey,
+    contextKey: vimCoreContextKey(mode, path),
+    command,
+  })
+
+  it('appends a new user key to an existing prefix without touching the cached base list', () => {
+    const base = computeVimPendingHint(after('g'))!
+    const hint = computeVimPendingHint(after('g'), PREFIX_TABLES, [
+      mapping('normal', ['g'], 'e', 'custom.run'),
+    ])!
+    expect(hint.items).toHaveLength(base.items.length + 1)
+    expect(hint.items.find((item) => item.key === 'e')).toEqual({
+      key: 'e',
+      title: 'Run',
+      isGroup: false,
+    })
+    expect(base.items.some((item) => item.key === 'e')).toBe(false)
+    expect(computeVimPendingHint(after('g'))!.items).toBe(base.items)
+  })
+
+  it('replaces the title of an existing key and keeps the first duplicate', () => {
+    const base = computeVimPendingHint(after('g'))!
+    const hint = computeVimPendingHint(after('g'), PREFIX_TABLES, [
+      mapping('normal', ['g'], 'd', 'custom.first'),
+      mapping('normal', ['g'], 'd', 'custom.second'),
+    ])!
+    expect(hint.items).toHaveLength(base.items.length)
+    expect(hint.items.find((item) => item.key === 'd')).toEqual({
+      key: 'd',
+      title: 'First',
+      isGroup: false,
+    })
+  })
+
+  it('only applies mappings whose mode and pending context match', () => {
+    const mappings = [
+      mapping('normal', ['d'], 'q', 'custom.operator'),
+      mapping('normal', ['d', 'i'], 'q', 'custom.textobject'),
+      mapping('visual', ['g'], 'q', 'custom.visual'),
+    ]
+    expect(keysAfter('d', mappings)).toContain('q')
+    expect(keysAfter('g', mappings)).not.toContain('q')
+    expect(keysAfter('di', mappings)).toContain('q')
+    expect(keysAfter('vg', mappings)).toContain('q')
+    expect(keysAfter('g', [mappings[2]!])).not.toContain('q')
+  })
+
+  it('respects mode-specific compiled mappings on an existing key', () => {
+    const compiled = compileVimCoreUserKeymap(
+      resolveUserEditorEntries(
+        [],
+        [
+          {
+            id: 'mine',
+            keys: ['g', '~'],
+            command: 'custom.toggle',
+            unbind: false,
+            surfaces: ['editor'],
+          },
+        ],
+        'space',
+      ),
+    )
+    expect(compiled.issues).toEqual([])
+    expect(keysAfter('g', compiled.mappings)).toContain('~')
+    expect(
+      computeVimPendingHint(after('g'), PREFIX_TABLES, compiled.mappings)!.items.find(
+        (item) => item.key === '~',
+      )?.title,
+    ).toBe('Toggle case')
+    expect(
+      computeVimPendingHint(after('vg'), PREFIX_TABLES, compiled.mappings)!.items.find(
+        (item) => item.key === '~',
+      )?.title,
+    ).toBe('Toggle')
+  })
+
+  it('keeps returning undefined for character-argument states', () => {
+    expect(
+      computeVimPendingHint(after('f'), PREFIX_TABLES, [mapping('normal', [], 'e', 'custom.run')]),
+    ).toBeUndefined()
+  })
+})
+
+function keysAfter(keys: string, mappings: readonly VimCoreUserMapping[]): string[] {
+  const state = after(keys)
+  return computeVimPendingHint(state, PREFIX_TABLES, mappings)?.items.map((item) => item.key) ?? []
+}

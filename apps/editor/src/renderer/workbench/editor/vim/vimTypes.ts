@@ -317,6 +317,13 @@ export type VimCommand =
       readonly commandId: string
       readonly count: number
     }
+  /** `vim.keymap` mapping compiled for the core; runs once with `args` through the command service. */
+  | {
+      readonly type: 'user-command'
+      readonly commandId: string
+      readonly args: Readonly<Record<string, unknown>>
+      readonly keys: readonly string[]
+    }
   /** `s`: delete characters under the cursor and enter Insert. */
   | { readonly type: 'substitute-char'; readonly count: number }
   /** `s` / Visual `s` with flash enabled: pick a visible match by label. */

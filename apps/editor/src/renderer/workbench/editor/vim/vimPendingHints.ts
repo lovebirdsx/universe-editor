@@ -9,6 +9,7 @@
 
 import { localize } from '@universe-editor/platform'
 import type { IVimPendingHint, IVimPendingHintItem } from '@universe-editor/workbench-ui'
+import { resolveVimCommandTitle } from '../../../services/vim/vimCommandTitle.js'
 import { formatVimToken } from '../../../services/vim/vimKeyFormat.js'
 import { describeVimKeyHelp } from './vimKeyHelp.js'
 import {
@@ -21,6 +22,7 @@ import { VIM_MOTIONS, getVimMotion } from './vimMotions.js'
 import { getVimOperator } from './vimOperators.js'
 import { VIM_TEXT_OBJECTS } from './vimTextObjects.js'
 import { isVisualMode, type VimOperator, type VimPendingKind, type VimState } from './vimTypes.js'
+import { vimCoreContextKey, vimCoreContextPath, type VimCoreUserMapping } from './vimUserKeymap.js'
 import { VISUAL_G_ACTION_KEYS } from './vimVisual.js'
 
 function item(key: string, title: string, isGroup = false): IVimPendingHintItem {
@@ -178,10 +180,40 @@ function surroundTargetItems(): readonly IVimPendingHintItem[] {
   return items
 }
 
+/** Overlay user mappings on the built-in list without mutating its cached arrays. */
+function withUserMappings(
+  state: VimState,
+  items: readonly IVimPendingHintItem[],
+  userMappings: readonly VimCoreUserMapping[],
+): readonly IVimPendingHintItem[] {
+  if (userMappings.length === 0) return items
+  const path = vimCoreContextPath(state)
+  if (path === null) return items
+  const contextKey = vimCoreContextKey(state.mode, path)
+  let next: IVimPendingHintItem[] | undefined
+  const seen = new Set<string>()
+  for (const mapping of userMappings) {
+    if (mapping.contextKey !== contextKey || seen.has(mapping.lastKey)) continue
+    seen.add(mapping.lastKey)
+    const key = formatVimToken(mapping.lastKey)
+    const entry: IVimPendingHintItem = {
+      key,
+      title: resolveVimCommandTitle(mapping.command),
+      isGroup: false,
+    }
+    next ??= [...items]
+    const index = next.findIndex((item) => item.key === key)
+    if (index >= 0) next[index] = entry
+    else next.push(entry)
+  }
+  return next ?? items
+}
+
 /** The keys that can follow the core's pending prefix, or undefined when there is no list. */
 export function computeVimPendingHint(
   state: VimState,
   tables: Record<VimPendingKind, VimPrefixTable> = PREFIX_TABLES,
+  userMappings: readonly VimCoreUserMapping[] = [],
 ): IVimPendingHint | undefined {
   if (state.mode === 'insert') return undefined
   const pending = state.pending
@@ -222,6 +254,7 @@ export function computeVimPendingHint(
   } else {
     return undefined
   }
+  items = withUserMappings(state, items, userMappings)
   if (items.length === 0) return undefined
   return { prefix: formatPendingKeys(state), items }
 }

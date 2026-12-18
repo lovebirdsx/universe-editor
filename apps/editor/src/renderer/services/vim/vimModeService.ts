@@ -118,6 +118,12 @@ export interface IVimModeService {
   getUserKeymap(): readonly IVimUserKeymapItem[]
   /** Problems found while parsing `vim.keymap`; each is also logged once. */
   getUserKeymapIssues(): readonly string[]
+  /**
+   * Editor-core keymap compile problems (structural keys, unsupported shapes).
+   * Keyed by owner so every controller can report without duplicating entries.
+   */
+  setEditorKeymapIssues?(owner: object, issues: readonly string[]): void
+  clearEditorKeymapIssues?(owner: object): void
   readonly reservedKeys: readonly string[]
   getSequenceTimeoutMs(): number
   getPassThroughUnmappedKeys(): boolean
@@ -347,6 +353,8 @@ export class VimModeService extends Disposable implements IVimModeService {
   private _multiCursorCtrlD: 'scroll' | 'addNext' = 'scroll'
   private _userKeymap: readonly IVimUserKeymapItem[] = []
   private _userKeymapIssues: readonly string[] = []
+  private readonly _editorKeymapIssues = new Map<object, readonly string[]>()
+  private _mergedUserKeymapIssues: readonly string[] | undefined
   private readonly _warnedIssues = new Set<string>()
   private _configVersion = 0
   private readonly _keymapCache = new Map<string, readonly IVimKeymapEntry[]>()
@@ -678,7 +686,33 @@ export class VimModeService extends Disposable implements IVimModeService {
   }
 
   getUserKeymapIssues(): readonly string[] {
-    return this._userKeymapIssues
+    if (this._editorKeymapIssues.size === 0) return this._userKeymapIssues
+    if (this._mergedUserKeymapIssues !== undefined) return this._mergedUserKeymapIssues
+    const merged = [...this._userKeymapIssues]
+    for (const issues of this._editorKeymapIssues.values()) {
+      for (const issue of issues) if (!merged.includes(issue)) merged.push(issue)
+    }
+    this._mergedUserKeymapIssues = merged
+    return merged
+  }
+
+  setEditorKeymapIssues(owner: object, issues: readonly string[]): void {
+    const previous = this._editorKeymapIssues.get(owner)
+    if (
+      previous !== undefined &&
+      previous.length === issues.length &&
+      previous.every((issue, index) => issue === issues[index])
+    ) {
+      return
+    }
+    if (issues.length === 0) this._editorKeymapIssues.delete(owner)
+    else this._editorKeymapIssues.set(owner, issues)
+    this._mergedUserKeymapIssues = undefined
+    for (const issue of issues) this.warnOnce(issue)
+  }
+
+  clearEditorKeymapIssues(owner: object): void {
+    if (this._editorKeymapIssues.delete(owner)) this._mergedUserKeymapIssues = undefined
   }
 
   get reservedKeys(): readonly string[] {
@@ -736,6 +770,7 @@ export class VimModeService extends Disposable implements IVimModeService {
     )
     this._userKeymap = parsed.items
     this._userKeymapIssues = parsed.issues
+    this._mergedUserKeymapIssues = undefined
     for (const issue of parsed.issues) this.warnOnce(issue)
     const toggles = {} as Record<SurfaceToggleName, boolean>
     for (const name of SURFACE_TOGGLE_NAMES) {

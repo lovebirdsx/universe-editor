@@ -379,3 +379,54 @@ describe('entryAppliesTo', () => {
     expect(entryAppliesTo(entry, 'list', 'space')).toBe(false)
   })
 })
+
+describe('parseUserKeymap collision warnings', () => {
+  it('warns when a new entry collides with a built-in on an overlapping surface', () => {
+    const { items, issues } = parse([{ keys: ['j'], command: 'custom.j', surfaces: ['list'] }])
+    expect(items).toHaveLength(1)
+    expect(issues).toHaveLength(1)
+    expect(issues[0]).toContain('vim.keymap[0]')
+    expect(issues[0]).toContain('list.focusDown')
+    expect(issues[0]).toContain('to override it')
+  })
+
+  it('warns when an anonymous leader entry collides with a built-in leader entry', () => {
+    const { issues } = parse([{ keys: ['<leader>', 'f'], command: 'custom.quickOpen' }])
+    expect(issues).toHaveLength(1)
+    expect(issues[0]).toContain('leader.quickOpen')
+  })
+
+  it('does not warn when the surfaces do not overlap or the entry overrides by id', () => {
+    expect(parse([{ keys: ['j'], command: 'custom.j', surfaces: ['tabs'] }]).issues).toEqual([])
+    expect(parse([{ id: 'list.focusDown', keys: ['j'], command: 'custom.down' }]).issues).toEqual(
+      [],
+    )
+  })
+
+  it('keeps the built-in ahead of a colliding new entry and lets an id override replace it', () => {
+    const colliding = parse([{ keys: ['j'], command: 'custom.j', surfaces: ['list'] }])
+    const merged = mergeVimKeymap('list', BASE, [], colliding.items, 'space')
+    const onJ = merged.filter((entry) => entry.keys.length === 1 && entry.keys[0] === 'j')
+    expect(onJ[0]?.id).toBe('list.focusDown')
+    expect(onJ[0]?.command).toBe('list.focusDown')
+
+    const overriding = parse([{ id: 'list.focusDown', keys: ['j'], command: 'custom.down' }])
+    const overridden = mergeVimKeymap('list', BASE, [], overriding.items, 'space')
+    const replaced = overridden.find((entry) => entry.id === 'list.focusDown')
+    expect(replaced?.command).toBe('custom.down')
+  })
+
+  it('does not warn for editor-core keys that never reach the workbench engine', () => {
+    const withCore = [
+      ...BASE,
+      { id: 'editor.core', keys: [']', 'd'], command: 'core.cmd', surfaces: ['editor' as const] },
+    ]
+    expect(
+      parseUserKeymap(
+        [{ keys: [']', 'd'], command: 'custom.core', surfaces: ['editor'] }],
+        withCore,
+        'space',
+      ).issues,
+    ).toEqual([])
+  })
+})

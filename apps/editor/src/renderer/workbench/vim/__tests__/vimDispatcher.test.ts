@@ -1784,3 +1784,49 @@ describe('VimDispatcher unsupported-key reporting', () => {
     expect(vim.unsupported).toEqual(['<Space>x'])
   })
 })
+
+describe('VimDispatcher vim.keymap user entries', () => {
+  it('shows and runs user entries under the leader, g and operator prefixes', () => {
+    vi.useFakeTimers()
+    const el = element()
+    registerVimSurface(surface('list', el), doc)
+    el.focus()
+    const entries: readonly IVimKeymapEntry[] = [
+      { id: 'leader.f', keys: ['space', 'f'], command: 'workbench.action.quickOpen' },
+      { id: 'user.space', keys: ['space', 'z'], command: 'custom.space' },
+      { id: 'user.g', keys: ['g', 'z'], command: 'custom.g' },
+      { id: 'list.delete', keys: ['d', 'd'], command: 'custom.dd' },
+    ]
+    const vim = createVim({
+      whichKeyEnabled: true,
+      getSequenceTimeoutMs: () => 800,
+      getEffectiveKeymap: () => entries,
+    })
+    const { dispatcher, commands } = createDispatcher({ vim })
+
+    dispatcher.handleKeyDown(doc, press(' '))
+    vi.advanceTimersByTime(300)
+    expect(vim.whichKey?.prefix).toBe('<Space>')
+    expect(vim.whichKey?.items.map((item) => item.key)).toEqual(['f', 'z'])
+    expect(vim.whichKey?.items.find((item) => item.key === 'z')?.title).toBe('Space')
+    dispatcher.handleKeyDown(doc, press('z'))
+    expect(commands).toHaveBeenLastCalledWith('custom.space', { count: 1 })
+    expect(vim.whichKey).toBeUndefined()
+
+    commands.mockClear()
+    dispatcher.handleKeyDown(doc, press('g'))
+    vi.advanceTimersByTime(300)
+    expect(vim.whichKey?.prefix).toBe('g')
+    expect(vim.whichKey?.items.map((item) => item.key)).toEqual(['z'])
+    dispatcher.handleKeyDown(doc, press('z'))
+    expect(commands).toHaveBeenLastCalledWith('custom.g', { count: 1 })
+
+    commands.mockClear()
+    dispatcher.handleKeyDown(doc, press('d'))
+    vi.advanceTimersByTime(300)
+    expect(vim.whichKey?.prefix).toBe('d')
+    expect(vim.whichKey?.items.map((item) => item.key)).toEqual(['d'])
+    dispatcher.handleKeyDown(doc, press('d'))
+    expect(commands).toHaveBeenLastCalledWith('custom.dd', { count: 1 })
+  })
+})

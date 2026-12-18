@@ -10,19 +10,28 @@
  *  between tests, so each test opts in on its own.
  *--------------------------------------------------------------------------------------------*/
 
+import type { Page } from '@playwright/test'
 import { test, expect } from '../../fixtures/sharedApp.js'
 import {
   cursor,
   expectStableFor,
   feedbackText,
+  focusExplorerTree,
   openTextEditor,
   setText,
+  setVimConfig,
   setVimEnabled,
   statusText,
   text,
 } from '../../pages/vimHelpers.js'
 
 const BODY = 'alpha beta\ngamma delta\nepsilon zeta\n'
+
+async function whichKeyKeys(page: Page): Promise<string[]> {
+  return page
+    .getByTestId('vim-which-key-item')
+    .evaluateAll((items) => items.map((item) => item.firstElementChild?.textContent ?? ''))
+}
 
 test.describe('vim interaction', () => {
   test('v / V show VISUAL / V-LINE in the status bar and Escape returns to NORMAL @p1', async ({
@@ -123,6 +132,68 @@ test.describe('vim interaction', () => {
     // Cancelling the prefix is not an idle Escape either: focus stays in the editor.
     await expect.poll(() => workbench.getContextKey<boolean>('editorTextFocus')).toBe(true)
     expect(await text(page)).toBe(BODY)
+  })
+
+  test('vim.keymap entries show in Space and core which-key and run @p1', async ({
+    page,
+    workbench,
+  }) => {
+    test.slow()
+    await workbench.waitForRestored()
+    await workbench.waitForBootstrapFocusSettled()
+    await openTextEditor(page, workbench, BODY)
+    await setVimConfig(page, 'vim.keymap', [
+      {
+        id: 'user.togglePanel',
+        keys: ['<leader>', 'u'],
+        command: 'workbench.action.togglePanel',
+      },
+      {
+        id: 'user.coreTogglePanel',
+        keys: ['g', 'e'],
+        command: 'workbench.action.togglePanel',
+        surfaces: ['editor'],
+      },
+    ])
+    await setVimEnabled(page, true)
+    await expect.poll(() => statusText(page)).toBe('NORMAL')
+
+    const overlay = page.getByTestId('vim-which-key')
+    const panelVisible = () => workbench.getContextKey<boolean>('panelVisible')
+
+    await test.step('editor leader which-key lists and runs the workbench mapping', async () => {
+      const before = await panelVisible()
+      await page.keyboard.press('Space')
+      await expect(overlay).toBeVisible({ timeout: 5000 })
+      await expect(page.getByTestId('vim-which-key-prefix')).toContainText('Space')
+      await expect.poll(() => whichKeyKeys(page)).toContain('u')
+
+      await page.keyboard.press('u')
+      await expect.poll(panelVisible).toBe(!before)
+    })
+
+    await test.step('editor core prefix which-key lists and runs the core mapping', async () => {
+      const before = await panelVisible()
+      await page.keyboard.press('g')
+      await expect(overlay).toBeVisible({ timeout: 5000 })
+      await expect(page.getByTestId('vim-which-key-prefix')).toHaveText('g')
+      await expect.poll(() => whichKeyKeys(page)).toContain('e')
+
+      await page.keyboard.press('e')
+      await expect.poll(panelVisible).toBe(!before)
+    })
+
+    await test.step('list leader which-key lists and runs the workbench mapping', async () => {
+      const before = await panelVisible()
+      await focusExplorerTree(page, 'vim.txt')
+      await page.keyboard.press('Space')
+      await expect(overlay).toBeVisible({ timeout: 5000 })
+      await expect(page.getByTestId('vim-which-key-prefix')).toContainText('Space')
+      await expect.poll(() => whichKeyKeys(page)).toContain('u')
+
+      await page.keyboard.press('u')
+      await expect.poll(panelVisible).toBe(!before)
+    })
   })
 
   test('core prefixes open which-key and follow the sequence @p1', async ({ page, workbench }) => {

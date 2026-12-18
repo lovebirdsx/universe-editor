@@ -3,6 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { ContextKeyService } from '@universe-editor/platform'
 import type { monaco } from '../../monaco/MonacoLoader.js'
 import { createVimEditorController } from '../vimEditorController.js'
 import { resetVimInputMethodForTests } from '../../../../services/inputMethod/vimInputMethod.js'
@@ -1602,6 +1603,194 @@ describe('createVimEditorController', () => {
     controller.handleKeyDown(key('c'))
     expect(executeCommand).not.toHaveBeenCalled()
     controller.dispose()
+  })
+
+  describe('vim.keymap editor-core mappings', () => {
+    const editorItem = (
+      id: string,
+      keys: readonly string[],
+      command: string,
+      extra: Record<string, unknown> = {},
+    ) => ({ id, keys, command, unbind: false, surfaces: ['editor'], ...extra })
+
+    it('shows the custom key in the which-key hint and runs it once with merged args', () => {
+      const executeCommand = vi.fn()
+      const vim = {
+        ...createVimModeService(),
+        getUserKeymap: () => [editorItem('mine', ['g', 'e'], 'custom.run', { args: { tag: 'x' } })],
+      }
+      const { controller } = createNormalHarness(['abc'], {
+        executeCommand,
+        vimModeService: vim as never,
+      })
+      controller.handleKeyDown(key('g'))
+      expect(controller.getPendingHint()?.items.find((item) => item.key === 'e')).toEqual({
+        key: 'e',
+        title: 'Run',
+        isGroup: false,
+      })
+      controller.handleKeyDown(key('e'))
+      expect(executeCommand).toHaveBeenCalledTimes(1)
+      expect(executeCommand).toHaveBeenCalledWith('custom.run', { tag: 'x', count: 1 })
+
+      executeCommand.mockClear()
+      controller.handleKeyDown(key('2'))
+      controller.handleKeyDown(key('g'))
+      controller.handleKeyDown(key('e'))
+      expect(executeCommand).toHaveBeenCalledWith('custom.run', {
+        tag: 'x',
+        count: 2,
+        hasCount: true,
+      })
+      controller.dispose()
+    })
+
+    it('recompiles lazily when the keymap array changes', () => {
+      const executeCommand = vi.fn()
+      let items: Record<string, unknown>[] = []
+      const vim = { ...createVimModeService(), getUserKeymap: () => items }
+      const { controller } = createNormalHarness(['abc'], {
+        executeCommand,
+        vimModeService: vim as never,
+      })
+      controller.handleKeyDown(key('g'))
+      expect(controller.getPendingHint()?.items.map((item) => item.key)).not.toContain('e')
+      controller.handleKeyDown(key('Escape'))
+
+      items = [editorItem('mine', ['g', 'e'], 'custom.run')]
+      controller.handleKeyDown(key('g'))
+      expect(controller.getPendingHint()?.items.map((item) => item.key)).toContain('e')
+      controller.handleKeyDown(key('e'))
+      expect(executeCommand).toHaveBeenCalledWith('custom.run', { count: 1 })
+      controller.dispose()
+    })
+
+    it('rebuilds core bracket tables when the leader changes without a config event', () => {
+      let leader = 'space'
+      const vim = {
+        ...createVimModeService(),
+        getUserKeymap: () => [{ id: 'editor.nextChange', keys: ['space', 'N'], unbind: false }],
+        getLeader: () => leader,
+      }
+      const { controller } = createNormalHarness(['abc'], { vimModeService: vim as never })
+      controller.handleKeyDown(key(']'))
+      expect(controller.getPendingHint()?.items.map((item) => item.key)).not.toContain('c')
+
+      leader = ','
+      expect(controller.getPendingHint()?.items.map((item) => item.key)).toContain('c')
+      controller.dispose()
+    })
+
+    it('evaluates when expressions against the live context keys', () => {
+      const context = new ContextKeyService()
+      const flag = context.createKey<boolean>('editorFlag', false)
+      const executeCommand = vi.fn()
+      const vim = {
+        ...createVimModeService(),
+        getUserKeymap: () => [
+          editorItem('mine', ['g', 'e'], 'custom.when', { when: 'editorFlag' }),
+        ],
+      }
+      const { controller } = createNormalHarness(['abc'], {
+        executeCommand,
+        vimModeService: vim as never,
+        contextKeyService: context as never,
+      })
+      controller.handleKeyDown(key('g'))
+      expect(controller.getPendingHint()?.items.map((item) => item.key)).not.toContain('e')
+      controller.handleKeyDown(key('e'))
+      expect(executeCommand).not.toHaveBeenCalled()
+
+      flag.set(true)
+      controller.handleKeyDown(key('g'))
+      expect(controller.getPendingHint()?.items.map((item) => item.key)).toContain('e')
+      controller.handleKeyDown(key('e'))
+      expect(executeCommand).toHaveBeenCalledWith('custom.when', { count: 1 })
+      controller.dispose()
+      context.dispose()
+    })
+
+    it('reports a missing executor as unsupported without falling back to the built-in', () => {
+      const onUnsupportedKey = vi.fn()
+      const vim = {
+        ...createVimModeService(),
+        getUserKeymap: () => [editorItem('def', ['g', 'd'], 'custom.def')],
+      }
+      const { fake, controller } = createNormalHarness(['abc'], {
+        vimModeService: vim as never,
+        onUnsupportedKey,
+      })
+      controller.handleKeyDown(key('g'))
+      controller.handleKeyDown(key('d'))
+      expect(onUnsupportedKey).toHaveBeenCalledWith('gd')
+      expect(fake.editor.trigger).not.toHaveBeenCalled()
+      controller.dispose()
+    })
+
+    it('reports a rejected command execution as unsupported', async () => {
+      const executeCommand = vi.fn(() => Promise.reject(new Error('boom')))
+      const onUnsupportedKey = vi.fn()
+      const vim = {
+        ...createVimModeService(),
+        getUserKeymap: () => [editorItem('run', ['g', 'e'], 'custom.run')],
+      }
+      const { controller } = createNormalHarness(['abc'], {
+        executeCommand,
+        vimModeService: vim as never,
+        onUnsupportedKey,
+      })
+      controller.handleKeyDown(key('g'))
+      controller.handleKeyDown(key('e'))
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(onUnsupportedKey).toHaveBeenCalledWith('ge')
+      controller.dispose()
+    })
+
+    it('runs a Visual mapping against the selection and returns to Normal', () => {
+      const executeCommand = vi.fn()
+      const onSubModeChange = vi.fn()
+      const vim = {
+        ...createVimModeService(),
+        getUserKeymap: () => [editorItem('mine', ['g', 'e'], 'custom.visual')],
+      }
+      const { fake, controller } = createNormalHarness(['abc'], {
+        executeCommand,
+        onSubModeChange,
+        vimModeService: vim as never,
+      })
+      controller.handleKeyDown(key('v'))
+      expect(onSubModeChange).toHaveBeenLastCalledWith('visual', 'editor:test')
+      controller.handleKeyDown(key('g'))
+      expect(controller.getPendingHint()?.items.map((item) => item.key)).toContain('e')
+      controller.handleKeyDown(key('e'))
+      expect(executeCommand).toHaveBeenCalledWith('custom.visual', { count: 1 })
+      expect(onSubModeChange).toHaveBeenLastCalledWith('normal', 'editor:test')
+      expect(fake.editor.setPosition).toHaveBeenLastCalledWith({ lineNumber: 1, column: 1 }, 'vim')
+      controller.dispose()
+    })
+
+    it('reports compile problems, refreshes them, and clears them on dispose', () => {
+      const setEditorKeymapIssues = vi.fn()
+      const clearEditorKeymapIssues = vi.fn()
+      let items = [editorItem('bad', ['d', 'i'], 'custom.di')]
+      const vim = {
+        ...createVimModeService(),
+        getUserKeymap: () => items,
+        setEditorKeymapIssues,
+        clearEditorKeymapIssues,
+      }
+      const { controller } = createNormalHarness(['abc'], { vimModeService: vim as never })
+      expect(setEditorKeymapIssues).toHaveBeenCalledTimes(1)
+      const [owner, issues] = setEditorKeymapIssues.mock.calls[0]!
+      expect(issues[0]).toContain('cannot be overridden')
+
+      items = []
+      controller.getPendingHint()
+      expect(setEditorKeymapIssues).toHaveBeenLastCalledWith(owner, [])
+      controller.dispose()
+      expect(clearEditorKeymapIssues).toHaveBeenCalledWith(owner)
+    })
   })
 
   it('opens a new line with o/O and enters Insert', () => {

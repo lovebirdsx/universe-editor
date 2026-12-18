@@ -13,7 +13,8 @@ import {
   PREFIX_TABLES,
   reduceVimKey,
 } from '../vimKeymap.js'
-import { INITIAL_VIM_STATE, type VimKeyInput, type VimState } from '../vimTypes.js'
+import { vimCoreContextKey, type VimCoreUserMapping } from '../vimUserKeymap.js'
+import { INITIAL_VIM_STATE, type VimKeyInput, type VimMode, type VimState } from '../vimTypes.js'
 
 function press(state: VimState, key: string, modifiers: Partial<Omit<VimKeyInput, 'key'>> = {}) {
   return reduceVimKey(state, {
@@ -1410,5 +1411,115 @@ describe('context menu key', () => {
     expect(result.command).toBeNull()
     expect(result.unsupported).toBe('m')
     expect(result.state).toEqual(INITIAL_VIM_STATE)
+  })
+})
+
+describe('user mappings in reduceVimKey', () => {
+  const DEFAULT_CONTEXT = { multiCursor: 'none' as const, selectionCount: 1 }
+
+  function mapping(
+    mode: VimMode,
+    keys: readonly string[],
+    command: string,
+    extra: Partial<VimCoreUserMapping> = {},
+  ): VimCoreUserMapping {
+    const prefix = keys.slice(0, -1)
+    return {
+      id: `user:${command}`,
+      keys,
+      mode,
+      prefix,
+      lastKey: keys[keys.length - 1]!,
+      contextKey: vimCoreContextKey(mode, prefix),
+      command,
+      ...extra,
+    }
+  }
+
+  function pressMapped(state: VimState, key: string, mappings: readonly VimCoreUserMapping[]) {
+    return reduceVimKey(
+      state,
+      { key, ctrl: false, alt: false, meta: false, shift: false },
+      PREFIX_TABLES,
+      DEFAULT_CONTEXT,
+      mappings,
+    )
+  }
+
+  it('runs a compiled user mapping under a pending prefix and clears the prefix', () => {
+    const mappings = [mapping('normal', ['g', 'e'], 'custom.run')]
+    const pendingG = press(INITIAL_VIM_STATE, 'g').state
+    const result = pressMapped(pendingG, 'e', mappings)
+    expect(result).toMatchObject({
+      state: INITIAL_VIM_STATE,
+      handled: true,
+      register: null,
+      command: {
+        type: 'user-command',
+        commandId: 'custom.run',
+        args: { count: 1 },
+        keys: ['g', 'e'],
+      },
+    })
+    expect(result.command?.type === 'user-command' && 'hasCount' in result.command.args).toBe(false)
+  })
+
+  it('multiplies operator and motion counts and merges object args', () => {
+    const mappings = [mapping('normal', ['d', 'q'], 'custom.op', { args: { tag: 'x', count: 99 } })]
+    let state = press(INITIAL_VIM_STATE, '2').state
+    state = press(state, 'd').state
+    state = press(state, '3').state
+    const result = pressMapped(state, 'q', mappings)
+    expect(result.command).toEqual({
+      type: 'user-command',
+      commandId: 'custom.op',
+      args: { tag: 'x', count: 6, hasCount: true },
+      keys: ['d', 'q'],
+    })
+    expect(result.state).toMatchObject({ count: 0, operatorCount: 0, pendingOperator: null })
+  })
+
+  it('drops the typed register instead of forwarding it', () => {
+    const mappings = [mapping('normal', ['g', 'e'], 'custom.run')]
+    let state = press(INITIAL_VIM_STATE, '"').state
+    state = press(state, 'a').state
+    state = press(state, 'g').state
+    const result = pressMapped(state, 'e', mappings)
+    expect(result.command).toMatchObject({ type: 'user-command', commandId: 'custom.run' })
+    expect(result.register).toBeNull()
+    expect(result.state.register).toBeNull()
+  })
+
+  it('leaves unmatched keys on the built-in path', () => {
+    const mappings = [mapping('normal', ['g', 'e'], 'custom.run')]
+    const pendingG = press(INITIAL_VIM_STATE, 'g').state
+    const result = pressMapped(pendingG, 'd', mappings)
+    expect(result.command).toEqual({
+      type: 'editor-command',
+      commandId: 'editor.action.revealDefinition',
+    })
+  })
+
+  it('does not intercept character arguments', () => {
+    const mappings = [mapping('normal', [], 'custom.root')]
+    const pendingFind = press(INITIAL_VIM_STATE, 'f').state
+    const result = pressMapped(pendingFind, 'e', mappings)
+    expect(result.command).toEqual({ type: 'motion', motion: 'f', char: 'e', count: 0 })
+  })
+
+  it('requires the mode to match and returns Visual to Normal', () => {
+    const normalMapping = [mapping('normal', ['g', 'e'], 'custom.normal')]
+    const visualMapping = [mapping('visual', ['g', 'e'], 'custom.visual')]
+    const visualG = press(press(INITIAL_VIM_STATE, 'v').state, 'g').state
+
+    const normalMiss = pressMapped(visualG, 'e', normalMapping)
+    expect(normalMiss.command?.type).not.toBe('user-command')
+
+    const visualHit = pressMapped(visualG, 'e', visualMapping)
+    expect(visualHit.command).toMatchObject({
+      type: 'user-command',
+      commandId: 'custom.visual',
+    })
+    expect(visualHit.state.mode).toBe('normal')
   })
 })

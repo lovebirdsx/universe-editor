@@ -188,6 +188,29 @@ export function parseUserKeymap(
       )
       return
     }
+    if (!overridesKnown && keys !== undefined && typeof rawCommand === 'string') {
+      const candidate: IVimKeymapEntry = {
+        id: resolvedId,
+        keys,
+        command: rawCommand,
+        ...(surfaces === undefined ? {} : { surfaces }),
+        ...(when === undefined ? {} : { when }),
+      }
+      const conflicts = known.filter(
+        (entry) =>
+          sameKeys(replaceLeader(entry.keys, leader), replaceLeader(keys, leader)) &&
+          VIM_SURFACE_KINDS.some(
+            (kind) =>
+              entryAppliesTo(entry, kind, leader) && entryAppliesTo(candidate, kind, leader),
+          ),
+      )
+      if (conflicts.length > 0) {
+        const ids = [...new Set(conflicts.map((entry) => entry.id))]
+        issues.push(
+          `${label}: keys ${JSON.stringify(keys)} collide with built-in ${ids.map((entry) => `"${entry}"`).join(', ')}; add "id": "${ids[0]}" to override it instead of adding a new entry`,
+        )
+      }
+    }
     items.push({
       unbind: false,
       id: resolvedId,
@@ -261,6 +284,80 @@ function inherit(entry: IVimKeymapEntry, item: IVimUserKeymapItem): IVimKeymapEn
     ...(item.when !== undefined ? { when: item.when } : {}),
     ...(item.surfaces !== undefined ? { surfaces: item.surfaces } : {}),
   }
+}
+
+export interface IVimResolvedUserEntry {
+  readonly entry: IVimKeymapEntry
+  /** The item replaced a built-in entry by id (and may therefore claim its key). */
+  readonly overridesBuiltIn: boolean
+}
+
+/**
+ * Resolved `vim.keymap` entries that target the editor Vim core: explicit
+ * `surfaces: ["editor"]` entries (or entries that inherited it from a built-in),
+ * with the leader replaced and unbinds applied. Leader/modifier-first entries
+ * stay with the workbench sequence engine; the core's four bracket ids are left
+ * to `readCoreOverrides`.
+ */
+export function resolveUserEditorEntries(
+  base: readonly IVimKeymapEntry[],
+  items: readonly IVimUserKeymapItem[],
+  leader: string,
+  catalog: readonly IVimKeymapEntry[] = [],
+): readonly IVimResolvedUserEntry[] {
+  const overrides = new Map<string, IVimUserKeymapItem>()
+  const unbinds: IVimUserKeymapItem[] = []
+  for (const item of items) {
+    if (item.unbind) unbinds.push(item)
+    else if (item.id !== undefined) overrides.set(item.id, item)
+  }
+
+  const resolved: IVimResolvedUserEntry[] = []
+  const seen = new Set<string>()
+  const consider = (entry: IVimKeymapEntry): void => {
+    if (seen.has(entry.id)) return
+    seen.add(entry.id)
+    const override = overrides.get(entry.id)
+    if (override === undefined) return
+    resolved.push({
+      entry: inherit(entry, override),
+      overridesBuiltIn: true,
+    })
+  }
+  for (const entry of base) consider(entry)
+  for (const entry of catalog) consider(entry)
+  for (const item of overrides.values()) {
+    if (seen.has(item.id!)) continue
+    if (item.keys === undefined || item.command === undefined) continue
+    seen.add(item.id!)
+    resolved.push({
+      entry: inherit({ id: item.id!, keys: item.keys, command: item.command }, item),
+      overridesBuiltIn: false,
+    })
+  }
+
+  const withLeader = resolved.map(({ entry, overridesBuiltIn }) => ({
+    entry: { ...entry, keys: replaceLeader(entry.keys, leader) },
+    overridesBuiltIn,
+  }))
+  const unbound = withLeader.filter(
+    ({ entry }) =>
+      !unbinds.some((unbind) => {
+        if (unbind.surfaces !== undefined && !unbind.surfaces.includes('editor')) {
+          return false
+        }
+        if (unbind.id !== undefined) return unbind.id === entry.id
+        return (
+          sameKeys(entry.keys, replaceLeader(unbind.keys!, leader)) &&
+          (unbind.command === '' || unbind.command === entry.command)
+        )
+      }),
+  )
+  return unbound.filter(({ entry }) => {
+    const first = entry.keys[0]
+    if (first === undefined || entry.surfaces?.includes('editor') !== true) return false
+    return first !== LEADER_TOKEN && first !== leader && !isModifierChord(first)
+  })
 }
 
 /**

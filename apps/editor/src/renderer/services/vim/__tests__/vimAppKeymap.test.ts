@@ -157,7 +157,7 @@ describe('VIM_APP_KEYMAP', () => {
       [['<leader>', 'F'], 'editor.action.formatDocument'],
       [['<leader>', 'I'], 'editor.action.organizeImports'],
       [['<leader>', 'G'], 'editor.action.gotoLine'],
-      [['<leader>', 'O'], 'workbench.action.gotoSymbol'],
+      [['<leader>', 'o'], 'workbench.action.gotoSymbol'],
       [['<leader>', 'S'], 'workbench.action.showAllSymbols'],
       [['<leader>', 'h'], 'workbench.action.goBack'],
       [['<leader>', 'l'], 'workbench.action.goForward'],
@@ -174,6 +174,12 @@ describe('VIM_APP_KEYMAP', () => {
     // dispatcher routes a leader stroke, terminals included.
     expect(commandFor('terminal', ['<leader>', 'e'])).toBe('workbench.view.explorer')
     expect(commandFor('terminal', ['<leader>', 't'])).toBe('workbench.action.terminal.focus')
+  })
+
+  it('<leader>O focuses the outline on every surface', () => {
+    for (const kind of ['editor', 'list', 'terminal'] as const) {
+      expect(commandFor(kind, ['<leader>', 'O']), kind).toBe('outline.focus')
+    }
   })
 
   it('window chords split right/down and close the whole group', () => {

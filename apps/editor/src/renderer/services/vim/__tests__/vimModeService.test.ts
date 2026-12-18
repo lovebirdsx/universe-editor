@@ -949,3 +949,47 @@ describe('VimModeService', () => {
     })
   })
 })
+
+describe('VimModeService editor keymap issues', () => {
+  it('merges editor-core compile problems with parse issues and dedupes across owners', () => {
+    const { service } = create({
+      'vim.enabled': true,
+      'vim.keymap': [{ keys: ['j'], command: 'custom.j', surfaces: ['list'] }],
+    })
+    const parseIssues = service.getUserKeymapIssues()
+    expect(parseIssues).toHaveLength(1)
+    expect(parseIssues[0]).toContain('list.focusDown')
+
+    const first = {}
+    const second = {}
+    service.setEditorKeymapIssues?.(first, ['core issue'])
+    service.setEditorKeymapIssues?.(second, ['core issue', 'second issue'])
+    expect(service.getUserKeymapIssues()).toEqual([...parseIssues, 'core issue', 'second issue'])
+
+    service.clearEditorKeymapIssues?.(first)
+    expect(service.getUserKeymapIssues()).toEqual([...parseIssues, 'core issue', 'second issue'])
+
+    service.setEditorKeymapIssues?.(second, [])
+    expect(service.getUserKeymapIssues()).toEqual(parseIssues)
+  })
+
+  it('keeps built-in precedence for a colliding new entry and lets an id override replace it', () => {
+    const { service } = create({
+      'vim.enabled': true,
+      'vim.keymap': [{ keys: ['j'], command: 'custom.j', surfaces: ['list'] }],
+    })
+    const keymap = service.getEffectiveKeymap('list')
+    const onJ = keymap.filter((entry) => entry.keys.length === 1 && entry.keys[0] === 'j')
+    expect(onJ[0]?.id).toBe('list.focusDown')
+    expect(onJ[0]?.command).toBe('list.focusDown')
+
+    const { service: overridden } = create({
+      'vim.enabled': true,
+      'vim.keymap': [{ id: 'list.focusDown', keys: ['j'], command: 'custom.down' }],
+    })
+    expect(overridden.getUserKeymapIssues()).toEqual([])
+    expect(
+      overridden.getEffectiveKeymap('list').find((e) => e.id === 'list.focusDown')?.command,
+    ).toBe('custom.down')
+  })
+})

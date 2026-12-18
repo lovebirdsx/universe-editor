@@ -17,6 +17,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { VIM_CORE_KEYMAP, type VimCorePrefix } from '../../../services/vim/vimCoreKeymap.js'
+import { mergeCommandArgs } from '../../../services/vim/vimKeymapRuntime.js'
 import { accumulateCount, isCountDigitKey, isFunctionKeyName } from './vimKeyUtils.js'
 import { findVimMotionByKey } from './vimMotions.js'
 import { findVimOperatorByKey, getVimOperator, prefixedVimOperators } from './vimOperators.js'
@@ -27,6 +28,7 @@ import {
   VISUAL_SURROUND_KEYS,
 } from './vimSurround.js'
 import { findVimTextObjectByKey } from './vimTextObjects.js'
+import { findVimCoreUserMapping, type VimCoreUserMapping } from './vimUserKeymap.js'
 import { VISUAL_ACTION_KEYS, VISUAL_G_ACTION_KEYS } from './vimVisual.js'
 import {
   isVisualMode,
@@ -1035,6 +1037,7 @@ export function reduceVimKey(
   input: VimKeyInput,
   tables: Record<VimPendingKind, VimPrefixTable> = PREFIX_TABLES,
   context: VimKeyContext = { multiCursor: 'none', selectionCount: 1 },
+  userMappings: readonly VimCoreUserMapping[] = [],
 ): VimKeyResult {
   if (state.mode === 'insert') {
     if (isEscapeStroke(input)) {
@@ -1132,6 +1135,22 @@ export function reduceVimKey(
   if (input.alt || input.meta) return passthrough(state)
 
   const key = input.key
+
+  const userMapping = findVimCoreUserMapping(state, key, userMappings)
+  if (userMapping !== undefined) {
+    const next = idle(state)
+    return {
+      state: visual ? { ...next, mode: 'normal' } : next,
+      command: {
+        type: 'user-command',
+        commandId: userMapping.command,
+        args: mergeCommandArgs(userMapping.args, effectiveCount(state)),
+        keys: userMapping.keys,
+      },
+      handled: true,
+      register: null,
+    }
+  }
 
   // Typed-character prefixes come first: `Enter` after `r` is a character, not a motion.
   const typed = resolveTypedKey(state, key)

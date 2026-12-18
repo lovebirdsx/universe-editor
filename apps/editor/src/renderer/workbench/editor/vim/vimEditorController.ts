@@ -26,6 +26,7 @@ import {
   type IDisposable,
 } from '@universe-editor/platform'
 import {
+  VIM_DEFAULT_KEYMAP,
   readClipboardText,
   writeClipboardText,
   type IVimPendingHint,
@@ -33,8 +34,16 @@ import {
 import type { monaco } from '../monaco/MonacoLoader.js'
 import { isSymbolNavigationAction } from '../../../actions/gotoLocationActions.js'
 import type { IVimModeService } from '../../../services/vim/vimModeService.js'
-import { VIM_CORE_IDS } from '../../../services/vim/vimCoreKeymap.js'
-import { LEADER_TOKEN, isModifierChord } from '../../../services/vim/vimKeymapMerge.js'
+import { VIM_APP_KEYMAP, VIM_CTRL_D_ADD_NEXT_ENTRY } from '../../../services/vim/vimAppKeymap.js'
+import { VIM_CORE_IDS, VIM_CORE_KEYMAP_ENTRIES } from '../../../services/vim/vimCoreKeymap.js'
+import { formatVimKeys } from '../../../services/vim/vimKeyFormat.js'
+import {
+  LEADER_TOKEN,
+  isModifierChord,
+  resolveUserEditorEntries,
+} from '../../../services/vim/vimKeymapMerge.js'
+import { matchesWhen } from '../../../services/vim/vimKeymapRuntime.js'
+import { VIM_SURFACE_KEYMAPS } from '../../../services/vim/vimSurfaceKeymaps.js'
 import type { IVimInputMethodService } from '../../../../shared/ipc/vimInputMethodService.js'
 import { affectsBridgedEditorOption } from '../monaco/editorOptionsFromConfig.js'
 import { dismissContentHover, isShowHoverCommand } from './vimEditorHover.js'
@@ -61,6 +70,12 @@ import {
   type VimCoreRemap,
 } from './vimKeymap.js'
 import { computeVimPendingHint } from './vimPendingHints.js'
+import type { VimCoreUserMapping } from './vimUserKeymap.js'
+import {
+  compileVimCoreUserKeymap,
+  filterVimCoreUserMappings,
+  type VimCoreUserKeymap,
+} from './vimUserKeymapCompile.js'
 import { clampNormalPosition } from './vimMotions.js'
 import {
   caretSelection,
@@ -126,6 +141,15 @@ const FLASH_CONFIG_KEYS = [
 ] as const
 
 const DEFAULT_CURSOR_STYLE = 'line'
+
+/** Built-in catalog used to resolve `vim.keymap` overrides/inheritance for the core. */
+const CORE_BUILT_IN_ENTRIES = [
+  ...VIM_DEFAULT_KEYMAP,
+  ...VIM_APP_KEYMAP,
+  ...VIM_SURFACE_KEYMAPS,
+  ...VIM_CORE_KEYMAP_ENTRIES,
+  VIM_CTRL_D_ADD_NEXT_ENTRY,
+]
 
 type CursorStyle = NonNullable<monaco.editor.IEditorOptions['cursorStyle']>
 
@@ -319,8 +343,52 @@ export function createVimEditorController(
   let currentSurfaceKey = resolveSurfaceKey()
   // A surface returns in the mode it left (focus may sit in a list meanwhile).
   let state: VimState = { ...INITIAL_VIM_STATE, mode: readStoredMode() }
-  // `vim.keymap` may move the core bracket commands; rebuild on `vim.keymap` changes.
+  // Keymap snapshots are compared lazily on every key / hint request: the
+  // configuration event order and leader changes both stay out of the picture.
+  let userKeymapSnapshot = vimModeService.getUserKeymap()
+  let leaderSnapshot = vimModeService.getLeader()
   let prefixTables = buildPrefixTables(readCoreOverrides())
+  let coreUserKeymap: VimCoreUserKeymap = compileCoreKeymap()
+  const keymapIssueOwner = {}
+  let reportedCoreIssues: readonly string[] = []
+  reportCoreIssues()
+
+  function compileCoreKeymap(): VimCoreUserKeymap {
+    const entries = resolveUserEditorEntries(
+      CORE_BUILT_IN_ENTRIES,
+      userKeymapSnapshot,
+      leaderSnapshot,
+    ).filter(({ entry }) => !VIM_CORE_IDS.has(entry.id))
+    return compileVimCoreUserKeymap(entries, prefixTables)
+  }
+
+  function reportCoreIssues(): void {
+    const issues = coreUserKeymap.issues
+    if (
+      issues.length === reportedCoreIssues.length &&
+      issues.every((issue, index) => issue === reportedCoreIssues[index])
+    ) {
+      return
+    }
+    reportedCoreIssues = issues
+    vimModeService.setEditorKeymapIssues?.(keymapIssueOwner, issues)
+  }
+
+  function refreshCoreKeymap(): void {
+    const entries = vimModeService.getUserKeymap()
+    const leader = vimModeService.getLeader()
+    if (entries === userKeymapSnapshot && leader === leaderSnapshot) return
+    userKeymapSnapshot = entries
+    leaderSnapshot = leader
+    prefixTables = buildPrefixTables(readCoreOverrides())
+    coreUserKeymap = compileCoreKeymap()
+    reportCoreIssues()
+  }
+
+  function activeCoreMappings(): readonly VimCoreUserMapping[] {
+    refreshCoreKeymap()
+    return filterVimCoreUserMappings(coreUserKeymap, (when) => matchesWhen(contextKeyService, when))
+  }
 
   function readCoreOverrides(): VimCoreKeymapOverrides {
     const disabled = new Set<string>()
@@ -476,7 +544,8 @@ export function createVimEditorController(
   function getPendingHint(): IVimPendingHint | undefined {
     if (disposed || !active() || state.mode === 'insert') return undefined
     if (flash.active) return undefined
-    return computeVimPendingHint(state, prefixTables)
+    const mappings = activeCoreMappings()
+    return computeVimPendingHint(state, prefixTables, mappings)
   }
 
   function editorPosition(): VimPosition {
@@ -1232,6 +1301,38 @@ export function createVimEditorController(
       const steps = Math.max(1, command.count)
       for (let index = 0; index < steps; index++) void runPlatformCommand?.(command.commandId)
     },
+    'user-command'(command) {
+      const selection = visual
+      const renderedKey = renderedSelectionKey
+      if (selection !== null) {
+        lastVisual = selection
+        visual = null
+        renderedSelectionKey = null
+      }
+      const reportFailure = (): void => onUnsupportedKey?.(formatVimKeys(command.keys))
+      if (runPlatformCommand === undefined) {
+        reportFailure()
+      } else {
+        try {
+          void Promise.resolve(runPlatformCommand(command.commandId, command.args)).catch(
+            reportFailure,
+          )
+        } catch {
+          reportFailure()
+        }
+      }
+      // The command reads Monaco's live selection; fold it to the Visual start
+      // afterwards, unless the command itself changed or cleared it.
+      if (selection !== null && renderedKey !== null && selectionKey() === renderedKey) {
+        const model = editor.getModel()
+        if (model !== null) {
+          editor.setPosition(
+            toMonaco(clampNormalPosition(model, visualStartPosition(selection))),
+            'vim',
+          )
+        }
+      }
+    },
     'scroll-viewport': (command) => viewport.scrollViewport(command),
     'reveal-line'(command) {
       const model = editor.getModel()
@@ -1480,6 +1581,7 @@ export function createVimEditorController(
       case 'search-highlight-clear':
       case 'scroll-viewport':
       case 'platform-command':
+      case 'user-command':
       case 'visual-enter':
       case 'visual-exit':
       case 'visual-reselect':
@@ -1627,11 +1729,18 @@ export function createVimEditorController(
     const wasInsert = state.mode === 'insert'
     dropStaleVisual()
     const selections = readSelections(editor)
-    const result = reduceVimKey(state, toVimKeyInput(event), prefixTables, {
-      multiCursor: readMultiCursorKind(),
-      selectionCount: selections.length,
-      flashEnabled: flashEnabled(),
-    })
+    const userMappings = activeCoreMappings()
+    const result = reduceVimKey(
+      state,
+      toVimKeyInput(event),
+      prefixTables,
+      {
+        multiCursor: readMultiCursorKind(),
+        selectionCount: selections.length,
+        flashEnabled: flashEnabled(),
+      },
+      userMappings,
+    )
     // An unhandled key still resets a half-typed prefix (`d` then Ctrl+Z).
     state = result.state
     // Monaco never sees the Escape that leaves Insert (we consume it), so the
@@ -1728,8 +1837,11 @@ export function createVimEditorController(
       if (event.affectsConfiguration('vim.deleteCharToBlackHole')) {
         deleteCharToBlackHole = configService.get<boolean>('vim.deleteCharToBlackHole') === true
       }
-      if (event.affectsConfiguration('vim.keymap')) {
-        prefixTables = buildPrefixTables(readCoreOverrides())
+      if (event.affectsConfiguration('vim.keymap') || event.affectsConfiguration('vim.leader')) {
+        // The service's own listener may run after this one; re-read once all fired.
+        queueMicrotask(() => {
+          if (!disposed) refreshCoreKeymap()
+        })
       }
       let reevaluate = false
       if (event.affectsConfiguration('vim.surfaces.editor')) {
@@ -1844,6 +1956,7 @@ export function createVimEditorController(
     dispose: () => {
       if (disposed) return
       disposed = true
+      vimModeService.clearEditorKeymapIssues?.(keymapIssueOwner)
       unwantedComposition = null
       pasteGeneration++
       for (const disposable of disposables) disposable.dispose()

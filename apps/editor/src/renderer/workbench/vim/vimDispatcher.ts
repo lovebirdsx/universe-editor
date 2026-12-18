@@ -23,8 +23,6 @@ import {
   IContextKeyService,
   KeybindingsRegistry,
   KeybindingWeight,
-  ContextKeyExpr,
-  type ContextKeyExpression,
   type IKeybindingContext,
 } from '@universe-editor/platform'
 import {
@@ -44,6 +42,11 @@ import { getEditorKeybindingContext } from '../editor/monaco/editorKeybindingCon
 import type { IVimModeService, IVimWhichKeyState } from '../../services/vim/vimModeService.js'
 import { resolveVimCommandTitle } from '../../services/vim/vimCommandTitle.js'
 import { isModifierChord } from '../../services/vim/vimKeymapMerge.js'
+import {
+  entriesWithActiveWhen,
+  matchesWhen,
+  mergeCommandArgs,
+} from '../../services/vim/vimKeymapRuntime.js'
 import {
   formatVimKeys,
   formatVimPending as formatPendingKeys,
@@ -89,32 +92,6 @@ function hasRendererDialog(doc: Document): boolean {
   return doc.querySelector('[data-renderer-dialog]') !== null
 }
 
-// `when` strings come from the keymap table (bounded) and never change during a
-// session, so parsing them once avoids rebuilding the AST on every stroke.
-const whenExpressions = new Map<string, ContextKeyExpression | undefined>()
-
-function whenExpression(when: string): ContextKeyExpression | undefined {
-  if (whenExpressions.has(when)) return whenExpressions.get(when)
-  const expression = ContextKeyExpr.deserialize(when)
-  whenExpressions.set(when, expression)
-  return expression
-}
-
-/**
- * Entries whose `when` fails never take part in matching: otherwise a gated
- * `]c` would still make a plain `]` a pending prefix (which-key, swallowed next
- * key) while its command can never run. Returns the input when nothing is gated.
- */
-function entriesWithActiveWhen(
-  entries: readonly IVimKeymapEntry[],
-  context: IContextKeyService,
-): readonly IVimKeymapEntry[] {
-  if (!entries.some((entry) => entry.when !== undefined)) return entries
-  return entries.filter(
-    (entry) => entry.when === undefined || context.contextMatchesRules(whenExpression(entry.when)),
-  )
-}
-
 function matchRank(entry: IVimKeymapEntry): number {
   if (entry.scope === 'surface') return 0
   return entry.when === undefined ? 2 : 1
@@ -132,18 +109,6 @@ function editorChordStarters(entries: readonly IVimKeymapEntry[]): ReadonlySet<s
     chordStartersCache.set(entries, starters)
   }
   return starters
-}
-
-function mergeCommandArgs(entry: IVimKeymapEntry, rawCount: number): Record<string, unknown> {
-  // Vim's implicit count is 1; the sequence engine reports 0 when no digits
-  // were typed. `hasCount: true` (only sent for typed digits) keeps the two apart
-  // for the few commands where `G` and `1G` mean different things.
-  const base: Record<string, unknown> = { count: rawCount > 0 ? rawCount : 1 }
-  if (rawCount > 0) base['hasCount'] = true
-  if (typeof entry.args === 'object' && entry.args !== null && !Array.isArray(entry.args)) {
-    return { ...(entry.args as Record<string, unknown>), ...base }
-  }
-  return base
 }
 
 export class VimDispatcher {
@@ -522,9 +487,7 @@ export class VimDispatcher {
               items: computeWhichKeyItems(
                 entries,
                 prefix,
-                (entry) =>
-                  entry.when === undefined ||
-                  context.contextMatchesRules(whenExpression(entry.when)),
+                (entry) => matchesWhen(context, entry.when),
                 resolveVimCommandTitle,
               ),
             }
@@ -619,10 +582,7 @@ export class VimDispatcher {
     // declared itself (settings-only `/`), then `when`-gated entries (chat-only
     // `i`), then the kind-wide default.
     const ordered = [...matches].sort((a, b) => matchRank(a) - matchRank(b))
-    const entry = ordered.find((candidate) => {
-      if (candidate.when === undefined) return true
-      return context.contextMatchesRules(whenExpression(candidate.when))
-    })
+    const entry = ordered.find((candidate) => matchesWhen(context, candidate.when))
     if (entry === undefined) {
       // Keys matched but every `when` failed: consumed, so tell the user why nothing ran.
       const first = matches[0]
@@ -633,7 +593,7 @@ export class VimDispatcher {
     }
     if (debug?.enabled) debug.append(formatVimExecute(trace, entry.command, count))
     void this._options.commandService
-      .executeCommand(entry.command, mergeCommandArgs(entry, count))
+      .executeCommand(entry.command, mergeCommandArgs(entry.args, count))
       .catch((error: unknown) => {
         console.error(`[vim] command failed: ${entry.command}`, error)
       })
