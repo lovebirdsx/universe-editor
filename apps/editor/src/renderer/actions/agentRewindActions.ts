@@ -44,7 +44,10 @@ import {
 } from '../services/acp/session/acpSessionService.js'
 import { AcpSessionEditorInput } from '../services/acp/session/acpSessionEditorInput.js'
 import { IAcpChatWidgetService } from '../services/acp/session/acpChatWidgetService.js'
-import { isSessionWorking } from '../services/acp/session/acpSessionStatus.js'
+import {
+  isSessionConnecting,
+  isSessionForkBlocked,
+} from '../services/acp/session/acpSessionStatus.js'
 import { AcpPromptReplaceInbox } from '../services/acp/session/acpPromptReplaceInbox.js'
 import { revealSessionChat } from '../services/acp/session/revealSessionChat.js'
 import {
@@ -255,18 +258,10 @@ export class ForkAgentSessionAction extends Action2 {
         })
         return false
       }
-      // Same "still working" story the footer that offers this fork gates on: a
-      // `run_in_background` task outliving the settled turn still counts. On the
-      // core status alone the guard would open the moment the prompt RPC returns,
-      // forking a tip the background task is still appending to.
-      if (isSessionWorking(live)) {
-        notification.notify({
-          severity: Severity.Warning,
-          message: localize(
-            'agent.fork.running',
-            'Wait for the current work to finish before forking.',
-          ),
-        })
+      // Only the unfinished handshake blocks every fork kind; refuse before
+      // opening the picker because there is no durable session id to resolve.
+      if (isSessionConnecting(live)) {
+        notifyForkBlocked(notification)
         return false
       }
     }
@@ -297,6 +292,18 @@ export class ForkAgentSessionAction extends Action2 {
         }
         pickTarget = resolveQuickPickOpenTarget(keyMods)
       }
+    }
+
+    // Re-check after the picker: the session state may have changed while it was
+    // open, and a tip fork (fromTip / the picker's tip row) copies the whole
+    // transcript — a half-written in-flight turn must not leak into the new
+    // session. An anchored fork only copies the settled history before its turn.
+    if (
+      live !== undefined &&
+      isSessionForkBlocked(live, messageId === undefined ? 'tip' : 'anchor')
+    ) {
+      notifyForkBlocked(notification)
+      return false
     }
 
     let forked: IAcpSession
@@ -451,6 +458,13 @@ async function runRewindFlow(
 
 function notifyInfo(notification: INotificationService, message: string): void {
   notification.notify({ severity: Severity.Info, message })
+}
+
+function notifyForkBlocked(notification: INotificationService): void {
+  notification.notify({
+    severity: Severity.Warning,
+    message: localize('agent.fork.running', 'Wait for the current work to finish before forking.'),
+  })
 }
 
 function isForkUnsupportedError(err: unknown): boolean {

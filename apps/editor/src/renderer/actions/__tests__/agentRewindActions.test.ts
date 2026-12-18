@@ -63,7 +63,7 @@ interface FakeSessionOpts {
   readonly messageId?: string
   readonly messages?: readonly AcpMessage[]
   readonly selectionContexts?: readonly SelectionContext[]
-  readonly status?: 'idle' | 'running'
+  readonly status?: 'idle' | 'connecting' | 'running' | 'errored' | 'closed'
   readonly backgroundTasks?: number
   readonly readOnly?: boolean
 }
@@ -598,12 +598,12 @@ describe('Rewind / Fork agent session commands', () => {
     expect(h.service.forkSession).toHaveBeenCalledWith('s1', undefined)
   })
 
-  it('fork warns and stops while the session is running', async () => {
+  it('tip fork warns and stops while the session is running', async () => {
     disposables.push(registerAction2(ForkAgentSessionAction))
     const h = makeHarness()
     h.service.getById.mockReturnValue(fakeSession('s1', { forkSupported: true, status: 'running' }))
 
-    await h.run(ForkAgentSessionAction.ID, { sessionId: 's1' })
+    await h.run(ForkAgentSessionAction.ID, { sessionId: 's1', fromTip: true })
 
     expect(h.service.forkSession).not.toHaveBeenCalled()
     expect(h.notify).toHaveBeenCalledTimes(1)
@@ -611,17 +611,98 @@ describe('Rewind / Fork agent session commands', () => {
 
   // The prompt RPC having settled is not the end of the work: forking then
   // would capture a tip the background task is still appending to.
-  it('fork warns and stops while background tasks outlive the settled turn', async () => {
+  it('tip fork warns and stops while background tasks outlive the settled turn', async () => {
     disposables.push(registerAction2(ForkAgentSessionAction))
     const h = makeHarness()
     h.service.getById.mockReturnValue(
       fakeSession('s1', { forkSupported: true, status: 'idle', backgroundTasks: 1 }),
     )
 
-    await h.run(ForkAgentSessionAction.ID, { sessionId: 's1' })
+    await h.run(ForkAgentSessionAction.ID, { sessionId: 's1', fromTip: true })
 
     expect(h.service.forkSession).not.toHaveBeenCalled()
     expect(h.notify).toHaveBeenCalledTimes(1)
+  })
+
+  it('fork anchors on a past message while the session is running', async () => {
+    disposables.push(registerAction2(ForkAgentSessionAction))
+    const h = makeHarness()
+    h.service.getById.mockReturnValue(fakeSession('s1', { forkSupported: true, status: 'running' }))
+    h.service.forkSession.mockResolvedValue(fakeSession('s2'))
+
+    const result = await h.run(ForkAgentSessionAction.ID, { sessionId: 's1', messageId: 'mid-1' })
+
+    expect(h.service.forkSession).toHaveBeenCalledWith('s1', 'mid-1')
+    expect(h.notify).not.toHaveBeenCalled()
+    expect(result).toBe(true)
+  })
+
+  it('fork picker can anchor on a past message while the session is running', async () => {
+    disposables.push(registerAction2(ForkAgentSessionAction))
+    const h = makeHarness()
+    h.service.getById.mockReturnValue(
+      fakeSession('s1', {
+        forkSupported: true,
+        status: 'running',
+        messages: [userTurn('m1', 'mid-1', 'first turn'), userTurn('m2', 'mid-2', 'second turn')],
+      }),
+    )
+    h.service.forkSession.mockResolvedValue(fakeSession('s2'))
+    h.quickInput.pick.mockResolvedValue({ id: 'msg:mid-2', messageId: 'mid-2' })
+
+    const result = await h.run(ForkAgentSessionAction.ID, { sessionId: 's1' })
+
+    expect(h.service.forkSession).toHaveBeenCalledWith('s1', 'mid-2')
+    expect(result).toBe(true)
+  })
+
+  it('fork picker refuses the tip row while the session is running', async () => {
+    disposables.push(registerAction2(ForkAgentSessionAction))
+    const h = makeHarness()
+    h.service.getById.mockReturnValue(
+      fakeSession('s1', {
+        forkSupported: true,
+        status: 'running',
+        messages: [userTurn('m1', 'mid-1', 'first turn'), userTurn('m2', 'mid-2', 'second turn')],
+      }),
+    )
+    h.quickInput.pick.mockResolvedValue({ id: FORK_TIP_ITEM_ID, fromTip: true })
+
+    const result = await h.run(ForkAgentSessionAction.ID, { sessionId: 's1' })
+
+    expect(h.quickInput.pick).toHaveBeenCalledTimes(1)
+    expect(h.service.forkSession).not.toHaveBeenCalled()
+    expect(h.notify).toHaveBeenCalledTimes(1)
+    expect(result).toBe(false)
+  })
+
+  it('fork refuses an anchored fork while the session is connecting', async () => {
+    disposables.push(registerAction2(ForkAgentSessionAction))
+    const h = makeHarness()
+    h.service.getById.mockReturnValue(
+      fakeSession('s1', { forkSupported: true, status: 'connecting' }),
+    )
+
+    const result = await h.run(ForkAgentSessionAction.ID, { sessionId: 's1', messageId: 'mid-1' })
+
+    expect(h.service.forkSession).not.toHaveBeenCalled()
+    expect(h.notify).toHaveBeenCalledTimes(1)
+    expect(result).toBe(false)
+  })
+
+  it('fork refuses before opening the picker while the session is connecting', async () => {
+    disposables.push(registerAction2(ForkAgentSessionAction))
+    const h = makeHarness()
+    h.service.getById.mockReturnValue(
+      fakeSession('s1', { forkSupported: true, status: 'connecting' }),
+    )
+
+    const result = await h.run(ForkAgentSessionAction.ID, { sessionId: 's1' })
+
+    expect(h.quickInput.pick).not.toHaveBeenCalled()
+    expect(h.service.forkSession).not.toHaveBeenCalled()
+    expect(h.notify).toHaveBeenCalledTimes(1)
+    expect(result).toBe(false)
   })
 
   it('fork warns and stops for an agent without fork support', async () => {

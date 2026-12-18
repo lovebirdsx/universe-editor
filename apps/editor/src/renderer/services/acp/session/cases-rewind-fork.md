@@ -127,6 +127,18 @@ renderer forkSession(sid, messageId?) → conn.unstable_forkSession({sessionId, 
 - 菜单红线：`AcpChatContext` 保留 `Rewind to Here`/`Fork from Here`；`EditorTabContext` 各一行（`activeEditorType == 'acp.session'`）；Rewind 的命令面板行显式挂 `ACP_SESSION_EDITOR_ACTIVE_WHEN`——**不能用**带 `editorAreaFocus` 的 keybinding 条件（面板打开即失焦），也**不要加 `precondition`**（会 AND 进聊天右键菜单，让卡片项静默消失）。
 - 本地斜杠命令：`workbench/agents/localSlashCommands.ts` 按 `forkSupported`/`rewindSupported`/`readOnly` 生成 `/fork` `/rewind`，合并到 agent 广告列表前部（同名本地优先）；`PromptInput.submit` 只在**整条消息恰为单个命令 token**、且无 refs/contexts/images 时拦截：先清输入框与 draft cache，再 `executeCommand<boolean>`，返回 false/抛错则恢复命令文本。
 
+### fork 运行态守卫（锚定 vs tip）
+
+| 操作 | connecting | running / ask / background | idle / dormant |
+|---|---|---|---|
+| 锚定到历史消息 fork | 拦截 | 允许 | 允许 |
+| tip fork、侧边任务 | 拦截 | 拦截 | 允许 |
+
+- 共享谓词在 `acpSessionStatus.ts`：`isSessionConnecting` / `isSessionForkBlocked(session, 'anchor' | 'tip')`（规则表单测在 `__tests__/acpSessionStatus.test.ts`）。`connecting` 时 durable id 未定，任何 fork 都拦，且 `ForkAgentSessionAction` 在选择器之前就拦。
+- 锚定 fork 只复制锚点**之前**已落盘的历史，进行中的 turn 在切片外，所以 running/ask/background 下放行；tip fork 整份复制（含写了一半的 turn），必须等工作结束。
+- 守卫只放在**用户入口层**：桌面 `ForkAgentSessionAction`（picker 选完按最终 `messageId` 形态判）、`NewSideTaskAction`（tip）、手机网关 `MobileBridgeService.forkSession` / `createSideTask`、手机 `MessageActionsSheet` / `SessionMenuSheet` 的禁用态。**不要在 `AcpSessionService.forkSideTask` 加守卫**——内部交付 `sessionDeliveryService.ts` 会走 `{ internal: true }` 调用它；后续新入口必须复用 `isSessionForkBlocked`。
+- codex `resolveRewindForkPoint` 定位不到显式 `_meta.rewindTo` 时抛 `RequestError.invalidParams`（与 claude `resolveForkAnchor` 同语义），不再静默退化成 tip fork；无 `rewindTo` 仍返回 `{}`。
+
 ### 已修 bug 的根因（复用时对照自查）
 
 1. **rewind 报 `Unknown messageId`**：SDK 1.1.0 zod strip 顶层 messageId。→ 走 `_meta.messageId`。（另见 #12：症状同为 Unknown messageId，但根因是冷进程 live 表为空，与 zod 无关。）

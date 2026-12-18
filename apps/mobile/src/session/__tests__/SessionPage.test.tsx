@@ -1444,6 +1444,77 @@ describe('SessionPage fork / rewind / side tasks', () => {
     await waitFor(() => expect(onOpenSessionRef).toHaveBeenCalledWith(ref))
   })
 
+  it('forks from a user message while the session is running', async () => {
+    const { harness } = openPage('1:s1')
+    feed(
+      harness.socket,
+      sessionSnapshotFrame(1, {
+        summary: sessionSummary('s1', {
+          forkSupported: true,
+          status: 'running',
+          displayStatus: 'working',
+          bucket: 'in_progress',
+        }),
+        timeline: [anchoredUser('m1', 'hello', true)],
+      }),
+    )
+
+    fireEvent.click(screen.getByTestId('user-message-actions'))
+    const fork = screen.getByTestId('message-action-fork') as HTMLButtonElement
+    expect(fork.disabled).toBe(false)
+    fireEvent.click(fork)
+
+    await waitFor(() => expect(commandFor(harness.socket, 'forkSession')).toBeDefined())
+    expect(commandFor(harness.socket, 'forkSession')?.payload).toMatchObject({
+      messageId: 'msg-m1',
+    })
+  })
+
+  it('disables the message fork while the session handshake is unfinished', async () => {
+    const { harness } = openPage('1:s1')
+    feed(
+      harness.socket,
+      sessionSnapshotFrame(1, {
+        summary: sessionSummary('s1', {
+          forkSupported: true,
+          status: 'connecting',
+          displayStatus: 'connecting',
+          bucket: 'in_progress',
+        }),
+        timeline: [anchoredUser('m1', 'hello', true)],
+      }),
+    )
+
+    fireEvent.click(screen.getByTestId('user-message-actions'))
+    const fork = screen.getByTestId('message-action-fork') as HTMLButtonElement
+    expect(fork.disabled).toBe(true)
+    expect(fork.title).toBe(strings.forkBusy)
+  })
+
+  it('disables tip fork and new side task in the menu while the session is working', async () => {
+    const { harness } = openPage('1:s1')
+    feed(
+      harness.socket,
+      sessionSnapshotFrame(1, {
+        summary: sessionSummary('s1', {
+          forkSupported: true,
+          status: 'running',
+          displayStatus: 'working',
+          bucket: 'in_progress',
+        }),
+        timeline: [],
+      }),
+    )
+
+    fireEvent.click(screen.getByTestId('session-more'))
+    const tip = screen.getByTestId('session-fork-tip') as HTMLButtonElement
+    expect(tip.disabled).toBe(true)
+    expect(tip.title).toBe(strings.forkBusy)
+    const sideTask = screen.getByTestId('session-new-side-task') as HTMLButtonElement
+    expect(sideTask.disabled).toBe(true)
+    expect(sideTask.title).toBe(strings.forkBusy)
+  })
+
   it('previews a rewind, applies it keeping files, and backfills the composer', async () => {
     const onOpenSessionRef = vi.fn()
     const { harness } = openPage('1:s1', { onOpenSessionRef })
@@ -1492,7 +1563,12 @@ describe('SessionPage fork / rewind / side tasks', () => {
     feed(
       harness.socket,
       sessionSnapshotFrame(1, {
-        summary: sessionSummary('s1', { forkSupported: true }),
+        summary: sessionSummary('s1', {
+          forkSupported: true,
+          status: 'idle',
+          displayStatus: 'idle',
+          bucket: 'completed',
+        }),
         timeline: [userMessage('m1', 'hello'), agentMessage('a1', 'the answer')],
       }),
     )

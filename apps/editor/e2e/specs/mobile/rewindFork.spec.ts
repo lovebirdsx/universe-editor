@@ -9,10 +9,11 @@
  *  opens side tasks with `activate:false`, and rewind never activates.
  *--------------------------------------------------------------------------------------------*/
 
-import { existsSync } from 'node:fs'
+import { existsSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { Page } from '@playwright/test'
+import { mkTempDir } from '@universe-editor/e2e-harness'
 import type { WorkbenchPO } from '@universe-editor/e2e-harness'
 import {
   MOBILE_PROTOCOL_VERSION,
@@ -173,7 +174,11 @@ async function connectRawPhone(
   return { ws, origin }
 }
 
-async function startEchoSession(page: Page, workbench: WorkbenchPO): Promise<void> {
+async function startEchoSession(
+  page: Page,
+  workbench: WorkbenchPO,
+  env: Record<string, string> = {},
+): Promise<void> {
   await workbench.waitForRestored()
   await page.evaluate(([id, p, env]) => window.__E2E__!.installAcpEchoAgent(id, p, env), [
     'echo',
@@ -184,6 +189,7 @@ async function startEchoSession(page: Page, workbench: WorkbenchPO): Promise<voi
       ECHO_AGENT_FORK_RPC: '1',
       ECHO_AGENT_REWIND_RPC: '1',
       ECHO_AGENT_LOAD_SESSION: '1',
+      ...env,
     },
   ] as const)
   await page.evaluate(() => {
@@ -335,6 +341,67 @@ test.describe('mobile gateway fork / rewind / side tasks', () => {
       expect(afterDelete).toMatchObject({ ok: true })
       expect(afterDelete.result).toEqual([])
     } finally {
+      ws.close()
+    }
+  })
+
+  test('@p1 allows an anchored fork while a turn is running but refuses tip forks and side tasks', async ({
+    page,
+    workbench,
+  }) => {
+    const dir = mkTempDir('ue2-mobile-fork-run-')
+    const releasePath = join(dir, 'release')
+    const { ws } = await connectRawPhone(page, workbench)
+    try {
+      await startEchoSession(page, workbench, { ECHO_AGENT_TURN_END_GATE: releasePath })
+      await sendAndWaitForReply(page, 'first')
+      await sendAndWaitForReply(page, 'second')
+
+      await page.evaluate(() => {
+        void window.__E2E__!.sendAcpPrompt('emit-thought:1x1')
+      })
+      await expect
+        .poll(() => page.evaluate(() => window.__E2E__!.getAcpSessionStatus()), {
+          timeout: 10_000,
+        })
+        .toBe('running')
+
+      const inbox = await subscribeInbox(ws)
+      const row = inbox.sessions[0]!
+      const snapshot = await subscribeSession(ws, row.ref)
+      const userItems = snapshot.session.timeline.filter(
+        (item): item is MobileTimelineMessageItem =>
+          item.kind === 'message' && item.role === 'user',
+      )
+      const anchor = userItems[1]?.messageId
+      expect(anchor).toBeTruthy()
+
+      const forked = await sendCommand(ws, 'forkSession', { ref: row.ref, messageId: anchor })
+      expect(forked).toMatchObject({ ok: true })
+      const forkedSnapshot = await subscribeSession(ws, sessionRefOf(forked))
+      const forkedUsers = forkedSnapshot.session.timeline.filter(
+        (item): item is MobileTimelineMessageItem =>
+          item.kind === 'message' && item.role === 'user',
+      )
+      expect(forkedUsers.map((item) => item.text)).toEqual(['first'])
+
+      expect(await sendCommand(ws, 'forkSession', { ref: row.ref })).toMatchObject({
+        ok: false,
+        error: 'session_busy',
+      })
+      expect(await sendCommand(ws, 'createSideTask', { ref: row.ref })).toMatchObject({
+        ok: false,
+        error: 'session_busy',
+      })
+
+      writeFileSync(releasePath, '')
+      await expect
+        .poll(() => page.evaluate(() => window.__E2E__!.getAcpSessionStatus()), {
+          timeout: 10_000,
+        })
+        .toBe('idle')
+    } finally {
+      if (!existsSync(releasePath)) writeFileSync(releasePath, '')
       ws.close()
     }
   })

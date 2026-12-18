@@ -9,7 +9,10 @@ export interface MessageActionsSheetProps {
   readonly canFork: boolean
   readonly canCreateSideTask: boolean
   readonly online: boolean
-  readonly running: boolean
+  /** Anchored fork is blocked only while the session handshake is unfinished. */
+  readonly forkBlocked: boolean
+  /** Side tasks fork the parent tip, so they wait until work settles. */
+  readonly sideTaskBlocked: boolean
   readonly onCopyText: () => Promise<void> | void
   readonly onCopyImage: () => Promise<void> | void
   readonly onRewind: () => void
@@ -28,7 +31,8 @@ export function MessageActionsSheet({
   canFork,
   canCreateSideTask,
   online,
-  running,
+  forkBlocked,
+  sideTaskBlocked,
   onCopyText,
   onCopyImage,
   onRewind,
@@ -99,8 +103,8 @@ export function MessageActionsSheet({
             type="button"
             className="sheet-option sheet-option--neutral"
             data-testid="message-action-fork"
-            disabled={!online || running || busy !== undefined}
-            title={running ? strings.forkBusy : undefined}
+            disabled={!online || forkBlocked || busy !== undefined}
+            title={forkBlocked ? strings.forkBusy : undefined}
             onClick={() => void run('fork', onFork)}
           >
             {busy === 'fork' ? strings.pendingSubmitting : strings.messageActionFork}
@@ -111,7 +115,8 @@ export function MessageActionsSheet({
             type="button"
             className="sheet-option sheet-option--neutral"
             data-testid="message-action-side-task"
-            disabled={!online || busy !== undefined}
+            disabled={!online || sideTaskBlocked || busy !== undefined}
+            title={sideTaskBlocked ? strings.forkBusy : undefined}
             onClick={() => void run('side-task', onSideTask)}
           >
             {busy === 'side-task' ? strings.pendingSubmitting : strings.messageActionSideTask}

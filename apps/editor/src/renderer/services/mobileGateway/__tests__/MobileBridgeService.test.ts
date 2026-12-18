@@ -3333,6 +3333,72 @@ describe('MobileBridgeService fork / rewind / side tasks', () => {
     expect(harness.forkSession).toHaveBeenCalledWith('s1', undefined, { activate: false })
   })
 
+  it('allows an anchored fork while the session is running', async () => {
+    const harness = makeHarness()
+    const first = makeSession('s1', { durableId: 'd1', forkSupported: true })
+    harness.add(first)
+    first.messages.set(
+      [userMessage('m1', 'msg-1', 'first'), userMessage('m2', 'msg-2', 'second')],
+      undefined,
+    )
+    first.status.set('running', undefined)
+    harness.forkSession.mockResolvedValueOnce(fakeResultSession('forked', 'fork-durable'))
+
+    await expect(harness.service.forkSession('s1', 'msg-2')).resolves.toEqual({
+      ok: true,
+      value: { localId: 'forked', durableId: 'fork-durable' },
+    })
+    expect(harness.forkSession).toHaveBeenCalledWith('s1', 'msg-2', { activate: false })
+  })
+
+  it('rejects an invalid anchored fork while the session is running as invalid_anchor', async () => {
+    const harness = makeHarness()
+    const first = makeSession('s1', { durableId: 'd1', forkSupported: true })
+    harness.add(first)
+    first.messages.set([userMessage('m1', 'msg-1', 'first')], undefined)
+    first.status.set('running', undefined)
+
+    await expect(harness.service.forkSession('s1', 'nope')).resolves.toMatchObject({
+      ok: false,
+      code: 'invalid_anchor',
+    })
+    expect(harness.forkSession).not.toHaveBeenCalled()
+  })
+
+  it('blocks every fork while the session handshake is unfinished', async () => {
+    const harness = makeHarness()
+    const first = makeSession('s1', { durableId: 'd1', forkSupported: true })
+    harness.add(first)
+    first.messages.set(
+      [userMessage('m1', 'msg-1', 'first'), userMessage('m2', 'msg-2', 'second')],
+      undefined,
+    )
+    first.status.set('connecting', undefined)
+
+    await expect(harness.service.forkSession('s1', 'msg-2')).resolves.toMatchObject({
+      ok: false,
+      code: 'session_busy',
+    })
+    await expect(harness.service.forkSession('s1')).resolves.toMatchObject({
+      ok: false,
+      code: 'session_busy',
+    })
+    expect(harness.forkSession).not.toHaveBeenCalled()
+  })
+
+  it('blocks a tip fork while background tasks outlive the settled turn', async () => {
+    const harness = makeHarness()
+    const first = makeSession('s1', { durableId: 'd1', forkSupported: true })
+    harness.add(first)
+    first.backgroundTaskCount.set(1, undefined)
+
+    await expect(harness.service.forkSession('s1')).resolves.toMatchObject({
+      ok: false,
+      code: 'session_busy',
+    })
+    expect(harness.forkSession).not.toHaveBeenCalled()
+  })
+
   it('rejects fork when the agent or session does not allow it', async () => {
     const harness = makeHarness()
     const readOnly = makeSession('ro', { readOnly: true, forkSupported: true })
@@ -3463,6 +3529,26 @@ describe('MobileBridgeService fork / rewind / side tasks', () => {
       ok: false,
       code: 'unsupported_by_agent',
     })
+  })
+
+  it('rejects creating a side task while the session has live work', async () => {
+    const harness = makeHarness()
+    const parent = makeSession('s1', { durableId: 'd1', forkSupported: true })
+    harness.add(parent)
+    harness.forkSideTask.mockResolvedValue(fakeResultSession('side', 'side-durable'))
+
+    parent.status.set('running', undefined)
+    await expect(harness.service.createSideTask('s1', 'quote')).resolves.toMatchObject({
+      ok: false,
+      code: 'session_busy',
+    })
+    parent.status.set('idle', undefined)
+    parent.backgroundTaskCount.set(1, undefined)
+    await expect(harness.service.createSideTask('s1')).resolves.toMatchObject({
+      ok: false,
+      code: 'session_busy',
+    })
+    expect(harness.forkSideTask).not.toHaveBeenCalled()
   })
 
   it('lists direct side tasks, most recently used first, with live flags', async () => {

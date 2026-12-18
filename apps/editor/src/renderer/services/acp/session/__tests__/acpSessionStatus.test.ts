@@ -6,6 +6,8 @@ import { describe, it, expect } from 'vitest'
 import { observableValue } from '@universe-editor/platform'
 import {
   computeSessionDisplayStatus,
+  isSessionConnecting,
+  isSessionForkBlocked,
   isSessionWorking,
   isTurnDisplayStatus,
   isTurnInFlight,
@@ -179,6 +181,61 @@ describe('isSessionWorking', () => {
 
   it('is false for a sealed session even with background tasks recorded', () => {
     expect(isSessionWorking(fakeSession({ status: 'closed', backgroundTasks: 2 }))).toBe(false)
+  })
+})
+
+describe('isSessionConnecting', () => {
+  it('is true only while the handshake is unfinished', () => {
+    expect(isSessionConnecting(fakeSession({ status: 'connecting' }))).toBe(true)
+    for (const status of ['idle', 'running', 'errored', 'closed'] as const) {
+      expect(isSessionConnecting(fakeSession({ status }))).toBe(false)
+    }
+    expect(isSessionConnecting(fakeSession({ status: 'closed', dormant: true }))).toBe(false)
+  })
+})
+
+describe('isSessionForkBlocked', () => {
+  it('blocks an anchored fork only during the unfinished handshake', () => {
+    expect(isSessionForkBlocked(fakeSession({ status: 'connecting' }), 'anchor')).toBe(true)
+    expect(isSessionForkBlocked(fakeSession({ status: 'running' }), 'anchor')).toBe(false)
+    expect(
+      isSessionForkBlocked(fakeSession({ status: 'idle', elicitation: ELICITATION }), 'anchor'),
+    ).toBe(false)
+    expect(
+      isSessionForkBlocked(fakeSession({ status: 'idle', permission: PERMISSION }), 'anchor'),
+    ).toBe(false)
+    expect(
+      isSessionForkBlocked(fakeSession({ status: 'idle', backgroundTasks: 1 }), 'anchor'),
+    ).toBe(false)
+    expect(isSessionForkBlocked(fakeSession({ status: 'idle' }), 'anchor')).toBe(false)
+    expect(isSessionForkBlocked(fakeSession({ status: 'errored' }), 'anchor')).toBe(false)
+    expect(isSessionForkBlocked(fakeSession({ status: 'closed', dormant: true }), 'anchor')).toBe(
+      false,
+    )
+    expect(isSessionForkBlocked(fakeSession({ status: 'closed' }), 'anchor')).toBe(false)
+  })
+
+  it('blocks a tip fork whenever the handshake or live work is in flight', () => {
+    expect(isSessionForkBlocked(fakeSession({ status: 'connecting' }), 'tip')).toBe(true)
+    expect(isSessionForkBlocked(fakeSession({ status: 'running' }), 'tip')).toBe(true)
+    expect(
+      isSessionForkBlocked(fakeSession({ status: 'idle', elicitation: ELICITATION }), 'tip'),
+    ).toBe(true)
+    expect(
+      isSessionForkBlocked(fakeSession({ status: 'idle', permission: PERMISSION }), 'tip'),
+    ).toBe(true)
+    expect(isSessionForkBlocked(fakeSession({ status: 'idle', backgroundTasks: 1 }), 'tip')).toBe(
+      true,
+    )
+  })
+
+  it('allows a tip fork once the session is settled, sealed or dormant', () => {
+    expect(isSessionForkBlocked(fakeSession({ status: 'idle' }), 'tip')).toBe(false)
+    expect(isSessionForkBlocked(fakeSession({ status: 'errored' }), 'tip')).toBe(false)
+    expect(isSessionForkBlocked(fakeSession({ status: 'closed', dormant: true }), 'tip')).toBe(
+      false,
+    )
+    expect(isSessionForkBlocked(fakeSession({ status: 'closed' }), 'tip')).toBe(false)
   })
 })
 

@@ -123,6 +123,33 @@ export function isSessionWorking(session: IAcpSession, r?: IReader): boolean {
 }
 
 /**
+ * True while the session's handshake (new or wake/resume) has not settled. A
+ * fork cannot resolve its durable id yet, so even an anchored fork must wait.
+ */
+export function isSessionConnecting(session: IAcpSession, r?: IReader): boolean {
+  return computeSessionDisplayStatus(session, r) === 'connecting'
+}
+
+export type AcpForkSource = 'anchor' | 'tip'
+
+/**
+ * Whether a live session's current state blocks a fork. An anchored fork copies
+ * only the history before a settled user turn, so an in-flight turn (running /
+ * pending ask / background task tail) never leaks into it — only the unfinished
+ * handshake blocks it. A tip fork copies the whole transcript (including a
+ * half-written turn), so it must wait until the work settles.
+ */
+export function isSessionForkBlocked(
+  session: IAcpSession,
+  source: AcpForkSource,
+  r?: IReader,
+): boolean {
+  const status = computeSessionDisplayStatus(session, r)
+  if (status === 'connecting') return true
+  return source === 'tip' && isWorkingSessionStatus(status)
+}
+
+/**
  * String form of {@link isSessionWorking} for wire summaries whose status is a
  * serialized `AcpSessionDisplayStatus` (the cross-window session switcher).
  */

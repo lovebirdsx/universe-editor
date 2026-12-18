@@ -40,7 +40,7 @@ import { SessionHeader } from './SessionHeader.js'
 import { SessionMenuSheet } from './SessionMenuSheet.js'
 import { resolveEnabledMcpNames, toggleMcpSelection } from './sessionSettings.js'
 import { readSessionDisplayPreference, type SessionDisplayPreference } from './sessionDisplay.js'
-import { isSessionWorking } from './sessionStatus.js'
+import { isSessionConnecting, isSessionWorking } from './sessionStatus.js'
 import { SideTasksSheet } from './SideTasksSheet.js'
 import { SubagentModelSheet } from './SubagentModelSheet.js'
 import { hasCopyableContent, Timeline } from './Timeline.js'
@@ -402,6 +402,8 @@ export function SessionPage({
   const elicitation = state.pendingElicitation
   const readOnly = state.summary?.readOnly ?? false
   const running = state.summary?.bucket === 'in_progress'
+  const sessionWorking = state.summary !== undefined && isSessionWorking(state.summary)
+  const sessionConnecting = state.summary !== undefined && isSessionConnecting(state.summary)
   // The activity row mirrors the desktop: only a raw `running` turn counts (not
   // connecting / background), and a pending card already tells the user why.
   const sessionRunning = state.summary?.status === 'running'
@@ -583,7 +585,8 @@ export function SessionPage({
           canFork={messageActions.item.canFork === true}
           canCreateSideTask={sideTaskAvailable && messageActions.item.text.trim() !== ''}
           online={online}
-          running={running}
+          forkBlocked={sessionConnecting}
+          sideTaskBlocked={sessionWorking}
           onCopyText={() => copyMessageText(messageActions)}
           onCopyImage={() => copyMessageImage(messageActions)}
           onRewind={() => {
@@ -717,8 +720,8 @@ export function SessionPage({
           // Unknown summary (still loading or just switched): treat as read-only
           // and confirm before closing so a stale menu cannot end a live task.
           readOnly={state.summary === undefined || readOnly}
-          running={running}
-          closeNeedsConfirm={state.summary === undefined || isSessionWorking(state.summary)}
+          working={sessionWorking}
+          closeNeedsConfirm={state.summary === undefined || sessionWorking}
           sideTaskChildCount={state.summary?.sideTaskChildCount}
           onForkTip={() => forkFrom()}
           onNewSideTask={() => createSideTaskFrom()}

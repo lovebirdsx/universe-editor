@@ -23,6 +23,7 @@ import {
   NullLogger,
   REMOTE_SCHEME,
   ServiceCollection,
+  Severity,
   UriIdentityService,
   URI,
   GroupDirection,
@@ -2188,6 +2189,25 @@ describe('NewSideTaskAction', () => {
     return { id, agentId } as unknown as IAcpSession
   }
 
+  function forkableSession(
+    id: string,
+    opts: { status?: 'idle' | 'running'; backgroundTasks?: number } = {},
+  ): IAcpSession {
+    return {
+      id,
+      agentId: 'claude-code',
+      title: 'Parent session',
+      readOnly: false,
+      forkSupported: observableValue('t.fork', true),
+      sessionIdOnAgent: observableValue('t.sid', undefined),
+      status: observableValue('t.status', opts.status ?? 'idle'),
+      isDormant: observableValue('t.dormant', false),
+      pendingElicitation: observableValue('t.elicit', undefined),
+      pendingPermission: observableValue('t.perm', undefined),
+      backgroundTaskCount: observableValue('t.bg', opts.backgroundTasks ?? 0),
+    } as unknown as IAcpSession
+  }
+
   function makeHarness(
     opts: {
       forkImpl?: (sid: string) => Promise<IAcpSession>
@@ -2366,6 +2386,35 @@ describe('NewSideTaskAction', () => {
     expect(h.forkSideTask).not.toHaveBeenCalled()
     expect(h.notify).toHaveBeenCalledTimes(1)
     expect(h.notify.mock.calls[0]![0].message).toBe('This agent does not support side tasks.')
+  })
+
+  it('waits for live work to settle before starting a side task', async () => {
+    for (const scenario of [
+      { status: 'running' as const, backgroundTasks: 0 },
+      { status: 'idle' as const, backgroundTasks: 1 },
+    ]) {
+      const live = forkableSession('parent-1', scenario)
+      const h = makeHarness({ activeSession: live, live })
+
+      await run(h.inst)
+
+      expect(h.forkSideTask).not.toHaveBeenCalled()
+      expect(h.notify).toHaveBeenCalledTimes(1)
+      expect(h.notify.mock.calls[0]![0].severity).toBe(Severity.Warning)
+      expect(h.notify.mock.calls[0]![0].message).toBe(
+        'Wait for the current work to finish before forking.',
+      )
+    }
+  })
+
+  it('starts a side task from a settled live session', async () => {
+    const live = forkableSession('parent-1')
+    const h = makeHarness({ activeSession: live, live })
+
+    await run(h.inst)
+
+    expect(h.forkSideTask).toHaveBeenCalledTimes(1)
+    expect(h.notify).not.toHaveBeenCalled()
   })
 
   it('forks without a quote when the menu names a session but nothing is selected', async () => {

@@ -19,7 +19,8 @@ function renderSheet(overrides: Partial<Parameters<typeof MessageActionsSheet>[0
       canFork
       canCreateSideTask
       online
-      running={false}
+      forkBlocked={false}
+      sideTaskBlocked={false}
       onCopyText={onCopyText}
       onCopyImage={onCopyImage}
       onRewind={onRewind}
@@ -58,8 +59,8 @@ describe('MessageActionsSheet', () => {
     expect(screen.getByTestId('message-action-side-task')).toBeTruthy()
   })
 
-  it('keeps copy actions available offline and while running', () => {
-    renderSheet({ online: false, running: true })
+  it('keeps copy actions available offline and while fork actions are blocked', () => {
+    renderSheet({ online: false, forkBlocked: true, sideTaskBlocked: true })
     expect((screen.getByTestId('message-action-copy-text') as HTMLButtonElement).disabled).toBe(
       false,
     )
@@ -95,11 +96,20 @@ describe('MessageActionsSheet', () => {
     expect(copyImage.textContent).toBe(strings.messageActionCopyImage)
   })
 
-  it('disables fork while the session is running and explains why', () => {
-    renderSheet({ running: true })
+  it('disables fork while the session handshake is unfinished and explains why', () => {
+    renderSheet({ forkBlocked: true })
     const fork = screen.getByTestId('message-action-fork') as HTMLButtonElement
     expect(fork.disabled).toBe(true)
     expect(fork.title).toBe(strings.forkBusy)
+  })
+
+  it('blocks side tasks while work is running but keeps the anchored fork available', () => {
+    renderSheet({ sideTaskBlocked: true })
+    const fork = screen.getByTestId('message-action-fork') as HTMLButtonElement
+    expect(fork.disabled).toBe(false)
+    const sideTask = screen.getByTestId('message-action-side-task') as HTMLButtonElement
+    expect(sideTask.disabled).toBe(true)
+    expect(sideTask.title).toBe(strings.forkBusy)
   })
 
   it('invokes the selected action and closes on cancel', async () => {

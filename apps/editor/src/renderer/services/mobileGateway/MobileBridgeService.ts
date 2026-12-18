@@ -122,7 +122,7 @@ import {
   isForeignWorkspaceSession,
   type AcpSessionHistoryEntry,
 } from '../acp/session/acpSessionHistory.js'
-import { isResidentLive, isSessionWorking } from '../acp/session/acpSessionStatus.js'
+import { isResidentLive, isSessionForkBlocked } from '../acp/session/acpSessionStatus.js'
 import {
   createAgentAttentionSignal,
   type AgentAttentionSignal,
@@ -1540,7 +1540,9 @@ export class MobileBridgeService extends Disposable implements IMobileBridgeServ
     if (!session.forkSupported.get()) {
       return fail('unsupported_by_agent', 'agent does not support forking')
     }
-    if (isSessionWorking(session)) return fail('session_busy', 'session is running')
+    if (isSessionForkBlocked(session, messageId === undefined ? 'tip' : 'anchor')) {
+      return fail('session_busy', 'session is running')
+    }
     if (messageId !== undefined) {
       const messages = session.messages.get()
       const anchor = findUserAnchor(messages, messageId)
@@ -1629,6 +1631,9 @@ export class MobileBridgeService extends Disposable implements IMobileBridgeServ
     if (session.readOnly) return fail('session_read_only', 'session is read-only')
     if (!session.forkSupported.get()) {
       return fail('unsupported_by_agent', 'agent does not support side tasks')
+    }
+    if (isSessionForkBlocked(session, 'tip')) {
+      return fail('session_busy', 'session is running')
     }
     try {
       const side = await this._sessions.forkSideTask(session.id, prepareSideTaskQuote(quote))

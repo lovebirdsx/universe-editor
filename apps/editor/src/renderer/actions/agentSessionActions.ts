@@ -45,7 +45,10 @@ import {
 import type { IAcpSession } from '../services/acp/session/acpSessionModel.js'
 import { IAcpAgentRegistry, agentIconId } from '../services/acp/acpAgentRegistry.js'
 import { IAcpChatWidgetService } from '../services/acp/session/acpChatWidgetService.js'
-import { isWorkingSessionStatus } from '../services/acp/session/acpSessionStatus.js'
+import {
+  isSessionForkBlocked,
+  isWorkingSessionStatus,
+} from '../services/acp/session/acpSessionStatus.js'
 import {
   collectSideTaskDescendants,
   directSideTaskChildren,
@@ -1854,6 +1857,18 @@ export class NewSideTaskAction extends Action2 {
         message: localize(
           'acp.sideTask.forkUnsupported',
           'This agent does not support side tasks.',
+        ),
+      })
+      return
+    }
+    // A side task forks the parent's tip, so it must wait until in-flight work
+    // settles just like the tip fork command.
+    if (live !== undefined && isSessionForkBlocked(live, 'tip')) {
+      notification.notify({
+        severity: Severity.Warning,
+        message: localize(
+          'agent.fork.running',
+          'Wait for the current work to finish before forking.',
         ),
       })
       return
