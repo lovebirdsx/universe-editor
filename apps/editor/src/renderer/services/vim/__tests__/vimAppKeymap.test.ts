@@ -158,7 +158,7 @@ describe('VIM_APP_KEYMAP', () => {
       [['<leader>', 'I'], 'editor.action.organizeImports'],
       [['<leader>', 'G'], 'editor.action.gotoLine'],
       [['<leader>', 'o'], 'workbench.action.gotoSymbol'],
-      [['<leader>', 'S'], 'workbench.action.showAllSymbols'],
+      [['<leader>', 's'], 'workbench.action.showAllSymbols'],
       [['<leader>', 'h'], 'workbench.action.goBack'],
       [['<leader>', 'l'], 'workbench.action.goForward'],
       [['<leader>', 'z'], 'editor.gotoParentFold'],
