@@ -141,6 +141,33 @@ test.describe('@p0 textmate', () => {
     await expect.poll(() => tokenColor(page, 'const'), { timeout: 15000 }).toBe(LIGHT_KEYWORD)
   })
 
+  test('jsonl files tokenize with the JSON Lines grammar and report the language name', async ({
+    page,
+    workbench,
+  }) => {
+    test.slow()
+    // `.jsonl` used to fall back to plaintext; folding `jsonl → json` would
+    // also lose the JSON Lines grammar to `source.json` in the per-id race.
+    const filePath = seedFile(
+      'events.jsonl',
+      ['{"name":"universe","count":42}', '{"ok":true,"items":[1,2]}', ''].join('\n'),
+    )
+    await page.evaluate((p) => window.__E2E__!.openFileUri(p), filePath)
+    await expect(workbench.editor.monacoEditor).toBeVisible()
+
+    await waitForTextMateTakeover(page, 'jsonl')
+
+    await expect
+      .poll(() => tokenColorContaining(page, 'universe'), { timeout: 15000 })
+      .toBe(DARK_JSON_STRING)
+    await expect
+      .poll(() => tokenColorContaining(page, 'ok'), { timeout: 15000 })
+      .toBe(DARK_JSON_KEY)
+    await expect
+      .poll(async () => (await workbench.statusBar.entriesFromProbe()).map((e) => e.text))
+      .toContain('JSON Lines')
+  })
+
   test('json keys and string values render their distinct theme colors @regression', async ({
     page,
     workbench,

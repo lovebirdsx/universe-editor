@@ -58,6 +58,15 @@ describe('languageForResource', () => {
     expect(lang('/proj/RENDERER.LOG')).toBe('log')
   })
 
+  it('maps JSON Lines files to the jsonl language', () => {
+    expect(lang('/proj/events.jsonl')).toBe('jsonl')
+    expect(lang('/proj/EVENTS.JSONL')).toBe('jsonl')
+    expect(lang('/proj/events.ndjson')).toBe('jsonl')
+    expect(lang('/proj/EVENTS.NDJSON')).toBe('jsonl')
+    expect(lang('/proj/config.json')).toBe('json')
+    expect(lang('/proj/config.jsonc')).toBe('json')
+  })
+
   it('maps TOML files to the toml language', () => {
     expect(lang('/proj/Cargo.toml')).toBe('toml')
     expect(lang('/proj/Cargo.lock')).toBe('toml')

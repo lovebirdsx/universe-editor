@@ -5,7 +5,7 @@ import { extensionOfBasename, basenameOfResource } from './resourceInfo.js'
 
 // Maps file extensions to Monaco language ids. Most ids ship Monaco tokenizers
 // out of the box (monaco-editor/esm/vs/basic-languages); a few (dotenv / ignore /
-// makefile / diff) are TextMate grammar-only, contributed by the built-in
+// makefile / diff / jsonl) are TextMate grammar-only, contributed by the built-in
 // extensions/textmate-grammars extension. Keys are lowercase to match
 // `extensionOfBasename`, which lowercases its result.
 const LANG_BY_EXT: Record<string, string> = {
@@ -13,6 +13,10 @@ const LANG_BY_EXT: Record<string, string> = {
   '.json': 'json',
   '.jsonc': 'json',
   '.json5': 'json',
+  // Own id: the JSON Lines grammar (`source.json.lines`) would otherwise lose
+  // the "first grammar per monaco id wins" race to `source.json`.
+  '.jsonl': 'jsonl',
+  '.ndjson': 'jsonl',
   '.md': 'markdown',
   '.markdown': 'markdown',
   '.mdown': 'markdown',

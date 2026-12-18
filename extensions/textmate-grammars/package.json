@@ -5,6 +5,7 @@
   "type": "module",
   "files": [
     "syntaxes",
+    "language-configuration.json",
     "icon.svg"
   ],
   "displayName": "TextMate Grammars",
@@ -13,6 +14,14 @@
     "universe": "^0.27.0"
   },
   "contributes": {
+    "languages": [
+      {
+        "id": "jsonl",
+        "aliases": ["JSON Lines"],
+        "extensions": [".jsonl", ".ndjson"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
     "grammars": [
       {
         "language": "typescript",

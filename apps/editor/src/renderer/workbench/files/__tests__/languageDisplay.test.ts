@@ -12,6 +12,7 @@ describe('displayNameFromAliases', () => {
     expect(displayNameFromAliases('ignore')).toBe('Ignore')
     expect(displayNameFromAliases('makefile')).toBe('Makefile')
     expect(displayNameFromAliases('diff')).toBe('Diff')
+    expect(displayNameFromAliases('jsonl')).toBe('JSON Lines')
   })
 
   it('uses the first alias when no override matches', () => {
@@ -33,5 +34,6 @@ describe('languageDisplayName', () => {
     expect(languageDisplayName('json')).toBe('JSON')
     expect(languageDisplayName('plaintext')).toBe('Plain Text')
     expect(languageDisplayName('dotenv')).toBe('Dotenv')
+    expect(languageDisplayName('jsonl')).toBe('JSON Lines')
   })
 })

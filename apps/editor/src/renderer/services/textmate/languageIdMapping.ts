@@ -12,17 +12,17 @@
  *  Only map an id here when the target monaco language's grammar is a superset:
  *  several manifest ids collapsing onto one monaco id means the *first* grammar
  *  in extension order wins and the rest are dropped (see
- *  `TextMateService._rebuildRegistrations`). `jsonc`/`jsonl` are fine (json's
- *  grammar covers them) and so is `javascriptreact` (source.js handles JSX),
- *  but `typescriptreact` must NOT collapse onto `typescript`: source.ts has no
- *  JSX rules, so `.tsx` would lose its tag colors entirely.
+ *  `TextMateService._rebuildRegistrations`). `jsonc` is fine (json's grammar
+ *  covers it) and so is `javascriptreact` (source.js handles JSX), but `jsonl`
+ *  must map to its own id so `source.json.lines` is not dropped behind
+ *  `source.json`, and `typescriptreact` must NOT collapse onto `typescript`:
+ *  source.ts has no JSX rules, so `.tsx` would lose its tag colors entirely.
  *--------------------------------------------------------------------------------------------*/
 
 /** VSCode language id → monaco language id, for the ids that differ. */
 const VSCODE_TO_MONACO_LANGUAGE_ID: Readonly<Record<string, string>> = {
   javascriptreact: 'javascript',
   jsonc: 'json',
-  jsonl: 'json',
   shellscript: 'shell',
 }
 

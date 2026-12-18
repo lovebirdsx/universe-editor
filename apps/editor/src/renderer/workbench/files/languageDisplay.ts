@@ -17,6 +17,7 @@ const OVERRIDES: Record<string, string> = {
   ignore: 'Ignore',
   makefile: 'Makefile',
   diff: 'Diff',
+  jsonl: 'JSON Lines',
   // The entries below duplicate Monaco's own aliases so the pre-Monaco
   // fallback (status bar during startup) matches what the picker shows.
   json: 'JSON',

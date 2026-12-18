@@ -275,7 +275,7 @@ export class TextMateService extends Disposable implements ITextMateService {
       const monacoLanguageId = toMonacoLanguageId(definition.language)
       if (seenLanguages.has(monacoLanguageId)) {
         // Several manifest languages can collapse onto one monaco id (json +
-        // jsonc + jsonl → json): the first grammar in extension order wins.
+        // jsonc → json): the first grammar in extension order wins.
         this._logger.trace(
           `grammar for ${definition.language} skipped: monaco language ${monacoLanguageId} already bound`,
         )
@@ -339,8 +339,8 @@ export class TextMateService extends Disposable implements ITextMateService {
           : {}),
         ...(definition.mimetypes !== undefined ? { mimetypes: definition.mimetypes } : {}),
       })
-      // Several manifest languages can collapse onto one monaco id (json + jsonc
-      // + jsonl → json): the first contribution in registration order wins.
+      // Several manifest languages can collapse onto one monaco id (json +
+      // jsonc → json): the first contribution in registration order wins.
       if (definition.configuration !== undefined && !configured.has(monacoLanguageId)) {
         configured.add(monacoLanguageId)
         void this._applyLanguageConfiguration(monacoLanguageId, definition)

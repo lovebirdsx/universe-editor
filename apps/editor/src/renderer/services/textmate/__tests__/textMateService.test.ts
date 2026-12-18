@@ -14,6 +14,7 @@ import { URI, type IFileService } from '@universe-editor/platform'
 import { TokenizationRegistry } from 'monaco-editor/esm/vs/editor/common/languages.js'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { languageRegistry } from '../../languages/LanguageRegistry.js'
+import { toMonacoLanguageId } from '../languageIdMapping.js'
 import { TextMateService } from '../textMateService.js'
 
 // The wasm asset only resolves through vite; tests never create a real grammar
@@ -72,6 +73,13 @@ const EXT_CONTEXT = {
   extensionIsBuiltin: true,
 }
 
+describe('toMonacoLanguageId', () => {
+  it('keeps jsonl on its own id while collapsing jsonc onto json', () => {
+    expect(toMonacoLanguageId('jsonc')).toBe('json')
+    expect(toMonacoLanguageId('jsonl')).toBe('jsonl')
+  })
+})
+
 describe('TextMateService.initialize', () => {
   it('registers grammar-only languages into monaco so models keep their language id', async () => {
     const service = makeService()
@@ -122,6 +130,34 @@ describe('TextMateService.initialize', () => {
       'typescript',
       'typescriptreact',
     ])
+    registerFactory.mockRestore()
+    service.dispose()
+  })
+
+  it('keeps a separate tokenization factory for jsonl while jsonc still collapses onto json', async () => {
+    const service = makeService()
+    service.registerGrammars(
+      [
+        { language: 'json', scopeName: 'source.json', path: './syntaxes/JSON.tmLanguage.json' },
+        {
+          language: 'jsonc',
+          scopeName: 'source.json.comments',
+          path: './syntaxes/JSONC.tmLanguage.json',
+        },
+        {
+          language: 'jsonl',
+          scopeName: 'source.json.lines',
+          path: './syntaxes/JSONL.tmLanguage.json',
+        },
+      ],
+      EXT_CONTEXT,
+    )
+    const { stub } = makeMonacoStub(['json'])
+    const registerFactory = vi.spyOn(TokenizationRegistry, 'registerFactory')
+
+    await service.initialize(stub)
+
+    expect(registerFactory.mock.calls.map(([languageId]) => languageId)).toEqual(['json', 'jsonl'])
     registerFactory.mockRestore()
     service.dispose()
   })
