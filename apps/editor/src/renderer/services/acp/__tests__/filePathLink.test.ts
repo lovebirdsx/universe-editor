@@ -202,6 +202,87 @@ describe('matchFilePathAt', () => {
     })
   })
 
+  it('matches a comma-separated line list and takes the first line', () => {
+    expect(matchFilePathAt('src/a.ts:212,230,245', 0)).toEqual({
+      full: 'src/a.ts:212,230,245',
+      path: 'src/a.ts',
+      line: 212,
+      col: undefined,
+      endLine: undefined,
+    })
+    expect(matchFilePathAt('src/a.ts:10, 20', 0)?.full).toBe('src/a.ts:10')
+    // Slash and comma lists do not mix: the mixed tail stays outside the match.
+    expect(matchFilePathAt('src/a.ts:1/2,3', 0)?.full).toBe('src/a.ts:1/2')
+  })
+
+  it('captures an @ref version suffix after a location without changing the location', () => {
+    expect(matchFilePathAt('Common/Misc/EngineCapabilityClient.ts:212@base', 0)).toEqual({
+      full: 'Common/Misc/EngineCapabilityClient.ts:212@base',
+      path: 'Common/Misc/EngineCapabilityClient.ts',
+      line: 212,
+      col: undefined,
+      endLine: undefined,
+    })
+    expect(matchFilePathAt('src/a.ts:10:5@base', 0)).toEqual({
+      full: 'src/a.ts:10:5@base',
+      path: 'src/a.ts',
+      line: 10,
+      col: 5,
+      endLine: undefined,
+    })
+    expect(matchFilePathAt('src/a.ts:9-17@base', 0)).toEqual({
+      full: 'src/a.ts:9-17@base',
+      path: 'src/a.ts',
+      line: 9,
+      col: undefined,
+      endLine: 17,
+    })
+    expect(matchFilePathAt('src/a.ts:212/230@base', 0)?.full).toBe('src/a.ts:212/230@base')
+    expect(matchFilePathAt('src/a.ts:212,230@base', 0)?.full).toBe('src/a.ts:212,230@base')
+    expect(matchFilePathAt('src/a.ts(10,5)@base', 0)).toEqual({
+      full: 'src/a.ts(10,5)@base',
+      path: 'src/a.ts',
+      line: 10,
+      col: 5,
+      endLine: undefined,
+    })
+    expect(matchFilePathAt('src/a.ts:212@origin/main', 0)?.full).toBe('src/a.ts:212@origin/main')
+    expect(matchFilePathAt('src/a.ts:212@v1.2.3', 0)?.full).toBe('src/a.ts:212@v1.2.3')
+    expect(matchFilePathAt('src/a.ts:212@3f2a1b', 0)?.full).toBe('src/a.ts:212@3f2a1b')
+    expect(matchFilePathAt('EngineCapabilityClient.ts:212@base', 0)).toEqual({
+      full: 'EngineCapabilityClient.ts:212@base',
+      path: 'EngineCapabilityClient.ts',
+      line: 212,
+      col: undefined,
+      endLine: undefined,
+    })
+    expect(matchFilePathAt('@src/a.ts:212@base', 0)).toEqual({
+      full: '@src/a.ts:212@base',
+      path: 'src/a.ts',
+      line: 212,
+      col: undefined,
+      endLine: undefined,
+    })
+  })
+
+  it('bounds @ref to version characters and keeps real @ in file names', () => {
+    // Trailing sentence punctuation / CJK prose / unsupported ref chars stop the ref.
+    expect(matchFilePathAt('src/a.ts:212@base.', 0)?.full).toBe('src/a.ts:212@base')
+    expect(matchFilePathAt('src/a.ts:212@base/', 0)?.full).toBe('src/a.ts:212@base')
+    expect(matchFilePathAt('src/a.ts:212@base中文', 0)?.full).toBe('src/a.ts:212@base')
+    expect(matchFilePathAt('src/a.ts:212@HEAD~1', 0)?.full).toBe('src/a.ts:212@HEAD')
+    expect(matchFilePathAt('src/a.ts:212@foo_', 0)?.full).toBe('src/a.ts:212@foo_')
+    expect(matchFilePathAt('src/a.ts:212@release-', 0)?.full).toBe('src/a.ts:212@release-')
+    expect(matchFilePathAt('src/a.ts:212@origin/_wip', 0)?.full).toBe('src/a.ts:212@origin/_wip')
+    // No location → no @ref suffix; the path itself still matches (without the tail).
+    expect(matchFilePathAt('src/a.ts@base', 0)?.full).toBe('src/a.ts')
+    expect(matchFilePathAt('a.ts@base', 0)).toBeNull()
+    expect(matchFilePathAt('src/a.ts:212@', 0)?.full).toBe('src/a.ts:212')
+    // Real `@` inside path segments is untouched.
+    expect(matchFilePathAt('src/@scope/a.ts:10', 0)?.path).toBe('src/@scope/a.ts')
+    expect(matchFilePathAt('src/foo@bar.ts:10', 0)?.path).toBe('src/foo@bar.ts')
+  })
+
   it('does not start a bare filename inside CJK prose or a URL', () => {
     // The bare-filename branch requires an ASCII first character and the normal
     // preceding-word guards, so a CJK prefix is never swallowed.
@@ -457,6 +538,47 @@ describe('matchFullFilePath', () => {
     expect(matchFullFilePath('a.ts:1/2-3')).toBeNull()
     expect(matchFullFilePath('a.ts:389/392/')).toBeNull()
   })
+
+  it('accepts comma line lists and @ref version suffixes in a whole-span path', () => {
+    expect(matchFullFilePath('a.ts:212,230')).toEqual({
+      full: 'a.ts:212,230',
+      path: 'a.ts',
+      line: 212,
+      col: undefined,
+      endLine: undefined,
+    })
+    expect(matchFullFilePath('Common/Misc/EngineCapabilityClient.ts:212@base')).toEqual({
+      full: 'Common/Misc/EngineCapabilityClient.ts:212@base',
+      path: 'Common/Misc/EngineCapabilityClient.ts',
+      line: 212,
+      col: undefined,
+      endLine: undefined,
+    })
+    expect(matchFullFilePath('a.ts:212@origin/main')).toEqual({
+      full: 'a.ts:212@origin/main',
+      path: 'a.ts',
+      line: 212,
+      col: undefined,
+      endLine: undefined,
+    })
+    expect(matchFullFilePath('a.ts:212@base')?.path).toBe('a.ts')
+    expect(matchFullFilePath('a.ts:212@base')?.line).toBe(212)
+    expect(matchFullFilePath('a.ts:212@foo_')).toEqual({
+      full: 'a.ts:212@foo_',
+      path: 'a.ts',
+      line: 212,
+      col: undefined,
+      endLine: undefined,
+    })
+    expect(matchFullFilePath('a.ts:212@origin/_wip')?.path).toBe('a.ts')
+  })
+
+  it('rejects malformed comma lists and bare @ref without a location', () => {
+    expect(matchFullFilePath('a.ts:1/2,3')).toBeNull()
+    expect(matchFullFilePath('a.ts@base')).toBeNull()
+    expect(matchFullFilePath('a.ts:212@')).toBeNull()
+    expect(matchFullFilePath('a.ts:212@base.')).toBeNull()
+  })
 })
 
 describe('looksLikeFilePath', () => {
@@ -478,6 +600,16 @@ describe('looksLikeFilePath', () => {
     expect(looksLikeFilePath('P4ClientDataManager.ts:841/843/899')).toBe(true)
     expect(looksLikeFilePath('a.ts:1/x')).toBe(false)
     expect(looksLikeFilePath('a.ts:1/2:3')).toBe(false)
+  })
+
+  it('accepts comma line lists and @ref version suffixes', () => {
+    expect(looksLikeFilePath('Common/Misc/EngineCapabilityClient.ts:212@base')).toBe(true)
+    expect(looksLikeFilePath('a.ts:212,230')).toBe(true)
+    expect(looksLikeFilePath('a.ts:212@origin/main')).toBe(true)
+    expect(looksLikeFilePath('a.ts#L212@base')).toBe(true)
+    expect(looksLikeFilePath('a.ts@base')).toBe(false)
+    expect(looksLikeFilePath('a.ts:212@')).toBe(false)
+    expect(looksLikeFilePath('a.ts:1/2,3')).toBe(false)
   })
 
   it('accepts cross-file markdown fragments and @ file mentions', () => {
@@ -562,6 +694,27 @@ describe('splitFilePathLocation', () => {
     })
   })
 
+  it('splits comma line lists and drops an @ref version suffix', () => {
+    expect(splitFilePathLocation('Common/Misc/EngineCapabilityClient.ts:212@base')).toEqual({
+      path: 'Common/Misc/EngineCapabilityClient.ts',
+      line: 212,
+      col: undefined,
+      endLine: undefined,
+    })
+    expect(splitFilePathLocation('src/a.ts:212,230@base')).toEqual({
+      path: 'src/a.ts',
+      line: 212,
+      col: undefined,
+      endLine: undefined,
+    })
+    expect(splitFilePathLocation('src/a.ts(212,5)@origin/main')).toEqual({
+      path: 'src/a.ts',
+      line: 212,
+      col: 5,
+      endLine: undefined,
+    })
+  })
+
   it('returns the path unchanged when no location', () => {
     expect(splitFilePathLocation('../foo.md')).toEqual({
       path: '../foo.md',
@@ -602,6 +755,48 @@ describe('splitFilePathTarget', () => {
       path: 'src/a.ts',
       line: 10,
       fragment: 'hello',
+    })
+  })
+
+  it('keeps an @ref location and strips a trailing ref from a #L selection fragment', () => {
+    expect(splitFilePathTarget('Common/Misc/EngineCapabilityClient.ts:212@base')).toEqual({
+      path: 'Common/Misc/EngineCapabilityClient.ts',
+      line: 212,
+    })
+    expect(splitFilePathTarget('@src/a.ts:212@base')).toEqual({
+      path: 'src/a.ts',
+      line: 212,
+    })
+    expect(splitFilePathTarget('src/a.ts#L212@base')).toEqual({
+      path: 'src/a.ts',
+      fragment: 'L212',
+    })
+    expect(splitFilePathTarget('src/a.ts:212@base#L212')).toEqual({
+      path: 'src/a.ts',
+      line: 212,
+      fragment: 'L212',
+    })
+    // Non-location fragments keep their raw text (`@` can be part of an anchor id).
+    expect(splitFilePathTarget('./foo.md#section@base')).toEqual({
+      path: './foo.md',
+      fragment: 'section@base',
+    })
+    // Markdown `#L…` fragments are anchors, so they keep the trailing @ref too.
+    expect(splitFilePathTarget('./notes.md#2026@base')).toEqual({
+      path: './notes.md',
+      fragment: '2026@base',
+    })
+    expect(splitFilePathTarget('./notes.md#L212@base')).toEqual({
+      path: './notes.md',
+      fragment: 'L212@base',
+    })
+    expect(splitFilePathTarget('./notes.markdown#L212@base')).toEqual({
+      path: './notes.markdown',
+      fragment: 'L212@base',
+    })
+    expect(splitFilePathTarget('./notes.mdx#L212@base')).toEqual({
+      path: './notes.mdx',
+      fragment: 'L212@base',
     })
   })
 
@@ -681,6 +876,43 @@ describe('findFilePaths', () => {
         line: 12,
         col: undefined,
         endLine: undefined,
+      },
+    ])
+  })
+
+  it('recognizes comma line lists and @ref suffixes in prose and bare filenames', () => {
+    expect(findFilePaths('see src/a.ts:10,20 now').map((m) => m.full)).toEqual(['src/a.ts:10,20'])
+    expect(
+      findFilePaths('see Common/Misc/EngineCapabilityClient.ts:212@base now').map((m) => ({
+        full: m.full,
+        path: m.path,
+        line: m.line,
+      })),
+    ).toEqual([
+      {
+        full: 'Common/Misc/EngineCapabilityClient.ts:212@base',
+        path: 'Common/Misc/EngineCapabilityClient.ts',
+        line: 212,
+      },
+    ])
+    expect(
+      findFilePaths('see Foo.ts:212@base now', { allowBareFileLocation: true }).map((m) => ({
+        full: m.full,
+        path: m.path,
+        line: m.line,
+      })),
+    ).toEqual([{ full: 'Foo.ts:212@base', path: 'Foo.ts', line: 212 }])
+    expect(
+      findFilePaths(String.raw`C:\Program Files\a.ts:10@base`).map((m) => ({
+        full: m.full,
+        path: m.path,
+        line: m.line,
+      })),
+    ).toEqual([
+      {
+        full: String.raw`C:\Program Files\a.ts:10@base`,
+        path: String.raw`C:\Program Files\a.ts`,
+        line: 10,
       },
     ])
   })

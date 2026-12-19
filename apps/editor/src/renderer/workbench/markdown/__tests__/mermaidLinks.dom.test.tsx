@@ -150,6 +150,18 @@ describe('linkifyMermaidContent inline code spans', () => {
     expect(root.textContent).toBe("调用 SurfaceProvider.handleRequest('revert') 结束")
   })
 
+  it('links a backtick-wrapped @ref file span without its version tag', () => {
+    const root = container(
+      '<svg><text>看 `Common/Misc/EngineCapabilityClient.ts:212@base` 结束</text></svg>',
+    )
+    linkify(root, EMPTY, 'ref', true)
+    const anchor = root.querySelector('a[data-mermaid-link="file"]')
+    expect(anchor?.getAttribute('data-path')).toBe('Common/Misc/EngineCapabilityClient.ts')
+    expect(anchor?.getAttribute('data-line')).toBe('212')
+    expect(anchor?.textContent).toBe('Common/Misc/EngineCapabilityClient.ts:212@base')
+    expect(root.textContent).toBe('看 Common/Misc/EngineCapabilityClient.ts:212@base 结束')
+  })
+
   it('keeps emphasis markers inside backticks literal', () => {
     const root = container('<p>`**Foo**`</p>')
     linkify(root, new Set(['Foo']), 'ref', true)
@@ -308,6 +320,23 @@ describe('linkifyMermaidContent file paths', () => {
     expect(anchor?.getAttribute('data-path')).toBe('P4ClientDataManager.ts')
     expect(anchor?.getAttribute('data-line')).toBe('841')
     expect(anchor?.textContent).toBe('P4ClientDataManager.ts:841/843/899')
+  })
+
+  it('links comma line lists and @ref suffixes to their first line', () => {
+    const root = container(
+      '<p>P4ClientDataManager.ts:841,843 and Common/Misc/EngineCapabilityClient.ts:212@base</p>',
+    )
+    linkify(root)
+    const anchors = [...root.querySelectorAll('a[data-mermaid-link="file"]')]
+    expect(anchors.map((anchor) => anchor.getAttribute('data-path'))).toEqual([
+      'P4ClientDataManager.ts',
+      'Common/Misc/EngineCapabilityClient.ts',
+    ])
+    expect(anchors.map((anchor) => anchor.getAttribute('data-line'))).toEqual(['841', '212'])
+    expect(anchors.map((anchor) => anchor.textContent)).toEqual([
+      'P4ClientDataManager.ts:841,843',
+      'Common/Misc/EngineCapabilityClient.ts:212@base',
+    ])
   })
 
   it('leaves a bare filename inside a sentence alone', () => {

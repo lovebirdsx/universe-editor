@@ -1185,6 +1185,39 @@ describe('MarkdownView file link locations', () => {
     expect(resolverOpen).not.toHaveBeenCalled()
   })
 
+  it('opens an @ref path at its location and ignores the version tag', async () => {
+    const { setSelection, resolverOpen } = renderFileLink(
+      'see `Common/Misc/EngineCapabilityClient.ts:212@base`',
+      ['/repo/docs/Common/Misc/EngineCapabilityClient.ts'],
+    )
+
+    screen.getByTestId('md-filepath').click()
+
+    await waitFor(() => expect(setSelection).toHaveBeenCalledTimes(1))
+    expect(setSelection.mock.calls[0]?.[0]).toMatchObject({ startLineNumber: 212 })
+    expect(resolverOpen).not.toHaveBeenCalled()
+  })
+
+  it('opens the first line of a comma-separated line list', async () => {
+    const { setSelection } = renderFileLink('see P4ClientDataManager.ts:841,843,899', [
+      '/repo/docs/P4ClientDataManager.ts',
+    ])
+
+    screen.getByTestId('md-filepath').click()
+
+    await waitFor(() => expect(setSelection).toHaveBeenCalledTimes(1))
+    expect(setSelection.mock.calls[0]?.[0]).toMatchObject({ startLineNumber: 841 })
+  })
+
+  it('recovers the line from a #L fragment carrying a trailing @ref', async () => {
+    const { setSelection } = renderFileLink('[x](./a.ts#L212@base)', ['/repo/docs/a.ts'])
+
+    screen.getByRole('link', { name: 'x' }).click()
+
+    await waitFor(() => expect(setSelection).toHaveBeenCalledTimes(1))
+    expect(setSelection.mock.calls[0]?.[0]).toMatchObject({ startLineNumber: 212 })
+  })
+
   it('does not turn an image fragment into a text editor selection', async () => {
     const { setSelection, resolverOpen } = renderFileLink('[x](/repo/docs/logo.png#L1)', [
       '/repo/docs/logo.png',

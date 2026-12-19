@@ -5,6 +5,7 @@
 
 import { describe, expect, it } from 'vitest'
 import { URI } from '@universe-editor/platform'
+import { splitFilePathTarget } from '../../../services/acp/filePathLink.js'
 import {
   fileLinkSelectionFromFragment,
   fileLinkSelectionFromLabel,
@@ -230,6 +231,14 @@ describe('fileLinkSelectionFromFragment', () => {
     expect(fileLinkSelectionFromFragment('L9-L17')).toEqual({ line: 9, col: 1, endLine: 17 })
   })
 
+  it('parses a selection fragment after splitFilePathTarget strips its @ref tail', () => {
+    expect(splitFilePathTarget('a.ts#L212@base')).toEqual({
+      path: 'a.ts',
+      fragment: 'L212',
+    })
+    expect(fileLinkSelectionFromFragment('L212')).toEqual({ line: 212, col: 1 })
+  })
+
   it('rejects anchors and malformed locations', () => {
     expect(fileLinkSelectionFromFragment('section-heading')).toBeUndefined()
     expect(fileLinkSelectionFromFragment('L1abc')).toBeUndefined()
@@ -315,6 +324,20 @@ describe('fileUriLinkTarget', () => {
     expect(fileUriLinkTarget('file:///D:/repo/docs/foo.md#hello')).toEqual({
       path: 'D:/repo/docs/foo.md',
       fragment: 'hello',
+    })
+  })
+
+  it('strips a trailing @ref from a #L fragment on non-markdown targets', () => {
+    expect(fileUriLinkTarget('file:///D:/repo/src/a.ts#L212@base')).toEqual({
+      path: 'D:/repo/src/a.ts',
+      fragment: 'L212',
+    })
+  })
+
+  it('keeps a markdown #L anchor untouched when it carries @base', () => {
+    expect(fileUriLinkTarget('file:///D:/repo/docs/foo.md#L212@base')).toEqual({
+      path: 'D:/repo/docs/foo.md',
+      fragment: 'L212@base',
     })
   })
 

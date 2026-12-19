@@ -20,7 +20,9 @@
  *
  *  The grammar mirrors the terminal's link provider: Windows/Unix absolute
  *  paths, relative paths that carry at least one directory separator, and an
- *  optional `:line:col` / `(line,col)` location suffix. A bare filename (no
+ *  optional `:line[:col]` / `:line-endLine` / `:line/line…` / `:line,line…` /
+ *  `(line,col)` location suffix, optionally followed by an ignored `@ref`
+ *  version/branch tag (`path:212@base`). A bare filename (no
  *  directory separator) is accepted only when it carries a location suffix
  *  (`StructCodec.ts:166-186`) — that makes it unambiguous enough for prose. The
  *  directory-separator rule otherwise keeps bare words like `package.json` or
@@ -186,12 +188,27 @@ const REL_NO_EXT = `(?:${CJK_REL_SEG}{1,255}[/\\\\])+${CJK_REL_SEG}{1,255}`
 const WIN_ABS_DIR = `[A-Za-z]:[/\\\\](?:${CJK_REL_SEG}+[/\\\\])*${CJK_REL_SEG}+`
 const UNIX_ABS_DIR = `\\.{0,2}/(?:${CJK_REL_SEG}+/)*${CJK_REL_SEG}+`
 
-// Optional :line[:col] | :line-endLine | :line/line… | (line,col). The colon form
-// accepts a column (`:9:17`), an end line for a range (`:9-17`), or a slash list
-// that targets the first line (`:389/392/455`); the paren form stays `(line,col)`
-// only — a `(9,17)` range would be ambiguous with column 17.
-const LOC_BODY = '(?::(\\d+)(?:(?:/\\d+)+|:(\\d+)|-(\\d+))?|\\((\\d+)(?:,(\\d+))?\\))'
+// Optional :line[:col] | :line-endLine | :line/line… | :line,line… | (line,col),
+// each optionally followed by an ignored `@ref` version/branch tag. The colon
+// form accepts a column (`:9:17`), an end line for a range (`:9-17`), or a
+// slash/comma list that targets the first line (`:389/392/455`, `:389,392,455`);
+// the two list separators do not mix. The paren form stays `(line,col)` only — a
+// `(9,17)` range would be ambiguous with column 17. `@ref` is the tail of the
+// location (not a path suffix): `path:212@base` works while `path@base` stays
+// unrecognized, keeping real `@` in file names (`@scope/pkg`, `foo@bar.ts`) safe.
+// Refs start with an ASCII alphanumeric, may contain `._/-`, and must not end in
+// `.` or `/` so sentence punctuation and trailing separators stay prose.
+const REF_ATOM = '[A-Za-z0-9](?:[A-Za-z0-9._/-]*[A-Za-z0-9_-])?'
+const REF_SUFFIX = `(?:@${REF_ATOM})?`
+const LOC_BODY = `(?::(\\d+)(?:(?:/\\d+)+|(?:,\\d+)+|:(\\d+)|-(\\d+))?|\\((\\d+)(?:,(\\d+))?\\))${REF_SUFFIX}`
 const LOC = `(?:${LOC_BODY})?`
+const LOC_SPLIT_RE = new RegExp(`^(.*?)${LOC}$`)
+const MARKDOWN_TARGET_RE = /\.(?:md|markdown|mdx)$/i
+// A `#L…` selection fragment with a trailing `@ref`; the ref is stripped before
+// the selection fragment is parsed, so `path#L212@base` still targets line 212.
+const SELECTION_FRAGMENT_REF_RE = new RegExp(
+  `^(L?\\d+(?:,\\d+)?(?:-L?\\d+(?:,\\d+)?)?)(?:@${REF_ATOM})$`,
+)
 
 /**
  * The path-with-optional-location pattern, for consumers that need the raw
@@ -446,17 +463,28 @@ export function looksLikeFilePath(href: string): boolean {
   return parseBoundedPath(pathWithLocation, { requireCleanFirstSegment: false }) !== null
 }
 
-/** Split a `path:line[:col]` / `path:line-endLine` / `path(line,col)` href into its parts. */
+/** Split a `path:line[:col]` / `path:line-endLine` / `path:line/line…` / `path(line,col)` href (with an optional ignored `@ref` suffix) into its parts. */
 export function splitFilePathLocation(href: string): {
   path: string
   line: number | undefined
   col: number | undefined
   endLine: number | undefined
 } {
-  const m = new RegExp(`^(.*?)${LOC}$`).exec(href)
+  const m = LOC_SPLIT_RE.exec(href)
   if (!m) return { path: href, line: undefined, col: undefined, endLine: undefined }
   const { line, col, endLine } = parseFilePathLocation(m)
   return { path: m[1] ?? href, line, col, endLine }
+}
+
+/**
+ * Strip a trailing `@ref` from a `#L…` selection fragment (`L212@base` → `L212`).
+ * Markdown targets keep the raw fragment: `#L…` there is a page anchor, not a
+ * line location. Shared by plain path links and `file:` URLs.
+ */
+export function stripLocationFragmentRef(fragment: string, targetPath: string): string {
+  const path = LOC_SPLIT_RE.exec(targetPath)?.[1] ?? targetPath
+  if (MARKDOWN_TARGET_RE.test(path)) return fragment
+  return SELECTION_FRAGMENT_REF_RE.exec(fragment)?.[1] ?? fragment
 }
 
 /** Split an explicit markdown file href into path, optional location, and optional #fragment. */
@@ -539,9 +567,10 @@ function splitFilePathFragment(href: string): {
 } {
   const index = href.indexOf('#')
   if (index === -1) return { pathWithLocation: href, fragment: undefined }
-  const fragment = href.slice(index + 1)
+  const pathWithLocation = href.slice(0, index)
+  const fragment = stripLocationFragmentRef(href.slice(index + 1), pathWithLocation)
   return {
-    pathWithLocation: href.slice(0, index),
+    pathWithLocation,
     fragment: fragment.length > 0 ? fragment : undefined,
   }
 }

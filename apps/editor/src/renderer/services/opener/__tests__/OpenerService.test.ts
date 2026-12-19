@@ -68,6 +68,17 @@ describe('parseTarget', () => {
     })
   })
 
+  it('drops an @ref version suffix when folding a location', () => {
+    const { selection, uri } = extractSelection(
+      parseTarget('Common/Misc/EngineCapabilityClient.ts:212@base'),
+    )
+    expect(uri.scheme).toBe('file')
+    expect(uri.fsPath.replace(/\\/g, '/').endsWith('Common/Misc/EngineCapabilityClient.ts')).toBe(
+      true,
+    )
+    expect(selection).toEqual({ startLineNumber: 212, startColumn: 1 })
+  })
+
   it('leaves a bare path without a selection', () => {
     expect(extractSelection(parseTarget('/repo/a.ts')).selection).toBeUndefined()
   })

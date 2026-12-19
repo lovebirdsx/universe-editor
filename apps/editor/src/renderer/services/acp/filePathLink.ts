@@ -9,6 +9,7 @@ export {
   splitFilePathLocation,
   splitFilePathTarget,
   stripFilePathLinkPrefix,
+  stripLocationFragmentRef,
   unwrapAngleDestination,
   type FilePathLocation,
   type FilePathMatch,

@@ -22,7 +22,7 @@ import {
   parseSelectionFragment,
   URI,
 } from '@universe-editor/platform'
-import { splitFilePathLocation } from '../../services/acp/filePathLink.js'
+import { splitFilePathLocation, stripLocationFragmentRef } from '../../services/acp/filePathLink.js'
 
 /** True for `C:\…`, `C:/…`, or a leading `/` (POSIX absolute). */
 export function isAbsolutePath(p: string): boolean {
@@ -222,11 +222,12 @@ export function fileUriLinkTarget(href: string): FileUriLinkTarget | undefined {
   const fsPath = uri.fsPath
   if (fsPath.length === 0) return undefined
   const { path, line, col, endLine } = splitFilePathLocation(fsPath)
+  const fragment = stripLocationFragmentRef(uri.fragment, path)
   return {
     path,
     ...(line !== undefined ? { line } : {}),
     ...(col !== undefined ? { col } : {}),
     ...(endLine !== undefined ? { endLine } : {}),
-    ...(uri.fragment.length > 0 ? { fragment: uri.fragment } : {}),
+    ...(fragment.length > 0 ? { fragment } : {}),
   }
 }

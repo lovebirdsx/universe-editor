@@ -147,6 +147,18 @@ describe('MarkdownView symbol links', () => {
     expect(screen.queryByTestId('md-symbol')).toBeNull()
   })
 
+  it('renders @ref and comma line-list file paths as file links, not symbols', () => {
+    renderSymbol(
+      'see `Common/Misc/EngineCapabilityClient.ts:212@base` and `P4ClientDataManager.ts:841,843`',
+      { symbolLinks: true },
+    )
+    expect([...screen.getAllByTestId('md-filepath')].map((el) => el.textContent)).toEqual([
+      'Common/Misc/EngineCapabilityClient.ts:212@base',
+      'P4ClientDataManager.ts:841,843',
+    ])
+    expect(screen.queryByTestId('md-symbol')).toBeNull()
+  })
+
   it('renders call expressions as symbol anchors with the original text', () => {
     renderSymbol(
       "call `CapabilityUnavailableError('DataWrite.G3')` and `SurfaceProvider.handleRequest('revert')`",
