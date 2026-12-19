@@ -677,7 +677,7 @@ export function FileEditor({ input }: { input: IEditorInput }) {
         modelRaf = requestOwnerFrame(containerRef.current, () => applyModel(cachedModel))
       })
     } else {
-      void fileInput.resolveModel().then(applyModel)
+      void fileInput.resolveModel().then(applyModel, () => {})
     }
 
     return () => {

@@ -13,9 +13,11 @@ import {
   useRef,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
   type RefObject,
 } from 'react'
 import { localize } from '@universe-editor/platform'
+import type { MermaidSubgraphView } from '@universe-editor/mermaid-runtime'
 import {
   isOpenTargetEnter,
   resolveOpenTarget,
@@ -27,6 +29,13 @@ import {
   resolveMermaidLinkTarget,
   type MermaidLinkTarget,
 } from './mermaidLinks.js'
+import {
+  MERMAID_SUBGRAPH_TOGGLE_ATTR,
+  MERMAID_SUBGRAPH_VIEW_ATTR,
+  resolveMermaidSubgraphToggleTarget,
+} from './mermaidSubgraphDom.js'
+
+const DRAG_TOLERANCE_PX = 4
 
 export interface MermaidLinkActions {
   readonly openFile: MarkdownFileLinkHandler
@@ -46,6 +55,7 @@ interface MermaidActivationEvent {
 export interface MermaidDocLinksHandlers {
   readonly onClick: (event: ReactMouseEvent<HTMLElement>) => void
   readonly onKeyDown: (event: ReactKeyboardEvent<HTMLElement>) => void
+  readonly onPointerDown: (event: ReactPointerEvent<HTMLElement>) => void
 }
 
 export interface UseMermaidDocLinksOptions {
@@ -61,6 +71,8 @@ export interface UseMermaidDocLinksOptions {
    * target goes to another window.
    */
   readonly onActivated?: ((target: OpenTarget) => void) | undefined
+  /** Toggles a marked collapsible subgraph target; undefined keeps it inert. */
+  readonly onSubgraphToggle?: ((id: string, view: MermaidSubgraphView) => void) | undefined
 }
 
 export function useMermaidDocLinks({
@@ -70,11 +82,15 @@ export function useMermaidDocLinks({
   linkClass,
   actions,
   onActivated,
+  onSubgraphToggle,
 }: UseMermaidDocLinksOptions): MermaidDocLinksHandlers {
   const actionsRef = useRef(actions)
   actionsRef.current = actions
   const onActivatedRef = useRef(onActivated)
   onActivatedRef.current = onActivated
+  const onSubgraphToggleRef = useRef(onSubgraphToggle)
+  onSubgraphToggleRef.current = onSubgraphToggle
+  const pointerDownRef = useRef<{ readonly x: number; readonly y: number } | null>(null)
   const enabled = actions !== undefined
   const symbolsEnabled = actions?.openSymbol !== undefined
 
@@ -103,7 +119,21 @@ export function useMermaidDocLinks({
 
   const onClick = useCallback(
     (event: ReactMouseEvent<HTMLElement>) => {
-      activate(event)
+      if (activate(event)) return
+      const target = resolveMermaidSubgraphToggleTarget(event.target)
+      if (target === null) return
+      const down = pointerDownRef.current
+      pointerDownRef.current = null
+      if (
+        down !== null &&
+        event.detail > 0 &&
+        Math.hypot(event.clientX - down.x, event.clientY - down.y) > DRAG_TOLERANCE_PX
+      ) {
+        return
+      }
+      event.preventDefault()
+      event.stopPropagation()
+      toggleSubgraphTarget(target, onSubgraphToggleRef.current)
     },
     [activate],
   )
@@ -111,12 +141,45 @@ export function useMermaidDocLinks({
     (event: ReactKeyboardEvent<HTMLElement>) => {
       // Plain Enter is the native anchor activation; only the modifier+Enter
       // variants need explicit routing (they also suppress the native click).
-      if (!isOpenTargetEnter(event)) return
-      activate(event)
+      if (isOpenTargetEnter(event)) {
+        activate(event)
+        return
+      }
+      if (event.key !== 'Enter' && event.key !== ' ') return
+      if (event.altKey || event.ctrlKey || event.metaKey) return
+      if (resolveMermaidLinkTarget(event.target) !== null) return
+      const target = resolveMermaidSubgraphToggleTarget(event.target)
+      if (target === null) return
+      event.preventDefault()
+      event.stopPropagation()
+      if (event.repeat) return
+      toggleSubgraphTarget(target, onSubgraphToggleRef.current)
     },
     [activate],
   )
-  return { onClick, onKeyDown }
+  const onPointerDown = useCallback((event: ReactPointerEvent<HTMLElement>) => {
+    if (event.button !== 0) {
+      pointerDownRef.current = null
+      return
+    }
+    pointerDownRef.current = { x: event.clientX, y: event.clientY }
+  }, [])
+  return { onClick, onKeyDown, onPointerDown }
+}
+
+function toggleSubgraphTarget(
+  target: Element,
+  onToggle: ((id: string, view: MermaidSubgraphView) => void) | undefined,
+): void {
+  const id = target.getAttribute(MERMAID_SUBGRAPH_TOGGLE_ATTR)
+  if (id === null || id.length === 0) return
+  const current = target.getAttribute(MERMAID_SUBGRAPH_VIEW_ATTR)
+  const next: MermaidSubgraphView = current === 'collapsed' ? 'expanded' : 'collapsed'
+  // Reflect the new state immediately (the SVG re-render is async): a second
+  // click before it lands toggles back instead of repeating the same direction.
+  target.setAttribute(MERMAID_SUBGRAPH_VIEW_ATTR, next)
+  target.setAttribute('aria-expanded', next === 'collapsed' ? 'false' : 'true')
+  onToggle?.(id, next)
 }
 
 function activateTarget(

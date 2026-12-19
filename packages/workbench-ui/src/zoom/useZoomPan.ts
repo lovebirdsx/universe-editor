@@ -7,7 +7,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { useCallback, useEffect, useState, type RefObject } from 'react'
-import { isElementLike } from '../dom/domRealm.js'
+import { isInteractiveElement } from '../dom/domRealm.js'
 import {
   anchoredZoom,
   clampZoom,
@@ -58,7 +58,6 @@ export interface UseZoomPanResult {
 const PAN_THRESHOLD_PX = 3
 const WHEEL_LINE_TO_PX = 16
 const WHEEL_PAGE_TO_PX = 400
-const INTERACTIVE_SELECTOR = 'button, a, input, select, textarea, [contenteditable="true"]'
 
 function normalizeWheelDelta(e: WheelEvent): number {
   if (e.deltaMode === 1) return e.deltaY * WHEEL_LINE_TO_PX
@@ -67,7 +66,7 @@ function normalizeWheelDelta(e: WheelEvent): number {
 }
 
 function isInteractiveTarget(target: EventTarget | null): boolean {
-  return isElementLike(target) && target.closest(INTERACTIVE_SELECTOR) !== null
+  return isInteractiveElement(target)
 }
 
 export function useZoomPan({

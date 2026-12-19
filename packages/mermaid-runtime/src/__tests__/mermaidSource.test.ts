@@ -74,6 +74,17 @@ describe('prepareMermaidSource', () => {
     )
   })
 
+  it('passes subgraph view annotations through unchanged', () => {
+    const code = [
+      'flowchart TD',
+      '  subgraph one [One]',
+      '    A --> B',
+      '  end',
+      '  one@{ view: collapsed }',
+    ].join('\n')
+    expect(prepareMermaidSource(code)).toBe(code)
+  })
+
   it('escapes HTML in rewritten span display text', () => {
     expect(prepareMermaidSource('flowchart TD\n  A["描述 `Foo(\'<tag>\')` 结束"]')).toBe(
       'flowchart TD\n  A["描述 <span>Foo(&#39;&lt;tag&gt;&#39;)</span> 结束"]',

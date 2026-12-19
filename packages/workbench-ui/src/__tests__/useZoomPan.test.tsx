@@ -41,6 +41,9 @@ function Harness({
         data-can-zoom-out={zoom.canZoomOut}
       />
       <button data-testid="zoom-in" onClick={zoom.zoomIn} />
+      <div data-testid="role-button" role="button" tabIndex={0}>
+        toggle
+      </div>
       <button data-testid="zoom-out" onClick={zoom.zoomOut} />
       <button data-testid="reset" onClick={zoom.reset} />
       <button data-testid="zoom-to" onClick={() => zoom.zoomTo(2)} />
@@ -172,6 +175,18 @@ describe('useZoomPan drag-to-pan', () => {
   it('does not start a drag from an interactive control', () => {
     render(<Harness />)
     fireEvent.pointerDown(screen.getByTestId('zoom-in'), {
+      button: 0,
+      pointerId: 1,
+      clientX: 0,
+      clientY: 0,
+    })
+    fireEvent.pointerMove(document, { pointerId: 1, clientX: 10, clientY: 10 })
+    expect(state()).toMatchObject({ x: 0, y: 0 })
+  })
+
+  it('does not start a drag from a role=button control (Mermaid subgraph toggle)', () => {
+    render(<Harness />)
+    fireEvent.pointerDown(screen.getByTestId('role-button'), {
       button: 0,
       pointerId: 1,
       clientX: 0,

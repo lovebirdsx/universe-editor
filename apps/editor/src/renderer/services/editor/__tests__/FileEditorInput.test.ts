@@ -505,6 +505,30 @@ describe('FileEditorInput', () => {
       expect(seen).toEqual(['python'])
       input.dispose()
     })
+
+    it('dedupes concurrent resolveModel calls and releases the shared ref once', async () => {
+      const input = inst.createInstance(FileEditorInput, uri)
+      const [first, second] = await Promise.all([input.resolveModel(), input.resolveModel()])
+      expect(second).toBe(first)
+      input.dispose()
+      expect(MonacoModelRegistry.peek(uri)).toBeUndefined()
+    })
+
+    it('does not acquire a model when disposed while resolveModel is in flight', async () => {
+      let resolveRead: ((text: string) => void) | undefined
+      fs.readFileText = (() =>
+        new Promise<string>((resolve) => {
+          resolveRead = resolve
+        })) as typeof fs.readFileText
+      const input = inst.createInstance(FileEditorInput, uri)
+      const pending = input.resolveModel()
+      const assertion = expect(pending).rejects.toThrow(/disposed/)
+      input.dispose()
+      resolveRead?.('{"a":1}')
+      await assertion
+      expect(MonacoModelRegistry.peek(uri)).toBeUndefined()
+      await expect(input.resolveModel()).rejects.toThrow(/disposed/)
+    })
   })
 
   // unused import guard — vi is used by test framework hooks elsewhere

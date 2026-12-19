@@ -7,11 +7,13 @@
 
 import { useRef, useState } from 'react'
 import { localize } from '@universe-editor/platform'
+import type { MermaidSubgraphInfo, MermaidSubgraphView } from '@universe-editor/mermaid-runtime'
 import { useZoomPan } from '@universe-editor/workbench-ui'
 import { MermaidControls } from './MermaidControls.js'
 import { MermaidOverlay } from './MermaidOverlay.js'
 import { useMermaidMaxHeight } from './mermaidOptions.js'
 import { useMermaidDocLinks, type MermaidLinkActions } from './useMermaidDocLinks.js'
+import { useMermaidSubgraphToggles } from './useMermaidSubgraphToggles.js'
 import { useMermaidSvgContent } from './useMermaidSvgContent.js'
 import styles from './markdown.module.css'
 
@@ -19,11 +21,15 @@ export function MermaidDiagram({
   svg,
   symbolLabels,
   links,
+  subgraphs,
+  onSubgraphToggle,
   line,
 }: {
   readonly svg: string
   readonly symbolLabels: ReadonlySet<string>
   readonly links: MermaidLinkActions | undefined
+  readonly subgraphs: readonly MermaidSubgraphInfo[]
+  readonly onSubgraphToggle: (id: string, view: MermaidSubgraphView) => void
   /** Source line of the fence, rendered as `data-line` for preview↔source mapping. */
   readonly line?: number
 }) {
@@ -39,7 +45,10 @@ export function MermaidDiagram({
     symbolLabels,
     linkClass: styles['mermaidRef'] ?? '',
     actions: links,
+    onSubgraphToggle,
   })
+  // Declared after useMermaidDocLinks so the SVG entry pass has run first.
+  useMermaidSubgraphToggles(contentRef, svg, subgraphs)
 
   return (
     <div
@@ -64,6 +73,7 @@ export function MermaidDiagram({
           data-testid="mermaid-content"
           onClick={docLinks.onClick}
           onKeyDown={docLinks.onKeyDown}
+          onPointerDown={docLinks.onPointerDown}
           style={{
             transform: `translate(${zoom.transform.x}px, ${zoom.transform.y}px) scale(${zoom.transform.scale})`,
           }}
@@ -75,6 +85,8 @@ export function MermaidDiagram({
           svg={svg}
           symbolLabels={symbolLabels}
           links={links}
+          subgraphs={subgraphs}
+          onSubgraphToggle={onSubgraphToggle}
           onClose={() => setExpanded(false)}
         />
       ) : null}

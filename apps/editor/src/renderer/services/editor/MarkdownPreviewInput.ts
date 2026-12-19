@@ -36,6 +36,9 @@ export class MarkdownPreviewInput extends EditorInput {
     } else {
       this._sourceUri = source.resource as URI
       this._sourceInput = source
+      // The held source's dirty flag is mirrored through our `isDirty` getter;
+      // forward its event so tab dots and close guards react without remounting.
+      this._register(source.onDidChangeDirty(() => this._onDidChangeDirty.fire()))
     }
   }
 

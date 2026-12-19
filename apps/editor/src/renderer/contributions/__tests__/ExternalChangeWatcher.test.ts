@@ -253,6 +253,7 @@ function makeFileInput(
   }
   Object.defineProperty(fake, 'resource', { get: () => uri })
   Object.defineProperty(fake, 'typeId', { get: () => 'file' })
+  Object.defineProperty(fake, 'onDidChangeDirty', { value: () => ({ dispose: () => {} }) })
   fake.checks = checks
   fake.forces = forces
   ;(

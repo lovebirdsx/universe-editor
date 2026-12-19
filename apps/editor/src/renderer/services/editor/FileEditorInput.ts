@@ -49,6 +49,7 @@ export class FileEditorInput extends EditorInput {
   private _isReadonly = false
   private _hasLeadingBom = false
   private _modelRefAcquired = false
+  private _resolvingModel: Promise<monaco.editor.ITextModel> | undefined
   /** VSCode-style clean model version; avoids false dirty from Monaco EOL normalization. */
   private _savedAlternativeVersionId: number | undefined
   private readonly _onDidChangeLanguage = this._register(new Emitter<string>())
@@ -122,17 +123,30 @@ export class FileEditorInput extends EditorInput {
     return content.text
   }
 
-  async resolveModel(): Promise<monaco.editor.ITextModel> {
+  resolveModel(): Promise<monaco.editor.ITextModel> {
+    if (this.isDisposed) return Promise.reject(new Error('FileEditorInput is disposed'))
     if (this._modelRefAcquired) {
       const existing = MonacoModelRegistry.peek(this._resource)
       if (existing) {
         this._bindModelLanguage(existing)
-        return existing
+        return Promise.resolve(existing)
       }
       this._modelRefAcquired = false
     }
+    if (this._resolvingModel !== undefined) return this._resolvingModel
+    const pending = this._resolveModel()
+    this._resolvingModel = pending
+    const clear = (): void => {
+      if (this._resolvingModel === pending) this._resolvingModel = undefined
+    }
+    void pending.then(clear, clear)
+    return pending
+  }
+
+  private async _resolveModel(): Promise<monaco.editor.ITextModel> {
     const hadPendingDirtyContent = this._pendingDirtyContent !== undefined
     const text = await this.resolve().catch(() => '')
+    if (this.isDisposed) throw new Error('FileEditorInput is disposed')
     const model = MonacoModelRegistry.acquire(this._resource, text)
     this._modelRefAcquired = true
     this._bindModelLanguage(model)
@@ -521,10 +535,11 @@ export class FileEditorInput extends EditorInput {
   }
 
   override dispose(): void {
+    if (this.isDisposed) return
+    super.dispose()
     if (this._modelRefAcquired) {
       MonacoModelRegistry.release(this._resource)
       this._modelRefAcquired = false
     }
-    super.dispose()
   }
 }

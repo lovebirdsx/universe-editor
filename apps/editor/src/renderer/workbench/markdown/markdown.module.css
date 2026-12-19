@@ -288,6 +288,18 @@
   outline-offset: 2px;
 }
 
+/* Collapsible subgraph targets marked by mermaidSubgraphDom.ts. */
+.mermaidContent [data-mermaid-subgraph-toggle],
+.mermaidOverlayContent [data-mermaid-subgraph-toggle] {
+  cursor: pointer;
+}
+
+.mermaidContent [data-mermaid-subgraph-toggle]:focus-visible,
+.mermaidOverlayContent [data-mermaid-subgraph-toggle]:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder, #0078d4);
+  outline-offset: 2px;
+}
+
 /* Controls stay out of the way until the diagram is hovered or focused; the
    viewport itself is tabbable so :focus-within reveals and allows tabbing on. */
 .mermaidControls {

@@ -90,6 +90,36 @@ describe('collectHintTargets', () => {
     expect(collectHintTargets(root)).toEqual([{ el: button, keys: ['i', '+', '='] }])
   })
 
+  it('collects mermaid subgraph toggles as generated-label targets', () => {
+    const win = new Window()
+    const doc = win.document as unknown as Document
+    const root = doc.createElement('div') as HTMLElement
+    root.getBoundingClientRect = () => rect(0, 0, 1000, 1000)
+    const toggle = doc.createElement('g')
+    toggle.setAttribute('data-mermaid-subgraph-toggle', 'one')
+    toggle.getBoundingClientRect = () => rect(10, 10, 100, 30)
+    root.appendChild(toggle)
+
+    expect(collectHintTargets(root)).toEqual([{ el: toggle, keys: undefined }])
+  })
+
+  it('keeps only the link hint when a subgraph toggle contains a link', () => {
+    const win = new Window()
+    const doc = win.document as unknown as Document
+    const root = doc.createElement('div') as HTMLElement
+    root.getBoundingClientRect = () => rect(0, 0, 1000, 1000)
+    const toggle = doc.createElement('g')
+    toggle.setAttribute('data-mermaid-subgraph-toggle', 'one')
+    toggle.getBoundingClientRect = () => rect(10, 10, 100, 30)
+    const anchor = doc.createElement('a')
+    anchor.setAttribute('href', 'https://example.com/inside')
+    anchor.getBoundingClientRect = () => rect(20, 20, 80, 25)
+    toggle.appendChild(anchor)
+    root.appendChild(toggle)
+
+    expect(collectHintTargets(root)).toEqual([{ el: anchor, keys: undefined }])
+  })
+
   it('limits fixed action keys to the group that holds focus', () => {
     const win = new Window()
     const doc = win.document as unknown as Document

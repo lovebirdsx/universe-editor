@@ -3,8 +3,9 @@
  *  Tests for MarkdownPreviewInput — identity, naming, and serialize round-trip.
  *--------------------------------------------------------------------------------------------*/
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { URI } from '@universe-editor/platform'
+import { FileEditorInput } from '../FileEditorInput.js'
 import { MarkdownPreviewInput } from '../MarkdownPreviewInput.js'
 
 describe('MarkdownPreviewInput', () => {
@@ -39,5 +40,15 @@ describe('MarkdownPreviewInput', () => {
   it('returns null when deserializing malformed data', () => {
     expect(MarkdownPreviewInput.deserialize(null)).toBeNull()
     expect(MarkdownPreviewInput.deserialize({})).toBeNull()
+  })
+
+  it('forwards dirty changes from a held toggle-mode source input', () => {
+    const source = new FileEditorInput(src, {} as never)
+    const preview = new MarkdownPreviewInput(source)
+    const onDirty = vi.fn()
+    preview.onDidChangeDirty(onDirty)
+    ;(source as unknown as { setDirty(value: boolean): void }).setDirty(true)
+    expect(preview.isDirty).toBe(true)
+    expect(onDirty).toHaveBeenCalledTimes(1)
   })
 })

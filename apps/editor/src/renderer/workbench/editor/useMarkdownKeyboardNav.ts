@@ -23,6 +23,7 @@
 
 import { useEffect, useMemo, useRef, type MutableRefObject } from 'react'
 import {
+  isInteractiveElement,
   useVimSurface,
   useVimSurfaceKey,
   type IVimSurfaceActions,
@@ -77,6 +78,9 @@ export function useMarkdownKeyboardNav<T extends HTMLElement>(
       // the reducer claims j/k/g/Space/digits and preventDefault()s them, so
       // those keys never land in the find input.
       if (isEditableTarget(e.target)) return
+      // Interactive controls (Mermaid subgraph toggles, buttons, links) own
+      // Space/Enter; scrolling the page here would race their click handlers.
+      if (isInteractiveElement(e.target)) return
       // Leave modified chords (Ctrl/Alt/Meta) to keybindings; Shift is allowed
       // (it distinguishes Space/Shift+Space and the capital G/H/L keys).
       if (e.ctrlKey || e.altKey || e.metaKey) return

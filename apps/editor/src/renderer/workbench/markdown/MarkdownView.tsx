@@ -21,6 +21,7 @@ import {
   type ReactNode,
 } from 'react'
 import { IConfigurationService, IWorkspaceService, URI } from '@universe-editor/platform'
+import type { MermaidSubgraphView } from '@universe-editor/mermaid-runtime'
 import { IResourceAccessService } from '../../../shared/ipc/resourceAccessService.js'
 import {
   inlineToText,
@@ -67,6 +68,10 @@ import {
 } from './useMarkdownLinkDetails.js'
 import type { LinkDetails } from '../linkDetails/types.js'
 import { asPreviewResourceUri } from './resourceUri.js'
+import {
+  MermaidSubgraphSourceToggleContext,
+  type MermaidSubgraphSourceToggleHandler,
+} from './mermaidSubgraphSource.js'
 import styles from './markdown.module.css'
 
 interface MarkdownViewProps {
@@ -153,6 +158,11 @@ interface MarkdownViewProps {
    * link context menu pass it here; omitting it keeps the surface unchanged.
    */
   readonly onContextMenu?: MouseEventHandler<HTMLDivElement>
+  /**
+   * Writes a Mermaid subgraph collapse/expand back to the source document.
+   * Omitted (or returning false) falls back to a preview-local toggle.
+   */
+  readonly onMermaidSubgraphToggle?: MermaidSubgraphSourceToggleHandler
 }
 
 /** Return true to consume the click; false lets http(s)/anchor links use the defaults. */
@@ -175,6 +185,7 @@ export function MarkdownView({
   linkHandler,
   describeLink,
   onContextMenu,
+  onMermaidSubgraphToggle,
 }: MarkdownViewProps) {
   // Identity of the scheme list drives the parse memo; the array prop itself is
   // usually an inline literal, so comparing references would re-parse forever.
@@ -262,25 +273,29 @@ export function MarkdownView({
                   <FrontmatterModeContext.Provider value={frontmatter}>
                     <LinkHandlerContext.Provider value={linkHandler}>
                       <MarkdownLinkDetailsProvider value={linkDetails}>
-                        <div
-                          ref={rootRef}
-                          className={
-                            className ? `${styles['markdown']} ${className}` : styles['markdown']
-                          }
-                          {...(testId !== undefined ? { 'data-testid': testId } : {})}
-                          onContextMenu={onContextMenu}
+                        <MermaidSubgraphSourceToggleContext.Provider
+                          value={onMermaidSubgraphToggle}
                         >
-                          {streaming ? (
-                            <>
-                              <SealedNodes nodes={sealedNodes} />
-                              <MarkdownStreamingContext.Provider value={true}>
-                                <TailNodes nodes={nodes} from={sealedNodes.length} />
-                              </MarkdownStreamingContext.Provider>
-                            </>
-                          ) : (
-                            nodes.map((node, i) => <MemoBlock key={i} node={node} />)
-                          )}
-                        </div>
+                          <div
+                            ref={rootRef}
+                            className={
+                              className ? `${styles['markdown']} ${className}` : styles['markdown']
+                            }
+                            {...(testId !== undefined ? { 'data-testid': testId } : {})}
+                            onContextMenu={onContextMenu}
+                          >
+                            {streaming ? (
+                              <>
+                                <SealedNodes nodes={sealedNodes} />
+                                <MarkdownStreamingContext.Provider value={true}>
+                                  <TailNodes nodes={nodes} from={sealedNodes.length} />
+                                </MarkdownStreamingContext.Provider>
+                              </>
+                            ) : (
+                              nodes.map((node, i) => <MemoBlock key={i} node={node} />)
+                            )}
+                          </div>
+                        </MermaidSubgraphSourceToggleContext.Provider>
                       </MarkdownLinkDetailsProvider>
                     </LinkHandlerContext.Provider>
                   </FrontmatterModeContext.Provider>
@@ -599,6 +614,13 @@ function MermaidFenceBlock({ node }: { node: Extract<MdNode, { type: 'code_fence
   const openFileLink = useContext(FileLinkContext)
   const openSymbolLink = useContext(SymbolLinkContext)
   const handlerOwnsLinks = useContext(LinkHandlerContext) !== undefined
+  const sourceToggle = useContext(MermaidSubgraphSourceToggleContext)
+  const fenceLine = node.line
+  const onSubgraphToggle =
+    sourceToggle !== undefined && fenceLine !== undefined
+      ? (id: string, view: MermaidSubgraphView): boolean =>
+          sourceToggle({ line: fenceLine, code: node.code, id, view })
+      : undefined
   return (
     <MermaidBlock
       code={node.code}
@@ -606,6 +628,7 @@ function MermaidFenceBlock({ node }: { node: Extract<MdNode, { type: 'code_fence
       {...(openSymbolLink !== undefined ? { openSymbolLink } : {})}
       linksEnabled={!handlerOwnsLinks}
       {...(node.line !== undefined ? { line: node.line } : {})}
+      {...(onSubgraphToggle !== undefined ? { onSubgraphToggle } : {})}
     />
   )
 }

@@ -10,20 +10,24 @@
  *  source↔preview sync scroll.
  *--------------------------------------------------------------------------------------------*/
 
-import { useContext, useEffect, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useRef, useState } from 'react'
 import {
   IConfigurationService,
   IEditorGroupsService,
   IEditorInput,
   IFileService,
+  IUriIdentityService,
   markAsSingleton,
   URI,
 } from '@universe-editor/platform'
 import { EditorGroupContext } from './EditorGroupContext.js'
+import { FileEditorInput } from '../../services/editor/FileEditorInput.js'
 import { MarkdownPreviewInput } from '../../services/editor/MarkdownPreviewInput.js'
+import { applyMermaidSubgraphSourceToggle } from '../../services/editor/mermaidFenceEdit.js'
 import { MonacoModelRegistry } from './monaco/MonacoModelRegistry.js'
 import { MonacoLoader } from './monaco/MonacoLoader.js'
 import { MarkdownView } from '../markdown/MarkdownView.js'
+import type { MermaidSubgraphSourceToggleRequest } from '../markdown/mermaidSubgraphSource.js'
 import { useMarkdownLinkContextMenu } from '../markdown/linkContextMenu/useMarkdownLinkContextMenu.js'
 import { useMarkdownSyncScroll } from './useMarkdownSyncScroll.js'
 import { useMarkdownSourceBlockHighlight } from './useMarkdownSourceBlockHighlight.js'
@@ -39,9 +43,12 @@ import './markdownFindHighlight.css'
 export function MarkdownPreviewEditor({ input }: { input: IEditorInput }) {
   const fileService = useService(IFileService)
   const groupsService = useService(IEditorGroupsService)
+  const uriIdentity = useService(IUriIdentityService)
   const configService = useService(IConfigurationService)
   const group = useContext(EditorGroupContext)
-  const sourceUri = (input as MarkdownPreviewInput).sourceUri
+  const previewInput = input as MarkdownPreviewInput
+  const heldSourceInput = previewInput.sourceInput
+  const sourceUri = previewInput.sourceUri
   const baseUri = URI.joinPath(sourceUri, '..')
   const linkMenu = useMarkdownLinkContextMenu({ baseUri })
   const stateKey = sourceUri.toString()
@@ -70,6 +77,21 @@ export function MarkdownPreviewEditor({ input }: { input: IEditorInput }) {
     group: previewGroup,
   })
   useMarkdownPreviewScrollRestore(rootRef, stateKey)
+  const onMermaidSubgraphToggle = useCallback(
+    (request: MermaidSubgraphSourceToggleRequest): boolean => {
+      const sourceInput =
+        previewInput.sourceInput ?? findOpenSourceInput(groupsService, uriIdentity, sourceUri)
+      if (sourceInput === undefined || sourceInput.isReadonly) return false
+      const model = sourceInput.peekModel() ?? MonacoModelRegistry.peek(sourceUri)
+      if (model === undefined || model.isDisposed()) return false
+      if (applyMermaidSubgraphSourceToggle(model, request) !== 'applied') return false
+      // The source editor may be unmounted (in-place toggle) or a background tab,
+      // so its content listener cannot be relied on to refresh the dirty flag.
+      sourceInput.updateDirtyFromModel(model)
+      return true
+    },
+    [previewInput, groupsService, uriIdentity, sourceUri],
+  )
 
   useEffect(() => {
     const d = markAsSingleton(
@@ -114,6 +136,21 @@ export function MarkdownPreviewEditor({ input }: { input: IEditorInput }) {
     const existing = MonacoModelRegistry.peek(sourceUri)
     if (existing) {
       bind(existing)
+    } else if (heldSourceInput !== undefined) {
+      // The in-place toggle can detach the source before its FileEditor ever
+      // acquired a model. Let the held source own the model so edits written
+      // from the preview survive toggling back (its dispose releases it).
+      void MonacoLoader.ensureInitialized()
+        .then(() => {
+          if (released) return undefined
+          return heldSourceInput.resolveModel()
+        })
+        .then((model) => {
+          if (!released && model !== undefined && !model.isDisposed()) bind(model)
+        })
+        .catch(() => {
+          if (!released) setContent('')
+        })
     } else {
       // Read the file and acquire a shared Monaco model for the preview's
       // lifetime. `acquire` needs Monaco loaded (it calls MonacoLoader.get()),
@@ -138,7 +175,7 @@ export function MarkdownPreviewEditor({ input }: { input: IEditorInput }) {
       sub?.dispose()
       if (acquired) MonacoModelRegistry.release(sourceUri)
     }
-  }, [fileService, sourceUri])
+  }, [fileService, heldSourceInput, sourceUri])
 
   return (
     <div
@@ -157,9 +194,27 @@ export function MarkdownPreviewEditor({ input }: { input: IEditorInput }) {
         frontmatter={renderFrontmatter ? 'table' : 'hidden'}
         math={mathEnabled}
         onContextMenu={linkMenu.onContextMenu}
+        onMermaidSubgraphToggle={onMermaidSubgraphToggle}
       />
       {linkMenu.menu}
       {helpVisible && <MarkdownPreviewHelp onClose={closeHelp} />}
     </div>
   )
+}
+
+function findOpenSourceInput(
+  groupsService: IEditorGroupsService,
+  uriIdentity: IUriIdentityService,
+  sourceUri: URI,
+): FileEditorInput | undefined {
+  let readonlyFallback: FileEditorInput | undefined
+  for (const group of groupsService.groups) {
+    for (const editor of group.editors) {
+      if (!(editor instanceof FileEditorInput)) continue
+      if (!uriIdentity.isEqual(editor.resource, sourceUri)) continue
+      if (!editor.isReadonly) return editor
+      readonlyFallback ??= editor
+    }
+  }
+  return readonlyFallback
 }

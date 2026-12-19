@@ -20,6 +20,7 @@ function Host() {
   return (
     <div ref={rootRef} data-testid="root">
       <input data-testid="find" />
+      <div role="button" tabIndex={0} data-testid="toggle" data-mermaid-subgraph-toggle="one" />
     </div>
   )
 }
@@ -47,6 +48,19 @@ describe('useMarkdownKeyboardNav — editable-target guard', () => {
       const e = pressKey(input, key)
       expect(e.defaultPrevented).toBe(false)
     }
+  })
+
+  it('yields Space/Enter to interactive controls such as subgraph toggles', () => {
+    const { getByTestId } = render(<Host />)
+    const root = getByTestId('root') as HTMLElement
+    const scrollBy = vi.fn()
+    root.scrollBy = scrollBy as never
+    const toggle = getByTestId('toggle')
+    for (const key of [' ', 'Enter']) {
+      const e = pressKey(toggle, key)
+      expect(e.defaultPrevented).toBe(false)
+    }
+    expect(scrollBy).not.toHaveBeenCalled()
   })
 
   it('still claims nav keys when focus is on the container itself', () => {

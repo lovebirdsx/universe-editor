@@ -28,12 +28,16 @@ vi.mock('../../editor/monaco/MonacoLoader.js', () => ({
 }))
 
 const { renderMock } = vi.hoisted(() => ({ renderMock: vi.fn() }))
-vi.mock('@universe-editor/mermaid-runtime', () => ({
-  MermaidLoader: {
-    ensureInitialized: () => Promise.resolve({}),
-    render: renderMock,
-  },
-}))
+vi.mock('@universe-editor/mermaid-runtime', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@universe-editor/mermaid-runtime')>()
+  return {
+    ...actual,
+    MermaidLoader: {
+      ensureInitialized: () => Promise.resolve({}),
+      render: renderMock,
+    },
+  }
+})
 
 afterEach(() => {
   cleanup()
@@ -63,12 +67,14 @@ function renderBlock({
   streaming = false,
   openFileLink,
   openSymbolLink,
+  onSubgraphToggle,
 }: {
   readonly code?: string
   readonly maxHeight?: unknown
   readonly streaming?: boolean
   readonly openFileLink?: MarkdownFileLinkHandler
   readonly openSymbolLink?: OpenMarkdownSymbol
+  readonly onSubgraphToggle?: (id: string, view: 'collapsed' | 'expanded') => boolean
 } = {}) {
   const services = new ServiceCollection()
   services.set(IThemeService, makeThemeService())
@@ -83,6 +89,7 @@ function renderBlock({
           code={code}
           {...(openFileLink !== undefined ? { openFileLink } : {})}
           {...(openSymbolLink !== undefined ? { openSymbolLink } : {})}
+          {...(onSubgraphToggle !== undefined ? { onSubgraphToggle } : {})}
         />
       </MarkdownStreamingContext.Provider>
     </ServicesContext.Provider>
@@ -438,5 +445,234 @@ describe('MermaidBlock expanded overlay', () => {
     fireEvent.keyDown(overlay, { key: 'Escape' })
     await waitFor(() => expect(screen.queryByTestId('md-link-hint')).toBeNull())
     expect(getActiveVimSurface(document)?.surface.id).toBe('vim-mermaid-fallback')
+  })
+})
+
+const TWO_GROUPS = [
+  'flowchart TD',
+  '  subgraph one [Group One]',
+  '    A --> B',
+  '  end',
+  '  subgraph two [Group Two]',
+  '    C --> D',
+  '  end',
+].join('\n')
+
+const EXPANDED_SVG =
+  '<svg id="mermaid-render-0">' +
+  '<g class="cluster" id="mermaid-render-0-one">' +
+  '<rect width="10" height="10"/>' +
+  '<g class="cluster-label"><span>Group One</span></g>' +
+  '</g>' +
+  '<g class="cluster" id="mermaid-render-0-two">' +
+  '<g class="cluster-label"><span>Group Two</span></g>' +
+  '</g>' +
+  '</svg>'
+
+function svgForSubgraphs(code: string): string {
+  const groups = ['one', 'two']
+    .map((id) =>
+      code.includes(`${id}@{ view: collapsed }`)
+        ? `<g class="node" id="mermaid-render-0-${id}"><rect class="collapsed-group"/></g>`
+        : `<g class="cluster" id="mermaid-render-0-${id}"><g class="cluster-label"><span>${id}</span></g></g>`,
+    )
+    .join('')
+  return `<svg id="mermaid-render-0">${groups}</svg>`
+}
+
+function toggleOf(root: ParentNode, id = 'one'): HTMLElement {
+  const el = root.querySelector(`[data-mermaid-subgraph-toggle="${id}"]`)
+  if (el === null) throw new Error(`missing toggle ${id}`)
+  return el as HTMLElement
+}
+
+describe('MermaidBlock subgraph toggles', () => {
+  it('marks expanded cluster labels as collapse buttons', async () => {
+    renderMock.mockResolvedValue(EXPANDED_SVG)
+    renderBlock({ code: TWO_GROUPS })
+    const diagram = await screen.findByTestId('mermaid-diagram')
+    await waitFor(() => expect(toggleOf(diagram, 'one')).toBeTruthy())
+    const toggle = toggleOf(diagram, 'one')
+    expect(toggle.classList.contains('cluster-label')).toBe(true)
+    expect(toggle.getAttribute('data-mermaid-subgraph-view')).toBe('expanded')
+    expect(toggle.getAttribute('role')).toBe('button')
+    expect(toggle.getAttribute('tabindex')).toBe('0')
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    expect(toggle.getAttribute('aria-label')).toContain('Group One')
+    expect(toggle.getAttribute('aria-label')).toContain('Collapse')
+  })
+
+  it('marks a collapsed node as an expand button', async () => {
+    const code = [
+      'flowchart TD',
+      '  subgraph one [Group One]',
+      '    A --> B',
+      '  end',
+      '  one@{ view: collapsed }',
+    ].join('\n')
+    renderMock.mockResolvedValue(
+      '<svg id="mermaid-render-0">' +
+        '<g class="node" id="mermaid-render-0-one">' +
+        '<rect class="basic label-container collapsed-group"/>' +
+        '<line class="collapsed-separator"/>' +
+        '</g>' +
+        '</svg>',
+    )
+    renderBlock({ code })
+    const diagram = await screen.findByTestId('mermaid-diagram')
+    await waitFor(() => expect(toggleOf(diagram, 'one')).toBeTruthy())
+    const toggle = toggleOf(diagram, 'one')
+    expect(toggle.tagName.toLowerCase()).toBe('g')
+    expect(toggle.getAttribute('data-mermaid-subgraph-view')).toBe('collapsed')
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    expect(toggle.getAttribute('aria-label')).toContain('Group One')
+    expect(toggle.getAttribute('aria-label')).toContain('Expand')
+  })
+
+  it('routes clicks through onSubgraphToggle and reflects the new state immediately', async () => {
+    renderMock.mockResolvedValue(EXPANDED_SVG)
+    const onSubgraphToggle = vi.fn(() => true)
+    renderBlock({ code: TWO_GROUPS, onSubgraphToggle })
+    const diagram = await screen.findByTestId('mermaid-diagram')
+    await waitFor(() => expect(toggleOf(diagram, 'one')).toBeTruthy())
+    const toggle = toggleOf(diagram, 'one')
+    const renderCalls = renderMock.mock.calls.length
+
+    fireEvent.click(toggle)
+    expect(onSubgraphToggle).toHaveBeenCalledWith('one', 'collapsed')
+    expect(toggle.getAttribute('data-mermaid-subgraph-view')).toBe('collapsed')
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    expect(renderMock).toHaveBeenCalledTimes(renderCalls)
+
+    fireEvent.click(toggle)
+    expect(onSubgraphToggle).toHaveBeenLastCalledWith('one', 'expanded')
+  })
+
+  it('falls back to a local preview override when no source handler is available', async () => {
+    const rendered: string[] = []
+    renderMock.mockImplementation((code: string) => {
+      rendered.push(code)
+      return Promise.resolve(svgForSubgraphs(code))
+    })
+    renderBlock({ code: TWO_GROUPS })
+    const diagram = await screen.findByTestId('mermaid-diagram')
+    await waitFor(() => expect(toggleOf(diagram, 'one')).toBeTruthy())
+
+    fireEvent.click(toggleOf(diagram, 'one'))
+    await waitFor(() => expect(rendered.at(-1)).toContain('one@{ view: collapsed }'))
+    await waitFor(() =>
+      expect(toggleOf(diagram, 'one').getAttribute('data-mermaid-subgraph-view')).toBe('collapsed'),
+    )
+  })
+
+  it('keeps optimistic toggle markers while the next svg render is pending', async () => {
+    let hold = false
+    renderMock.mockImplementation(() =>
+      hold ? new Promise<string>(() => {}) : Promise.resolve(EXPANDED_SVG),
+    )
+    renderBlock({ code: TWO_GROUPS })
+    const diagram = await screen.findByTestId('mermaid-diagram')
+    await waitFor(() => expect(toggleOf(diagram, 'one')).toBeTruthy())
+    const initialCalls = renderMock.mock.calls.length
+
+    hold = true
+    fireEvent.click(toggleOf(diagram, 'one'))
+    await waitFor(() => expect(renderMock.mock.calls.length).toBeGreaterThan(initialCalls))
+    // The old svg is still mounted with its original subgraph snapshot: the
+    // optimistic marker must survive instead of being cleared and re-marked
+    // from the not-yet-rendered collapsed state.
+    expect(toggleOf(diagram, 'one').getAttribute('data-mermaid-subgraph-view')).toBe('collapsed')
+    fireEvent.click(toggleOf(diagram, 'one'))
+    expect(toggleOf(diagram, 'one').getAttribute('data-mermaid-subgraph-view')).toBe('expanded')
+  })
+
+  it('ignores a click after the pointer moved past the drag tolerance', async () => {
+    renderMock.mockResolvedValue(EXPANDED_SVG)
+    const onSubgraphToggle = vi.fn(() => true)
+    renderBlock({ code: TWO_GROUPS, onSubgraphToggle })
+    const diagram = await screen.findByTestId('mermaid-diagram')
+    await waitFor(() => expect(toggleOf(diagram, 'one')).toBeTruthy())
+    const toggle = toggleOf(diagram, 'one')
+
+    fireEvent.pointerDown(toggle, { button: 0, clientX: 10, clientY: 10 })
+    toggle.dispatchEvent(
+      new MouseEvent('click', {
+        bubbles: true,
+        cancelable: true,
+        detail: 1,
+        clientX: 30,
+        clientY: 10,
+      }),
+    )
+    expect(onSubgraphToggle).not.toHaveBeenCalled()
+
+    fireEvent.pointerDown(toggle, { button: 0, clientX: 10, clientY: 10 })
+    toggle.dispatchEvent(
+      new MouseEvent('click', {
+        bubbles: true,
+        cancelable: true,
+        detail: 1,
+        clientX: 12,
+        clientY: 12,
+      }),
+    )
+    expect(onSubgraphToggle).toHaveBeenCalledWith('one', 'collapsed')
+  })
+
+  it('toggles with Enter and Space and ignores key repeats', async () => {
+    renderMock.mockResolvedValue(EXPANDED_SVG)
+    const onSubgraphToggle = vi.fn(() => true)
+    renderBlock({ code: TWO_GROUPS, onSubgraphToggle })
+    const diagram = await screen.findByTestId('mermaid-diagram')
+    await waitFor(() => expect(toggleOf(diagram, 'one')).toBeTruthy())
+    const toggle = toggleOf(diagram, 'one')
+
+    fireEvent.keyDown(toggle, { key: 'Enter', repeat: true })
+    expect(onSubgraphToggle).not.toHaveBeenCalled()
+    fireEvent.keyDown(toggle, { key: 'Enter' })
+    expect(onSubgraphToggle).toHaveBeenCalledWith('one', 'collapsed')
+    fireEvent.keyDown(toggle, { key: ' ' })
+    expect(onSubgraphToggle).toHaveBeenLastCalledWith('one', 'expanded')
+  })
+
+  it('keeps link clicks inside a marked subgraph ahead of toggling', async () => {
+    renderMock.mockResolvedValue(
+      '<svg id="mermaid-render-0">' +
+        '<g class="cluster" id="mermaid-render-0-one">' +
+        '<g class="cluster-label"><span>Group One src/foo.ts:2</span></g>' +
+        '</g>' +
+        '</svg>',
+    )
+    const openFileLink = vi.fn()
+    const onSubgraphToggle = vi.fn(() => true)
+    renderBlock({ code: TWO_GROUPS, openFileLink, onSubgraphToggle })
+    const diagram = await screen.findByTestId('mermaid-diagram')
+    await waitFor(() => expect(toggleOf(diagram, 'one')).toBeTruthy())
+    const link = diagram.querySelector('[data-mermaid-link="file"]')
+    expect(link).toBeTruthy()
+
+    fireEvent.click(link!)
+    expect(openFileLink).toHaveBeenCalledWith('src/foo.ts', 2, undefined, undefined, {
+      target: 'default',
+    })
+    expect(onSubgraphToggle).not.toHaveBeenCalled()
+  })
+
+  it('toggles a subgraph through the f link hint in the expanded overlay', async () => {
+    renderMock.mockResolvedValue(EXPANDED_SVG)
+    const onSubgraphToggle = vi.fn(() => true)
+    renderBlock({ code: TWO_GROUPS, onSubgraphToggle })
+    await screen.findByTestId('mermaid-diagram')
+
+    fireEvent.click(screen.getByTestId('mermaid-expand'))
+    const overlay = await screen.findByTestId('mermaid-overlay')
+    screen.getByTestId('mermaid-overlay-stage').getBoundingClientRect = () => box(0, 0, 1000, 800)
+    const target = await waitFor(() => toggleOf(overlay, 'one'))
+    target.getBoundingClientRect = () => box(100, 100, 240, 120)
+
+    fireEvent.keyDown(overlay, { key: 'f' })
+    const label = (await screen.findByTestId('md-link-hint')).getAttribute('data-link-label')!
+    fireEvent.keyDown(overlay, { key: label })
+    expect(onSubgraphToggle).toHaveBeenCalledWith('one', 'collapsed')
   })
 })

@@ -60,7 +60,8 @@ interface HintTarget {
   readonly keys: readonly string[] | undefined
 }
 
-const HINT_TARGET_SELECTOR = 'a[href], [data-hint-keys]'
+const HINT_TARGET_SELECTOR = 'a[href], [data-hint-keys], [data-mermaid-subgraph-toggle]'
+const HINT_DESCENDANT_SELECTOR = 'a[href], [data-hint-keys]'
 
 function parseExplicitKeys(el: Element): readonly string[] | undefined {
   const raw = el.getAttribute('data-hint-keys')
@@ -103,6 +104,14 @@ function collectHintTargetsIn(root: HTMLElement, containerRect: DOMRect): HintTa
     // A `[data-hint-keys]` node with no usable key is not a target; an anchor
     // without the attribute is.
     if (el.hasAttribute('data-hint-keys') && keys === undefined) continue
+    // A collapsed node can carry an inner link: one hint on the link is enough,
+    // an overlapping toggle hint would fight it for the same spot.
+    if (
+      el.hasAttribute('data-mermaid-subgraph-toggle') &&
+      el.querySelector(HINT_DESCENDANT_SELECTOR) !== null
+    ) {
+      continue
+    }
     if (!isRectVisible(el.getBoundingClientRect(), containerRect)) continue
     candidates.push({ el, keys })
   }

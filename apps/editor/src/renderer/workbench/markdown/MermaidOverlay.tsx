@@ -13,6 +13,7 @@ import {
 } from 'react'
 import { createPortal, flushSync } from 'react-dom'
 import { localize } from '@universe-editor/platform'
+import type { MermaidSubgraphInfo, MermaidSubgraphView } from '@universe-editor/mermaid-runtime'
 import {
   FocusScopeOverlay,
   useBackdropDismiss,
@@ -27,6 +28,7 @@ import { LinkHintsOverlay } from './linkHints/LinkHintsOverlay.js'
 import { useMarkdownLinkHints } from './linkHints/useMarkdownLinkHints.js'
 import { MermaidControls } from './MermaidControls.js'
 import { useMermaidDocLinks, type MermaidLinkActions } from './useMermaidDocLinks.js'
+import { useMermaidSubgraphToggles } from './useMermaidSubgraphToggles.js'
 import { useMermaidSvgContent } from './useMermaidSvgContent.js'
 import { useMarkdownLinkDetailsNestedSurface } from './useMarkdownLinkDetails.js'
 import styles from './markdown.module.css'
@@ -35,11 +37,15 @@ export function MermaidOverlay({
   svg,
   symbolLabels,
   links,
+  subgraphs,
+  onSubgraphToggle,
   onClose,
 }: {
   readonly svg: string
   readonly symbolLabels: ReadonlySet<string>
   readonly links: MermaidLinkActions | undefined
+  readonly subgraphs: readonly MermaidSubgraphInfo[]
+  readonly onSubgraphToggle: (id: string, view: MermaidSubgraphView) => void
   readonly onClose: () => void
 }) {
   const ownerDocument = useOwnerDocument()
@@ -49,6 +55,8 @@ export function MermaidOverlay({
       svg={svg}
       symbolLabels={symbolLabels}
       links={links}
+      subgraphs={subgraphs}
+      onSubgraphToggle={onSubgraphToggle}
       onClose={onClose}
       targetDocument={ownerDocument}
     />,
@@ -60,12 +68,16 @@ function MermaidOverlayBody({
   svg,
   symbolLabels,
   links,
+  subgraphs,
+  onSubgraphToggle,
   onClose,
   targetDocument,
 }: {
   readonly svg: string
   readonly symbolLabels: ReadonlySet<string>
   readonly links: MermaidLinkActions | undefined
+  readonly subgraphs: readonly MermaidSubgraphInfo[]
+  readonly onSubgraphToggle: (id: string, view: MermaidSubgraphView) => void
   readonly onClose: () => void
   readonly targetDocument: Document
 }) {
@@ -81,6 +93,7 @@ function MermaidOverlayBody({
     symbolLabels,
     linkClass: styles['mermaidRef'] ?? '',
     actions: links,
+    onSubgraphToggle,
     // Following a link into this window replaces/obscures the preview, so the
     // viewer gets out of the way; a new auxiliary window leaves this one
     // untouched, so the reader keeps its pan/zoom and stays fullscreen.
@@ -88,6 +101,8 @@ function MermaidOverlayBody({
       if (target !== 'newWindow') onClose()
     },
   })
+  // Declared after useMermaidDocLinks so the SVG entry pass has run first.
+  useMermaidSubgraphToggles(contentRef, svg, subgraphs)
   const linkHints = useMarkdownLinkHints(stageRef, svg)
   const linkHintsActiveRef = useRef(false)
   linkHintsActiveRef.current = linkHints.active
@@ -172,6 +187,7 @@ function MermaidOverlayBody({
             data-testid="mermaid-overlay-content"
             onClick={docLinks.onClick}
             onKeyDown={docLinks.onKeyDown}
+            onPointerDown={docLinks.onPointerDown}
             style={{
               transform: `translate(${zoom.transform.x}px, ${zoom.transform.y}px) scale(${zoom.transform.scale})`,
             }}

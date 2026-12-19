@@ -31,12 +31,16 @@ vi.mock('../../editor/monaco/MonacoLoader.js', () => ({
   },
 }))
 
-vi.mock('@universe-editor/mermaid-runtime', () => ({
-  MermaidLoader: {
-    ensureInitialized: () => Promise.resolve({}),
-    render: vi.fn(),
-  },
-}))
+vi.mock('@universe-editor/mermaid-runtime', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@universe-editor/mermaid-runtime')>()
+  return {
+    ...actual,
+    MermaidLoader: {
+      ensureInitialized: () => Promise.resolve({}),
+      render: vi.fn(),
+    },
+  }
+})
 
 const { openSymbolLink } = vi.hoisted(() => ({ openSymbolLink: vi.fn() }))
 vi.mock('../useMarkdownSymbolLink.js', () => ({

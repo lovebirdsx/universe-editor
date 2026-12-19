@@ -67,7 +67,8 @@ export class ChangeLanguageModeAction extends Action2 {
     const input = editorService.activeEditor.get()
     if (!(input instanceof FileEditorInput)) return
     await MonacoLoader.ensureInitialized()
-    const model = input.peekModel() ?? (await input.resolveModel())
+    const model = input.peekModel() ?? (await input.resolveModel().catch(() => undefined))
+    if (model === undefined || model.isDisposed()) return
     const monaco = MonacoLoader.get()
     const currentLanguageId = model.getLanguageId()
     const picked = await quickInputService.pick(
