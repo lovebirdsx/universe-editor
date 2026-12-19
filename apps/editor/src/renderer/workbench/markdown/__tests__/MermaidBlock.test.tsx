@@ -15,6 +15,7 @@ import {
 } from '@universe-editor/platform'
 import type { IConfigurationService as IConfigurationServiceType } from '@universe-editor/platform'
 import type { IThemeService as IThemeServiceType } from '@universe-editor/platform'
+import { __resetVimSurfacesForTests, getActiveVimSurface } from '@universe-editor/workbench-ui'
 import { MermaidBlock } from '../MermaidBlock.js'
 import type { OpenMarkdownSymbol } from '../useMarkdownSymbolLink.js'
 import type { MarkdownFileLinkHandler } from '../useMarkdownFileLink.js'
@@ -36,6 +37,7 @@ vi.mock('@universe-editor/mermaid-runtime', () => ({
 
 afterEach(() => {
   cleanup()
+  __resetVimSurfacesForTests()
   renderMock.mockReset()
 })
 
@@ -391,5 +393,50 @@ describe('MermaidBlock expanded overlay', () => {
     rerenderStreaming(true)
     await waitFor(() => expect(screen.queryByTestId('mermaid-overlay')).toBeNull())
     expect(screen.queryByTestId('mermaid-diagram')).toBeNull()
+  })
+
+  it('registers a fallback Vim surface on the overlay panel only', async () => {
+    renderMock.mockResolvedValue('<svg viewBox="0 0 100 50"><g/></svg>')
+    renderBlock()
+    await screen.findByTestId('mermaid-diagram')
+    expect(getActiveVimSurface(document)).toBeUndefined()
+
+    fireEvent.click(screen.getByTestId('mermaid-expand'))
+    const overlay = await screen.findByTestId('mermaid-overlay')
+    overlay.focus()
+    const active = getActiveVimSurface(document)
+    expect(active?.surface.kind).toBe('fallback')
+    expect(active?.surface.id).toBe('vim-mermaid-fallback')
+    expect(active?.surface.allowCounts).toBe(false)
+    expect(active?.surfaceKey).toBe('fallback:mermaid')
+
+    const close = screen.getByTestId('mermaid-close')
+    close.focus()
+    expect(getActiveVimSurface(document)).toBeUndefined()
+
+    fireEvent.click(close)
+    await waitFor(() => expect(screen.queryByTestId('mermaid-overlay')).toBeNull())
+    expect(getActiveVimSurface(document)).toBeUndefined()
+  })
+
+  it('pauses the fallback Vim surface while link hints own the keyboard', async () => {
+    renderMock.mockResolvedValue('<svg><text>src/foo.ts:2</text></svg>')
+    renderBlock({ openFileLink: vi.fn() })
+    await screen.findByTestId('mermaid-diagram')
+
+    fireEvent.click(screen.getByTestId('mermaid-expand'))
+    const overlay = await screen.findByTestId('mermaid-overlay')
+    overlay.focus()
+    screen.getByTestId('mermaid-overlay-stage').getBoundingClientRect = () => box(0, 0, 1000, 800)
+    const anchor = overlay.querySelector('[data-testid="mermaid-filepath-link"]') as HTMLElement
+    anchor.getBoundingClientRect = () => box(100, 100, 240, 120)
+
+    fireEvent.keyDown(overlay, { key: 'f' })
+    await screen.findByTestId('md-link-hint')
+    expect(getActiveVimSurface(document)).toBeUndefined()
+
+    fireEvent.keyDown(overlay, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByTestId('md-link-hint')).toBeNull())
+    expect(getActiveVimSurface(document)?.surface.id).toBe('vim-mermaid-fallback')
   })
 })

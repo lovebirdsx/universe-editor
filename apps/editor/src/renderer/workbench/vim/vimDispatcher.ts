@@ -33,6 +33,7 @@ import {
   vimKeyToken,
   type IActiveVimSurface,
   type IVimKeymapEntry,
+  type IVimSurfaceRegistration,
   type VimSurfaceKind,
 } from '@universe-editor/workbench-ui'
 import { recordPerfPhase } from '../../services/performance/perfPhases.js'
@@ -88,7 +89,20 @@ export interface VimDispatcherOptions {
   readonly keyboardDebugService?: IKeyboardDebugService | undefined
 }
 
-function hasRendererDialog(doc: Document): boolean {
+/**
+ * Renderer dialogs own the keyboard. A surface registered inside the very
+ * dialog that currently holds focus is that dialog's own keyboard owner (the
+ * expanded Mermaid viewer's fallback), so it still dispatches; any other
+ * dialog — or focus outside every dialog — keeps the old blanket yield.
+ */
+function hasForeignRendererDialog(doc: Document, surface: IVimSurfaceRegistration): boolean {
+  const activeDialog = doc.activeElement?.closest('[data-renderer-dialog]') ?? null
+  if (activeDialog !== null) {
+    const element = surface.getElement?.() ?? null
+    if (element !== null && element.closest('[data-renderer-dialog]') === activeDialog) {
+      return false
+    }
+  }
   return doc.querySelector('[data-renderer-dialog]') !== null
 }
 
@@ -323,7 +337,7 @@ export class VimDispatcher {
     // hands the stroke to the shell (alternate screen / configured off).
     if (kind === 'terminal' && mode !== 'terminal-normal') {
       if (token !== 'escape' && token !== 'ctrl+[') return false
-      if (hasRendererDialog(doc)) return false
+      if (hasForeignRendererDialog(doc, surface)) return false
       return surface.actions.enterNormalOnEscape?.(event) === true
     }
 
@@ -334,7 +348,7 @@ export class VimDispatcher {
       if (token !== 'escape' && token !== 'ctrl+[') return false
       // Keep checking the dialog here: opening the settings modal while an
       // editor is in Insert mode must still leave Escape to the dialog.
-      if (hasRendererDialog(doc)) return false
+      if (hasForeignRendererDialog(doc, surface)) return false
       if (kind === 'editor') {
         const handled = this.editorStroke(active, event)
         // Only Escape / Ctrl+[ reach the core in Insert; this clears a stale overlay.
@@ -359,7 +373,7 @@ export class VimDispatcher {
 
     // Checked only once a registered, enabled surface is about to act: this
     // query runs on every Normal stroke and must stay off the Insert/IME path.
-    if (hasRendererDialog(doc)) return false
+    if (hasForeignRendererDialog(doc, surface)) return false
 
     // User keybindings outrank Vim except for the small reserved set (Esc/i/a/:
     // /?/leader by default) and while a sequence is in flight: the second
@@ -500,7 +514,7 @@ export class VimDispatcher {
         case 'execute':
           this.clearPending(surfaceKey)
           this.clearFeedback()
-          this.runMatches(step.matches, step.count, trace, debug)
+          this.runMatches(active.surface, step.matches, step.count, trace, debug)
           if (step.replay !== true) return true
           if (editor && token !== vim.getLeader()) return false
           typed = [token]
@@ -561,7 +575,9 @@ export class VimDispatcher {
       if (this.ownsWhichKey(doc, surfaceKey) && !active.sequence.hasDeferredMatch) return
       const step = active.sequence.flush()
       this.clearFeedback()
-      if (step.kind === 'execute') this.runMatches(step.matches, step.count, trace, undefined)
+      if (step.kind === 'execute') {
+        this.runMatches(active.surface, step.matches, step.count, trace, undefined)
+      }
     }, timeoutMs)
     this._pending.set(surfaceKey, { timer })
   }
@@ -574,6 +590,7 @@ export class VimDispatcher {
   }
 
   private runMatches(
+    surface: IVimSurfaceRegistration,
     matches: readonly IVimKeymapEntry[],
     count: number,
     trace: VimTrace,
@@ -594,6 +611,9 @@ export class VimDispatcher {
       return
     }
     if (debug?.enabled) debug.append(formatVimExecute(trace, entry.command, count))
+    // Modal surfaces (the expanded Mermaid viewer) close themselves synchronously
+    // before the command runs, so a focus trap cannot reclaim the target focus.
+    surface.actions.beforeCommand?.(entry.command)
     void this._options.commandService
       .executeCommand(entry.command, mergeCommandArgs(entry.args, count))
       .catch((error: unknown) => {

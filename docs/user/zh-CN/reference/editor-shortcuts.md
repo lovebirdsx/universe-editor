@@ -155,7 +155,7 @@
 
 **没有打开任何编辑器时**：点击编辑区空白处或欢迎页后，状态栏同样显示 `NORMAL`，leader 序列（如 `Space e` / `Space f` / `Space p`）与 `Ctrl+O` / `Ctrl+I` 历史导航可用；`j` / `k` 等未映射的可打印键会被吞掉并短暂提示 `Unsupported: <键>`（这里没有可导航的列表）。关闭最后一个编辑器时，如果焦点原本在编辑区，焦点会自动落到空白编辑区并保持 Vim 可用；焦点在资源管理器、Quick Input 等其它位置时不会被抢走。
 
-**没有专属界面的区域（图片预览、纯 React 编辑器、侧栏 / 面板空白等）**：开启全局 Vim 后，这些位置由**工作台兜底**接管 leader 序列与 `Ctrl+O` / `Ctrl+I` 历史导航（后退 / 前进），`Space e` / `Space f` / `Space p` 等照常可用，状态栏显示 `NORMAL`。局部键位原样生效（图片预览的 `i` / `o` / `r` / `h` / `j` / `k` / `l` / `d` / `u`、数字前缀 `3i`、裸 `1` 切 100% 都不受影响），未映射的键不会提示 `Unsupported`；焦点在按钮、输入框等原生控件上时兜底会让行，Space / Enter 保持原生行为。`vim.surfaces.fallback` 设为 `false` 即关闭。
+**没有专属界面的区域（图片预览、纯 React 编辑器、侧栏 / 面板空白、展开的 Mermaid 全屏等）**：开启全局 Vim 后，这些位置由**工作台兜底**接管 leader 序列与 `Ctrl+O` / `Ctrl+I` 历史导航（后退 / 前进），`Space e` / `Space f` / `Space p` 等照常可用，状态栏显示 `NORMAL`。局部键位原样生效（图片预览与展开的 Mermaid 全屏的 `i` / `o` / `r` / `h` / `j` / `k` / `l` / `d` / `u`、数字前缀 `3i`、图片预览裸 `1` 切 100% 都不受影响），未映射的键不会提示 `Unsupported`；焦点在按钮、输入框等原生控件上时兜底会让行，Space / Enter 保持原生行为。在展开的 Mermaid 全屏里执行命中的 Vim 命令（如 `Space e`）会先关闭全屏以释放焦点。`vim.surfaces.fallback` 设为 `false` 即关闭。
 
 **常见问题**：
 
@@ -177,7 +177,7 @@
 
 任一窗口有 Vim surface 持有焦点时，状态栏显示当前模式文字：`NORMAL` / `INSERT` / `VISUAL` / `V-LINE` / `V-BLOCK`，终端 Normal 显示 `NORMAL`（Visual 子模式显示 `VISUAL` / `V-LINE`）。Caps Lock 开启且当前不是 Insert 模式时，模式文字旁还会显示 `CAPS`：普通模式命令不受 Caps Lock 影响，要输入大写命令用 `Shift`（例如 CapsLock 下 `Shift+J` 仍是合并行）；Insert 模式仍按系统大小写输入。紧挨着有一个反馈条目：显示已输入但尚未完成的按键（如 `"a2d`、`g`、`3gg`、`<Space>w`），以及按下没有映射的键时短暂出现的 `Unsupported: <键>`。完成一次复制（`y` / `yy` / `yw` / Visual `y` 等）后，状态栏还会短暂显示 `已复制 N 行 · M 字符 · "0` 这类摘要，悬停可预览复制内容（最多 8 行 / 240 字符），同时编辑器、终端或 Chat 卡片会短暂高亮刚复制的范围。不需要这些可把 `vim.showStatusBar` 设为 `false`；只想关掉复制反馈可设 `vim.yankFeedback: false`。关闭 `vim.enabled` 会立即恢复所有界面的普通键位。
 
-可以按界面单独关闭：`vim.surfaces.lists`（树 / 列表 / Markdown 预览 / 文档中心 / 发行说明 / 扩展详情 README）、`vim.surfaces.menus`（菜单）、`vim.surfaces.overlays`（浮层 / 选择器 / 通知中心）、`vim.surfaces.tabs`（编辑器标签栏）、`vim.surfaces.activityBar`（ActivityBar 与视图容器标题）、`vim.surfaces.terminalNormalMode`（终端 Normal Mode）、`vim.surfaces.editor`（编辑器文本、Chat 输入框、Output 面板与空白编辑区）、`vim.surfaces.fallback`（工作台兜底：图片预览等没有专属界面的焦点位置仍可用 leader 与 `Ctrl+O` / `Ctrl+I` 前进后退，局部键位不受影响）。
+可以按界面单独关闭：`vim.surfaces.lists`（树 / 列表 / Markdown 预览 / 文档中心 / 发行说明 / 扩展详情 README）、`vim.surfaces.menus`（菜单）、`vim.surfaces.overlays`（浮层 / 选择器 / 通知中心）、`vim.surfaces.tabs`（编辑器标签栏）、`vim.surfaces.activityBar`（ActivityBar 与视图容器标题）、`vim.surfaces.terminalNormalMode`（终端 Normal Mode）、`vim.surfaces.editor`（编辑器文本、Chat 输入框、Output 面板与空白编辑区）、`vim.surfaces.fallback`（工作台兜底：图片预览、展开的 Mermaid 全屏等没有专属界面的焦点位置仍可用 leader 与 `Ctrl+O` / `Ctrl+I` 前进后退，局部键位不受影响）。
 
 ### 模式、记忆与透传
 
@@ -523,7 +523,7 @@ Normal Mode 是只读的：写命令（`d`、`c`、`p`、`x` 等）会提示不�
 | `vim.surfaces.terminalNormalMode` | `true` | 终端 Normal Mode |
 | `vim.terminal.escapeToNormal` | `auto` | 终端里 `Esc` / `Ctrl+[` 进入 Normal 的策略：`auto`（普通 buffer 进入，vim / less / tmux 的 alternate screen 透传）、`always`、`double`（连按两次）、`off`（只用 `Ctrl+Shift+\`） |
 | `vim.surfaces.editor` | `true` | 编辑器文本、Chat 输入框、Output 面板与空白编辑区；关闭后编辑器按普通 Monaco 工作，leader 序列也不再生效 |
-| `vim.surfaces.fallback` | `true` | 工作台兜底：没有专属 Vim 界面的焦点位置（图片预览、纯 React 编辑器、侧栏 / 面板空白等）仍可用 leader；只认 leader，局部键位与数字透传，原生控件上让行 |
+| `vim.surfaces.fallback` | `true` | 工作台兜底：没有专属 Vim 界面的焦点位置（图片预览、展开的 Mermaid 全屏、纯 React 编辑器、侧栏 / 面板空白等）仍可用 leader；只认 leader，局部键位与数字透传，原生控件上让行；在展开的 Mermaid 全屏里执行命令前会先关闭全屏 |
 | `vim.prompt.defaultMode` | `normal` | 新打开的 Chat 输入框起始模式：`normal`（按 `i` 开始输入）或 `insert`（打开即可打字）；仅在 Vim 启用且 `vim.surfaces.editor` 开启时生效 |
 
 Quick Pick 的输入法切换独立于 Vim：`quickInput.autoSwitchInputMethod`（默认 `true`，仅 Windows）在筛选型 Quick Pick（`Ctrl+P` / `Ctrl+Shift+P` / `@` / `#` / 路径输入）打开时借用英文输入法，但不锁定；可按 `Shift` 切回中文，关闭后恢复打开前的输入法。`showInputBox` 等自由文本输入框保持原输入法。

@@ -40,7 +40,7 @@ Vim 模式是**工作台级**能力，不在 Monaco 内注册原生命令，也�
 | `services/vim/vimCheatSheet.ts` / `vimCommandTitle.ts` | 速查表的分组与行格式化（纯函数）；命令 id → 展示标题 |
 | `workbench/vim/vimDispatcher.ts` | 纯决策类：这一击是否归 Vim、归哪个 surface、执行哪条命令；计时器、which-key 调度（工作台引擎与编辑器内核共用同一浮层、延迟与归属） |
 | `workbench/vim/useVimDispatcher.ts` | 把 dispatcher 装成 provider，按 Document 隔离并维护 focus 事件 |
-| `workbench/vim/useWorkbenchVimFallback.ts` | 在 `#root` 注册 `fallback` surface（leader-only、不计数、动态让行给 webview 与原生控件） |
+| `workbench/vim/useWorkbenchVimFallback.ts` | 兜底注册工厂 + 在 `#root` 注册 `fallback` surface（leader-only、不计数、动态让行给 webview 与原生控件）；展开的 Mermaid 全屏复用同一工厂注册在自身 panel |
 | `workbench/vim/vimWhichKeyItems.ts` / `VimWhichKey.tsx` | which-key 的候选计算（纯函数）与浮层（`Workbench.tsx` 挂载，pointer-events none，不抢键） |
 | `workbench/vim/vimImeCoordinator.ts` | 非编辑器 / 非终端 surface 的输入法自动切换（Normal→英文，离开归还）；跟踪所有工作台窗口的焦点（窗口失焦释放、回焦重新声明，多窗口）；由 `VimModeContribution` 创建 |
 | `workbench/vim/webviewFocus.ts` | `isWebviewFocus` / `isWebviewElement`：dispatcher 与 `webviewFocus` context key 共用的 webview 判定 |
@@ -113,9 +113,9 @@ Vim 模式是**工作台级**能力，不在 Monaco 内注册原生命令，也�
 7. 编辑器 surface 且 `acpPromptPopupVisible` 为真 → 放行（session 输入框的 slash / mention / context / history 浮层由全局 suggestion 命令接管 `Up` / `Down` / `Tab` / `Enter` / `Esc`；放在 Insert 与内核之前，Normal 也不会吞掉这些键）。限定 editor kind——浮层只属于 prompt 输入框。
 8. 读取该 surface 的模式并上报 `IVimModeService.activateSurface`（写 context key、状态栏）。
 9. 终端且模式不是 `terminal-normal` → 放行（终端默认 Insert，按键属于 shell；**必须在 editable guard 之前**，xterm 的 textarea 是 editable）。
-10. Insert：只认 `Esc` 与 `Ctrl+[`（编辑器上也一样，内核离开 Insert，不会落到 Monaco 的「减少缩进」）。`[data-renderer-dialog]` 存在时放行（设置对话框的 `Esc` 归对话框）；编辑器交给内核 `handleStroke`，其它 surface 写回 `normal` 并消费。其余键放行。
+10. Insert：只认 `Esc` 与 `Ctrl+[`（编辑器上也一样，内核离开 Insert，不会落到 Monaco 的「减少缩进」）。存在不属于当前 surface 的 `[data-renderer-dialog]` 时放行（设置对话框的 `Esc` 归对话框；dialog 自己注册的 surface 例外）；编辑器交给内核 `handleStroke`，其它 surface 写回 `normal` 并消费。其余键放行。
 11. 非 editor / terminal / menu 的 surface：焦点在可编辑元素上 → 放行（搜索框、行内输入框保留按键）。菜单只有虚拟焦点、没有文本输入，底层编辑器 textarea 仍可能残留 DOM 焦点，因此 `menu` 必须豁免此守卫，否则所有右键菜单都不响应 Vim 键。
-12. `[data-renderer-dialog]` 存在 → 放行（这个查询每个 Normal 击键都跑，所以放在已确认要出手之后）。
+12. 存在不属于当前 surface 的 `[data-renderer-dialog]` → 放行（`hasForeignRendererDialog`：仅当焦点所在 dialog 与 `surface.getElement()` 最近的 dialog 相同才放行给该 surface；设置对话框 / QuickInput / 其它对话框一律让行。这个查询每个 Normal 击键都跑，所以放在已确认要出手之后）。
 13. **User 让行**：非保留键、且**没有待定序列**时，`KeybindingsRegistry.hasBindingAtOrAbove(key, KeybindingWeight.User, ctx)` 为真 → 放行，并写 trace。待定序列中的第二击不让行，否则引擎会一直 pending。
 14. 编辑器：`token === leader`、该 surface 已有待定序列、或 token 是编辑器可见的**修饰键条目**首键（`Ctrl+O`）→ 共享序列引擎（`dispatchEditorSequence`，引擎对未匹配的 token 返回 false 交回内核）；其余 Normal 键交给 `handleStroke`。修饰键条目先经 `actions.takeCount()` 取走内核已敲的计数（`3<C-o>`，喂成引擎计数）；返回 undefined（Visual / Insert / 无文本焦点）则仍交内核。`isAwaitingCharArg` 为真时三者都不截。
 15. 其它 surface：`setEntries(getEffectiveKeymap(kind, active.keymap))` 后喂 token → `cancel` / `pending` / `execute` / `none`。`pending` 时更新状态栏 pending 文字、安排 which-key；`execute` 时 `runMatches`，若 `replay` 则同一 token 再喂一次；`none` 时按 `vim.passThroughUnmappedKeys` 与 surface kind 决定吞键（并 `reportUnsupportedKey`）或放行。
@@ -126,24 +126,28 @@ Vim 模式是**工作台级**能力，不在 Monaco 内注册原生命令，也�
 
 surface 仲裁优先级（`vimSurfaceRegistry.ts` 的 `KIND_PRIORITY`）：`menu(8) > overlay(7) > list(6) = reader(6) > terminal(5) > editor(4) > tabs/activityBar/viewContainerTabs(3) > editorArea(2) > fallback(1)`。同 kind 取嵌套更深者，再取后挂载者。菜单以虚拟焦点工作，注册后**始终 active**，因此零行菜单必须用 `enabled: false` 卸下。`editorArea` 是空编辑组的兜底 surface（有 active editor 时 `enabled: false`）。
 
-`fallback(1)` 是**整个工作台根**的兜底（注册在 `#root`，见[工作台兜底 surface](#工作台兜底-surfacefallback)），优先级低于所有真实 surface，认 leader 和弦与显式声明 `fallback` 的导航键（`Ctrl+O/I`），未映射键与数字一律透传。
+`fallback(1)` 是兜底优先级：`#root` 上的工作台兜底与展开的 Mermaid 全屏（注册在自身 panel 上，见[工作台兜底 surface](#工作台兜底-surfacefallback)）都用 `fallback` kind，优先级低于所有真实 surface，认 leader 和弦与显式声明 `fallback` 的导航键（`Ctrl+O/I`），未映射键与数字一律透传。
 
 ### 工作台兜底 surface（`fallback`）
 
-`workbench/vim/useWorkbenchVimFallback.ts` 在工作台内容根 `#root` 上注册唯一一个 `fallback` surface（`Workbench.tsx` 与辅助窗口 `AuxiliaryWindowHost.tsx` 各注册自己 document 的那一个），让**没有专属 surface 的焦点位置**也能用 leader：图片预览、纯 React 编辑器、侧栏 / 面板空白、标题栏 / 状态栏背景。没有它时这些位置在步骤 6 找不到 surface，`<leader>` 链（`<leader>f` / `<leader>e` …）完全失效。
+`workbench/vim/useWorkbenchVimFallback.ts` 的 `createFallbackSurfaceRegistration` 提供兜底语义，工作台内容根 `#root` 上注册一个（`Workbench.tsx` 与辅助窗口 `AuxiliaryWindowHost.tsx` 各注册自己 document 的那一个），让**没有专属 surface 的焦点位置**也能用 leader：图片预览、纯 React 编辑器、侧栏 / 面板空白、标题栏 / 状态栏背景。没有它时这些位置在步骤 6 找不到 surface，`<leader>` 链（`<leader>f` / `<leader>e` …）完全失效。
 
 - **leader 与导航历史**：`LEADER_ENTRIES` 不带 `surfaces`，对所有非 editor kind 可见；用户 `vim.keymap` 中未限定 `surfaces` 的条目同样会命中兜底。`NAVIGATION_ENTRIES`（`Ctrl+O/I`）的 surfaces 显式包含 `fallback`，因此兜底区域与其它 Normal surface 一样支持历史后退 / 前进；通用裸键表仍不含 fallback，未映射的裸键继续透传。
 - **未映射键透传**：`fallback` 刻意**不在** `PRINTABLE_SWALLOW_KINDS` 里，未映射的可打印键放行给宿主局部 handler，也不报 `Unsupported`。
 - **不计数**：注册时 `allowCounts: false`，序列引擎不把 `1`–`9` 当 count 前缀；图片预览的 `3i`、裸 `1`（100%）原样送到局部键盘。
 - **动态让行**（`enabled` getter，不是渲染期布尔）：`#root` 不存在、`isWebviewFocus(doc)`（iframe / `[data-vim-surface="webview"]`）、或 `isInteractiveElement(doc.activeElement)`（button / a[href] / input / select / textarea / summary / contenteditable / 常见 ARIA 控件）时失效——Space / Enter 留给原生控件。必须是 getter：`useVimDispatcher` 在 focusin 时直接 `getActiveVimSurface` 发布 `vimSurface` / 状态栏，不走 dispatcher 的守卫，判定写在别处会让三处结论不一致。
 - **`getElement` 严格取 `#root`，不退回 `body`**：QuickInput / Dialog / Toast 都 portal 到 `body`，退回 body 会让浮层里的按键被兜底认领。
+- **展开的 Mermaid 全屏**：portal 到 `body`（在 `#root` 之外）且带 `data-renderer-dialog`，因此 `MermaidOverlay.tsx` 用同一工厂在 panel 上注册第二个 `fallback` surface（`id: 'vim-mermaid-fallback'`、独立 `surfaceKey: 'fallback:mermaid'`，避免与根兜底共享 pending / which-key / 模式记忆）。它同样受 `vim.surfaces.fallback` 管辖、`allowCounts: false`、未映射键透传给 panel 的局部缩放键盘；link hints 激活期间通过 `isInactive` 失效，把字母与 Esc 让给 hint 过滤器。dispatcher 的对话框守卫只放行「焦点所在 dialog 自己注册的 surface」，所以它照常分发。`beforeCommand` 在命令执行前 `flushSync(() => onClose())` 卸载全屏并以 `shouldRestoreFocus` 跳过焦点恢复，释放焦点陷阱，随后的 `LayoutService.focusView` 等聚焦命令才不会被 `FocusScope contain` 拉回。
 - 开关 `vim.surfaces.fallback`（默认开）关掉即回到旧行为。
 
 ### 局部缩放键盘（图片预览 / Mermaid 全屏）
 
-图片预览与 Mermaid 全屏**不注册自己的 surface**：焦点在自己的容器上（图片经 `ImageEditorInput.focus()` → `ImageEditorFocusRegistry`，Mermaid 全屏是模态 panel）。图片预览在工作台根内，全局 Vim 开启时由 `fallback` 认领 leader；Mermaid 全屏 portal 到 `body` 且带 `data-renderer-dialog`，dispatcher 在对话框守卫处直接放行，由局部键盘完全独占（兜底碰不到它）。两者的局部键位都由 `@universe-editor/workbench-ui` 的 `useZoomViewKeyboard`（`reduceZoomViewKey` + `useZoomPan`）在容器上处理：`i`/`+`/`=` 放大、`o`/`-` 缩小、`r`/`0` 适应、`h`/`j`/`k`/`l` 平移、`d`/`u` 半屏；图片另有 `1` 切 100%。兜底只吃 leader、不吞未映射键、`allowCounts: false`，所以图片预览的这些局部键（含数字前缀）原样到达。
+图片预览与 Mermaid 全屏的局部键位都由 `@universe-editor/workbench-ui` 的 `useZoomViewKeyboard`（`reduceZoomViewKey` + `useZoomPan`）在容器上处理：`i`/`+`/`=` 放大、`o`/`-` 缩小、`r`/`0` 适应、`h`/`j`/`k`/`l` 平移、`d`/`u` 半屏；图片另有 `1` 切 100%。这些键不放进 Vim 键位表，而是让只认 leader 的 `fallback` surface 与局部监听共存：兜底只吃 leader、不吞未映射键、`allowCounts: false`，所以局部键（含数字前缀）原样到达容器。
 
-**不要给这两个视图再注册 surface**：局部监听与 Vim 分发会双处理同一击。若以后要纳入 Vim 键位表，必须同时移除局部 `keydown`，改走 `useVimSurface` + 命令。
+- 图片预览的容器在工作台根 `#root` 内，由根兜底覆盖。
+- Mermaid 全屏 portal 到 `body` 且带 `data-renderer-dialog`，由 `MermaidOverlay.tsx` 在 panel 上注册自己的 `fallback` surface（见上）；dialog 守卫只放行焦点所在 dialog 自有的 surface，局部键盘仍挂在 panel 上。
+
+**不要给这两个视图再注册非 `fallback` 的完整键位 surface**：会与局部监听双处理同一击。若以后要纳入 Vim 键位表，必须同时移除局部 `keydown`，改走 `useVimSurface` + 命令。
 
 ## Surface 注册 API
 
@@ -183,7 +187,7 @@ useVimSurface({
 
 `registerVimSurface` 是给非 React 调用方的同义入口（如终端实例、`attachVim`）；React 侧一律用 `useVimSurface`，它会通过 ref 读取最新注册，避免每次渲染重注册。
 
-`IVimSurfaceActions` 字段：`move(direction,count)`、`first(count)`、`last(count)`、`page(direction,count)`、`scrollViewport(direction,count)`、`expand/collapse/toggle(count)`、`activate(count,preview)`、`contextMenu/copy/remove(c)`、`next/previous(count)`、`escape(count)`（返回 `false` 表示没有可退出的状态：侧栏 / 底栏视图里的 `list`（`focusedView` 非空）随后执行 `workbench.action.focusActiveEditorGroup` 回编辑器；编辑器区里的 `list`（`editorAreaFocus` 为真）执行 `workbench.action.focusEditorTabs` 回标签栏；未实现 `escape` 同理；返回 void 视为已处理）、`find()`（`/` 打开宿主自己的筛选框；树通过 `onVimFind` 暴露，Outline 是范例）、`showHover()`（`K` 显示聚焦行与鼠标悬停相同的 tooltip；行没有提示时 no-op）、`showLinkHints(inNewTab)`（`f` / `F` 在可视链接上浮出 vimium 标签；只有 `reader` 与聊天的 `list` 实现），以及编辑器专用的 `handleStroke(event)` / `isAwaitingCharArg()` / `takeCount()` / `getPendingHint()` / `dismissHover()`（共享引擎执行 leader / 映射和弦前关闭可见 hover）。
+`IVimSurfaceActions` 字段：`move(direction,count)`、`first(count)`、`last(count)`、`page(direction,count)`、`scrollViewport(direction,count)`、`expand/collapse/toggle(count)`、`activate(count,preview)`、`contextMenu/copy/remove(c)`、`next/previous(count)`、`escape(count)`（返回 `false` 表示没有可退出的状态：侧栏 / 底栏视图里的 `list`（`focusedView` 非空）随后执行 `workbench.action.focusActiveEditorGroup` 回编辑器；编辑器区里的 `list`（`editorAreaFocus` 为真）执行 `workbench.action.focusEditorTabs` 回标签栏；未实现 `escape` 同理；返回 void 视为已处理）、`find()`（`/` 打开宿主自己的筛选框；树通过 `onVimFind` 暴露，Outline 是范例）、`showHover()`（`K` 显示聚焦行与鼠标悬停相同的 tooltip；行没有提示时 no-op）、`showLinkHints(inNewTab)`（`f` / `F` 在可视链接上浮出 vimium 标签；只有 `reader` 与聊天的 `list` 实现）、`beforeCommand(command)`（匹配条目确定后、执行命令前同步调用；展开的 Mermaid 全屏用它先卸载模态以释放焦点陷阱），以及编辑器专用的 `handleStroke(event)` / `isAwaitingCharArg()` / `takeCount()` / `getPendingHint()` / `dismissHover()`（共享引擎执行 leader / 映射和弦前关闭可见 hover）。
 
 **count 语义（全 surface 统一）**：`first(count)` / `last(count)` 的 `count` 为 0 表示没敲数字（`gg` = 首项、`G` = 末项），`n ≥ 1` 表示跳第 n 项（1 基、夹到范围内）：`3G` / `3gg` 都是第 3 项，`1G` 是首项。`vimSurfaceActions` 靠 dispatcher 额外传的 `hasCount` 区分「没敲」与「敲了 1」，直接调命令不带 `hasCount` 时只有 count > 1 才算敲了。新 surface 用 `createIndexListVimActions` / `createStripVimActions` 就自动遵守，不要手写。
 

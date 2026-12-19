@@ -183,6 +183,13 @@ export interface IVimSurfaceActions {
    * dismissed explicitly. No-op when nothing is visible.
    */
   readonly dismissHover?: () => void
+  /**
+   * Called synchronously after a keymap entry matches (and its `when` holds) but
+   * before the dispatcher executes its command. A modal surface that renders in
+   * a body portal (the expanded Mermaid viewer) closes itself here so a focus
+   * command is not trapped by its focus scope.
+   */
+  readonly beforeCommand?: (command: string) => void
 }
 
 export interface IVimSurfaceRegistration {

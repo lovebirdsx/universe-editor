@@ -16,6 +16,7 @@ import {
   registerVimSurface,
   type IVimKeymapEntry,
   type IVimPendingHint,
+  type IVimSurfaceActions,
   type IVimSurfaceRegistration,
   type VimSurfaceKind,
   type VimSurfaceMode,
@@ -390,6 +391,35 @@ describe('VimDispatcher', () => {
   it('passes while a renderer dialog exists', () => {
     const dialog = element()
     dialog.setAttribute('data-renderer-dialog', '')
+    registerVimSurface(surface('menu', null), doc)
+    const { dispatcher, commands } = createDispatcher()
+    expect(dispatcher.handleKeyDown(doc, press('j'))).toBe(false)
+    expect(commands).not.toHaveBeenCalled()
+  })
+
+  it('lets a surface inside the focused renderer dialog claim keys', () => {
+    const dialog = element()
+    dialog.setAttribute('data-renderer-dialog', '')
+    registerVimSurface(surface('fallback', dialog, { allowCounts: false }), doc)
+    dialog.focus()
+    const vim = createVim({
+      getEffectiveKeymap: () => [
+        { id: 'explorer', keys: ['space', 'e'], command: 'workbench.view.explorer' },
+      ],
+    })
+    const { dispatcher, commands } = createDispatcher({ vim })
+    expect(dispatcher.handleKeyDown(doc, press(' '))).toBe(true)
+    expect(dispatcher.handleKeyDown(doc, press('e'))).toBe(true)
+    expect(commands).toHaveBeenCalledWith('workbench.view.explorer', { count: 1 })
+  })
+
+  it('still yields when focus is inside another renderer dialog', () => {
+    const dialog = element()
+    dialog.setAttribute('data-renderer-dialog', '')
+    registerVimSurface(surface('fallback', dialog, { allowCounts: false }), doc)
+    const other = element()
+    other.setAttribute('data-renderer-dialog', '')
+    other.focus()
     registerVimSurface(surface('menu', null), doc)
     const { dispatcher, commands } = createDispatcher()
     expect(dispatcher.handleKeyDown(doc, press('j'))).toBe(false)
@@ -806,6 +836,67 @@ describe('VimDispatcher', () => {
       const { dispatcher } = createDispatcher({ vim })
       expect(dispatcher.handleKeyDown(doc, press(' '))).toBe(false)
       expect(dispatcher.handleKeyDown(doc, press('e'))).toBe(false)
+    })
+  })
+
+  describe('beforeCommand', () => {
+    const leaderKeymap: readonly IVimKeymapEntry[] = [
+      { id: 'explorer', keys: ['space', 'e'], command: 'workbench.view.explorer' },
+    ]
+
+    function focusedFallback(actions: IVimSurfaceActions): void {
+      const el = element()
+      registerVimSurface(surface('fallback', el, { allowCounts: false, actions }), doc)
+      el.focus()
+    }
+
+    it('runs synchronously before the matched command executes', () => {
+      const beforeCommand = vi.fn()
+      focusedFallback({ beforeCommand })
+      const vim = createVim({ getEffectiveKeymap: () => leaderKeymap })
+      const { dispatcher, commands } = createDispatcher({ vim })
+      expect(dispatcher.handleKeyDown(doc, press(' '))).toBe(true)
+      expect(beforeCommand).not.toHaveBeenCalled()
+      expect(dispatcher.handleKeyDown(doc, press('e'))).toBe(true)
+      expect(beforeCommand).toHaveBeenCalledWith('workbench.view.explorer')
+      expect(commands).toHaveBeenCalledWith('workbench.view.explorer', { count: 1 })
+      const beforeOrder = beforeCommand.mock.invocationCallOrder[0] ?? Infinity
+      const execOrder = commands.mock.invocationCallOrder[0] ?? -Infinity
+      expect(beforeOrder).toBeLessThan(execOrder)
+    })
+
+    it('does not run when every matching entry fails its when', () => {
+      const beforeCommand = vi.fn()
+      focusedFallback({ beforeCommand })
+      const context = createContext()
+      context.createKey<boolean>('allowed', false).set(false)
+      const vim = createVim({
+        getEffectiveKeymap: () => [
+          { id: 'gated', keys: ['j'], command: 'list.focusDown', when: 'allowed' },
+        ],
+      })
+      const { dispatcher, commands } = createDispatcher({ vim, context })
+      dispatcher.handleKeyDown(doc, press('j'))
+      expect(beforeCommand).not.toHaveBeenCalled()
+      expect(commands).not.toHaveBeenCalled()
+    })
+
+    it('runs when a pending sequence resolves on timeout', () => {
+      vi.useFakeTimers()
+      const beforeCommand = vi.fn()
+      focusedFallback({ beforeCommand })
+      const vim = createVim({
+        getEffectiveKeymap: () => [
+          { id: 'z', keys: ['z'], command: 'z.command' },
+          { id: 'za', keys: ['z', 'a'], command: 'za.command' },
+        ],
+      })
+      const { dispatcher, commands } = createDispatcher({ vim })
+      expect(dispatcher.handleKeyDown(doc, press('z'))).toBe(true)
+      expect(beforeCommand).not.toHaveBeenCalled()
+      vi.advanceTimersByTime(50)
+      expect(beforeCommand).toHaveBeenCalledWith('z.command')
+      expect(commands).toHaveBeenCalledWith('z.command', { count: 1 })
     })
   })
 

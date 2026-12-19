@@ -1670,7 +1670,7 @@ export const ZH_CN_MESSAGES: MessageMap = {
   'settings.vim.surfaces.editor.description':
     '在文本编辑器、Chat 输入框、输出面板与空白编辑区（未打开编辑器时的欢迎页）中启用 Vim 按键。关闭后即使 vim.enabled 为 true，编辑器也保持普通 Monaco 行为，leader 序列在编辑器中同样不生效。',
   'settings.vim.surfaces.fallback.description':
-    '启用工作台兜底：在没有任何专属 Vim surface 持有焦点的区域（图片预览、纯 React 编辑器、侧栏或面板空白处）也能使用 leader 序列。未映射的按键与空闲数字仍交给宿主，聚焦的按钮等原生控件保留 Space 与 Enter。',
+    '启用工作台兜底：在没有任何专属 Vim surface 持有焦点的区域（图片预览、展开的 Mermaid 全屏、纯 React 编辑器、侧栏或面板空白处）也能使用 leader 序列。未映射的按键与空闲数字仍交给宿主，聚焦的按钮等原生控件保留 Space 与 Enter。',
   'settings.vim.prompt.defaultMode.description':
     '打开 Agent Chat 输入框时的起始模式。"normal" 从 Vim Normal 模式开始；"insert" 打开即可打字。仅在 Vim 已启用且 vim.surfaces.editor 开启时影响该输入框。',
   'settings.vim.prompt.defaultMode.normal': 'Normal',

@@ -11,16 +11,18 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
 } from 'react'
-import { createPortal } from 'react-dom'
+import { createPortal, flushSync } from 'react-dom'
 import { localize } from '@universe-editor/platform'
 import {
   FocusScopeOverlay,
   useBackdropDismiss,
   useOwnerDocument,
+  useVimSurface,
   useZoomPan,
   useZoomViewKeyboard,
 } from '@universe-editor/workbench-ui'
 import type { OpenTarget } from '../../services/editor/openTarget.js'
+import { createFallbackSurfaceRegistration } from '../vim/useWorkbenchVimFallback.js'
 import { LinkHintsOverlay } from './linkHints/LinkHintsOverlay.js'
 import { useMarkdownLinkHints } from './linkHints/useMarkdownLinkHints.js'
 import { MermaidControls } from './MermaidControls.js'
@@ -87,6 +89,29 @@ function MermaidOverlayBody({
     },
   })
   const linkHints = useMarkdownLinkHints(stageRef, svg)
+  const linkHintsActiveRef = useRef(false)
+  linkHintsActiveRef.current = linkHints.active
+  const closingViaCommandRef = useRef(false)
+  // Leader chords and Ctrl+O/I come from the shared fallback surface while the
+  // zoom/pan keys stay local: fallback passes unmapped keys and digits through,
+  // so the panel's own keydown still sees them. A matched command must close
+  // the modal first — its focus scope would otherwise pull focus back from a
+  // command that focuses the workbench.
+  useVimSurface(
+    createFallbackSurfaceRegistration(targetDocument, {
+      id: 'vim-mermaid-fallback',
+      surfaceKey: 'fallback:mermaid',
+      getElement: () => panelRef.current,
+      isInactive: () => linkHintsActiveRef.current,
+      actions: {
+        beforeCommand: () => {
+          closingViaCommandRef.current = true
+          flushSync(() => onClose())
+        },
+      },
+    }),
+    targetDocument,
+  )
   const onLinkHintKey = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
     if (event.key.toLowerCase() !== 'f') return
     if (event.repeat || event.nativeEvent.isComposing || linkHints.active) return
@@ -115,6 +140,7 @@ function MermaidOverlayBody({
       onEscape={onClose}
       targetDocument={targetDocument}
       initialFocusRef={panelRef}
+      shouldRestoreFocus={() => !closingViaCommandRef.current}
     >
       <div
         className={styles['mermaidOverlayBackdrop']}

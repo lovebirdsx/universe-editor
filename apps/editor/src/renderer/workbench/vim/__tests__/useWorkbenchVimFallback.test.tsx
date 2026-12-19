@@ -10,8 +10,12 @@ import {
   __getVimSurfaceCountForTests,
   __resetVimSurfacesForTests,
   getActiveVimSurface,
+  useVimSurface,
 } from '@universe-editor/workbench-ui'
-import { useWorkbenchVimFallback } from '../useWorkbenchVimFallback.js'
+import {
+  createFallbackSurfaceRegistration,
+  useWorkbenchVimFallback,
+} from '../useWorkbenchVimFallback.js'
 
 function addRoot(): HTMLDivElement {
   const root = document.createElement('div')
@@ -75,5 +79,22 @@ describe('useWorkbenchVimFallback', () => {
     expect(__getVimSurfaceCountForTests(document)).toBe(1)
     unmount()
     expect(__getVimSurfaceCountForTests(document)).toBe(0)
+  })
+
+  it('lets a shared registration add its own inactive gate', () => {
+    const panel = focusableDiv()
+    let inactive = true
+    const registration = createFallbackSurfaceRegistration(document, {
+      id: 'test-fallback',
+      surfaceKey: 'fallback:test',
+      getElement: () => panel,
+      isInactive: () => inactive,
+    })
+    const { unmount } = renderHook(() => useVimSurface(registration, document))
+    expect(getActiveVimSurface(document)).toBeUndefined()
+    inactive = false
+    expect(getActiveVimSurface(document)?.surfaceKey).toBe('fallback:test')
+    unmount()
+    expect(getActiveVimSurface(document)).toBeUndefined()
   })
 })

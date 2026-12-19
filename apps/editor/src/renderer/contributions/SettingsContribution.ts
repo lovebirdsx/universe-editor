@@ -627,7 +627,7 @@ export class SettingsContribution extends Disposable implements IWorkbenchContri
             default: true,
             description: localize(
               'settings.vim.surfaces.fallback.description',
-              'Enable the workbench fallback: leader chords work where no dedicated Vim surface owns focus (image preview, pure React editors, sidebar or panel background). Unmapped keys and idle digits still pass through to the host, and focused controls keep Space and Enter.',
+              'Enable the workbench fallback: leader chords work where no dedicated Vim surface owns focus (image preview, expanded Mermaid viewer, pure React editors, sidebar or panel background). Unmapped keys and idle digits still pass through to the host, and focused controls keep Space and Enter.',
             ),
           },
           'vim.prompt.defaultMode': {
