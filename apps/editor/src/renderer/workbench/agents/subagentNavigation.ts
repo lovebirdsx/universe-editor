@@ -107,13 +107,14 @@ export function adjacentSubagentFromCardIndex(
 // composite `data-sticky-key`s), so they work in both the virtualized window and
 // the fully rendered plain list.
 
-/** First top-level slot still intersecting the scroll viewport. */
+/** First top-level slot intersecting the scroll viewport. */
 export function firstVisibleTimelineKey(container: HTMLElement): string | undefined {
-  const containerTop = container.getBoundingClientRect().top
+  const { top: containerTop, bottom: containerBottom } = container.getBoundingClientRect()
   for (const node of container.querySelectorAll<HTMLElement>('[data-timeline-key]')) {
     const key = node.dataset['timelineKey']
     if (!key) continue
-    if (node.getBoundingClientRect().bottom > containerTop) return key
+    const rect = node.getBoundingClientRect()
+    if (rect.bottom > containerTop && rect.top < containerBottom) return key
   }
   return undefined
 }

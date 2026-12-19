@@ -1340,6 +1340,8 @@ export const ZH_CN_MESSAGES: MessageMap = {
     '按 Agent ID 设置新会话的默认时间线显示方式，默认使用 "onlyMessage"（仅消息）；未列出的 Agent 也回退到 "onlyMessage"。可选值："default"（按类型智能折叠）、"collapsed"（全部折叠）、"expanded"（全部展开，但子 Agent 卡片最多保留一张展开）、"hideThinking"（隐藏思考，包括子 Agent 内部的思考）、"onlyMessage"（仅消息：保留你与 Agent 的全部文本消息，子 Agent 卡片内部同样只显示文本消息；思考与普通工具卡隐藏，子 Agent 卡片、关键状态卡与提问卡保留）。示例：{ "claude-code": "default", "codex": "collapsed" }。',
   'settings.acp.rememberCollapseMode':
     '新会话沿用之前的时间线显示方式：开启后，你在任意会话中切换时间线显示方式时，会同步写入 `acp.defaultCollapseModes` 中该 Agent 的档位，之后新建的会话便从你上次选择的档位开始。关闭时新会话始终使用 `acp.defaultCollapseModes` 的固定默认值。',
+  'settings.acp.timeline.followSelectionOnScroll':
+    '手动滚动时间线时，让选中的消息卡片跟随视口顶部可见的卡片变化。点击、键盘导航、大纲跳转等显式选中会保持锁定到下一次手动滚动；流式输出自动吸底等程序滚动不会改写选中。默认关闭。',
   'settings.acp.mcpCard.defaultExpanded':
     'MCP 工具调用卡片默认展开哪些区域："both"（输入和输出）、"output"（仅输出）或 "none"（全部折叠）。',
   'settings.acp.fontFamily': '控制 Agent 聊天面板的字体。留空则继承工作台 UI 字体。',

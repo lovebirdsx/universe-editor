@@ -9,6 +9,7 @@ import { StrictMode } from 'react'
 import { render, cleanup, act, fireEvent } from '@testing-library/react'
 import {
   Action2,
+  Emitter,
   Event,
   IConfigurationService,
   ICommandService,
@@ -250,6 +251,7 @@ interface InstantiationOverrides {
   groups?: IEditorGroupsServiceType
   workspace?: IWorkspaceServiceType
   uriIdentity?: IUriIdentityServiceType
+  config?: IConfigurationService
 }
 
 function makeInstantiation(
@@ -307,11 +309,15 @@ function makeInstantiation(
   services.set(IWorkspaceService, overrides.workspace ?? stubWorkspaceService)
   services.set(IUriIdentityService, overrides.uriIdentity ?? stubUriIdentity)
   services.set(IFocusScopeService, new FakeFocusScopeService())
-  services.set(IConfigurationService, {
-    _serviceBrand: undefined,
-    get: () => undefined,
-    onDidChangeConfiguration: Event.None,
-  } as unknown as IConfigurationService)
+  services.set(
+    IConfigurationService,
+    overrides.config ??
+      ({
+        _serviceBrand: undefined,
+        get: () => undefined,
+        onDidChangeConfiguration: Event.None,
+      } as unknown as IConfigurationService),
+  )
   services.set(ICommandService, {
     _serviceBrand: undefined,
     executeCommand: (id: string, ...args: unknown[]) => {
@@ -351,17 +357,38 @@ function renderChat(session: IAcpSession, overrides: InstantiationOverrides = {}
   )
 }
 
-function renderChatWithWidget(session: IAcpSession) {
+function renderChatWithWidget(session: IAcpSession, overrides: InstantiationOverrides = {}) {
   const widgetRef: { current?: AcpChatWidget } = {}
-  const inst = makeInstantiation((w) => {
-    widgetRef.current = w
-  })
+  const inst = makeInstantiation(
+    (w) => {
+      widgetRef.current = w
+    },
+    undefined,
+    overrides,
+  )
   const result = render(
     <ServicesContext.Provider value={inst}>
       <ChatBody session={session} />
     </ServicesContext.Provider>,
   )
   return { ...result, widgetRef }
+}
+
+function createTestConfig(values: Record<string, unknown> = {}) {
+  const store = new Map<string, unknown>(Object.entries(values))
+  const emitter = new Emitter<{ affectsConfiguration(key: string): boolean }>()
+  const service = {
+    _serviceBrand: undefined,
+    get: (key: string) => store.get(key),
+    onDidChangeConfiguration: emitter.event,
+  } as unknown as IConfigurationService
+  return {
+    service,
+    set(key: string, value: unknown) {
+      store.set(key, value)
+      emitter.fire({ affectsConfiguration: (candidate) => candidate === key })
+    },
+  }
 }
 
 function slotEl(container: HTMLElement, key: string): HTMLElement {
@@ -4721,5 +4748,415 @@ describe('ChatBody — memory-trimmed message bodies', () => {
     const untouched = slotEl(container, 'm:n')
     expect(untouched.querySelector('[data-testid="acp-message-memory-trimmed"]')).toBeNull()
     expect(untouched.textContent).toContain('untouched reply')
+  })
+})
+
+describe('ChatBody — selected card follows the viewport while scrolling', () => {
+  const FOLLOW_KEY = 'acp.timeline.followSelectionOnScroll'
+  const items: readonly TimelineItem[] = [
+    { kind: 'message', id: 'a', message: makeMessage('a', 'first') },
+    { kind: 'message', id: 'b', message: makeMessage('b', 'second') },
+    { kind: 'message', id: 'c', message: makeMessage('c', 'third') },
+  ]
+
+  let pendingFrames: Map<number, FrameRequestCallback>
+  let nextFrameId: number
+
+  function mockRect(top: number, bottom: number, left = 0, right = 500): DOMRect {
+    return {
+      x: left,
+      y: top,
+      top,
+      bottom,
+      left,
+      right,
+      width: right - left,
+      height: bottom - top,
+      toJSON: () => ({}),
+    } as DOMRect
+  }
+
+  function prepareViewport(container: HTMLElement): HTMLElement {
+    const scroll = scrollEl(container)
+    Object.defineProperty(scroll, 'clientHeight', { value: 300, configurable: true })
+    Object.defineProperty(scroll, 'scrollHeight', { value: 2000, configurable: true })
+    scroll.getBoundingClientRect = () => mockRect(0, 300)
+    return scroll
+  }
+
+  function placeCards(
+    container: HTMLElement,
+    positions: Record<string, readonly [number, number]>,
+  ): void {
+    for (const [key, [top, bottom]] of Object.entries(positions)) {
+      slotEl(container, key).getBoundingClientRect = () => mockRect(top, bottom)
+    }
+  }
+
+  function scrollBy(container: HTMLElement, delta: number): void {
+    const scroll = scrollEl(container)
+    act(() => {
+      fireEvent.wheel(scroll, { deltaX: 0, deltaY: 120 })
+      scroll.scrollTop += delta
+      fireEvent.scroll(scroll)
+    })
+  }
+
+  function flushFramesFrom(mark: number): void {
+    const batch = [...pendingFrames.entries()].filter(([id]) => id >= mark)
+    for (const [id] of batch) pendingFrames.delete(id)
+    if (batch.length === 0) return
+    act(() => {
+      for (const [, callback] of batch) callback(0)
+    })
+  }
+
+  function pendingCountFrom(mark: number): number {
+    return [...pendingFrames.keys()].filter((id) => id >= mark).length
+  }
+
+  beforeEach(() => {
+    pendingFrames = new Map()
+    nextFrameId = 1
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => {
+      const id = nextFrameId++
+      pendingFrames.set(id, callback)
+      return id
+    })
+    vi.spyOn(window, 'cancelAnimationFrame').mockImplementation((id) => {
+      pendingFrames.delete(id)
+    })
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('keeps the selection unchanged when the setting is off', () => {
+    const { container } = renderChat(makeSession('s-follow-off', items))
+    prepareViewport(container)
+    act(() => {
+      fireEvent.click(slotEl(container, 'm:a'))
+    })
+    placeCards(container, {
+      'm:a': [-80, -10],
+      'm:b': [10, 120],
+      'm:c': [130, 240],
+    })
+
+    const mark = nextFrameId
+    scrollBy(container, 120)
+    expect(pendingCountFrom(mark)).toBe(0)
+    flushFramesFrom(mark)
+
+    expect(slotEl(container, 'm:a').className).toContain(focusedClass)
+    expect(slotEl(container, 'm:b').className).not.toContain(focusedClass)
+  })
+
+  it('selects the top visible card on manual scroll without moving scrollTop or stealing focus', () => {
+    const config = createTestConfig({ [FOLLOW_KEY]: true })
+    const { container } = renderChat(makeSession('s-follow-on', items), {
+      config: config.service,
+    })
+    const scroll = prepareViewport(container)
+    act(() => {
+      fireEvent.click(slotEl(container, 'm:a'))
+    })
+    expect(document.activeElement).toBe(scroll)
+    placeCards(container, {
+      'm:a': [-80, -10],
+      'm:b': [10, 120],
+      'm:c': [130, 240],
+    })
+
+    const mark = nextFrameId
+    scrollBy(container, 120)
+    const scrollTopAfterUserScroll = scroll.scrollTop
+    flushFramesFrom(mark)
+
+    expect(slotEl(container, 'm:b').className).toContain(focusedClass)
+    expect(slotEl(container, 'm:a').className).not.toContain(focusedClass)
+    expect(scroll.scrollTop).toBe(scrollTopAfterUserScroll)
+    expect(document.activeElement).toBe(scroll)
+    expect(AcpChatViewStateCache.load('s-follow-on')?.focusedKey).toBe('m:b')
+    expect(AcpSessionOutlineRegistry.get('s-follow-on')?.getActiveKey()).toBe('m:b')
+  })
+
+  it('throttles a burst of scroll events into one frame using the latest viewport', () => {
+    const config = createTestConfig({ [FOLLOW_KEY]: true })
+    const { container } = renderChat(makeSession('s-follow-burst', items), {
+      config: config.service,
+    })
+    const scroll = prepareViewport(container)
+    act(() => {
+      fireEvent.click(slotEl(container, 'm:a'))
+    })
+    placeCards(container, {
+      'm:a': [-260, -210],
+      'm:b': [-200, -110],
+      'm:c': [20, 130],
+    })
+
+    const mark = nextFrameId
+    act(() => {
+      fireEvent.wheel(scroll, { deltaX: 0, deltaY: 100 })
+      scroll.scrollTop += 40
+      fireEvent.scroll(scroll)
+      scroll.scrollTop += 40
+      fireEvent.scroll(scroll)
+    })
+    expect(pendingCountFrom(mark)).toBe(1)
+    flushFramesFrom(mark)
+
+    expect(slotEl(container, 'm:c').className).toContain(focusedClass)
+  })
+
+  it('keeps an explicit selection locked through programmatic scroll until the next wheel', () => {
+    const config = createTestConfig({ [FOLLOW_KEY]: true })
+    const { container, widgetRef } = renderChatWithWidget(makeSession('s-follow-lock', items), {
+      config: config.service,
+    })
+    const scroll = prepareViewport(container)
+    act(() => {
+      widgetRef.current!.moveTimeline('first')
+    })
+    placeCards(container, {
+      'm:a': [-80, -10],
+      'm:b': [10, 120],
+      'm:c': [130, 240],
+    })
+
+    const mark = nextFrameId
+    act(() => {
+      scroll.scrollTop = 200
+      fireEvent.scroll(scroll)
+    })
+    expect(pendingCountFrom(mark)).toBe(0)
+    expect(slotEl(container, 'm:a').className).toContain(focusedClass)
+
+    scrollBy(container, 120)
+    flushFramesFrom(mark)
+    expect(slotEl(container, 'm:b').className).toContain(focusedClass)
+  })
+
+  it('locks after an outline jump so later programmatic scroll does not override it', () => {
+    const config = createTestConfig({ [FOLLOW_KEY]: true })
+    const { container } = renderChat(makeSession('s-follow-outline', items), {
+      config: config.service,
+    })
+    prepareViewport(container)
+    const controller = AcpSessionOutlineRegistry.get('s-follow-outline')!
+    act(() => {
+      controller.scrollToKey('m:b')
+    })
+    expect(slotEl(container, 'm:b').className).toContain(focusedClass)
+
+    placeCards(container, {
+      'm:a': [10, 120],
+      'm:b': [130, 240],
+      'm:c': [250, 360],
+    })
+    const mark = nextFrameId
+    act(() => {
+      fireEvent.scroll(scrollEl(container))
+    })
+    expect(pendingCountFrom(mark)).toBe(0)
+    expect(slotEl(container, 'm:b').className).toContain(focusedClass)
+
+    scrollBy(container, 120)
+    flushFramesFrom(mark)
+    expect(slotEl(container, 'm:a').className).toContain(focusedClass)
+  })
+
+  it('follows confirmed scroll commands and keeps the lock on a no-op command', () => {
+    const config = createTestConfig({ [FOLLOW_KEY]: true })
+    const { container, widgetRef } = renderChatWithWidget(makeSession('s-follow-cmd', items), {
+      config: config.service,
+    })
+    const scroll = prepareViewport(container)
+    act(() => {
+      fireEvent.click(slotEl(container, 'm:a'))
+    })
+    placeCards(container, {
+      'm:a': [-80, -10],
+      'm:b': [10, 120],
+      'm:c': [130, 240],
+    })
+
+    const mark = nextFrameId
+    act(() => {
+      widgetRef.current!.scrollTimeline('down')
+    })
+    flushFramesFrom(mark)
+    expect(slotEl(container, 'm:b').className).toContain(focusedClass)
+
+    // `top` cannot move a viewport already at 0, so it must not unlock.
+    act(() => {
+      fireEvent.click(slotEl(container, 'm:b'))
+    })
+    scroll.scrollTop = 0
+    placeCards(container, {
+      'm:a': [10, 120],
+      'm:b': [130, 240],
+      'm:c': [250, 360],
+    })
+    const noopMark = nextFrameId
+    act(() => {
+      widgetRef.current!.scrollTimeline('top')
+    })
+    expect(pendingCountFrom(noopMark)).toBe(0)
+    act(() => {
+      scroll.scrollTop = 20
+      fireEvent.scroll(scroll)
+    })
+    expect(slotEl(container, 'm:b').className).toContain(focusedClass)
+  })
+
+  it('does not let a programmatic reveal-last scroll override the selection', () => {
+    const config = createTestConfig({ [FOLLOW_KEY]: true })
+    const revealItems: readonly TimelineItem[] = [
+      { kind: 'message', id: 'a', message: makeMessage('a', 'first') },
+      { kind: 'message', id: 'b', message: makeMessage('b', 'second') },
+    ]
+    const { container, widgetRef } = renderChatWithWidget(
+      makeSession('s-follow-programmatic', revealItems),
+      { config: config.service },
+    )
+    const scroll = scrollEl(container)
+    Object.defineProperty(scroll, 'scrollHeight', { value: 5000, configurable: true })
+    Object.defineProperty(scroll, 'clientHeight', { value: 300, configurable: true })
+    scroll.scrollTop = 4700
+    act(() => {
+      fireEvent.scroll(scroll)
+    })
+    expect(AcpChatViewStateCache.load('s-follow-programmatic')?.stuck).toBe(true)
+
+    placeCards(container, { 'm:a': [-400, -300], 'm:b': [600, 700] })
+    act(() => {
+      fireEvent.click(slotEl(container, 'm:a'))
+    })
+    ;(scroll as HTMLElement).getBoundingClientRect = () => mockRect(0, 300)
+    const target = container.querySelector<HTMLElement>('[data-sticky-key="m:b"]')!
+    target.getBoundingClientRect = () => mockRect(-2000, -1900)
+    const header = target.querySelector<HTMLElement>(
+      'button[data-testid="acp-collapsible-toggle"]',
+    )!
+    header.getBoundingClientRect = () =>
+      ({
+        x: 0,
+        y: -2000,
+        top: -2000,
+        bottom: -1976,
+        left: 0,
+        right: 100,
+        width: 100,
+        height: 24,
+        toJSON: () => ({}),
+      }) as DOMRect
+
+    const mark = nextFrameId
+    act(() => {
+      widgetRef.current!.focusTimeline({ revealLastItem: true })
+    })
+    expect(scroll.scrollTop).not.toBe(4700)
+    act(() => {
+      fireEvent.scroll(scroll)
+    })
+    flushFramesFrom(mark)
+
+    expect(slotEl(container, 'm:a').className).toContain(focusedClass)
+  })
+
+  it('cancels a pending follow frame when the setting is turned off mid-scroll', () => {
+    const config = createTestConfig({ [FOLLOW_KEY]: true })
+    const { container } = renderChat(makeSession('s-follow-toggle', items), {
+      config: config.service,
+    })
+    prepareViewport(container)
+    act(() => {
+      fireEvent.click(slotEl(container, 'm:a'))
+    })
+    placeCards(container, {
+      'm:a': [-80, -10],
+      'm:b': [10, 120],
+      'm:c': [130, 240],
+    })
+
+    const mark = nextFrameId
+    scrollBy(container, 120)
+    expect(pendingCountFrom(mark)).toBe(1)
+    act(() => {
+      config.set(FOLLOW_KEY, false)
+    })
+    flushFramesFrom(mark)
+    expect(slotEl(container, 'm:a').className).toContain(focusedClass)
+
+    const offMark = nextFrameId
+    scrollBy(container, 120)
+    expect(pendingCountFrom(offMark)).toBe(0)
+    expect(slotEl(container, 'm:a').className).toContain(focusedClass)
+  })
+
+  it('pauses while card Vim is active', () => {
+    const config = createTestConfig({ [FOLLOW_KEY]: true })
+    const { container, widgetRef } = renderChatWithWidget(makeSession('s-follow-vim', items), {
+      config: config.service,
+    })
+    prepareViewport(container)
+    act(() => {
+      fireEvent.click(slotEl(container, 'm:a'))
+    })
+    act(() => {
+      expect(widgetRef.current!.enterCardVim('visual')).toBe(true)
+    })
+    placeCards(container, {
+      'm:a': [-80, -10],
+      'm:b': [10, 120],
+      'm:c': [130, 240],
+    })
+
+    const mark = nextFrameId
+    scrollBy(container, 120)
+    flushFramesFrom(mark)
+    expect(slotEl(container, 'm:a').className).toContain(focusedClass)
+
+    act(() => {
+      widgetRef.current!.exitCardVim()
+    })
+    scrollBy(container, 120)
+    flushFramesFrom(mark)
+    expect(slotEl(container, 'm:b').className).toContain(focusedClass)
+  })
+
+  it('does not broadcast viewport-follow selections to another split of the same session', () => {
+    const config = createTestConfig({ [FOLLOW_KEY]: true })
+    const session = makeSession('s-follow-split', items)
+    const left = renderChatWithWidget(session, { config: config.service })
+    const right = renderChatWithWidget(session, { config: config.service })
+
+    act(() => {
+      fireEvent.click(slotEl(left.container, 'm:a'))
+    })
+    expect(slotEl(right.container, 'm:a').className).toContain(focusedClass)
+
+    prepareViewport(left.container)
+    placeCards(left.container, {
+      'm:a': [-80, -10],
+      'm:b': [10, 120],
+      'm:c': [130, 240],
+    })
+    const mark = nextFrameId
+    scrollBy(left.container, 120)
+    flushFramesFrom(mark)
+
+    expect(slotEl(left.container, 'm:b').className).toContain(focusedClass)
+    expect(slotEl(right.container, 'm:a').className).toContain(focusedClass)
+    expect(slotEl(right.container, 'm:b').className).not.toContain(focusedClass)
+
+    act(() => {
+      fireEvent.click(slotEl(right.container, 'm:c'))
+    })
+    expect(slotEl(left.container, 'm:c').className).toContain(focusedClass)
+    expect(slotEl(right.container, 'm:c').className).toContain(focusedClass)
   })
 })

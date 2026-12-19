@@ -277,6 +277,14 @@ export class AgentsConfigurationContribution extends Disposable implements IWork
               'Remember the timeline display mode: when on, changing the display mode in any session updates `acp.defaultCollapseModes` for that agent, so new sessions start in the last mode you picked.',
             ),
           },
+          'acp.timeline.followSelectionOnScroll': {
+            type: 'boolean',
+            default: false,
+            description: localize(
+              'settings.acp.timeline.followSelectionOnScroll',
+              'Update the selected timeline card to follow the top visible card while manually scrolling. Clicking, keyboard navigation and outline jumps lock the selection until the next manual scroll; programmatic scrolls such as streaming auto-follow never move it.',
+            ),
+          },
           'acp.mcpCard.defaultExpanded': {
             type: 'string',
             enum: ['both', 'output', 'none'],

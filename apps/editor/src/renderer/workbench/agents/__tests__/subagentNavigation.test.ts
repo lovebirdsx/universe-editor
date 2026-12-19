@@ -15,6 +15,7 @@ import {
   adjacentSubagent,
   adjacentSubagentFromCardIndex,
   currentSubagentIndex,
+  firstVisibleTimelineKey,
   subagentIndexAtOrBefore,
   subagentIndexOfKey,
   topLevelKeyOf,
@@ -260,5 +261,28 @@ describe('currentSubagentIndex', () => {
   it('uses the focused card when there is no container yet', () => {
     expect(currentSubagentIndex(cards, timeline, 't:task-b', null)).toBe(1)
     expect(currentSubagentIndex(cards, timeline, null, null)).toBe(-1)
+  })
+})
+
+describe('firstVisibleTimelineKey', () => {
+  it('returns the first row intersecting the viewport', () => {
+    const container = fakeContainer([
+      { key: 'm:m0', top: -40, bottom: -10 },
+      { key: 'm:m1', top: -5, bottom: 25 },
+      { key: 'm:m2', top: 25, bottom: 60 },
+    ])
+    expect(firstVisibleTimelineKey(container)).toBe('m:m1')
+  })
+
+  it('skips rows below the viewport when nothing above intersects it', () => {
+    const container = fakeContainer(
+      [
+        { key: 'm:m0', top: 150, bottom: 190 },
+        { key: 'm:m1', top: 190, bottom: 230 },
+      ],
+      0,
+      100,
+    )
+    expect(firstVisibleTimelineKey(container)).toBeUndefined()
   })
 })

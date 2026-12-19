@@ -166,19 +166,26 @@ import {
 import { SubagentNavBar } from './SubagentNavBar.js'
 import { ChatFindWidget } from './ChatFindWidget.js'
 import { useChatFind } from './useChatFind.js'
+import { useAcpTimelineFollowSelection } from './useAcpTimelineFollowSelection.js'
+import { useTimelineViewportFollow } from './useTimelineViewportFollow.js'
 import { useEditorGroup } from '../editor/EditorGroupContext.js'
 import { isEditorActivationPreservingFocus } from '../editor/editorTabsFocus.js'
 import styles from './agents.module.css'
+
+type FocusSource = 'explicit' | 'auto' | 'viewport'
+type SelectionSyncSource = Exclude<FocusSource, 'viewport'>
 
 // The keyboard-selected slot is session-level state: every mounted chat
 // surface of the same session (the same session opened in two split groups, …)
 // mirrors the same selection, so the outline — backed by the *last-registered*
 // instance's controller — surfaces selection moves driven from any surface.
 // Publishers fire after their local state updates; subscribers ignore echoes by
-// comparing against their own value.
+// comparing against their own value. Viewport-follow selections stay local to
+// their own surface: two splits can be scrolled to different cards.
 const selectionSyncEmitter = new Emitter<{
   readonly sessionId: string
   readonly key: string | null
+  readonly source: SelectionSyncSource
 }>()
 
 const STICK_THRESHOLD_PX = 32
@@ -917,6 +924,7 @@ function ChatScroll({
   // only keyboard reveal does.
   const configService = useService(IConfigurationService)
   const threshold = configService.get<number>('workbench.chat.virtualizationThreshold')!
+  const followSelectionOnScroll = useAcpTimelineFollowSelection(configService)
 
   // In-session find. While the find bar is open we force the plain <ol> (below)
   // so the whole session is in the DOM — the TreeWalker, scrollIntoView reveal
@@ -1358,6 +1366,32 @@ function ChatScroll({
     persist()
   }, [contentExpandedKeys, persist])
 
+  const focusSourceRef = useRef<FocusSource>('auto')
+  const selectFocusRef = useRef<(key: string | null, source: FocusSource) => void>(() => {})
+  const follow = useTimelineViewportFollow({
+    enabled: followSelectionOnScroll,
+    paused: cardVim.active,
+    containerRef,
+    onFollow: (key) => {
+      if (!displayKeysRef.current.has(key)) return
+      if (focusedKeyRef.current === key) return
+      selectFocusRef.current(key, 'viewport')
+    },
+  })
+  // Single write point for focusedKey: explicit selections also lock the
+  // viewport-follow gate until the next confirmed manual scroll.
+  const selectFocus = useCallback(
+    (key: string | null, source: FocusSource): void => {
+      if (source === 'explicit') follow.lock()
+      focusSourceRef.current = source
+      setFocusedKey(key)
+      focusedKeyRef.current = key
+      persist()
+    },
+    [follow, persist],
+  )
+  selectFocusRef.current = selectFocus
+
   const handleScroll = () => {
     if (restoringRef.current) return
     const el = containerRef.current
@@ -1370,6 +1404,7 @@ function ChatScroll({
     // Card Vim's overlay is viewport-clipped: keep its cursor/labels pinned to
     // the card content while the timeline scrolls.
     cardVim.syncViewport()
+    follow.handleScroll()
   }
 
   const handleClick = (e: ReactMouseEvent) => {
@@ -1384,9 +1419,7 @@ function ChatScroll({
   // bubbles up to the registered ChatBody container. preventScroll keeps the
   // click position put.
   const focusSlot = (key: string): void => {
-    setFocusedKey(key)
-    focusedKeyRef.current = key
-    persist()
+    selectFocus(key, 'explicit')
     containerRef.current?.focus({ preventScroll: true })
   }
 
@@ -1447,23 +1480,31 @@ function ChatScroll({
   // estimate→measured shift by setting scrollTop each frame, so only one may run
   // at a time — a new loop calls this first to tear the previous one down.
   const activeScrollStopRef = useRef<(() => void) | undefined>(undefined)
-  const scrollToBottomStable = useCallback(() => {
-    const el = containerRef.current
-    if (!el) return
-    if (bottomRafRef.current !== undefined) cancelOwnerFrame(bottomRafRef.current)
-    let tries = 0
-    let lastHeight = -1
-    const step = (): void => {
-      bottomRafRef.current = undefined
-      if (!el.isConnected) return
-      el.scrollTop = el.scrollHeight
-      if (el.scrollHeight !== lastHeight && tries++ < 10) {
-        lastHeight = el.scrollHeight
-        bottomRafRef.current = requestOwnerFrame(el, step)
+  const scrollToBottomStable = useCallback(
+    (origin: 'auto' | 'user' = 'auto') => {
+      const el = containerRef.current
+      if (!el) return
+      if (bottomRafRef.current !== undefined) cancelOwnerFrame(bottomRafRef.current)
+      let tries = 0
+      let lastHeight = -1
+      const step = (): void => {
+        bottomRafRef.current = undefined
+        if (!el.isConnected) return
+        const before = el.scrollTop
+        el.scrollTop = el.scrollHeight
+        if (el.scrollTop !== before) {
+          if (origin === 'user') follow.noteUserScrollCommand()
+          else follow.noteProgrammaticScroll()
+        }
+        if (el.scrollHeight !== lastHeight && tries++ < 10) {
+          lastHeight = el.scrollHeight
+          bottomRafRef.current = requestOwnerFrame(el, step)
+        }
       }
-    }
-    step()
-  }, [])
+      step()
+    },
+    [follow],
+  )
 
   // Stop any in-flight auto-pin / convergence scroll as soon as hint mode opens,
   // before the next frame can move scrollTop and dismiss the labels.
@@ -1529,6 +1570,7 @@ function ChatScroll({
       const vz0 = virtualizerRef.current
       if (vz0) vz0.shouldAdjustScrollPositionOnItemSizeChange = () => false
 
+      follow.noteProgrammaticScroll()
       applyOnce()
 
       let rafId: OwnerFrame | undefined
@@ -1563,6 +1605,7 @@ function ChatScroll({
           stop()
           return
         }
+        follow.noteProgrammaticScroll()
         applyOnce()
         rafId = requestOwnerFrame(el, tick)
       }
@@ -1573,7 +1616,7 @@ function ChatScroll({
       activeScrollStopRef.current = stop
       return stop
     },
-    [],
+    [follow],
   )
 
   // Restore a non-stuck scroll position saved before this session was unmounted
@@ -1641,11 +1684,13 @@ function ChatScroll({
           stop()
           return
         }
+        follow.noteProgrammaticScroll()
         el.scrollTop = el.scrollHeight
         lastPinnedTop = el.scrollTop
         if (performance.now() - startedAt < 600) rafId = requestOwnerFrame(el, tick)
         else stop()
       }
+      follow.noteProgrammaticScroll()
       el.scrollTop = el.scrollHeight
       lastPinnedTop = el.scrollTop
       rafId = requestOwnerFrame(el, tick)
@@ -1987,9 +2032,7 @@ function ChatScroll({
             })
           }
         }
-        setFocusedKey(key)
-        focusedKeyRef.current = key
-        persist()
+        selectFocus(key, 'explicit')
         handleStickyJump(key)
       },
       // The keyboard-selected slot is the active one; fall back to the slot at the
@@ -2004,7 +2047,7 @@ function ChatScroll({
     }
     AcpSessionOutlineRegistry.register(session.id, controller)
     return () => AcpSessionOutlineRegistry.unregister(session.id, controller)
-  }, [session.id, outlineTimeline, handleStickyJump, persist])
+  }, [session.id, outlineTimeline, handleStickyJump, selectFocus])
 
   // Retrack the outline's active symbol when the keyboard selection moves
   // (Alt+Up/Down/Home/End), the other half of getActiveKey's signal. Also push
@@ -2013,19 +2056,31 @@ function ChatScroll({
     focusBridge.key = focusedKey
     focusBridge.emitter.fire()
     activeSlotRef.current?.fire()
-    selectionSyncEmitter.fire({ sessionId: session.id, key: focusedKey })
+    const source = focusSourceRef.current
+    if (source !== 'viewport') {
+      selectionSyncEmitter.fire({
+        sessionId: session.id,
+        key: focusedKey,
+        source: source === 'explicit' ? 'explicit' : 'auto',
+      })
+    }
   }, [focusedKey, focusBridge, session.id])
 
   // Another mounted surface of the same session moved its selection (widget
   // command routed to it, click, …) — mirror it so this surface's highlight and
-  // its outline controller stay on the same slot.
+  // its outline controller stay on the same slot. Explicit syncs lock this
+  // surface's viewport-follow gate too; viewport-follow selections never get here.
   useEffect(() => {
-    const sub = selectionSyncEmitter.event(({ sessionId, key }) => {
+    const sub = selectionSyncEmitter.event(({ sessionId, key, source }) => {
       if (sessionId !== session.id) return
-      setFocusedKey((prev) => (prev === key ? prev : key))
+      if (focusedKeyRef.current === key) {
+        if (source === 'explicit') follow.lock()
+        return
+      }
+      selectFocus(key, source === 'explicit' ? 'explicit' : 'auto')
     })
     return () => sub.dispose()
-  }, [session.id])
+  }, [session.id, selectFocus, follow])
 
   // Notify out-of-list slots (the sticky first-user bar) when any collapse state
   // changes — per-item override (Alt+F / chevron) or a mode cycle (Ctrl+Alt+F).
@@ -2048,44 +2103,45 @@ function ChatScroll({
       key,
       collapse,
     )
-    if (visible !== key) {
-      setFocusedKey(visible)
-      focusedKeyRef.current = visible
-      persist()
-    }
-  }, [collapse, displayKeys, filteredTimeline, focusedKey, persist])
+    if (visible !== key) selectFocus(visible, 'auto')
+  }, [collapse, displayKeys, filteredTimeline, focusedKey, selectFocus])
 
   // Ctrl+Alt+I from the prompt input lands here while the timeline is pinned to
   // the bottom — where the newest reply starts above the viewport. Align that
   // row's top just below the sticky header (the same landing as a jump) so the
   // answer is read from its first line. The resulting scroll event updates
   // stick/persist, so no explicit state write is needed.
-  const revealLastItemStart = useCallback((el: HTMLDivElement) => {
-    const list = displayTimelineRef.current
-    let index = -1
-    for (let i = list.length - 1; i >= 0; i--) {
-      const item = list[i]
-      if (
-        item !== undefined &&
-        (item.kind !== 'message' || isMessageRendered(item.message, false))
-      ) {
-        index = i
-        break
+  const revealLastItemStart = useCallback(
+    (el: HTMLDivElement) => {
+      const list = displayTimelineRef.current
+      let index = -1
+      for (let i = list.length - 1; i >= 0; i--) {
+        const item = list[i]
+        if (
+          item !== undefined &&
+          (item.kind !== 'message' || isMessageRendered(item.message, false))
+        ) {
+          index = i
+          break
+        }
       }
-    }
-    const item = index === -1 ? undefined : list[index]
-    if (item === undefined) return
-    const node = el.querySelector<HTMLElement>(`[data-sticky-key="${cssEscape(slotKey(item))}"]`)
-    if (node) {
-      const relTop = node.getBoundingClientRect().top - el.getBoundingClientRect().top
-      const max = Math.max(0, el.scrollHeight - el.clientHeight)
-      el.scrollTop = Math.max(0, Math.min(el.scrollTop + relTop - stickyRevealOffset(node), max))
-      return
-    }
-    // Not mounted yet (unreachable while pinned to the bottom, since the newest
-    // row is on screen) — fall back to the virtualizer's own alignment.
-    virtualizerRef.current?.scrollToIndex(index, { align: 'start' })
-  }, [])
+      const item = index === -1 ? undefined : list[index]
+      if (item === undefined) return
+      const node = el.querySelector<HTMLElement>(`[data-sticky-key="${cssEscape(slotKey(item))}"]`)
+      if (node) {
+        const relTop = node.getBoundingClientRect().top - el.getBoundingClientRect().top
+        const max = Math.max(0, el.scrollHeight - el.clientHeight)
+        follow.noteProgrammaticScroll()
+        el.scrollTop = Math.max(0, Math.min(el.scrollTop + relTop - stickyRevealOffset(node), max))
+        return
+      }
+      // Not mounted yet (unreachable while pinned to the bottom, since the newest
+      // row is on screen) — fall back to the virtualizer's own alignment.
+      follow.noteProgrammaticScroll()
+      virtualizerRef.current?.scrollToIndex(index, { align: 'start' })
+    },
+    [follow],
+  )
 
   // The timeline's keyboard surface: the tabIndex={-1} scroll container Alt+J/K
   // drive and message cards are selected on. Keyboard navigation, the read-only
@@ -2115,13 +2171,13 @@ function ChatScroll({
     // virtual row); falls back to the virtualizer for unmounted top-level rows
     // in virtual mode, which indexes displayTimeline by top-level segment.
     const focusAndReveal = (key: string): void => {
-      setFocusedKey(key)
-      focusedKeyRef.current = key
+      selectFocus(key, 'explicit')
       focusTimeline()
       const container = containerRef.current
       const el = container?.querySelector<HTMLElement>(
         `[data-timeline-key="${cssEscape(key)}"], [data-sticky-key="${cssEscape(key)}"]`,
       )
+      follow.noteProgrammaticScroll()
       if (el) {
         el.scrollIntoView({ block: 'nearest' })
       } else {
@@ -2212,16 +2268,15 @@ function ChatScroll({
       // above the container (displayIndex === -1); revealing one means scrolling
       // to top, which is where the first row sits by definition anyway.
       if (displayIndex === -1 || (topLevel && direction === 'first')) {
-        setFocusedKey(next.key)
-        focusedKeyRef.current = next.key
+        selectFocus(next.key, 'explicit')
         focusTimeline()
+        follow.noteProgrammaticScroll()
         if (container) container.scrollTop = 0
         persist()
         return
       }
       if (topLevel && direction === 'last') {
-        setFocusedKey(next.key)
-        focusedKeyRef.current = next.key
+        selectFocus(next.key, 'explicit')
         focusTimeline()
         scrollToBottomStable()
         persist()
@@ -2247,11 +2302,7 @@ function ChatScroll({
         collapseRef.current,
       )
       if (current === null) return
-      if (current !== raw) {
-        setFocusedKey(current)
-        focusedKeyRef.current = current
-        persist()
-      }
+      if (current !== raw) selectFocus(current, 'explicit')
       const item = findByStickyKey(timelineRef.current, current)
       if (!item) return
       const collapsible = isCollapsibleItem(item)
@@ -2309,8 +2360,7 @@ function ChatScroll({
       // translates it into a timeline walk so the two cannot be mixed up.
       const target = adjacentSubagentFromCardIndex(cards, currentIndex, direction)
       if (!target) return
-      setFocusedKey(target.key)
-      focusedKeyRef.current = target.key
+      selectFocus(target.key, 'explicit')
       focusTimeline()
       handleStickyJump(target.key)
       persist()
@@ -2320,8 +2370,13 @@ function ChatScroll({
       if (!el) return
       // Explicit scroll command: the user's target wins over an in-flight restore.
       activeScrollStopRef.current?.()
+      if (target === 'bottom') {
+        scrollToBottomStable('user')
+        return
+      }
       // Setting scrollTop dispatches onScroll → handleScroll recomputes
       // stickRef and persists, so stick state stays correct without manual work.
+      const before = el.scrollTop
       switch (target) {
         case 'up':
           el.scrollTop -= 48
@@ -2332,9 +2387,6 @@ function ChatScroll({
         case 'top':
           el.scrollTop = 0
           break
-        case 'bottom':
-          scrollToBottomStable()
-          break
         case 'pageUp':
           el.scrollTop -= el.clientHeight
           break
@@ -2342,6 +2394,9 @@ function ChatScroll({
           el.scrollTop += el.clientHeight
           break
       }
+      // A command that could not move the viewport (already at the edge) must
+      // not count as a manual scroll and unlock an explicit selection.
+      if (el.scrollTop !== before) follow.noteUserScrollCommand()
     }
     handle.toggleCollapse = () => {
       const key = focusedKeyRef.current
@@ -2405,9 +2460,7 @@ function ChatScroll({
       return item ? timelineItemToText(item) : undefined
     }
     handle.setFocusedKey = (key) => {
-      setFocusedKey(key)
-      focusedKeyRef.current = key
-      persist()
+      selectFocus(key, 'explicit')
     }
     handle.jumpToPlan = () => {
       // Explicit jump: stop any restore/pin loop before writing scrollTop.
@@ -2418,10 +2471,10 @@ function ChatScroll({
       // it just means scrolling to the top.
       if (planKeyRef.current !== null) {
         stickRef.current = false
-        setFocusedKey(PLAN_SLOT_KEY)
-        focusedKeyRef.current = PLAN_SLOT_KEY
+        selectFocus(PLAN_SLOT_KEY, 'explicit')
         focusTimeline()
         const container = containerRef.current
+        follow.noteProgrammaticScroll()
         if (container) container.scrollTop = 0
         persist()
         return
@@ -2443,13 +2496,13 @@ function ChatScroll({
       if (!item) return
       const nextKey = slotKey(item)
       stickRef.current = false
-      setFocusedKey(nextKey)
-      focusedKeyRef.current = nextKey
+      selectFocus(nextKey, 'explicit')
       focusTimeline()
       const container = containerRef.current
       const el = container?.querySelector<HTMLElement>(
         `[data-timeline-key="${cssEscape(nextKey)}"]`,
       )
+      follow.noteProgrammaticScroll()
       if (el) {
         el.scrollIntoView({ block: 'nearest' })
       } else {
@@ -2478,8 +2531,10 @@ function ChatScroll({
     focusTimeline,
     handleStickyJump,
     handleToggleCollapse,
+    follow,
     persist,
     scrollToBottomStable,
+    selectFocus,
     session,
   ])
 
