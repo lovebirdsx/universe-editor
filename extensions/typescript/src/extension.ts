@@ -260,6 +260,10 @@ export function activate(context: ExtensionContext): void {
       getMaxTsServerMemoryMb: () =>
         workspace.getConfiguration('js/ts').get<number>('tsserver.maxMemory', 3072),
       getTsServerLogVerbosity: readLogVerbosity,
+      getReuseDeclarationProjects: () =>
+        workspace
+          .getConfiguration('js/ts')
+          .get<boolean>('experimental.reuseDeclarationProjects', false),
       getCodeLensSettings: readCodeLensSettings,
       logger,
     },

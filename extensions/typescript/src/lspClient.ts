@@ -106,12 +106,21 @@ export interface SignatureHelpContext {
   readonly isRetrigger: boolean
 }
 
+const CROSS_PROJECT_REQUESTS = new Set([
+  'textDocument/references',
+  'textDocument/implementation',
+  'textDocument/rename',
+  'workspace/symbol',
+  'workspace/executeCommand', // fileReferences; projectInfo bypasses the provider path
+])
+
 /**
  * Stripped from the child env (same rationale as the host/AcpHost): the
  * ELECTRON_* flags would make a Node-shaped child reinterpret its entrypoint as
  * an Electron helper, and NODE_OPTIONS could inject --inspect / --require.
  * ELECTRON_RUN_AS_NODE is re-added explicitly after sanitizing.
  */
+
 const ENV_DENYLIST: readonly string[] = [
   'ELECTRON_RUN_AS_NODE',
   'ELECTRON_NO_ATTACH_CONSOLE',
@@ -241,6 +250,8 @@ interface OpenDoc {
   sentHostDoc: HostDocument | undefined
   /** Connection generation that received this doc's didOpen. */
   sentGeneration: number
+  /** A restricted keep-alive pin must be probed anew after reconnect, unlike a prewarm seed. */
+  restricted?: boolean
 }
 
 /** User-facing CodeLens toggles (js/ts.referencesCodeLens.* / implementationsCodeLens.*).
@@ -276,6 +287,7 @@ export interface LspClientOptions {
   /** CodeLens toggles from the js/ts.referencesCodeLens / implementationsCodeLens
    *  settings. Resolved on every (re)start and re-read on config change. */
   readonly getCodeLensSettings?: () => Promise<CodeLensSettings>
+  readonly getReuseDeclarationProjects?: () => Promise<boolean>
   /** Timer injection for tests (defaults to global set/clearTimeout). */
   readonly timers?: { set: typeof setTimeout; clear: typeof clearTimeout }
   /** Diagnostic output; defaults to the console fallback (tests/probes). The
@@ -309,6 +321,12 @@ export class LspClient {
    *  the project owning an open file. A user `didClose` of a pinned uri is ignored
    *  so its project stays resident. */
   private readonly _pinnedUris = new Set<string>()
+  private readonly _getReuseDeclarationProjects: (() => Promise<boolean>) | undefined
+  private _reuseDeclarationProjects = false
+  private readonly _openingDeclarations = new Map<string, Promise<void>>()
+  /** Restricted documents (including keep-alive pins) → default config to restore. */
+  private readonly _deferredProjects = new Map<string, string>()
+  private _upgradingDeclarations: Promise<void> | undefined
 
   /** Configured projects the plugin knows about (tsconfig absolute paths plus
    *  their match-normalized directory, longest first), used to attribute open
@@ -316,6 +334,7 @@ export class LspClient {
    *  tsserver's real assignment (include/exclude, references) may differ, which
    *  is why logs say `project≈`. */
   private _projects: ReadonlyArray<{ readonly tsconfig: string; readonly dir: string }> = []
+  private readonly _configByPath = new Map<string, string>()
   /** Open, non-pinned doc count per project tsconfig — the keep-alive pin arms
    *  when it drops to one remaining file. */
   private readonly _projectOpen = new Map<string, number>()
@@ -393,6 +412,7 @@ export class LspClient {
     this._getMaxTsServerMemoryMb = options.getMaxTsServerMemoryMb
     this._getTsServerLogVerbosity = options.getTsServerLogVerbosity
     this._getCodeLensSettings = options.getCodeLensSettings
+    this._getReuseDeclarationProjects = options.getReuseDeclarationProjects
     this._timers = options.timers ?? { set: setTimeout, clear: clearTimeout }
     this._log = options.logger ?? consoleTsLogger
   }
@@ -447,6 +467,8 @@ export class LspClient {
    *  Best-effort: a tsconfig created after this call just isn't tracked.
    */
   setProjects(tsconfigs: readonly string[]): void {
+    this._configByPath.clear()
+    for (const file of tsconfigs) this._configByPath.set(this._matchKey(file), file)
     this._projects = tsconfigs
       .map((tsconfig) => ({ tsconfig, dir: `${this._matchKey(dirname(tsconfig))}${sep}` }))
       .sort((a, b) => b.dir.length - a.dir.length)
@@ -543,11 +565,16 @@ export class LspClient {
       `didOpen ${uri} (project≈${project ? this._displayProject(project.tsconfig) : 'inferred'}, openDocs=${this._open.size})`,
     )
     const conn = await this._ready()
+    const opening = this._openingDeclarations.get(uri)
+    if (opening) {
+      await opening
+      if (this._conn !== conn) return
+    }
     if (this._open.get(uri) !== doc || doc.hostDoc !== hostDoc) return
     if (doc.sentGeneration === this._generation) {
       if (doc.sentLanguageId !== doc.languageId) {
-        this._notify(conn, 'textDocument/didClose', { textDocument: { uri } })
-        this._sendOpen(conn, uri, doc)
+        this._deferredProjects.delete(uri)
+        this._reopenDefault(conn, uri, doc)
         return
       }
       // A pin snapshot or a reopened model is a different host incarnation:
@@ -558,11 +585,113 @@ export class LspClient {
       }
       return
     }
+    const parent = this._declarationParent(uri, doc)
+    if (!parent) {
+      this._sendOpen(conn, uri, doc)
+      return
+    }
+    return this._beginDeclaration(conn, uri, doc, parent)
+  }
+
+  private async _beginDeclaration(
+    conn: MessageConnection,
+    uri: string,
+    doc: OpenDoc,
+    parent: string,
+  ): Promise<void> {
+    const probe = this._openDeclaration(conn, uri, doc, parent)
+    this._openingDeclarations.set(uri, probe)
+    try {
+      await probe
+    } finally {
+      if (this._openingDeclarations.get(uri) === probe) this._openingDeclarations.delete(uri)
+    }
+  }
+
+  private _declarationParent(uri: string, doc: OpenDoc): string | undefined {
+    if (
+      !this._reuseDeclarationProjects ||
+      this._upgradingDeclarations ||
+      !this._workspaceRoot ||
+      (this._pinnedUris.has(uri) && !doc.restricted) ||
+      doc.languageId !== 'typescript'
+    )
+      return undefined
+    const resource = URI.parse(uri)
+    if (resource.scheme !== 'file' || !/\.d\.[cm]?ts$/i.test(resource.path)) return undefined
+    const file = this._matchKey(resource.fsPath)
+    if (file.split(sep).includes('node_modules')) return undefined
+    // Only a default tsconfig above the containing folder can be deferred.
+    const parent = this._projects.find(
+      (p) => basename(p.tsconfig) === 'tsconfig.json' && file.startsWith(p.dir),
+    )
+    if (!parent || dirname(file) === dirname(this._matchKey(parent.tsconfig))) return undefined
+    return parent.tsconfig
+  }
+
+  private async _configuredProject(
+    conn: MessageConnection,
+    uri: string,
+  ): Promise<string | undefined> {
+    try {
+      // The document may not be open in TSLS yet: send a host path, not an LSP URI.
+      const response = await conn.sendRequest<{
+        body?: { configFileName?: string; languageServiceDisabled?: boolean }
+      }>('workspace/executeCommand', {
+        command: 'typescript.tsserverRequest',
+        arguments: ['projectInfo', { file: URI.parse(uri).fsPath, needFileNameList: false }],
+      })
+      const config = response?.body?.configFileName
+      if (response?.body?.languageServiceDisabled || !config) return undefined
+      return this._configByPath.get(this._matchKey(config))
+    } catch (err) {
+      this._log.verbose(`declaration reuse projectInfo ${uri}: ${(err as Error).message}`)
+      return undefined
+    }
+  }
+
+  private async _openDeclaration(
+    conn: MessageConnection,
+    uri: string,
+    doc: OpenDoc,
+    parent: string,
+  ): Promise<void> {
+    const current = () => this._conn === conn && this._open.get(uri) === doc
+    const owner = await this._configuredProject(conn, uri)
+    if (!current()) return
+    if (
+      !owner ||
+      this._matchKey(URI.parse(uri).fsPath).startsWith(`${this._matchKey(dirname(owner))}${sep}`) ||
+      (this._pinnedUris.has(uri) && !doc.restricted) ||
+      doc.languageId !== 'typescript'
+    ) {
+      this._log.verbose(`declaration reuse skipped ${uri} (owner=${owner ?? 'unknown'})`)
+      this._sendOpen(conn, uri, doc)
+      return
+    }
+    this._deferredProjects.set(uri, parent)
+    this._sendOpen(conn, uri, doc, true)
+    const actual = await this._configuredProject(conn, uri)
+    if (!current()) return
+    if (actual !== owner) {
+      this._log.info(`declaration reuse fallback ${uri} (expected=${owner}, actual=${actual})`)
+      this._reopenDefault(conn, uri, doc)
+      this._deferredProjects.delete(uri)
+      return
+    }
+    this._log.info(`declaration reuse active ${uri} (owner=${this._displayProject(owner)})`)
+    this._onCodeLensRefresh?.()
+  }
+
+  private _reopenDefault(conn: MessageConnection, uri: string, doc: OpenDoc): void {
+    // A duplicate open doesn't reset tsserver's config cache; bypass the UI close/pin policy.
+    this._notify(conn, 'textDocument/didClose', { textDocument: { uri } })
     this._sendOpen(conn, uri, doc)
   }
 
-  private _sendOpen(conn: MessageConnection, uri: string, doc: OpenDoc): void {
+  private _sendOpen(conn: MessageConnection, uri: string, doc: OpenDoc, restricted = false): void {
     const openText = doc.hostDoc.getText()
+    doc.restricted = restricted
     doc.sentVersion = Math.max(doc.sentVersion + 1, doc.hostDoc.version)
     doc.hostVersion = doc.hostDoc.version
     doc.sentLanguageId = doc.languageId
@@ -572,7 +701,13 @@ export class LspClient {
       this._log.info(`[perf] didOpen ${uri} chars=${openText.length} gen=${this._generation}`)
     }
     this._notify(conn, 'textDocument/didOpen', {
-      textDocument: { uri, languageId: doc.languageId, version: doc.sentVersion, text: openText },
+      textDocument: {
+        uri,
+        languageId: doc.languageId,
+        version: doc.sentVersion,
+        text: openText,
+        ...(restricted ? { universeDeclarationProjectRoot: true } : {}),
+      },
     })
     this._schedulePull(uri)
   }
@@ -605,6 +740,8 @@ export class LspClient {
     // document, not against the wire version.
     const doc = this._open.get(uri)
     if (!doc || doc.hostDoc !== hostDoc) return
+    // A pending project probe will open the latest mirror, including this delta.
+    if (doc.sentGeneration !== this._generation && this._openingDeclarations.has(uri)) return
     if (hostDoc.version <= doc.hostVersion) return
     doc.sentVersion += 1
     doc.hostVersion = hostDoc.version
@@ -645,6 +782,12 @@ export class LspClient {
       return
     }
     const project = this._attributeProject(uri)
+    if (doc && doc.sentGeneration !== this._generation) {
+      this._openingDeclarations.delete(uri)
+      this._open.delete(uri)
+      if (project) this._bumpCount(this._projectOpen, project.tsconfig, -1)
+      return
+    }
     if (project) {
       // Keep-alive pin: a crash restart replays only `_open`, so closing a
       // project's last open file would orphan the project until the user
@@ -655,18 +798,21 @@ export class LspClient {
       // grow the server copy without bound.
       const lastOpen = (this._projectOpen.get(project.tsconfig) ?? 0) <= 1
       const hasPin = (this._projectPinned.get(project.tsconfig) ?? 0) > 0
-      if (lastOpen && !hasPin) {
+      // Keep one deferred seed per project for queries from other tabs after close.
+      if ((lastOpen || this._deferredProjects.has(uri)) && !hasPin) {
         this._pinnedUris.add(uri)
         this._bumpCount(this._projectOpen, project.tsconfig, -1)
         this._bumpCount(this._projectPinned, project.tsconfig, 1)
         if (doc) this._snapshotDoc(doc, hostDoc)
         this._log.info(
-          `didClose ${uri} (project≈${this._displayProject(project.tsconfig)}); last open file of the project — pinning it to keep the project loaded across crash restarts`,
+          `didClose ${uri} (project≈${this._displayProject(project.tsconfig)}); pinning it to keep the project loaded across crash restarts`,
         )
         return
       }
     }
     const wasOpen = this._open.delete(uri)
+    this._deferredProjects.delete(uri)
+    this._openingDeclarations.delete(uri)
     this._cancelPull(uri)
     const conn = await this._ready()
     this._notify(conn, 'textDocument/didClose', { textDocument: { uri } })
@@ -741,6 +887,42 @@ export class LspClient {
 
   // --- language requests ---------------------------------------------------
 
+  private async _upgradeDeclarations(conn: MessageConnection, method: string): Promise<void> {
+    if (this._upgradingDeclarations) return this._upgradingDeclarations
+    const upgrade = this._restoreProjects(conn, method)
+    this._upgradingDeclarations = upgrade
+    try {
+      await upgrade
+    } finally {
+      if (this._upgradingDeclarations === upgrade) {
+        this._upgradingDeclarations = undefined
+        this._onCodeLensRefresh?.()
+      }
+    }
+  }
+
+  private async _restoreProjects(conn: MessageConnection, method: string): Promise<void> {
+    await Promise.all(this._openingDeclarations.values())
+    if (this._conn !== conn) throw canceledError()
+    for (const [uri, parent] of this._deferredProjects) {
+      const doc = this._open.get(uri)
+      if (!doc) continue
+      this._log.info(`declaration reuse upgrade ${uri} (${method})`)
+      this._reopenDefault(conn, uri, doc)
+      const actual = await this._configuredProject(conn, uri)
+      if (this._conn !== conn || this._open.get(uri) !== doc) throw canceledError()
+      // Default discovery can select a referenced config instead of the nearest one.
+      // Never keep recycling the same document after we've restored its normal root.
+      this._deferredProjects.delete(uri)
+      if (actual !== parent) {
+        this._log.error(
+          `declaration reuse upgrade unconfirmed ${uri} (expected=${parent}, actual=${actual})`,
+        )
+        throw canceledError()
+      }
+    }
+  }
+
   /** Send an LSP request with verbose tracing (method + wall time). tsserver
    *  serves requests serially, so one slow request stalls everything queued
    *  behind it — the timings are the first thing to check for a frozen server. */
@@ -760,6 +942,15 @@ export class LspClient {
         this._log.info(`connection lost mid-request, retrying ${method} on the restarted server`)
         try {
           const next = await this._ready()
+          if (
+            this._openingDeclarations.size ||
+            this._deferredProjects.size ||
+            this._upgradingDeclarations
+          ) {
+            if (CROSS_PROJECT_REQUESTS.has(method)) await this._upgradeDeclarations(next, method)
+            else await Promise.all(this._openingDeclarations.values())
+            if (next !== this._conn || token?.isCancellationRequested) throw canceledError()
+          }
           return await this._sendRequest(next, method, params, token)
         } catch (retryErr) {
           throw LspClient._isConnectionLost(retryErr) ? canceledError() : retryErr
@@ -798,6 +989,29 @@ export class LspClient {
     params: unknown,
     token?: RpcCancellationToken,
   ): Promise<T | null> {
+    if (
+      this._openingDeclarations.size ||
+      this._deferredProjects.size ||
+      this._upgradingDeclarations
+    ) {
+      const lens = method === 'textDocument/codeLens' || method === 'codeLens/resolve'
+      if (lens && (this._deferredProjects.size || this._upgradingDeclarations)) return null
+      const host = uri ? this._open.get(uri)?.hostDoc : undefined
+      const version = host?.version
+      if (CROSS_PROJECT_REQUESTS.has(method)) {
+        await this._upgradeDeclarations(conn, method)
+      } else {
+        const opening = uri && this._openingDeclarations.get(uri)
+        if (opening) await opening
+        if (lens && this._deferredProjects.size) return null
+      }
+      if (
+        this._conn !== conn ||
+        token?.isCancellationRequested ||
+        (uri && (this._open.get(uri)?.hostDoc !== host || host?.version !== version))
+      )
+        return null
+    }
     try {
       return await this._request<T>(conn, method, params, token)
     } catch (err) {
@@ -1159,6 +1373,9 @@ export class LspClient {
     }
     await this._applyCodeLensSettings()
     const spec = this._spec
+    const reuseDeclarations =
+      spec.kind === 'tsls' &&
+      (await this._getReuseDeclarationProjects?.().catch(() => false)) === true
     const env = sanitizeEnv(process.env)
     // TSLS is a Node CLI, run under Electron's Node runtime; the native binary
     // is self-contained and spawned directly (no ELECTRON_RUN_AS_NODE).
@@ -1236,6 +1453,12 @@ export class LspClient {
         | InitializeResult
         | undefined
       this._semanticTokensLegend = result?.capabilities?.semanticTokensProvider?.legend
+      this._reuseDeclarationProjects =
+        reuseDeclarations &&
+        result?.capabilities?.experimental?.universeDeclarationProjectRoot === true
+      if (reuseDeclarations && !this._reuseDeclarationProjects) {
+        this._log.info('declaration reuse unavailable: missing TSLS capability')
+      }
       // LSP 3.17 pull diagnostics: servers advertising this (tsgo) don't push
       // real publishDiagnostics, so didOpen/didChange schedule pulls instead.
       this._pullDiagnostics = result?.capabilities?.diagnosticProvider !== undefined
@@ -1276,9 +1499,7 @@ export class LspClient {
         .join(', ')
       this._log.info(`replaying ${this._open.size} open doc(s) on the fresh server: [${docs}]`)
     }
-    for (const [uri, doc] of this._open) {
-      this._sendOpen(conn, uri, doc)
-    }
+    this._replayDocuments(conn)
     // The handshake is near-instant, but semantic tokens / CodeLens only become
     // accurate once tsserver finishes loading the project — reported via
     // `$/progress`. Stay `starting` and wait for that (see `_onProgress`); if no
@@ -1289,6 +1510,20 @@ export class LspClient {
     this._log.info(
       `server started kind=${spec.kind} version=${spec.version} pid=${proc.pid ?? '?'} root=${this._workspaceRoot ?? '(none)'}`,
     )
+  }
+
+  private _replayDocuments(conn: MessageConnection): void {
+    // Queue the source opens first so projectInfo can see the new server's actual graph.
+    const candidates = new Map<string, string>()
+    for (const [uri, doc] of this._open) {
+      const parent = doc.restricted && this._declarationParent(uri, doc)
+      if (parent) candidates.set(uri, parent)
+      else this._sendOpen(conn, uri, doc)
+    }
+    for (const [uri, parent] of candidates) {
+      const doc = this._open.get(uri)
+      if (doc) void this._beginDeclaration(conn, uri, doc, parent)
+    }
   }
 
   /** Handle `$/progress`: track project-load progress to drive the ready state. */
@@ -1497,6 +1732,10 @@ export class LspClient {
     this._initialized = false
     this._starting = undefined
     this._connGeneration++
+    this._openingDeclarations.clear()
+    this._deferredProjects.clear()
+    this._upgradingDeclarations = undefined
+    this._reuseDeclarationProjects = false
     this._pullDiagnostics = false
     for (const timer of this._pullTimers.values()) this._timers.clear(timer)
     this._pullTimers.clear()
@@ -1625,6 +1864,7 @@ interface SemanticTokensLegend {
 /** Subset of the LSP `initialize` response we read (the semantic-tokens legend). */
 interface InitializeResult {
   capabilities?: {
+    experimental?: { universeDeclarationProjectRoot?: boolean }
     semanticTokensProvider?: {
       legend?: SemanticTokensLegend
     }

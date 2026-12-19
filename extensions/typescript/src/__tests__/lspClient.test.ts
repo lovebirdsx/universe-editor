@@ -8,7 +8,9 @@
  *  observing state through the public `onDidChangeState`.
  *--------------------------------------------------------------------------------------------*/
 
+import { join, resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { URI } from 'vscode-uri'
 import {
   LspClient,
   type HostDocument,
@@ -1015,5 +1017,286 @@ describe('LspClient file references (tsls-only)', () => {
     internals._request = vi.fn(async () => ({ type: 'response', body: {} })) as never
 
     await expect(client.provideFileReferences('file:///ws/lib.ts')).resolves.toBeNull()
+  })
+})
+
+describe('LspClient declaration project reuse', () => {
+  const root = resolve('workspace')
+  const rootConfig = join(root, 'tsconfig.json')
+  const subConfig = join(root, 'src/feature/tsconfig.json')
+  const declUri = URI.file(join(root, 'typing/shared.d.ts')).toString()
+  const srcUri = URI.file(join(root, 'src/feature/use.ts')).toString()
+  const POS = { line: 0, character: 0 }
+  const silentLogger = { error: () => {}, info: () => {}, verbose: () => {} }
+  const tsls = { kind: 'tsls' as const, cli: 'cli', tsserver: 'tsserver', version: '5.9.3' }
+  type Mode = 'normal' | 'hold' | 'noProject' | 'defaultOwner' | 'recheckMismatch' | 'failConfirm'
+  type DocumentPayload = { uri?: string; universeDeclarationProjectRoot?: boolean }
+  type WireMessage = { kind: 'notify' | 'request'; method: string; params: unknown }
+  interface ReuseInternals {
+    _reuseDeclarationProjects: boolean
+    _conn: unknown
+    _open: Map<string, unknown>
+    _pinnedUris: Set<string>
+    _ready(): Promise<unknown>
+    _notify(conn: unknown, method: string, params: unknown): void
+    _clearConnection(): void
+    _sendOpen(conn: unknown, uri: string, doc: unknown): void
+    _replayDocuments(conn: unknown): void
+  }
+  const docOf = (p: unknown) => (p as { textDocument?: DocumentPayload }).textDocument
+  const pick = (wire: WireMessage[], kind: WireMessage['kind'], method: string, uri?: string) =>
+    wire.filter(
+      (e) => e.kind === kind && e.method === method && (!uri || docOf(e.params)?.uri === uri),
+    )
+
+  function makeClient(mode: Mode = 'normal') {
+    const client = new LspClient(tsls, root, () => {}, { logger: silentLogger })
+    client.setProjects([rootConfig, subConfig])
+    const internals = client as unknown as ReuseInternals
+    const wire: WireMessage[] = []
+    const probes: string[] = []
+    let release = () => {}
+    const gate = new Promise<void>((r) => (release = r))
+    let upgraded = false
+    const conn = {
+      sendRequest: vi.fn(async (method: string, params: unknown) => {
+        wire.push({ kind: 'request', method, params })
+        if (method !== 'workspace/executeCommand') {
+          return method === 'textDocument/hover' ? { contents: 'ok' } : null
+        }
+        probes.push((params as { arguments: [string, { file: string }] }).arguments[1].file)
+        if (mode === 'hold' && probes.length === 1) await gate
+        if (mode === 'failConfirm' && upgraded) throw new Error('No Project.')
+        if (mode === 'noProject' && !upgraded) throw new Error('No Project.')
+        const recheckMismatch = mode === 'recheckMismatch' && probes.length >= 2
+        const configFileName =
+          mode === 'defaultOwner' || upgraded || recheckMismatch ? rootConfig : subConfig
+        return { body: { configFileName, languageServiceDisabled: false } }
+      }),
+    }
+    const notify = (_conn: unknown, method: string, params: unknown) => {
+      wire.push({ kind: 'notify', method, params })
+      const { uri, universeDeclarationProjectRoot: flag } = docOf(params) ?? {}
+      if (method === 'textDocument/didOpen' && uri === declUri && !flag) upgraded = true
+    }
+    internals._reuseDeclarationProjects = true
+    internals._conn = conn
+    internals._ready = async () => conn
+    internals._notify = notify
+    const pinned = (u: string) => internals._pinnedUris.has(u)
+    const open = (u: string) => internals._open.has(u)
+    return { client, wire, probes, internals, pinned, open, releaseProbe: () => release() }
+  }
+
+  it('buffers edits while probing, opens latest once before hover, without blocking other docs', async () => {
+    const h = makeClient('hold')
+    await h.client.didOpen(srcUri, liveDoc('export const x = 1'))
+    const doc = liveDoc('old')
+    const openP = h.client.didOpen(declUri, doc)
+    await flush()
+    const hoverP = h.client.provideHover(declUri, POS)
+    doc.setText('latest')
+    const changeP = h.client.didChange(declUri, doc, [{ text: 'latest' }])
+    const otherP = h.client.provideHover(srcUri, POS)
+    await expect(otherP).resolves.toEqual({ contents: 'ok' })
+    h.releaseProbe()
+    await Promise.all([openP, hoverP, changeP])
+    const opens = pick(h.wire, 'notify', 'textDocument/didOpen', declUri)
+    const hovers = pick(h.wire, 'request', 'textDocument/hover', declUri)
+    expect(opens).toHaveLength(1)
+    expect(opens[0]?.params).toMatchObject({
+      textDocument: { uri: declUri, text: 'latest', universeDeclarationProjectRoot: true },
+    })
+    expect(h.wire.indexOf(hovers[0]!)).toBeGreaterThan(h.wire.indexOf(opens[0]!))
+    expect(h.wire.find((e) => e.method === 'workspace/executeCommand')?.params).toEqual({
+      command: 'typescript.tsserverRequest',
+      arguments: ['projectInfo', { file: URI.parse(declUri).fsPath, needFileNameList: false }],
+    })
+  })
+
+  it('cancels a pending probe on close without a stale open or pin', async () => {
+    const h = makeClient('hold')
+    const doc = liveDoc('pending')
+    const openP = h.client.didOpen(declUri, doc)
+    await flush()
+    const closeP = h.client.didClose(declUri, doc)
+    await flush()
+    h.releaseProbe()
+    await Promise.all([openP, closeP])
+    expect(pick(h.wire, 'notify', 'textDocument/didOpen', declUri)).toHaveLength(0)
+    expect([h.pinned(declUri), h.open(declUri)]).toEqual([false, false])
+  })
+
+  it('reuses a loaded subproject, then upgrades once for concurrent source references and rename', async () => {
+    const h = makeClient()
+    await h.client.didOpen(srcUri, liveDoc('export const x = 1'))
+    await h.client.didOpen(declUri, liveDoc('declare const shared: number'))
+    const first = pick(h.wire, 'notify', 'textDocument/didOpen', declUri)
+    expect(first).toHaveLength(1)
+    expect(docOf(first[0]?.params)?.universeDeclarationProjectRoot).toBe(true)
+    await Promise.all([
+      h.client.provideReferences(srcUri, POS, true),
+      h.client.provideRenameEdits(srcUri, POS, 'renamed'),
+    ])
+    const closes = pick(h.wire, 'notify', 'textDocument/didClose', declUri)
+    const opens = pick(h.wire, 'notify', 'textDocument/didOpen', declUri)
+    expect([closes.length, opens.length]).toEqual([1, 2])
+    expect(docOf(opens[1]?.params)?.universeDeclarationProjectRoot).toBeUndefined()
+    const upIdx = h.wire.indexOf(opens[1]!)
+    expect(upIdx).toBeGreaterThan(h.wire.indexOf(closes[0]!))
+    const confirmIdx = h.wire.findIndex(
+      (e, i) => i > upIdx && e.method === 'workspace/executeCommand',
+    )
+    expect(confirmIdx).toBeGreaterThan(upIdx)
+    for (const m of ['textDocument/references', 'textDocument/rename']) {
+      expect(h.wire.indexOf(pick(h.wire, 'request', m)[0]!)).toBeGreaterThan(confirmIdx)
+    }
+  })
+
+  const FALLBACKS: Array<[string, Mode]> = [
+    ['No Project', 'noProject'],
+    ['default attribution', 'defaultOwner'],
+  ]
+  it.each(FALLBACKS)('falls back to a plain open on %s', async (_label, mode) => {
+    const h = makeClient(mode)
+    await h.client.didOpen(declUri, liveDoc('declare const x: number'))
+    expect(h.probes).toHaveLength(1)
+    const opens = pick(h.wire, 'notify', 'textDocument/didOpen', declUri)
+    expect(opens).toHaveLength(1)
+    expect(docOf(opens[0]?.params)?.universeDeclarationProjectRoot).toBeUndefined()
+    expect(pick(h.wire, 'notify', 'textDocument/didClose', declUri)).toHaveLength(0)
+  })
+
+  it('leaves non-candidates and prewarm pins on the plain path', async () => {
+    const h = makeClient()
+    await h.client.didOpen(srcUri, liveDoc('export const x = 1'))
+    const seedUri = URI.file(join(root, 'typing/seed.d.ts')).toString()
+    await h.client.pinProject(seedUri, 'typescript', 'declare const seed: number')
+    const flags = pick(h.wire, 'notify', 'textDocument/didOpen').map(
+      (event) => docOf(event.params)?.universeDeclarationProjectRoot,
+    )
+    expect([flags, h.probes.length, h.pinned(seedUri)]).toEqual([[undefined, undefined], 0, true])
+  })
+
+  it('does not let rename succeed when upgrade confirmation fails', async () => {
+    const h = makeClient('failConfirm')
+    await h.client.didOpen(srcUri, liveDoc('export const x = 1'))
+    await h.client.didOpen(declUri, liveDoc('declare const shared: number'))
+    await h.client.provideHover(declUri, POS)
+    const outcome = await h.client.provideRenameEdits(srcUri, POS, 'renamed').catch((e) => e)
+    expect(outcome === null || outcome instanceof Error).toBe(true)
+    const opens = pick(h.wire, 'notify', 'textDocument/didOpen', declUri)
+    expect(opens).toHaveLength(2)
+    expect(docOf(opens[1]?.params)?.universeDeclarationProjectRoot).toBeUndefined()
+    expect(pick(h.wire, 'request', 'textDocument/rename')).toHaveLength(0)
+    // The wire is already back to default. One failed probe must not poison unrelated queries.
+    await h.client.provideReferences(srcUri, POS, true)
+    expect(pick(h.wire, 'request', 'textDocument/references')).toHaveLength(1)
+    expect(pick(h.wire, 'notify', 'textDocument/didClose')).toHaveLength(1)
+  })
+
+  it('does not keep an undelivered declaration when closed before the handshake', async () => {
+    const h = makeClient()
+    const doc = liveDoc('pending')
+    const opening = h.client.didOpen(declUri, doc)
+    await h.client.didClose(declUri, doc)
+    await opening
+    expect(h.open(declUri)).toBe(false)
+    expect(h.wire).toHaveLength(0)
+  })
+
+  it('does not restore projects for CodeLens while a declaration is deferred', async () => {
+    const h = makeClient()
+    await h.client.didOpen(srcUri, liveDoc('export const x = 1'))
+    await h.client.didOpen(declUri, liveDoc('declare const shared: number'))
+    const before = h.wire.length
+    const lens = { range: { start: POS, end: POS }, data: { uri: declUri } }
+    const results = await Promise.all([
+      h.client.provideCodeLenses(declUri),
+      h.client.resolveCodeLens(lens),
+    ])
+    expect(results).toEqual([null, null])
+    expect([h.wire.length, h.probes.length]).toEqual([before, 2])
+  })
+
+  it('restores a closed deferred target before source references', async () => {
+    const h = makeClient()
+    const doc = liveDoc('declare const shared: number')
+    await h.client.didOpen(srcUri, liveDoc('export const x = 1'))
+    await h.client.didOpen(declUri, doc)
+    await h.client.didClose(declUri, doc)
+    await h.client.provideReferences(srcUri, POS, true)
+    const opens = pick(h.wire, 'notify', 'textDocument/didOpen', declUri)
+    const closes = pick(h.wire, 'notify', 'textDocument/didClose', declUri)
+    const ref = pick(h.wire, 'request', 'textDocument/references', srcUri)[0]!
+    expect([opens.length, closes.length, h.pinned(declUri)]).toEqual([2, 1, true])
+    expect(docOf(opens[1]?.params)?.universeDeclarationProjectRoot).toBeUndefined()
+    const order = [opens[0], closes[0], opens[1], ref].map((e) => h.wire.indexOf(e!))
+    expect(order).toEqual([...order].sort((a, b) => a - b))
+  })
+
+  it('really closes before reopening normally when ownership recheck mismatches', async () => {
+    const h = makeClient('recheckMismatch')
+    await h.client.didOpen(declUri, liveDoc('declare const x: number'))
+    const opens = pick(h.wire, 'notify', 'textDocument/didOpen', declUri)
+    const closes = pick(h.wire, 'notify', 'textDocument/didClose', declUri)
+    expect([opens.length, closes.length, h.probes.length]).toEqual([2, 1, 2])
+    expect(docOf(opens[0]?.params)?.universeDeclarationProjectRoot).toBe(true)
+    expect(docOf(opens[1]?.params)?.universeDeclarationProjectRoot).toBeUndefined()
+    const order = [opens[0], closes[0], opens[1]].map((e) => h.wire.indexOf(e!))
+    expect(order).toEqual([...order].sort((a, b) => a - b))
+  })
+
+  it('drops a stale probe response after restart replay reopens the document', async () => {
+    const h = makeClient('hold')
+    const openP = h.client.didOpen(declUri, liveDoc('declare const shared: number'))
+    await flush()
+    h.internals._clearConnection()
+    const freshConn = {}
+    h.internals._conn = freshConn
+    h.internals._sendOpen(freshConn, declUri, h.internals._open.get(declUri))
+    h.releaseProbe()
+    await openP
+    const opens = pick(h.wire, 'notify', 'textDocument/didOpen', declUri)
+    expect([opens.length, h.probes.length]).toEqual([1, 1])
+    expect(docOf(opens[0]?.params)?.universeDeclarationProjectRoot).toBeUndefined()
+    expect(pick(h.wire, 'notify', 'textDocument/didClose', declUri)).toHaveLength(0)
+  })
+
+  it('re-probes a deferred pin after replaying the source on a fresh server', async () => {
+    const h = makeClient()
+    const doc = liveDoc('declare const shared: number')
+    await h.client.didOpen(srcUri, liveDoc('export const x = 1'))
+    await h.client.didOpen(declUri, doc)
+    await h.client.didClose(declUri, doc)
+    h.internals._clearConnection()
+    h.internals._reuseDeclarationProjects = true
+    h.internals._conn = await h.internals._ready()
+    h.wire.length = 0
+    h.internals._replayDocuments(h.internals._conn)
+    await h.client.provideHover(declUri, POS)
+    const opens = pick(h.wire, 'notify', 'textDocument/didOpen')
+    expect(opens.map((e) => docOf(e.params)?.uri)).toEqual([srcUri, declUri])
+    expect(docOf(opens[1]?.params)?.universeDeclarationProjectRoot).toBe(true)
+    expect(h.probes).toHaveLength(4)
+  })
+
+  it('does not probe plain .ts, external, dependency, or disabled declarations during a probe', async () => {
+    const h = makeClient('hold')
+    const heldOpen = h.client.didOpen(declUri, liveDoc('declare const shared: number'))
+    await flush()
+    const plain = URI.file(join(root, 'src/feature/other.ts')).toString()
+    const external = 'file:///elsewhere/outside.d.ts'
+    const dep = URI.file(join(root, 'node_modules/pkg/index.d.ts')).toString()
+    const disabled = URI.file(join(root, 'typing/disabled.d.ts')).toString()
+    for (const uri of [plain, external, dep]) await h.client.didOpen(uri, liveDoc('text'))
+    h.internals._reuseDeclarationProjects = false
+    await h.client.didOpen(disabled, liveDoc('declare const off: number'))
+    const opens = pick(h.wire, 'notify', 'textDocument/didOpen')
+    expect(opens.map((e) => docOf(e.params)?.uri)).toEqual([plain, external, dep, disabled])
+    const flags = opens.map((e) => docOf(e.params)?.universeDeclarationProjectRoot)
+    expect([h.probes.length, flags]).toEqual([1, [undefined, undefined, undefined, undefined]])
+    h.releaseProbe()
+    await heldOpen
   })
 })

@@ -112,6 +112,18 @@ Markdown 的工作区符号打开项目后立即可用。TypeScript 不一样—
 - **速览**（Peek）是在当前文件里内联弹出一个小窗口显示目标内容，不切换标签页。看完按 `Escape` 关掉即可。速览里的引用树可以直接用 `j` / `k` 上下移动、`h` / `l` 折叠 / 展开（不用按 `Ctrl`），预览会跟随当前选择更新。
 - 转到类型定义、实现、引用这类操作需要有活动的编辑器，且对 TypeScript 文件有效。
 
+### TypeScript：浏览其他项目的声明文件
+
+在含多个 TS 项目的工作区里，默认打开属于另一个项目的 `.d.ts` / `.d.mts` / `.d.cts` 时，TypeScript 服务会把它归入自身所在的项目。如果想在浏览这类声明文件时直接复用文件所属的已加载项目，可在[设置](../customization/settings.md)中开启 `js/ts.experimental.reuseDeclarationProjects`（默认关闭，仅对 typescript-language-server 生效，修改后需重启 TS 服务器）：
+
+```json
+{
+  "js/ts.experimental.reuseDeclarationProjects": true
+}
+```
+
+开启后，浏览已经属于另一个已加载项目的声明文件时会复用该项目。首次发起跨项目查询（转到引用、转到实现、重命名或工作区符号）时，服务会恢复默认的项目加载；在等待恢复期间，自动 CodeLens 可能暂不显示。
+
 ### 在差异视图中导航符号
 
 在同一文件的工作区差异里，把光标放在**可编辑的修改侧**的符号上。按 `F12` 转到定义，`Shift+F12` 查看引用，`Alt+F12` 速览定义。同文件跳转会留在当前 Diff，未保存的改动也会计入。要在旁边打开定义，先按 `Ctrl+K`，再按 `F12`。

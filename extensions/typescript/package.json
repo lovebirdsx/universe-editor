@@ -84,6 +84,11 @@
           "type": "boolean",
           "default": false,
           "description": "%ts.config.implementationsCodeLens.showOnAllClassMethods.description%"
+        },
+        "js/ts.experimental.reuseDeclarationProjects": {
+          "type": "boolean",
+          "default": false,
+          "description": "%ts.config.experimental.reuseDeclarationProjects.description%"
         }
       }
     }

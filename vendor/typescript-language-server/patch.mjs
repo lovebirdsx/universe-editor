@@ -50,6 +50,39 @@ export function patchWorkspaceSymbol(source) {
   )
 }
 
+const declarationProjectRootCapabilityAnchor =
+  '    const initializeResult = {\n      capabilities: {'
+const declarationProjectRootCapabilityAfter =
+  '    const initializeResult = {\n      capabilities: {\n' +
+  '        experimental: { universeDeclarationProjectRoot: true },'
+const declarationProjectRootAnchor = '      projectRootPath: this.getProjectRootPath(document.uri)'
+const declarationProjectRootAfter =
+  '      projectRootPath: textDocument.universeDeclarationProjectRoot === true && ' +
+  '/\\.d\\.[cm]?ts$/i.test(filepath)\n' +
+  '        ? path__default.dirname(filepath)\n' +
+  '        : this.getProjectRootPath(document.uri)'
+
+export function patchDeclarationProjectRoot(source) {
+  const capabilityCount = source.split(declarationProjectRootCapabilityAfter).length - 1
+  const openCount = source.split(declarationProjectRootAfter).length - 1
+  if (capabilityCount > 1 || openCount > 1) {
+    throw new Error('TSLS declarationProjectRoot 补丁重复，请重新运行 npm ci')
+  }
+  if (capabilityCount === 1 && openCount === 1) return source
+  if (source.includes('universeDeclarationProjectRoot')) {
+    throw new Error('TSLS declarationProjectRoot 补丁不完整或已有不同版本补丁，请重新运行 npm ci')
+  }
+  if (source.split(declarationProjectRootCapabilityAnchor).length !== 2) {
+    throw new Error('TSLS declarationProjectRoot 补丁锚点不唯一或已变化，请检查上游实现')
+  }
+  if (source.split(declarationProjectRootAnchor).length !== 2) {
+    throw new Error('TSLS declarationProjectRoot 补丁锚点不唯一或已变化，请检查上游实现')
+  }
+  return source
+    .replace(declarationProjectRootCapabilityAnchor, declarationProjectRootCapabilityAfter)
+    .replace(declarationProjectRootAnchor, declarationProjectRootAfter)
+}
+
 export function applyPatch() {
   const cli = new URL('./node_modules/typescript-language-server/lib/cli.mjs', import.meta.url)
   const source = readFileSync(cli, 'utf8')
@@ -57,9 +90,13 @@ export function applyPatch() {
   if (withCodeAction !== source) {
     console.log('[tsls-patch] 已添加 codeAction 文档版本守卫')
   }
-  const patched = patchWorkspaceSymbol(withCodeAction)
-  if (patched !== withCodeAction) {
+  const withWorkspaceSymbol = patchWorkspaceSymbol(withCodeAction)
+  if (withWorkspaceSymbol !== withCodeAction) {
     console.log('[tsls-patch] 已透传 workspaceSymbol 的 containerName')
+  }
+  const patched = patchDeclarationProjectRoot(withWorkspaceSymbol)
+  if (patched !== withWorkspaceSymbol) {
+    console.log('[tsls-patch] 已声明 declarationProjectRoot 能力并按参数收窄打开根')
   }
   if (patched !== source) writeFileSync(cli, patched)
 }

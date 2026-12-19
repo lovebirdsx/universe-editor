@@ -11,5 +11,6 @@
   "ts.config.referencesCodeLens.showOnAllFunctions.description": "在 JavaScript 与 TypeScript 文件的所有函数上启用/禁用 references CodeLens。",
   "ts.config.implementationsCodeLens.enabled.description": "在 TypeScript 文件中启用/禁用 implementations CodeLens。此 CodeLens 显示 TypeScript 接口的实现者。",
   "ts.config.implementationsCodeLens.showOnInterfaceMethods.description": "在 TypeScript 接口方法上启用/禁用 implementations CodeLens。",
-  "ts.config.implementationsCodeLens.showOnAllClassMethods.description": "在全部 TypeScript 类方法（而非仅抽象方法）上方启用/禁用 implementations CodeLens。"
+  "ts.config.implementationsCodeLens.showOnAllClassMethods.description": "在全部 TypeScript 类方法（而非仅抽象方法）上方启用/禁用 implementations CodeLens。",
+  "ts.config.experimental.reuseDeclarationProjects.description": "浏览已经属于另一个已加载项目的 .d.ts、.d.mts 或 .d.cts 声明文件时，复用该项目。仅对 typescript-language-server 生效。首次跨项目查询（引用、实现、重命名或工作区符号）时会恢复默认的项目加载；等待恢复期间自动 CodeLens 可能暂不显示。重启 TS 服务器后生效。"
 }

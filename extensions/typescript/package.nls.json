@@ -11,5 +11,6 @@
   "ts.config.referencesCodeLens.showOnAllFunctions.description": "Enable/disable references CodeLens on all functions in JavaScript and TypeScript files.",
   "ts.config.implementationsCodeLens.enabled.description": "Enable/disable implementations CodeLens in TypeScript files. This CodeLens shows the implementers of TypeScript interfaces.",
   "ts.config.implementationsCodeLens.showOnInterfaceMethods.description": "Enable/disable implementations CodeLens on TypeScript interface methods.",
-  "ts.config.implementationsCodeLens.showOnAllClassMethods.description": "Enable/disable implementations CodeLens above all TypeScript class methods instead of only on abstract methods."
+  "ts.config.implementationsCodeLens.showOnAllClassMethods.description": "Enable/disable implementations CodeLens above all TypeScript class methods instead of only on abstract methods.",
+  "ts.config.experimental.reuseDeclarationProjects.description": "Reuse already-loaded TypeScript projects when browsing .d.ts, .d.mts, or .d.cts declaration files that belong to another loaded project. Applies only to typescript-language-server. The first cross-project query (references, implementations, rename, or workspace symbols) restores the default project loading; automatic CodeLens may temporarily not appear while that restore is pending. Takes effect after restarting the TS server."
 }
