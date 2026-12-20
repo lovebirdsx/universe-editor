@@ -1491,7 +1491,7 @@ describe('SessionPage fork / rewind / side tasks', () => {
     expect(fork.title).toBe(strings.forkBusy)
   })
 
-  it('disables tip fork and new side task in the menu while the session is working', async () => {
+  it('keeps side tasks available from a message action while the session is working', async () => {
     const { harness } = openPage('1:s1')
     feed(
       harness.socket,
@@ -1500,6 +1500,49 @@ describe('SessionPage fork / rewind / side tasks', () => {
           forkSupported: true,
           status: 'running',
           displayStatus: 'working',
+          bucket: 'in_progress',
+        }),
+        timeline: [anchoredUser('m1', 'hello', true)],
+      }),
+    )
+
+    fireEvent.click(screen.getByTestId('user-message-actions'))
+    const sideTask = screen.getByTestId('message-action-side-task') as HTMLButtonElement
+    expect(sideTask.disabled).toBe(false)
+  })
+
+  it('disables the tip fork but keeps new side task available in the menu while working', async () => {
+    const { harness } = openPage('1:s1')
+    feed(
+      harness.socket,
+      sessionSnapshotFrame(1, {
+        summary: sessionSummary('s1', {
+          forkSupported: true,
+          status: 'running',
+          displayStatus: 'working',
+          bucket: 'in_progress',
+        }),
+        timeline: [],
+      }),
+    )
+
+    fireEvent.click(screen.getByTestId('session-more'))
+    const tip = screen.getByTestId('session-fork-tip') as HTMLButtonElement
+    expect(tip.disabled).toBe(true)
+    expect(tip.title).toBe(strings.forkBusy)
+    const sideTask = screen.getByTestId('session-new-side-task') as HTMLButtonElement
+    expect(sideTask.disabled).toBe(false)
+  })
+
+  it('disables tip fork and new side task while the session handshake is unfinished', async () => {
+    const { harness } = openPage('1:s1')
+    feed(
+      harness.socket,
+      sessionSnapshotFrame(1, {
+        summary: sessionSummary('s1', {
+          forkSupported: true,
+          status: 'connecting',
+          displayStatus: 'connecting',
           bucket: 'in_progress',
         }),
         timeline: [],

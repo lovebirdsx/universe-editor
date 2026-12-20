@@ -2191,7 +2191,7 @@ describe('NewSideTaskAction', () => {
 
   function forkableSession(
     id: string,
-    opts: { status?: 'idle' | 'running'; backgroundTasks?: number } = {},
+    opts: { status?: 'idle' | 'running' | 'connecting'; backgroundTasks?: number } = {},
   ): IAcpSession {
     return {
       id,
@@ -2388,7 +2388,7 @@ describe('NewSideTaskAction', () => {
     expect(h.notify.mock.calls[0]![0].message).toBe('This agent does not support side tasks.')
   })
 
-  it('waits for live work to settle before starting a side task', async () => {
+  it('starts a side task while live work is still running', async () => {
     for (const scenario of [
       { status: 'running' as const, backgroundTasks: 0 },
       { status: 'idle' as const, backgroundTasks: 1 },
@@ -2398,13 +2398,23 @@ describe('NewSideTaskAction', () => {
 
       await run(h.inst)
 
-      expect(h.forkSideTask).not.toHaveBeenCalled()
-      expect(h.notify).toHaveBeenCalledTimes(1)
-      expect(h.notify.mock.calls[0]![0].severity).toBe(Severity.Warning)
-      expect(h.notify.mock.calls[0]![0].message).toBe(
-        'Wait for the current work to finish before forking.',
-      )
+      expect(h.forkSideTask).toHaveBeenCalledTimes(1)
+      expect(h.notify).not.toHaveBeenCalled()
     }
+  })
+
+  it('waits for the unfinished handshake before starting a side task', async () => {
+    const live = forkableSession('parent-1', { status: 'connecting' })
+    const h = makeHarness({ activeSession: live, live })
+
+    await run(h.inst)
+
+    expect(h.forkSideTask).not.toHaveBeenCalled()
+    expect(h.notify).toHaveBeenCalledTimes(1)
+    expect(h.notify.mock.calls[0]![0].severity).toBe(Severity.Warning)
+    expect(h.notify.mock.calls[0]![0].message).toBe(
+      'Wait for the current work to finish before forking.',
+    )
   })
 
   it('starts a side task from a settled live session', async () => {

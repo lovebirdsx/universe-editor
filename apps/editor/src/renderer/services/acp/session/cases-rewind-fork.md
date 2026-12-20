@@ -132,11 +132,12 @@ renderer forkSession(sid, messageId?) → conn.unstable_forkSession({sessionId, 
 | 操作 | connecting | running / ask / background | idle / dormant |
 |---|---|---|---|
 | 锚定到历史消息 fork | 拦截 | 允许 | 允许 |
-| tip fork、侧边任务 | 拦截 | 拦截 | 允许 |
+| 侧边任务（fork 父会话 tip） | 拦截 | 允许 | 允许 |
+| tip fork | 拦截 | 拦截 | 允许 |
 
-- 共享谓词在 `acpSessionStatus.ts`：`isSessionConnecting` / `isSessionForkBlocked(session, 'anchor' | 'tip')`（规则表单测在 `__tests__/acpSessionStatus.test.ts`）。`connecting` 时 durable id 未定，任何 fork 都拦，且 `ForkAgentSessionAction` 在选择器之前就拦。
-- 锚定 fork 只复制锚点**之前**已落盘的历史，进行中的 turn 在切片外，所以 running/ask/background 下放行；tip fork 整份复制（含写了一半的 turn），必须等工作结束。
-- 守卫只放在**用户入口层**：桌面 `ForkAgentSessionAction`（picker 选完按最终 `messageId` 形态判）、`NewSideTaskAction`（tip）、手机网关 `MobileBridgeService.forkSession` / `createSideTask`、手机 `MessageActionsSheet` / `SessionMenuSheet` 的禁用态。**不要在 `AcpSessionService.forkSideTask` 加守卫**——内部交付 `sessionDeliveryService.ts` 会走 `{ internal: true }` 调用它；后续新入口必须复用 `isSessionForkBlocked`。
+- 共享谓词在 `acpSessionStatus.ts`：`isSessionConnecting` / `isSessionForkBlocked(session, 'anchor' | 'tip' | 'sideTask')`（规则表单测在 `__tests__/acpSessionStatus.test.ts`）。`connecting` 时 durable id 未定，任何 fork 都拦，且 `ForkAgentSessionAction` 在选择器之前就拦。
+- 锚定 fork 只复制锚点**之前**已落盘的历史，进行中的 turn 在切片外，所以 running/ask/background 下放行；侧边任务在子会话隐藏整段父基线（含进行中的父输出），同理只受握手拦截。tip fork 整份复制（含写了一半的 turn），必须等工作结束。
+- 守卫只放在**用户入口层**：桌面 `ForkAgentSessionAction`（picker 选完按最终 `messageId` 形态判）、`NewSideTaskAction`（sideTask）、手机网关 `MobileBridgeService.forkSession` / `createSideTask`、手机 `MessageActionsSheet` / `SessionMenuSheet` 的禁用态。**不要在 `AcpSessionService.forkSideTask` 加守卫**——内部交付 `sessionDeliveryService.ts` 会走 `{ internal: true }` 调用它；后续新入口必须复用 `isSessionForkBlocked`。
 - codex `resolveRewindForkPoint` 定位不到显式 `_meta.rewindTo` 时抛 `RequestError.invalidParams`（与 claude `resolveForkAnchor` 同语义），不再静默退化成 tip fork；无 `rewindTo` 仍返回 `{}`。
 
 ### 已修 bug 的根因（复用时对照自查）

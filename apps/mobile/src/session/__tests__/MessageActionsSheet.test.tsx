@@ -103,7 +103,7 @@ describe('MessageActionsSheet', () => {
     expect(fork.title).toBe(strings.forkBusy)
   })
 
-  it('blocks side tasks while work is running but keeps the anchored fork available', () => {
+  it('disables side tasks while the session handshake is unfinished', () => {
     renderSheet({ sideTaskBlocked: true })
     const fork = screen.getByTestId('message-action-fork') as HTMLButtonElement
     expect(fork.disabled).toBe(false)

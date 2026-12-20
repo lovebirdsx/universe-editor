@@ -345,7 +345,7 @@ test.describe('mobile gateway fork / rewind / side tasks', () => {
     }
   })
 
-  test('@p1 allows an anchored fork while a turn is running but refuses tip forks and side tasks', async ({
+  test('@p1 allows anchored forks and side tasks while a turn is running but refuses tip forks', async ({
     page,
     workbench,
   }) => {
@@ -390,8 +390,7 @@ test.describe('mobile gateway fork / rewind / side tasks', () => {
         error: 'session_busy',
       })
       expect(await sendCommand(ws, 'createSideTask', { ref: row.ref })).toMatchObject({
-        ok: false,
-        error: 'session_busy',
+        ok: true,
       })
 
       writeFileSync(releasePath, '')

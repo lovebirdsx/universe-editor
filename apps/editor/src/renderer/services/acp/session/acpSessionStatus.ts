@@ -130,14 +130,15 @@ export function isSessionConnecting(session: IAcpSession, r?: IReader): boolean 
   return computeSessionDisplayStatus(session, r) === 'connecting'
 }
 
-export type AcpForkSource = 'anchor' | 'tip'
+export type AcpForkSource = 'anchor' | 'tip' | 'sideTask'
 
 /**
  * Whether a live session's current state blocks a fork. An anchored fork copies
- * only the history before a settled user turn, so an in-flight turn (running /
- * pending ask / background task tail) never leaks into it — only the unfinished
- * handshake blocks it. A tip fork copies the whole transcript (including a
- * half-written turn), so it must wait until the work settles.
+ * only the history before a settled user turn, and a side task hides its whole
+ * parent baseline in the child, so an in-flight turn never surfaces in either —
+ * only the unfinished handshake blocks them. A tip fork copies the whole
+ * transcript (including a half-written turn), so it must wait until the work
+ * settles.
  */
 export function isSessionForkBlocked(
   session: IAcpSession,

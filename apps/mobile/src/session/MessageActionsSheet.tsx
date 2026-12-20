@@ -11,7 +11,7 @@ export interface MessageActionsSheetProps {
   readonly online: boolean
   /** Anchored fork is blocked only while the session handshake is unfinished. */
   readonly forkBlocked: boolean
-  /** Side tasks fork the parent tip, so they wait until work settles. */
+  /** Side tasks hide their parent baseline, so only the handshake blocks them. */
   readonly sideTaskBlocked: boolean
   readonly onCopyText: () => Promise<void> | void
   readonly onCopyImage: () => Promise<void> | void

@@ -1632,8 +1632,8 @@ export class MobileBridgeService extends Disposable implements IMobileBridgeServ
     if (!session.forkSupported.get()) {
       return fail('unsupported_by_agent', 'agent does not support side tasks')
     }
-    if (isSessionForkBlocked(session, 'tip')) {
-      return fail('session_busy', 'session is running')
+    if (isSessionForkBlocked(session, 'sideTask')) {
+      return fail('session_busy', 'session is connecting')
     }
     try {
       const side = await this._sessions.forkSideTask(session.id, prepareSideTaskQuote(quote))

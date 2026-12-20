@@ -1861,9 +1861,9 @@ export class NewSideTaskAction extends Action2 {
       })
       return
     }
-    // A side task forks the parent's tip, so it must wait until in-flight work
-    // settles just like the tip fork command.
-    if (live !== undefined && isSessionForkBlocked(live, 'tip')) {
+    // A side task hides the parent baseline in the child, so live work does not
+    // leak into it — only the unfinished handshake (no durable id yet) blocks it.
+    if (live !== undefined && isSessionForkBlocked(live, 'sideTask')) {
       notification.notify({
         severity: Severity.Warning,
         message: localize(

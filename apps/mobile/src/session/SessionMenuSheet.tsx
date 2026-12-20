@@ -20,8 +20,10 @@ export interface SessionMenuSheetProps {
   readonly online: boolean
   readonly forkSupported?: boolean | undefined
   readonly readOnly: boolean
-  /** Tip fork / new side task wait until live work (turn / ask / background) settles. */
-  readonly working: boolean
+  /** Tip fork waits until live work (turn / ask / background) settles. */
+  readonly forkTipBlocked: boolean
+  /** New side task hides the parent baseline; only the unfinished handshake blocks it. */
+  readonly sideTaskBlocked: boolean
   /** True while a turn/ask/background task is live: closing can lose work. */
   readonly closeNeedsConfirm: boolean
   readonly sideTaskChildCount?: number | undefined
@@ -43,7 +45,8 @@ export function SessionMenuSheet({
   online,
   forkSupported,
   readOnly,
-  working,
+  forkTipBlocked,
+  sideTaskBlocked,
   closeNeedsConfirm,
   sideTaskChildCount,
   onForkTip,
@@ -242,8 +245,8 @@ export function SessionMenuSheet({
             type="button"
             className="sheet-option sheet-option--neutral"
             data-testid="session-fork-tip"
-            disabled={!online || working || busy}
-            title={working ? strings.forkBusy : undefined}
+            disabled={!online || forkTipBlocked || busy}
+            title={forkTipBlocked ? strings.forkBusy : undefined}
             onClick={() => void run(onForkTip, onClose)}
           >
             {strings.sessionForkTip}
@@ -254,8 +257,8 @@ export function SessionMenuSheet({
             type="button"
             className="sheet-option sheet-option--neutral"
             data-testid="session-new-side-task"
-            disabled={!online || working || busy}
-            title={working ? strings.forkBusy : undefined}
+            disabled={!online || sideTaskBlocked || busy}
+            title={sideTaskBlocked ? strings.forkBusy : undefined}
             onClick={() => void run(onNewSideTask, onClose)}
           >
             {busy ? strings.pendingSubmitting : strings.sideTasksNew}

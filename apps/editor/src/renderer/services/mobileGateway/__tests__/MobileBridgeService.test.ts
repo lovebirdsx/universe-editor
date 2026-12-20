@@ -3531,20 +3531,33 @@ describe('MobileBridgeService fork / rewind / side tasks', () => {
     })
   })
 
-  it('rejects creating a side task while the session has live work', async () => {
+  it('allows creating a side task while the session has live work', async () => {
     const harness = makeHarness()
     const parent = makeSession('s1', { durableId: 'd1', forkSupported: true })
     harness.add(parent)
     harness.forkSideTask.mockResolvedValue(fakeResultSession('side', 'side-durable'))
 
     parent.status.set('running', undefined)
-    await expect(harness.service.createSideTask('s1', 'quote')).resolves.toMatchObject({
-      ok: false,
-      code: 'session_busy',
+    await expect(harness.service.createSideTask('s1', 'quote')).resolves.toEqual({
+      ok: true,
+      value: { localId: 'side', durableId: 'side-durable' },
     })
     parent.status.set('idle', undefined)
     parent.backgroundTaskCount.set(1, undefined)
-    await expect(harness.service.createSideTask('s1')).resolves.toMatchObject({
+    await expect(harness.service.createSideTask('s1')).resolves.toEqual({
+      ok: true,
+      value: { localId: 'side', durableId: 'side-durable' },
+    })
+    expect(harness.forkSideTask).toHaveBeenCalledTimes(2)
+  })
+
+  it('rejects creating a side task while the session handshake is unfinished', async () => {
+    const harness = makeHarness()
+    const parent = makeSession('s1', { durableId: 'd1', forkSupported: true })
+    harness.add(parent)
+    parent.status.set('connecting', undefined)
+
+    await expect(harness.service.createSideTask('s1', 'quote')).resolves.toMatchObject({
       ok: false,
       code: 'session_busy',
     })

@@ -586,7 +586,7 @@ export function SessionPage({
           canCreateSideTask={sideTaskAvailable && messageActions.item.text.trim() !== ''}
           online={online}
           forkBlocked={sessionConnecting}
-          sideTaskBlocked={sessionWorking}
+          sideTaskBlocked={sessionConnecting}
           onCopyText={() => copyMessageText(messageActions)}
           onCopyImage={() => copyMessageImage(messageActions)}
           onRewind={() => {
@@ -720,7 +720,8 @@ export function SessionPage({
           // Unknown summary (still loading or just switched): treat as read-only
           // and confirm before closing so a stale menu cannot end a live task.
           readOnly={state.summary === undefined || readOnly}
-          working={sessionWorking}
+          forkTipBlocked={sessionWorking}
+          sideTaskBlocked={sessionConnecting}
           closeNeedsConfirm={state.summary === undefined || sessionWorking}
           sideTaskChildCount={state.summary?.sideTaskChildCount}
           onForkTip={() => forkFrom()}

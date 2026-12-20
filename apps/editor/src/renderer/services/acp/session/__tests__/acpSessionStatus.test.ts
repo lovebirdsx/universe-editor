@@ -229,6 +229,26 @@ describe('isSessionForkBlocked', () => {
     )
   })
 
+  it('blocks a side task only during the unfinished handshake', () => {
+    expect(isSessionForkBlocked(fakeSession({ status: 'connecting' }), 'sideTask')).toBe(true)
+    expect(isSessionForkBlocked(fakeSession({ status: 'running' }), 'sideTask')).toBe(false)
+    expect(
+      isSessionForkBlocked(fakeSession({ status: 'idle', elicitation: ELICITATION }), 'sideTask'),
+    ).toBe(false)
+    expect(
+      isSessionForkBlocked(fakeSession({ status: 'idle', permission: PERMISSION }), 'sideTask'),
+    ).toBe(false)
+    expect(
+      isSessionForkBlocked(fakeSession({ status: 'idle', backgroundTasks: 1 }), 'sideTask'),
+    ).toBe(false)
+    expect(isSessionForkBlocked(fakeSession({ status: 'idle' }), 'sideTask')).toBe(false)
+    expect(isSessionForkBlocked(fakeSession({ status: 'errored' }), 'sideTask')).toBe(false)
+    expect(isSessionForkBlocked(fakeSession({ status: 'closed', dormant: true }), 'sideTask')).toBe(
+      false,
+    )
+    expect(isSessionForkBlocked(fakeSession({ status: 'closed' }), 'sideTask')).toBe(false)
+  })
+
   it('allows a tip fork once the session is settled, sealed or dormant', () => {
     expect(isSessionForkBlocked(fakeSession({ status: 'idle' }), 'tip')).toBe(false)
     expect(isSessionForkBlocked(fakeSession({ status: 'errored' }), 'tip')).toBe(false)
