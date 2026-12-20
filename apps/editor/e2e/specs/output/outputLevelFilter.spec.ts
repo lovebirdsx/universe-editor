@@ -197,6 +197,51 @@ test.describe('@p1 output level filter', () => {
       .toBe(0)
   })
 
+  test('equal hidden ranges survive output buffer resets and incremental trims @regression', async ({
+    workbench,
+    page,
+  }) => {
+    await workbench.waitForRestored()
+    await showOutputOnAllChannel(page)
+    const channel = 'E2E Compact'
+    await page.evaluate((name) => {
+      const probe = window.__E2E__!
+      probe.createOutputChannel(name)
+      probe.appendToOutputChannel(name, '[warn] compact-ready\n')
+      probe.setActiveOutputChannel(name)
+    }, channel)
+    await expect.poll(() => visibleLines(page, 'compact-ready')).toHaveLength(1)
+    await page.evaluate(
+      (levels) => window.__E2E__!.setOutputHiddenLevels(levels),
+      HIDE_BELOW_WARNING,
+    )
+
+    // 等长的 info/warn 对使两次重建和一次增量裁剪后的隐藏行号完全相同。
+    for (const [round, pairs] of [2304, 2304, 256].entries()) {
+      await page.evaluate(
+        ({ name, round, pairs }) => {
+          const hidden = '[info] compact-hidden'.padEnd(1023, 'x') + '\n'
+          const kept = `[warn] compact-kept-${round}`.padEnd(1023, 'x') + '\n'
+          window.__E2E__!.appendToOutputChannel(name, (hidden + kept).repeat(pairs))
+        },
+        { name: channel, round, pairs },
+      )
+      await expect
+        .poll(
+          () =>
+            page.evaluate((round) => {
+              const lines = window.__E2E__!.getVisibleOutputLines()
+              return {
+                latestVisible: lines.some((line) => line.includes(`compact-kept-${round}`)),
+                infoVisible: lines.some((line) => line.includes('compact-hidden')),
+              }
+            }, round),
+          { message: `output filter after batch ${round + 1}` },
+        )
+        .toEqual({ latestVisible: true, infoVisible: false })
+    }
+  })
+
   test('a channel written to before it is first shown renders each line once', async ({
     workbench,
     page,

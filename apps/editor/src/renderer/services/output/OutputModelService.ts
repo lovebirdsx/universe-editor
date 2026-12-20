@@ -4,9 +4,8 @@
  *  and mirrors the channel's batched flush events into it incrementally.
  *
  *  Models are created lazily (first time a channel is shown) and kept alive
- *  until the channel is disposed, so switching channels preserves scroll
- *  position and never re-tokenizes. The Output view reads models from here
- *  instead of rebuilding content from the full channel text.
+ *  until the channel is disposed. Switching channels reuses the model;
+ *  periodic compaction bounds the history retained by its text buffer.
  *
  *  Also owns the level/text filter state and turns it into hidden line ranges
  *  (VSCode's editor.setHiddenAreas, reached via a runtime capability check).
@@ -23,13 +22,16 @@ import {
   ThrottledDelayer,
   createDecorator,
   observableValue,
+  onUnexpectedError,
   type IDisposable,
   type IObservable,
   type IOutputChannel,
   type IOutputChannelFlushEvent,
 } from '@universe-editor/platform'
 import { MonacoLoader, type monaco } from '../../workbench/editor/monaco/MonacoLoader.js'
+import { normalizeToModelEol } from '../editor/minimalModelEdit.js'
 import { computeHiddenRanges, type LogEntryRange } from './logEntryIndex.js'
+import { MAX_RETAINED_CHARS } from './OutputService.js'
 
 const FILTER_DELAY_MS = 150
 const OUTPUT_FILTER_KEY = 'output.filter'
@@ -39,8 +41,45 @@ interface PersistedOutputFilter {
   hiddenLevels: LogLevel[]
 }
 
-interface HiddenAreasEditor {
-  setHiddenAreas(ranges: monaco.IRange[]): void
+interface HiddenAreasEditor extends monaco.editor.IStandaloneCodeEditor {
+  setHiddenAreas(ranges: monaco.IRange[], source?: unknown, forceUpdate?: boolean): void
+}
+
+interface OutputModelEntry {
+  model: monaco.editor.ITextModel
+  channelChars: number
+  endsWithCR: boolean
+  trimmedSinceReset: number
+}
+
+function shiftViewState(
+  state: monaco.editor.ICodeEditorViewState,
+  cut: monaco.IPosition,
+): monaco.editor.ICodeEditorViewState {
+  const shift = ({ lineNumber, column }: monaco.IPosition): monaco.IPosition => {
+    if (lineNumber < cut.lineNumber) return { lineNumber: 1, column: 1 }
+    return {
+      lineNumber: lineNumber - cut.lineNumber + 1,
+      column: lineNumber === cut.lineNumber ? Math.max(1, column - cut.column + 1) : column,
+    }
+  }
+  const { firstPosition, firstPositionDeltaTop } = state.viewState
+  const topRemoved =
+    firstPosition.lineNumber < cut.lineNumber ||
+    (firstPosition.lineNumber === cut.lineNumber && firstPosition.column < cut.column)
+  return {
+    ...state,
+    cursorState: state.cursorState.map((cursor) => ({
+      ...cursor,
+      selectionStart: shift(cursor.selectionStart),
+      position: shift(cursor.position),
+    })),
+    viewState: {
+      ...state.viewState,
+      firstPosition: shift(firstPosition),
+      firstPositionDeltaTop: topRemoved ? 0 : firstPositionDeltaTop,
+    },
+  }
 }
 
 export interface IOutputModelService {
@@ -80,20 +119,17 @@ export interface IOutputModelService {
   ): IDisposable | undefined
 }
 
-/** Applies hidden ranges to an editor; no-arg, bound at attach time. */
-type HiddenRangesApplier = () => void
-
 export const IOutputModelService = createDecorator<IOutputModelService>('outputModelService')
 
 export class OutputModelService extends Disposable implements IOutputModelService {
   declare readonly _serviceBrand: undefined
 
-  private readonly _entries = new Map<string, monaco.editor.ITextModel>()
+  private readonly _entries = new Map<string, OutputModelEntry>()
   private readonly _subscriptions = this._register(new DisposableMap<string>())
   private readonly _viewStates = new Map<string, monaco.editor.ICodeEditorViewState>()
   private readonly _filterDelayer = this._register(new ThrottledDelayer<void>(FILTER_DELAY_MS))
   private _contentRefreshTimer: ReturnType<typeof setTimeout> | undefined
-  private readonly _hiddenRangesAppliers = new Map<string, HiddenRangesApplier>()
+  private readonly _editors = new Map<string, HiddenAreasEditor>()
 
   readonly autoScroll = observableValue<boolean>('OutputModelService.autoScroll', true)
   readonly filterText = observableValue<string>('OutputModelService.filterText', '')
@@ -146,14 +182,14 @@ export class OutputModelService extends Disposable implements IOutputModelServic
   }
 
   acquireModel(channel: IOutputChannel): monaco.editor.ITextModel {
-    const existing = this._entries.get(channel.name)
+    const existing = this.peekModel(channel.name)
     if (existing && !existing.isDisposed()) return existing
 
     const m = MonacoLoader.get()
     // Subscribe before seeding so no flush between the two is missed (both are
     // synchronous in the same task, but keep the order obviously correct).
     const subscription = new DisposableStore()
-    subscription.add(channel.onDidFlush((e) => this._applyFlush(channel.name, e)))
+    subscription.add(channel.onDidFlush((e) => this._applyFlush(channel, e)))
     subscription.add(channel.onDidClear(() => this._applyClear(channel.name)))
     // Drain buffered appends now: getText() below already contains them, and no
     // model is registered yet, so the drained event lands on nothing. Leaving
@@ -161,22 +197,28 @@ export class OutputModelService extends Disposable implements IOutputModelServic
     channel.flushNow()
     const uri = m.Uri.parse(`output://channel/${encodeURIComponent(channel.name)}`)
     const found = m.editor.getModel(uri)
+    const text = channel.getText()
     let model: monaco.editor.ITextModel
     if (found && !found.isDisposed()) {
       // A model may linger outside this registry (e.g. from an earlier mount).
       // Adopt it rather than throwing on a duplicate createModel.
-      found.setValue(channel.getText())
+      found.setValue(text)
       model = found
     } else {
-      model = m.editor.createModel(channel.getText(), 'log', uri)
+      model = m.editor.createModel(text, 'log', uri)
     }
-    this._entries.set(channel.name, model)
+    this._entries.set(channel.name, {
+      model,
+      channelChars: text.length,
+      endsWithCR: text.endsWith('\r'),
+      trimmedSinceReset: 0,
+    })
     this._subscriptions.set(channel.name, subscription)
     return model
   }
 
   peekModel(channelName: string): monaco.editor.ITextModel | undefined {
-    return this._entries.get(channelName)
+    return this._entries.get(channelName)?.model
   }
 
   saveViewState(channelName: string, state: monaco.editor.ICodeEditorViewState | null): void {
@@ -213,7 +255,7 @@ export class OutputModelService extends Disposable implements IOutputModelServic
   }
 
   getHiddenRanges(channelName: string): readonly LogEntryRange[] {
-    const model = this._entries.get(channelName)
+    const model = this.peekModel(channelName)
     if (!model || model.isDisposed()) return []
     const hiddenLevels = this.hiddenLevels.get()
     const filterText = this.filterText.get()
@@ -233,36 +275,36 @@ export class OutputModelService extends Disposable implements IOutputModelServic
     if (typeof (editor as unknown as Partial<HiddenAreasEditor>).setHiddenAreas !== 'function') {
       return undefined
     }
-    const target = editor as unknown as HiddenAreasEditor
-    const apply = () => {
-      const Range = MonacoLoader.get().Range
-      target.setHiddenAreas(
-        this.getHiddenRanges(channelName).map(
-          (r) => new Range(r.startLine, 1, r.endLineExclusive - 1, 1),
-        ),
-      )
-    }
-    this._hiddenRangesAppliers.set(channelName, apply)
-    apply()
-    const appliers = this._hiddenRangesAppliers
+    const target = editor as HiddenAreasEditor
+    this._editors.set(channelName, target)
+    this._applyFilter(channelName)
     return {
-      dispose() {
-        if (appliers.get(channelName) === apply) {
-          appliers.delete(channelName)
-        }
+      dispose: () => {
+        if (this._editors.get(channelName) === target) this._editors.delete(channelName)
       },
     }
   }
 
-  private _applyHiddenRanges(): void {
-    for (const apply of this._hiddenRangesAppliers.values()) apply()
+  private _applyFilter(channelName: string, force = false): void {
+    const editor = this._editors.get(channelName)
+    if (!editor) return
+    const Range = MonacoLoader.get().Range
+    editor.setHiddenAreas(
+      this.getHiddenRanges(channelName).map(
+        (r) => new Range(r.startLine, 1, r.endLineExclusive - 1, 1),
+      ),
+      undefined,
+      force,
+    )
+  }
+
+  private _applyHiddenRanges(force = false): void {
+    for (const name of this._editors.keys()) this._applyFilter(name, force)
   }
 
   /** Filter edits debounce: mid-typing terms would otherwise churn the view. */
   private _scheduleFilterRefresh(): void {
-    void this._filterDelayer.trigger(async () => {
-      this._applyHiddenRanges()
-    })
+    void this._filterDelayer.trigger(async () => this._applyHiddenRanges()).catch(onUnexpectedError)
   }
 
   /**
@@ -276,51 +318,94 @@ export class OutputModelService extends Disposable implements IOutputModelServic
     if (this._contentRefreshTimer !== undefined) return
     this._contentRefreshTimer = setTimeout(() => {
       this._contentRefreshTimer = undefined
-      this._applyHiddenRanges()
+      // 裁剪会移动隐藏区装饰，即使算出的行号没变也不能沿用 Monaco 的缓存。
+      this._applyHiddenRanges(true)
     }, FILTER_DELAY_MS)
   }
 
-  private _applyFlush(channelName: string, e: IOutputChannelFlushEvent): void {
-    const model = this._entries.get(channelName)
-    if (!model || model.isDisposed()) return
-    const m = MonacoLoader.get()
-    // Mirror order (matches the channel's coordinate space: old text + delta):
-    // insert at the tail first, then delete the trimmed head.
-    if (e.appendedText) {
-      const lc = model.getLineCount()
-      const ll = model.getLineContent(lc).length
+  private _applyFlush(channel: IOutputChannel, e: IOutputChannelFlushEvent): void {
+    const entry = this._entries.get(channel.name)
+    if (!entry || entry.model.isDisposed()) return
+    const { model, channelChars, endsWithCR } = entry
+    const { appendedText, trimmedChars } = e
+    entry.channelChars += appendedText.length - trimmedChars
+    entry.endsWithCR = appendedText.endsWith('\r')
+    entry.trimmedSinceReset += trimmedChars
+
+    // PieceTree 删头只移动节点，底层字符串要到 setValue 才释放。大批次直接取裁剪后的尾部。
+    const compact =
+      entry.trimmedSinceReset >= MAX_RETAINED_CHARS ||
+      appendedText.length > MAX_RETAINED_CHARS ||
+      trimmedChars > channelChars
+    const cut =
+      trimmedChars > 0 ? this._cutPosition(channel, entry, channelChars, trimmedChars) : undefined
+    const saved = this._viewStates.get(channel.name)
+    if (cut && saved) this._viewStates.set(channel.name, shiftViewState(saved, cut))
+
+    if (compact) {
+      const editor = this._editors.get(channel.name)
+      const state =
+        !this.autoScroll.get() && editor?.getModel() === model ? editor.saveViewState() : null
+      entry.trimmedSinceReset = 0
+      // getText 包含其它订阅者在本轮 flush 内新入队的内容，留给下一轮处理。
+      model.setValue(channel.getText().slice(0, entry.channelChars))
+      this._applyFilter(channel.name, true)
+      if (state) editor?.restoreViewState(cut ? shiftViewState(state, cut) : state)
+      return
+    }
+
+    const { Range } = MonacoLoader.get()
+    // 上一批末尾的 CR 已由 Monaco 写成一个换行，下一批的 LF 不能再写一次。
+    const text = endsWithCR && appendedText.startsWith('\n') ? appendedText.slice(1) : appendedText
+    if (text) {
+      const line = model.getLineCount()
+      const column = model.getLineMaxColumn(line)
       model.applyEdits([
-        {
-          range: new m.Range(lc, ll + 1, lc, ll + 1),
-          text: e.appendedText,
-          forceMoveMarkers: true,
-        },
+        { range: new Range(line, column, line, column), text, forceMoveMarkers: true },
       ])
     }
-    if (e.trimmedChars > 0) {
-      const end = model.getPositionAt(e.trimmedChars)
-      model.applyEdits([{ range: new m.Range(1, 1, end.lineNumber, end.column), text: '' }])
+    if (cut) {
+      model.applyEdits([{ range: new Range(1, 1, cut.lineNumber, cut.column), text: '' }])
     }
     if (this.filterText.get().trim() !== '' || this.hiddenLevels.get().size > 0) {
       this._scheduleContentRefresh()
     }
   }
 
+  private _cutPosition(
+    channel: IOutputChannel,
+    entry: OutputModelEntry,
+    previousChars: number,
+    trimmedChars: number,
+  ): monaco.IPosition {
+    const { model } = entry
+    const length = model.getValueLength()
+    if (trimmedChars >= previousChars) return model.getPositionAt(length)
+    if (length === previousChars) return model.getPositionAt(trimmedChars)
+    // 通道按原始码元裁剪，Monaco 可能已统一行尾；只在两种坐标不同时换算。
+    const kept = channel.getText().slice(0, previousChars - trimmedChars)
+    return model.getPositionAt(length - normalizeToModelEol(kept, model).length)
+  }
+
   private _applyClear(channelName: string): void {
-    const model = this._entries.get(channelName)
-    if (!model || model.isDisposed()) return
-    model.setValue('')
-    this._hiddenRangesAppliers.get(channelName)?.()
+    const entry = this._entries.get(channelName)
+    if (!entry || entry.model.isDisposed()) return
+    entry.channelChars = 0
+    entry.endsWithCR = false
+    entry.trimmedSinceReset = 0
+    this._viewStates.delete(channelName)
+    entry.model.setValue('')
+    this._applyFilter(channelName, true)
   }
 
   private _dropModel(channelName: string): void {
-    const model = this._entries.get(channelName)
+    const model = this.peekModel(channelName)
     if (!model) return
     this._entries.delete(channelName)
     this._subscriptions.deleteAndDispose(channelName)
     if (!model.isDisposed()) model.dispose()
     this._viewStates.delete(channelName)
-    this._hiddenRangesAppliers.delete(channelName)
+    this._editors.delete(channelName)
   }
 
   override dispose(): void {
@@ -328,7 +413,7 @@ export class OutputModelService extends Disposable implements IOutputModelServic
       clearTimeout(this._contentRefreshTimer)
       this._contentRefreshTimer = undefined
     }
-    this._hiddenRangesAppliers.clear()
+    this._editors.clear()
     for (const name of [...this._entries.keys()]) this._dropModel(name)
     super.dispose()
   }

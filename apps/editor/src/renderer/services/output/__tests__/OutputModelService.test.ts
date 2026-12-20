@@ -310,4 +310,135 @@ describe('OutputModelService', () => {
     expect(models.hiddenLevels.get().has(LogLevel.Debug)).toBe(true)
     expect(models.hiddenLevels.get().has(LogLevel.Error)).toBe(false)
   })
+
+  const batch = ('x'.repeat(1023) + '\n').repeat(2048)
+
+  it('compacts after a window of trims, resetting the budget on clear', () => {
+    const { output, models } = makeServices()
+    const ch = output.createChannel('main')
+    const model = models.acquireModel(ch)
+    const reset = vi.spyOn(model, 'setValue')
+    const appendBatch = () => {
+      ch.append(batch)
+      ch.flushNow()
+    }
+    for (let i = 0; i < 3; i++) appendBatch()
+    expect(reset).not.toHaveBeenCalled()
+    ch.clear()
+    reset.mockClear()
+    for (let i = 0; i < 3; i++) appendBatch()
+    expect(reset).not.toHaveBeenCalled()
+    appendBatch()
+    expect(reset).toHaveBeenCalledTimes(1)
+    expect(model.getValue()).toBe(ch.getText())
+  })
+
+  it('never inserts a discarded oversized batch and resumes incremental updates', () => {
+    const { output, models } = makeServices()
+    const ch = output.createChannel('main')
+    const model = models.acquireModel(ch)
+    const edit = vi.spyOn(model, 'applyEdits')
+    ch.append(batch.repeat(2) + batch.slice(0, 1024 * 1024) + 'tail\n')
+    ch.flushNow()
+    expect(edit.mock.calls.length).toBe(0)
+    expect(model.getValue()).toBe(ch.getText())
+    ch.appendLine('after')
+    ch.flushNow()
+    expect(edit).toHaveBeenCalledTimes(1)
+    expect(model.getValue().endsWith('tail\nafter\n')).toBe(true)
+  })
+
+  it('shifts a saved background selection and resets a trimmed viewport within one long line', () => {
+    const { output, models } = makeServices()
+    output.createChannel('active')
+    const ch = output.createChannel('background')
+    ch.append('x'.repeat(4 * 1024 * 1024))
+    models.acquireModel(ch)
+    const cut = 512 * 1024
+    models.saveViewState(ch.name, {
+      cursorState: [
+        {
+          inSelectionMode: true,
+          selectionStart: { lineNumber: 1, column: cut + 2 },
+          position: { lineNumber: 1, column: cut + 8 },
+        },
+      ],
+      viewState: {
+        firstPosition: { lineNumber: 1, column: 123 },
+        firstPositionDeltaTop: -7,
+        scrollLeft: 0,
+      },
+      contributionsState: {},
+    })
+    ch.append('y'.repeat(cut))
+    ch.flushNow()
+    const saved = models.getViewState(ch.name)
+    expect(saved?.cursorState[0]?.selectionStart).toEqual({ lineNumber: 1, column: 2 })
+    expect(saved?.cursorState[0]?.position).toEqual({ lineNumber: 1, column: 8 })
+    expect(saved?.viewState.firstPosition).toEqual({ lineNumber: 1, column: 1 })
+    expect(saved?.viewState.firstPositionDeltaTop).toBe(0)
+    ch.clear()
+    expect(models.getViewState(ch.name)).toBeUndefined()
+    models.dispose()
+    output.dispose()
+  })
+
+  it('restores filters, selection and viewport across compaction without unlocking follow mode', () => {
+    const { output, models } = makeServices()
+    const ch = output.createChannel('main')
+    const model = models.acquireModel(ch)
+    const appendBatch = () => {
+      ch.append(batch)
+      ch.flushNow()
+    }
+    for (let i = 0; i < 3; i++) appendBatch()
+    const editor = {
+      getModel: () => model,
+      setHiddenAreas: vi.fn(),
+      saveViewState: () => ({
+        cursorState: [
+          {
+            inSelectionMode: true,
+            selectionStart: { lineNumber: 2000, column: 3 },
+            position: { lineNumber: 2500, column: 9 },
+          },
+        ],
+        viewState: {
+          firstPosition: { lineNumber: 2200, column: 1 },
+          firstPositionDeltaTop: -3,
+          scrollLeft: 8,
+        },
+        contributionsState: {},
+      }),
+      restoreViewState: vi.fn(),
+    }
+    models.setFilterText('missing')
+    models.setAutoScroll(false)
+    const binding = models.attachHiddenAreas('main', editor as never)
+    appendBatch()
+    expect(editor.setHiddenAreas).toHaveBeenLastCalledWith(expect.any(Array), undefined, true)
+    expect(editor.restoreViewState).toHaveBeenCalledWith({
+      cursorState: [
+        {
+          inSelectionMode: true,
+          selectionStart: { lineNumber: 1, column: 1 },
+          position: { lineNumber: 452, column: 9 },
+        },
+      ],
+      viewState: {
+        firstPosition: { lineNumber: 152, column: 1 },
+        firstPositionDeltaTop: -3,
+        scrollLeft: 8,
+      },
+      contributionsState: {},
+    })
+    models.setAutoScroll(true)
+    appendBatch()
+    appendBatch()
+    expect(editor.restoreViewState).toHaveBeenCalledTimes(1)
+    expect(models.autoScroll.get()).toBe(true)
+    binding?.dispose()
+    models.dispose()
+    output.dispose()
+  })
 })

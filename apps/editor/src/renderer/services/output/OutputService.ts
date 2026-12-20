@@ -17,6 +17,7 @@ import type {
   IOutputChannel,
   IOutputChannelFlushEvent,
 } from '@universe-editor/platform'
+import { detachView } from '../editor/minimalModelEdit.js'
 
 const OUTPUT_ACTIVE_CHANNEL_KEY = 'output.activeChannel'
 
@@ -29,7 +30,7 @@ const OUTPUT_ACTIVE_CHANNEL_KEY = 'output.activeChannel'
  * lines are dropped so the tail (the interesting, recent part of any log) is
  * always kept.
  */
-const MAX_RETAINED_CHARS = 4 * 1024 * 1024
+export const MAX_RETAINED_CHARS = 4 * 1024 * 1024
 
 /**
  * Extra headroom kept before trimming, so a channel at the limit doesn't
@@ -161,7 +162,10 @@ export class OutputChannel implements IOutputChannel {
     let removed = sliceChars
     for (let j = 0; j < chunkCount; j++) removed += this._chunks[j]!.length
     this._chunks.splice(0, chunkCount)
-    this._chunks[0] = this._chunks[0]!.slice(sliceChars)
+    const head = this._chunks[0]!
+    const tail = head.slice(sliceChars)
+    // 超大单批的尾部切片不能把已丢弃的整个父串留给通道和 Monaco。
+    this._chunks[0] = head.length > MAX_RETAINED_CHARS ? detachView(tail) : tail
     this._length -= removed
     return removed
   }

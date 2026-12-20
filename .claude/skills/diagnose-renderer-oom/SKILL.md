@@ -37,6 +37,7 @@ renderer OOM 是「堆在被压垮之前没有观测」的那类事故：rendere
 - 同一 session 多个 `--resume` 孤儿 + 三个独立缺口叠加（live / 回放 / 孤儿） → 案例 2
 - 切 tab 后 20s 内冲 4.4GB、`acpProtocol.log` 尾部窗口不足以还原 → 案例 3（codex 回放无源头 cap）
 - 0.7GB 慢爬到 5.4GB、`holders` 与 `used` 缺口巨大且修剪告警零命中 → 案例 4（observable 双份全文）
+- `_flush → OutputModelService._applyFlush → applyEdits` 栈 + LO 占 used 约 90%–94% + `ran out of reservation`、GC 几乎回收不到 → 案例 5（输出模型 PieceTree 逻辑删除仍占底层缓冲）
 
 ## 关键参考路径
 

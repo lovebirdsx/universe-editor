@@ -26,3 +26,9 @@
 根因：`SessionChangeTrackerService._recompute` 把 `SessionFileChange[]` 灌进 `_observables` 常驻，每条同时持 `baseline` + `current` **两份全文**（单文件读取上限 16MB），而既有预算的度量函数 `recordBytes` 只统计持久化的 `FileRecord`——**整个数据结构从未进入任何一套遍历**。
 修法：活行闸门 `MAX_LIVE_CHANGE_BYTES = 32MB` / `MAX_LIVE_CHANGE_TOTAL_BYTES = 64MB`（`apps/editor/src/renderer/services/acp/session/sessionChangeTracker.ts:186-197`）；跨会话释放按 `_state` 的 `_touchLru` LRU 序（`_observables` 插入序是「谁先打开过面板」，不是冷热）。
 **判据**（本案例的通用结论）：判断一个预算是否可信，问的不是「有没有预算」，而是「**每一条常驻路径是否都被某个度量覆盖**」；零修剪告警 + 持续爬升 = 增长完全在记账之外。
+
+**案例 5 — 输出模型 PieceTree 逻辑删除仍占底层缓冲（2026-12-20）**
+信号：两份 renderer OOM dump 的调用链一致：`_flush → OutputModelService._applyFlush → applyEdits → _doApplyEdits → getLineContent → getLineRawContent`。`v8-oom-main-cage-last-alloc-status=ran out of reservation`，大对象占 `used` 约 90%–94%，总空闲远大于最大连续区，最后一次 GC 几乎没有回收。
+根因：Monaco PieceTree 删头后，`_buffers` 仍持有历史字符串。`holders.monaco` 与 `holders.output` 只统计逻辑正文。旧版用真实模型累计写入 12 Mi 个字符，正文约 4.1 Mi，底层仍有 12 Mi。
+修法：前后台通道都按累计裁剪量周期性 `setValue` 替换底层缓冲，超大批次只写保留的尾部。对照实验见 `docs/development/memory-pressure.md` 第七类缺口。
+**判据**：检查真实 PieceTree 的 `_buffers` 字符总量及 GC 后大对象占用，不能只断言正文正确。先对齐时间线：本例 `processMetrics.log` 尾部 512 KiB 只覆盖重载后；崩前协议日志密集也不足以锁定具体输出通道。

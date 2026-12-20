@@ -130,6 +130,12 @@
 
 读法：`flow=` 的 `docpush`（真正上线的字符数）与 `docdrop`（被丢弃的增量字符数）。同时涨=放大器仍在赢（文档在频繁整篇变更）；`docpush` 落、`docdrop` 涨=上限在挡。**`extreload` 与 `docpush` 并排读**才能分开两个环节：`extreload` 高而 `docpush` 与文件同阶 = 行尾口径又错了（写入侧回归）；两者同涨 = 真有人在整篇改文档。即时读数在 `DocumentSyncStats`（`services/extensions/documentSyncStats.ts`）：`pending` / `inflight` 由入队与发送处维护（**不读文档**），`openChars` 取 `getValueLength()`（长度，不是全文），文档 detach 即删记录，所以拆掉的管线读作 0。进堆报告已在 `main.tsx` 的 `createRendererHeapReporter` 里接上 holder（`measureDocumentSyncPayload`）与 count（`DocumentSyncStats.read().openDocs`）；holder **只报 pending+inflight**——镜像正文属于 `monaco` holder，重复计会让两者都不可归因。读回来的那份文本本身还有一条约束：**不许把它留在堆里**——差异段交给模型时必须自有字符数据，不能是父串的切片视图（机制、修法与实测见「验证」一节那条 `@regression` e2e 与 `detachView`）。
 
+**第七类缺口：Output 删掉的日志仍在 Monaco 的底层缓冲里。** `holders.output` 统计通道的 `retainedChars`，`holders.monaco` 按模型的 `getValueLength()` 估算。即使两者都稳定，`applyEdits` 删头也只会修改 PieceTree 节点，`_buffers` 仍持有历史字符串。小批追加会拼到同一个字符串上；`_doApplyEdits` 回读变更行时，V8 可能需要为整串历史分配连续空间。
+
+`OutputModelService` 对每个已打开过的通道（包括后台通道）保留增量更新，累计裁剪一个窗口（4 Mi 个 UTF-16 码元）再用 `setValue` 替换底层缓冲。单批超过窗口或裁剪已进入本批时，直接写入保留的正文；`OutputChannel` 对超大批次的尾部用 `detachView` 脱离父串。重建沿用原模型，非跟随态按裁剪位置平移选区和视口。重建会清空隐藏区装饰，增量裁剪也会移动装饰，所以即使过滤结果的行号相同也要重新应用。
+
+验证：Electron 43 + Monaco 0.55.1，每批追加 32 Ki 个 ASCII 字符（LF 行尾）。累计写入 12 Mi 后，修复前后正文均约 4.1 Mi；修复前 `_buffers` 仍有 12 Mi，修复后为 7.78 Mi。继续写到 24 Mi，修复后每批结束时测得的峰值仍为 8.19 Mi。这里量的是单模型缓冲字符数，不是进程内存上限。回归见 `OutputModelService.retention.test.ts`（真实 PieceTree）和 `outputLevelFilter.spec.ts`（实际可见行）。
+
 ### 三、崩溃恢复链路
 
 - **stdin EPIPE**：Node 对无监听者的 `'error'` 直接走 `uncaughtException`（现场 `write EPIPE at writeStdin` 就是这么来的），而 `write` 的 callback **不是**可靠错误通道（Node 可能只发流事件）。`ManagedChildProcess` 在构造时挂上 `stdin.on('error')`，记一次 warn、存下 errno，后续写入以 `CHILD_STDIN_NOT_WRITABLE` 拒绝（errno 保留在 message 里）；**在途的写入 promise 也由同一个流事件 reject**（否则只走流事件的失败会让调用方永久挂起）。`dispose` 摘除 stdout/stderr/exit 监听，但 **stdin 的 `'error'` 监听故意留着**——SIGKILL 之后子进程仍可能让 stdin 报错，摘掉就等于把这条崩溃路径还回去。

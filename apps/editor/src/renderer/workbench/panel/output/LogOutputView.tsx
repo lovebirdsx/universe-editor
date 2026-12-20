@@ -3,9 +3,7 @@
  *  Read-only Monaco editor used as the Output-panel content area.
  *  Registers the 'log' language (via MonacoLoader) for level-aware colorization.
  *
- *  Each channel gets its own text model (via IOutputModelService) which is
- *  updated incrementally, so switching channels preserves scroll position and
- *  never re-tokenizes the whole buffer.
+ *  Each channel keeps its own model across switches and buffer compactions.
  *--------------------------------------------------------------------------------------------*/
 
 import { useCallback, useEffect, useRef, useState } from 'react'
@@ -219,9 +217,8 @@ export function LogOutputView({
       setContextMenuState(null)
       setEditorReady(false)
     }
-    // Intentionally empty: editor is created once per mount; model switching is
-    // handled by the effect below.
-  }, [])
+    // Model switching is handled by the effect below.
+  }, [outputModels])
 
   // Reclaim focus into Monaco once the editor becomes ready, when focus is
   // parked on this view's own fallback container. focusView() can land DOM
