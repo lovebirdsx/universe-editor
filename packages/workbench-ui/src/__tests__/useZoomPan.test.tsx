@@ -2,7 +2,7 @@
  *  Copyright (c) Universe Editor Authors. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { useRef } from 'react'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { useZoomPan, type WheelZoomMode } from '../zoom/useZoomPan.js'
@@ -13,11 +13,13 @@ function Harness({
   minScale,
   maxScale,
   initialTransform,
+  onTransformChange,
 }: {
   readonly wheelZoom?: WheelZoomMode | undefined
   readonly minScale?: number | undefined
   readonly maxScale?: number | undefined
   readonly initialTransform?: ZoomTransform | undefined
+  readonly onTransformChange?: ((transform: ZoomTransform) => void) | undefined
 }) {
   const viewportRef = useRef<HTMLDivElement | null>(null)
   const contentRef = useRef<HTMLDivElement | null>(null)
@@ -28,6 +30,7 @@ function Harness({
     minScale,
     maxScale,
     initialTransform,
+    onTransformChange,
   })
   return (
     <div data-testid="viewport" ref={viewportRef}>
@@ -194,6 +197,40 @@ describe('useZoomPan drag-to-pan', () => {
     })
     fireEvent.pointerMove(document, { pointerId: 1, clientX: 10, clientY: 10 })
     expect(state()).toMatchObject({ x: 0, y: 0 })
+  })
+})
+
+describe('useZoomPan change callback', () => {
+  it('reports gestures synchronously but not the initial transform', () => {
+    const calls: ZoomTransform[] = []
+    render(<Harness onTransformChange={(transform) => calls.push(transform)} />)
+    expect(calls).toEqual([])
+
+    fireEvent.click(screen.getByTestId('zoom-in'))
+    expect(calls.at(-1)?.scale).toBeCloseTo(1.25, 5)
+
+    fireEvent.doubleClick(screen.getByTestId('viewport'))
+    expect(calls.at(-1)).toEqual({ scale: 1, x: 0, y: 0 })
+  })
+
+  it('uses the latest callback after a rerender', () => {
+    const first = vi.fn()
+    const second = vi.fn()
+    const { rerender } = render(<Harness onTransformChange={first} />)
+    fireEvent.click(screen.getByTestId('zoom-in'))
+    expect(first).toHaveBeenCalledTimes(1)
+
+    rerender(<Harness onTransformChange={second} />)
+    fireEvent.click(screen.getByTestId('zoom-out'))
+    expect(first).toHaveBeenCalledTimes(1)
+    expect(second).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not report a no-op reset', () => {
+    const onTransformChange = vi.fn()
+    render(<Harness onTransformChange={onTransformChange} />)
+    fireEvent.click(screen.getByTestId('reset'))
+    expect(onTransformChange).not.toHaveBeenCalled()
   })
 })
 

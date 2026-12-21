@@ -99,6 +99,10 @@ import { useCardVim } from './cardVim/useCardVim.js'
 import { CHAT_CARD_VIM_SURFACE_KEYMAP } from '../../services/vim/vimSurfaceKeymaps.js'
 import { LinkHintsOverlay } from '../markdown/linkHints/LinkHintsOverlay.js'
 import { useMarkdownLinkHintsHost } from '../markdown/linkHints/useMarkdownLinkHintsHost.js'
+import {
+  MermaidOverlayAutoFocusProvider,
+  MermaidViewStateScope,
+} from '../markdown/mermaidViewStateContext.js'
 import { PermissionCard } from './PermissionCard.js'
 import { ElicitationCard } from './ElicitationCard.js'
 import { RecoveryBar } from './RecoveryBar.js'
@@ -360,6 +364,24 @@ export function ChatBody({
   )
 }
 
+function useMermaidViewState(sessionId: string) {
+  const group = useEditorGroup()
+  const activeEditorId = group?.activeEditor?.id
+  // Reading state belongs to this editor presentation, not just the session:
+  // two split groups showing the same session have different viewports and
+  // must not share an expanded modal.
+  const presentationKey =
+    group === null || activeEditorId === undefined ? undefined : `${group.id}:${activeEditorId}`
+  const store = useMemo(
+    () =>
+      presentationKey === undefined
+        ? undefined
+        : AcpChatViewStateCache.mermaidViewState(sessionId, presentationKey),
+    [presentationKey, sessionId],
+  )
+  return { store, presentationKey }
+}
+
 function ChatSessionBody({
   session,
   autoFocus,
@@ -373,6 +395,7 @@ function ChatSessionBody({
   const history = useService(IAcpSessionHistoryService)
   // Null outside an editor group — only the editor host restores focus.
   const group = useEditorGroup()
+  const { store: mermaidStore } = useMermaidViewState(session.id)
   const timeline = useObservable(session.timeline)
   // The sticky bar pins the first user-authored message; until one exists the
   // session is "blank" and the cwd pill docks above the prompt input instead (it
@@ -389,6 +412,12 @@ function ChatSessionBody({
   const stickyUserBarRef = useRef<HTMLUListElement | null>(null)
   const handleRef = useRef<WidgetHandle>(createNoopHandle())
   const widgetRef = useRef<AcpChatWidget | null>(null)
+  // Set by the mount-restore effect when the frozen promptAutoFocus was
+  // suppressed only by a cached expanded viewer that never actually mounted.
+  // Driving PromptInput through its own effect (rather than an imperative
+  // focus call) keeps the focus alive across StrictMode's effect rehearsal.
+  // Scoped to the session so an in-place session swap does not inherit it.
+  const [promptFocusFallbackSession, setPromptFocusFallbackSession] = useState<string | null>(null)
   // Focus decisions this chat makes once per mount, re-pointed during render when
   // the session changes (EditorGroupView reuses this component across session tabs
   // — `<Component input={active} />` has no key) so both flags belong to the
@@ -413,6 +442,7 @@ function ChatSessionBody({
         // editor motion. Enter/Escape from the strip focuses the prompt via the
         // editor input's own focus().
         !isEditorActivationPreservingFocus(group) &&
+        mermaidStore?.hasExpandedView() !== true &&
         (AcpChatViewStateCache.loadFocusSurface(session.id) ?? 'prompt') !== 'timeline',
       restored: false,
     }
@@ -607,6 +637,9 @@ function ChatSessionBody({
     // restoring the timeline here would steal it back and break the next h/l.
     // Enter/Escape from the strip reaches focusSession() once the widget exists.
     if (isEditorActivationPreservingFocus(group)) return
+    // A restored expanded Mermaid viewer owns the keyboard once it is actually
+    // on screen; focusing the prompt/timeline here would fight its focus trap.
+    if (mermaidStore?.hasMountedExpandedView() === true) return
     // Only a host that owns keyboard focus for this chat restores it: the
     // session editor (autoFocus / readOnly) does, a read-only foreign one does
     // not.
@@ -617,9 +650,17 @@ function ChatSessionBody({
     // Re-read the surface: an explicit "focus the input" recorded while this chat
     // was mounting must win over the surface remembered from last time.
     const surface = AcpChatViewStateCache.loadFocusSurface(session.id) ?? 'prompt'
-    if (readOnly !== true && surface !== 'timeline') return
-    handleRef.current.focusTimeline()
-  }, [session.id, autoFocus, readOnly, group, replaying])
+    if (readOnly === true || surface === 'timeline') {
+      handleRef.current.focusTimeline()
+      return
+    }
+    // PromptInput's own mount autoFocus handles the normal path, but it is
+    // suppressed when the cache expects an expanded Mermaid viewer. If that
+    // viewer never actually mounted (stale/trimmed content), claim the input
+    // here instead of leaving focus on the group body.
+    if (state.promptAutoFocus) return
+    setPromptFocusFallbackSession(session.id)
+  }, [session.id, autoFocus, readOnly, group, mermaidStore, replaying])
 
   const chatClassName = hasTimelineContent
     ? styles['chat']
@@ -669,19 +710,21 @@ function ChatSessionBody({
             onFocusSlot={(key) => handleRef.current.setFocusedKey(key)}
             planBridge={planBridge}
           />
-          <ChatScroll
-            key={session.id}
-            session={session}
-            handleRef={handleRef}
-            focusBridge={focusBridge}
-            collapseBridge={collapseBridge}
-            planBridge={planBridge}
-            scrollContainerRef={scrollContainerRef}
-            stickyUserBarRef={stickyUserBarRef}
-            onFindVisibleChange={handleFindVisibleChange}
-            readOnly={readOnly ?? false}
-            isSideTask={isSideTask}
-          />
+          <MermaidOverlayAutoFocusProvider value={!isEditorActivationPreservingFocus(group)}>
+            <ChatScroll
+              key={session.id}
+              session={session}
+              handleRef={handleRef}
+              focusBridge={focusBridge}
+              collapseBridge={collapseBridge}
+              planBridge={planBridge}
+              scrollContainerRef={scrollContainerRef}
+              stickyUserBarRef={stickyUserBarRef}
+              onFindVisibleChange={handleFindVisibleChange}
+              readOnly={readOnly ?? false}
+              isSideTask={isSideTask}
+            />
+          </MermaidOverlayAutoFocusProvider>
           {readOnly ? (
             <ReadOnlyChatFooter session={session} />
           ) : (
@@ -700,7 +743,11 @@ function ChatSessionBody({
                 // session was on the timeline — the restore effect above hands focus
                 // to the timeline instead, and a mount auto-focus would fight it.
                 {...(autoFocus !== undefined
-                  ? { autoFocus: mountFocusRef.current?.promptAutoFocus === true }
+                  ? {
+                      autoFocus:
+                        mountFocusRef.current?.promptAutoFocus === true ||
+                        promptFocusFallbackSession === session.id,
+                    }
                   : {})}
                 // The cwd pill docks above the input only while the session has
                 // no first user message to pin; once the sticky bar exists it
@@ -754,6 +801,7 @@ function ChatScroll({
   readOnly: boolean
   isSideTask: boolean
 }) {
+  const { store: mermaidStore, presentationKey } = useMermaidViewState(session.id)
   const timeline = useObservable(session.timeline)
   const status = useObservable(session.status)
   const isRunning = status === 'running'
@@ -2639,20 +2687,25 @@ function ChatScroll({
                     transform: `translateY(${vi.start}px)`,
                   }}
                 >
-                  <TimelineSlot
-                    slotKey={key}
-                    item={item}
-                    session={session}
-                    sessionRunning={slotRunning}
-                    activitySuppressed={slotActivitySuppressed}
-                    isFocused={key === focusedKey}
-                    focusedKey={focusedKey}
-                    {...bookmarkProp(bookmarkedSlots, key)}
-                    {...exploreResultPropsFor(exploreResultLinks, item)}
-                    collapsed={resolveCollapsed(key, item, collapse)}
-                    collapse={collapse}
-                    onToggleCollapse={handleToggleCollapse}
-                  />
+                  <MermaidViewStateScope
+                    store={mermaidStore}
+                    segment={`view:${presentationKey ?? 'none'}:slot:${key}`}
+                  >
+                    <TimelineSlot
+                      slotKey={key}
+                      item={item}
+                      session={session}
+                      sessionRunning={slotRunning}
+                      activitySuppressed={slotActivitySuppressed}
+                      isFocused={key === focusedKey}
+                      focusedKey={focusedKey}
+                      {...bookmarkProp(bookmarkedSlots, key)}
+                      {...exploreResultPropsFor(exploreResultLinks, item)}
+                      collapsed={resolveCollapsed(key, item, collapse)}
+                      collapse={collapse}
+                      onToggleCollapse={handleToggleCollapse}
+                    />
+                  </MermaidViewStateScope>
                 </div>
               )
             })}
@@ -2667,21 +2720,26 @@ function ChatScroll({
               const slotRunning = isRunning && item.kind === 'message' && item.message.streaming
               const slotActivitySuppressed = awaitingDecision && item.kind === 'toolCall'
               return (
-                <TimelineSlot
+                <MermaidViewStateScope
                   key={key}
-                  slotKey={key}
-                  item={item}
-                  session={session}
-                  sessionRunning={slotRunning}
-                  activitySuppressed={slotActivitySuppressed}
-                  isFocused={key === focusedKey}
-                  focusedKey={focusedKey}
-                  {...bookmarkProp(bookmarkedSlots, key)}
-                  {...exploreResultPropsFor(exploreResultLinks, item)}
-                  collapsed={resolveCollapsed(key, item, collapse)}
-                  collapse={collapse}
-                  onToggleCollapse={handleToggleCollapse}
-                />
+                  store={mermaidStore}
+                  segment={`view:${presentationKey ?? 'none'}:slot:${key}`}
+                >
+                  <TimelineSlot
+                    slotKey={key}
+                    item={item}
+                    session={session}
+                    sessionRunning={slotRunning}
+                    activitySuppressed={slotActivitySuppressed}
+                    isFocused={key === focusedKey}
+                    focusedKey={focusedKey}
+                    {...bookmarkProp(bookmarkedSlots, key)}
+                    {...exploreResultPropsFor(exploreResultLinks, item)}
+                    collapsed={resolveCollapsed(key, item, collapse)}
+                    collapse={collapse}
+                    onToggleCollapse={handleToggleCollapse}
+                  />
+                </MermaidViewStateScope>
               )
             })}
           </ol>

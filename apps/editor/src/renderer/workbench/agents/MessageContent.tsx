@@ -50,6 +50,7 @@ import {
   matchMarkdownLinkAt,
 } from '../../services/acp/markdownRenderer.js'
 import { FileLinkContext, MarkdownView } from '../markdown/MarkdownView.js'
+import { MermaidViewStateScope } from '../markdown/mermaidViewStateContext.js'
 import { fileUriLinkTarget } from '../markdown/markdownLinkResolve.js'
 import { useMarkdownFileLink } from '../markdown/useMarkdownFileLink.js'
 import { useMarkdownLinkDetailsSurface } from '../markdown/useMarkdownLinkDetails.js'
@@ -129,20 +130,21 @@ export const MessageContent = memo(function MessageContent({
   const groups = useMemo(() => groupBlocks(blocks), [blocks])
   return (
     <div className={styles['messageBody']}>
-      {groups.map((g, i) =>
-        g.type === 'text-run' ? (
-          <TextRunSegments
-            key={i}
-            text={g.text}
-            streaming={streaming ?? false}
-            plain={variant === 'plain'}
-          />
-        ) : g.type === 'image-row' ? (
-          <ImageRow key={i} images={g.images} />
-        ) : (
-          <BlockNode key={i} block={g.block} />
-        ),
-      )}
+      {groups.map((g, i) => (
+        <MermaidViewStateScope key={i} segment={`group:${i}`}>
+          {g.type === 'text-run' ? (
+            <TextRunSegments
+              text={g.text}
+              streaming={streaming ?? false}
+              plain={variant === 'plain'}
+            />
+          ) : g.type === 'image-row' ? (
+            <ImageRow images={g.images} />
+          ) : (
+            <BlockNode block={g.block} />
+          )}
+        </MermaidViewStateScope>
+      ))}
     </div>
   )
 })
@@ -159,15 +161,17 @@ function TextRunSegments({
   const segments = useMemo(() => parseCommandWrappers(text), [text])
   return (
     <>
-      {segments.map((seg, i) =>
-        seg.type === 'command' ? (
-          <CommandInvocationBadge key={i} invocation={seg.invocation} />
-        ) : plain ? (
-          <PlainTextBlock key={i} text={seg.text} />
-        ) : (
-          <MarkdownBlock key={i} text={seg.text} streaming={streaming} />
-        ),
-      )}
+      {segments.map((seg, i) => (
+        <MermaidViewStateScope key={i} segment={`segment:${i}`}>
+          {seg.type === 'command' ? (
+            <CommandInvocationBadge invocation={seg.invocation} />
+          ) : plain ? (
+            <PlainTextBlock text={seg.text} />
+          ) : (
+            <MarkdownBlock text={seg.text} streaming={streaming} />
+          )}
+        </MermaidViewStateScope>
+      ))}
     </>
   )
 }

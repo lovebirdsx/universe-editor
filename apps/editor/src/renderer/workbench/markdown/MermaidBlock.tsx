@@ -9,7 +9,7 @@
  *  SVG is ready (so its zoom state unmounts with a streaming/failed block).
  *--------------------------------------------------------------------------------------------*/
 
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { IThemeService, isDark as isDarkScheme } from '@universe-editor/platform'
 import {
   MermaidLoader,
@@ -18,10 +18,16 @@ import {
   type MermaidSubgraphInfo,
   type MermaidSubgraphView,
 } from '@universe-editor/mermaid-runtime'
+import { IDENTITY_ZOOM, isIdentityZoom, type ZoomTransform } from '@universe-editor/workbench-ui'
 import { CodeBlock } from '../agents/CodeBlock.js'
 import { useService } from '../useService.js'
 import { MermaidDiagram } from './MermaidDiagram.js'
 import { useMarkdownStreaming } from './markdownStreamingContext.js'
+import {
+  mermaidViewStateKey,
+  useMermaidOverlayAutoFocus,
+  useMermaidViewStateScope,
+} from './mermaidViewStateContext.js'
 import { extractMermaidSymbolLabels } from './mermaidLinks.js'
 import type { MermaidLinkActions } from './useMermaidDocLinks.js'
 import type { OpenMarkdownSymbol } from './useMarkdownSymbolLink.js'
@@ -66,6 +72,13 @@ export function MermaidBlock({
 }) {
   const isDark = useIsDarkTheme()
   const streaming = useMarkdownStreaming()
+  const scope = useMermaidViewStateScope()
+  const [persistence] = useState(() => {
+    if (scope === null) return undefined
+    const key = mermaidViewStateKey(scope.path)
+    return { store: scope.store, key, snapshot: scope.store.read(key, code) }
+  })
+  const restored = persistence?.snapshot
   const [rendered, setRendered] = useState<{
     readonly svg: string
     readonly subgraphs: readonly MermaidSubgraphInfo[]
@@ -74,7 +87,26 @@ export function MermaidBlock({
   const [overrideState, setOverrideState] = useState<{
     readonly source: string
     readonly views: ReadonlyMap<string, MermaidSubgraphView>
-  }>(() => ({ source: code, views: EMPTY_SUBGRAPH_OVERRIDES }))
+  }>(() => ({
+    source: code,
+    views:
+      restored === undefined
+        ? EMPTY_SUBGRAPH_OVERRIDES
+        : new Map(restored.subgraphs.map(({ id, view }) => [id, view])),
+  }))
+  const overrideStateRef = useRef(overrideState)
+  overrideStateRef.current = overrideState
+  const inlineTransformRef = useRef<ZoomTransform>(restored?.inline ?? IDENTITY_ZOOM)
+  const overlayInitialTransformRef = useRef<ZoomTransform>(restored?.overlay ?? IDENTITY_ZOOM)
+  const overlayTransformRef = useRef<ZoomTransform | undefined>(
+    restored?.expanded === true ? (restored.overlay ?? IDENTITY_ZOOM) : undefined,
+  )
+  const [expanded, setExpanded] = useState(() => restored?.expanded ?? false)
+  const expandedRef = useRef(expanded)
+  expandedRef.current = expanded
+  const [overlayRestored, setOverlayRestored] = useState(() => restored?.expanded === true)
+  const autoFocusRestoredOverlay = useMermaidOverlayAutoFocus()
+  const codeRef = useRef(code)
   const overrides = overrideState.source === code ? overrideState.views : EMPTY_SUBGRAPH_OVERRIDES
   const effectiveCode = useMemo(
     () => (overrides.size === 0 ? code : applyMermaidSubgraphOverrides(code, overrides)),
@@ -98,14 +130,85 @@ export function MermaidBlock({
           }),
     }
   }, [linksEnabled, openFileLink, openSymbolLink])
+  const currentOverrides = (): ReadonlyMap<string, MermaidSubgraphView> =>
+    overrideStateRef.current.source === code
+      ? overrideStateRef.current.views
+      : EMPTY_SUBGRAPH_OVERRIDES
+
+  const writeViewState = (
+    withOverrides: ReadonlyMap<string, MermaidSubgraphView> = currentOverrides(),
+    expandedValue: boolean = expandedRef.current,
+    overlayValue: ZoomTransform | undefined = expandedValue
+      ? overlayTransformRef.current
+      : undefined,
+  ): void => {
+    if (persistence === undefined) return
+    const snapshot = {
+      source: code,
+      inline: inlineTransformRef.current,
+      expanded: expandedValue,
+      ...(expandedValue && overlayValue !== undefined ? { overlay: overlayValue } : {}),
+      subgraphs: Array.from(withOverrides, ([id, view]) => ({ id, view })),
+    }
+    if (!snapshot.expanded && snapshot.subgraphs.length === 0 && isIdentityZoom(snapshot.inline)) {
+      persistence.store.delete(persistence.key)
+      return
+    }
+    persistence.store.write(persistence.key, snapshot)
+  }
+
   const toggleSubgraph = (id: string, view: MermaidSubgraphView): void => {
     if (onSubgraphToggle?.(id, view) === true) return
-    setOverrideState((prev) => {
-      const views = new Map(prev.source === code ? prev.views : EMPTY_SUBGRAPH_OVERRIDES)
-      views.set(id, view)
-      return { source: code, views }
-    })
+    const views = new Map(currentOverrides())
+    views.set(id, view)
+    const next = { source: code, views }
+    overrideStateRef.current = next
+    setOverrideState(next)
+    writeViewState(views)
   }
+
+  const onInlineTransformChange = (transform: ZoomTransform): void => {
+    inlineTransformRef.current = transform
+    writeViewState()
+  }
+
+  const onOverlayTransformChange = (transform: ZoomTransform): void => {
+    if (!expandedRef.current) return
+    overlayTransformRef.current = transform
+    writeViewState()
+  }
+
+  const onExpand = (): void => {
+    overlayInitialTransformRef.current = IDENTITY_ZOOM
+    overlayTransformRef.current = IDENTITY_ZOOM
+    expandedRef.current = true
+    setOverlayRestored(false)
+    setExpanded(true)
+    writeViewState(currentOverrides(), true, IDENTITY_ZOOM)
+  }
+
+  const onClose = (): void => {
+    expandedRef.current = false
+    overlayTransformRef.current = undefined
+    overlayInitialTransformRef.current = IDENTITY_ZOOM
+    setOverlayRestored(false)
+    setExpanded(false)
+    writeViewState(currentOverrides(), false, undefined)
+  }
+
+  useEffect(() => {
+    if (codeRef.current === code) return
+    codeRef.current = code
+    // Invalidate a snapshot saved for the previous source without touching the
+    // transform the user is currently looking at; the next user action writes
+    // the new source explicitly.
+    persistence?.store.read(persistence.key, code)
+  }, [code, persistence])
+
+  useLayoutEffect(() => {
+    if (!expanded || streaming || failed || rendered === null) return
+    return persistence?.store.markExpandedMounted()
+  }, [expanded, failed, persistence, rendered, streaming])
 
   useEffect(() => {
     // Parsing and laying out a diagram per frame is the most expensive thing a
@@ -145,6 +248,15 @@ export function MermaidBlock({
       links={links}
       subgraphs={rendered.subgraphs}
       onSubgraphToggle={toggleSubgraph}
+      expanded={expanded}
+      onExpand={onExpand}
+      onClose={onClose}
+      initialTransform={inlineTransformRef.current}
+      onTransformChange={onInlineTransformChange}
+      overlayInitialTransform={overlayInitialTransformRef.current}
+      onOverlayTransformChange={onOverlayTransformChange}
+      overlayAutoFocus={!overlayRestored || autoFocusRestoredOverlay}
+      overlayRestored={overlayRestored}
       {...(line !== undefined ? { line } : {})}
     />
   )

@@ -13,6 +13,8 @@
  *  instance renders, before the outgoing instance's unmount flush runs.
  *--------------------------------------------------------------------------------------------*/
 
+import { MermaidViewStateRegistry, type MermaidViewStateStore } from './acpMermaidViewState.js'
+
 export type CollapseMode = 'default' | 'collapsed' | 'expanded' | 'hideThinking' | 'onlyMessage'
 
 export interface AcpChatCollapseState {
@@ -132,6 +134,7 @@ function lruSet<K, V>(map: Map<K, V>, key: K, value: V): void {
 class AcpChatViewStateCacheImpl {
   private readonly _map = new Map<string, AcpChatViewState>()
   private readonly _focusSurfaces = new Map<string, AcpFocusSurface>()
+  private readonly _mermaidViews = new MermaidViewStateRegistry()
   private _persister: AcpChatScrollPersister | undefined
   /** Resolves once the attached persister's first load lands (or immediately when none is attached). */
   private _hydration: Promise<void> = Promise.resolve()
@@ -199,14 +202,26 @@ class AcpChatViewStateCacheImpl {
     lruSet(this._focusSurfaces, sessionId, surface)
   }
 
+  /**
+   * Mermaid state is kept per editor presentation as well as session: the same
+   * session can be open in two split groups with different viewport sizes, and
+   * reopening an expanded modal in the other view would be wrong. The handle
+   * stops writing once the session closes or its entry is evicted.
+   */
+  mermaidViewState(sessionId: string, presentationKey: string): MermaidViewStateStore {
+    return this._mermaidViews.getStore(sessionId, presentationKey)
+  }
+
   clear(sessionId: string): void {
     this._map.delete(sessionId)
     this._focusSurfaces.delete(sessionId)
+    this._mermaidViews.clearSession(sessionId)
   }
 
   _resetForTests(): void {
     this._map.clear()
     this._focusSurfaces.clear()
+    this._mermaidViews._resetForTests()
     this._persister = undefined
     this._hydration = Promise.resolve()
   }

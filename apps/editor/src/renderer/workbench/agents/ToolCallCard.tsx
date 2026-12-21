@@ -36,6 +36,7 @@ import { AcpSessionOutlineRegistry } from '../../services/acp/session/acpSession
 import { stripCodeFence } from '../../services/acp/session/acpSessionContent.js'
 import { DiffEditorInput } from '../../services/editor/DiffEditorInput.js'
 import { useMarkdownFileLink } from '../markdown/useMarkdownFileLink.js'
+import { MermaidViewStateScope } from '../markdown/mermaidViewStateContext.js'
 import { previewLanguageForResource } from '../../services/resourcePreview/resourcePreviewSupport.js'
 import {
   openResourceForRead,
@@ -306,7 +307,9 @@ export const ToolCallCard = memo(function ToolCallCard({
               {outputJson !== undefined ? (
                 <CodeBlock code={outputJson} lang="json" onOpenFilePath={openFilePath} />
               ) : (
-                <MessageContent blocks={call.blocks} />
+                <MermaidViewStateScope segment="mcp-output">
+                  <MessageContent blocks={call.blocks} />
+                </MermaidViewStateScope>
               )}
             </ToolCallSection>
           )}
@@ -336,7 +339,9 @@ export const ToolCallCard = memo(function ToolCallCard({
       {commandDetail}
       {showRequest && (
         <div className={styles['toolCallBody']} data-testid="acp-subagent-request">
-          <MessageContent blocks={requestBlocks} />
+          <MermaidViewStateScope segment="request">
+            <MessageContent blocks={requestBlocks} />
+          </MermaidViewStateScope>
         </div>
       )}
       {keepPlanning
@@ -350,7 +355,9 @@ export const ToolCallCard = memo(function ToolCallCard({
           )
         : call.blocks.length > 0 && (
             <div className={styles['toolCallBody']}>
-              <MessageContent blocks={call.blocks} />
+              <MermaidViewStateScope segment="output">
+                <MessageContent blocks={call.blocks} />
+              </MermaidViewStateScope>
             </div>
           )}
     </>
@@ -369,48 +376,54 @@ export const ToolCallCard = memo(function ToolCallCard({
         // Standalone (ToolCallList) usage has no shared collapse/focus store —
         // children render bare, without sticky keys or focus rings.
         if (!subtreeCollapse) {
-          if (c.kind === 'message') return <SubMessage key={c.id} message={c.message} />
-          return <ToolCallCard key={c.id} call={c.call} session={session} />
+          return (
+            <MermaidViewStateScope key={c.id} segment={`child:${c.id}`}>
+              {c.kind === 'message' ? (
+                <SubMessage message={c.message} />
+              ) : (
+                <ToolCallCard call={c.call} session={session} />
+              )}
+            </MermaidViewStateScope>
+          )
         }
         const childKey = buildStickyKey(subtreeCollapse.stickyKey, c)
         const childFocused = subtreeCollapse.focusedKey === childKey
         const childDepth = subtreeCollapse.depth + 1
-        if (c.kind === 'message') {
-          return (
-            <SubMessage
-              key={c.id}
-              message={c.message}
-              stickyKey={childKey}
-              focused={childFocused}
-              collapsed={resolveCollapsed(childKey, c, subtreeCollapse.collapse)}
-              onToggleCollapse={() => subtreeCollapse.toggle(childKey)}
-              depth={childDepth}
-            />
-          )
-        }
         return (
-          <ToolCallCard
-            key={c.id}
-            call={c.call}
-            session={session}
-            collapsed={resolveCollapsed(childKey, c, subtreeCollapse.collapse)}
-            onToggleCollapse={() => subtreeCollapse.toggle(childKey)}
-            subtreeCollapse={{
-              stickyKey: childKey,
-              depth: childDepth,
-              collapse: subtreeCollapse.collapse,
-              toggle: subtreeCollapse.toggle,
-              ...(subtreeCollapse.focusedKey !== undefined
-                ? { focusedKey: subtreeCollapse.focusedKey }
-                : {}),
-              ...(subtreeCollapse.activitySuppressed !== undefined
-                ? { activitySuppressed: subtreeCollapse.activitySuppressed }
-                : {}),
-            }}
-            dataStickyKey={childKey}
-            dataStickyDepth={childDepth}
-            {...(childFocused ? { extraClassName: styles['timelineSlotFocused'] ?? '' } : {})}
-          />
+          <MermaidViewStateScope key={c.id} segment={`child:${c.id}`}>
+            {c.kind === 'message' ? (
+              <SubMessage
+                message={c.message}
+                stickyKey={childKey}
+                focused={childFocused}
+                collapsed={resolveCollapsed(childKey, c, subtreeCollapse.collapse)}
+                onToggleCollapse={() => subtreeCollapse.toggle(childKey)}
+                depth={childDepth}
+              />
+            ) : (
+              <ToolCallCard
+                call={c.call}
+                session={session}
+                collapsed={resolveCollapsed(childKey, c, subtreeCollapse.collapse)}
+                onToggleCollapse={() => subtreeCollapse.toggle(childKey)}
+                subtreeCollapse={{
+                  stickyKey: childKey,
+                  depth: childDepth,
+                  collapse: subtreeCollapse.collapse,
+                  toggle: subtreeCollapse.toggle,
+                  ...(subtreeCollapse.focusedKey !== undefined
+                    ? { focusedKey: subtreeCollapse.focusedKey }
+                    : {}),
+                  ...(subtreeCollapse.activitySuppressed !== undefined
+                    ? { activitySuppressed: subtreeCollapse.activitySuppressed }
+                    : {}),
+                }}
+                dataStickyKey={childKey}
+                dataStickyDepth={childDepth}
+                {...(childFocused ? { extraClassName: styles['timelineSlotFocused'] ?? '' } : {})}
+              />
+            )}
+          </MermaidViewStateScope>
         )
       })}
     </ul>

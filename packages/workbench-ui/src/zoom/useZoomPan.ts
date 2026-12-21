@@ -6,7 +6,7 @@
  *  preventDefault() would not stop page/pinch zoom.
  *--------------------------------------------------------------------------------------------*/
 
-import { useCallback, useEffect, useState, type RefObject } from 'react'
+import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 import { isInteractiveElement } from '../dom/domRealm.js'
 import {
   anchoredZoom,
@@ -38,6 +38,12 @@ export interface UseZoomPanOptions {
    * zoom/pan survives the round trip; later changes are ignored.
    */
   readonly initialTransform?: ZoomTransform | undefined
+  /**
+   * Called synchronously from every user gesture once the transform is known.
+   * Hosts that save state across unmount must not wait for a render effect: a
+   * drag can be followed by a tab switch before the effect would run.
+   */
+  readonly onTransformChange?: ((transform: ZoomTransform) => void) | undefined
 }
 
 export interface UseZoomPanResult {
@@ -77,8 +83,26 @@ export function useZoomPan({
   maxScale = DEFAULT_MAX_ZOOM,
   wheelSensitivity = DEFAULT_WHEEL_ZOOM_SENSITIVITY,
   initialTransform,
+  onTransformChange,
 }: UseZoomPanOptions): UseZoomPanResult {
-  const [transform, setTransform] = useState<ZoomTransform>(() => initialTransform ?? IDENTITY_ZOOM)
+  const [transform, setTransformState] = useState<ZoomTransform>(
+    () => initialTransform ?? IDENTITY_ZOOM,
+  )
+  const transformRef = useRef(transform)
+  const onTransformChangeRef = useRef(onTransformChange)
+  onTransformChangeRef.current = onTransformChange
+
+  const commitTransform = useCallback(
+    (update: ZoomTransform | ((prev: ZoomTransform) => ZoomTransform)): void => {
+      const prev = transformRef.current
+      const next = typeof update === 'function' ? update(prev) : update
+      if (next === prev) return
+      transformRef.current = next
+      setTransformState(next)
+      onTransformChangeRef.current?.(next)
+    },
+    [],
+  )
 
   useEffect(() => {
     const viewport = viewportRef.current
@@ -92,7 +116,7 @@ export function useZoomPan({
       const rect = content.getBoundingClientRect()
       const qx = clientX - (rect.left + rect.width / 2)
       const qy = clientY - (rect.top + rect.height / 2)
-      setTransform((prev) => {
+      commitTransform((prev) => {
         const nextScale = clampZoom(prev.scale * factor, minScale, maxScale)
         return anchoredZoom(prev, nextScale, qx, qy)
       })
@@ -144,7 +168,7 @@ export function useZoomPan({
       active.lastX = e.clientX
       active.lastY = e.clientY
       e.preventDefault()
-      setTransform((prev) => ({ ...prev, x: prev.x + dx, y: prev.y + dy }))
+      commitTransform((prev) => ({ ...prev, x: prev.x + dx, y: prev.y + dy }))
     }
 
     const onPointerEnd = (e: PointerEvent): void => {
@@ -153,7 +177,7 @@ export function useZoomPan({
 
     const onDoubleClick = (e: MouseEvent): void => {
       e.preventDefault()
-      setTransform(IDENTITY_ZOOM)
+      commitTransform(IDENTITY_ZOOM)
     }
 
     const onDragStart = (e: DragEvent): void => {
@@ -176,7 +200,7 @@ export function useZoomPan({
       ownerDocument.removeEventListener('pointerup', onPointerEnd)
       ownerDocument.removeEventListener('pointercancel', onPointerEnd)
     }
-  }, [contentRef, maxScale, minScale, viewportRef, wheelSensitivity, wheelZoom])
+  }, [commitTransform, contentRef, maxScale, minScale, viewportRef, wheelSensitivity, wheelZoom])
 
   const zoomBy = useCallback(
     (factor: number): void => {
@@ -189,12 +213,12 @@ export function useZoomPan({
         viewportRect.left + viewportRect.width / 2 - (contentRect.left + contentRect.width / 2)
       const qy =
         viewportRect.top + viewportRect.height / 2 - (contentRect.top + contentRect.height / 2)
-      setTransform((prev) => {
+      commitTransform((prev) => {
         const nextScale = clampZoom(prev.scale * factor, minScale, maxScale)
         return anchoredZoom(prev, nextScale, qx, qy)
       })
     },
-    [contentRef, maxScale, minScale, viewportRef],
+    [commitTransform, contentRef, maxScale, minScale, viewportRef],
   )
 
   const zoomTo = useCallback(
@@ -210,21 +234,24 @@ export function useZoomPan({
         viewportRect.left + viewportRect.width / 2 - (contentRect.left + contentRect.width / 2)
       const qy =
         viewportRect.top + viewportRect.height / 2 - (contentRect.top + contentRect.height / 2)
-      setTransform((prev) => {
+      commitTransform((prev) => {
         const nextScale = clampZoom(scale, minScale, maxScale)
         if (options?.resetPan === true) return { scale: nextScale, x: 0, y: 0 }
         return anchoredZoom(prev, nextScale, qx, qy)
       })
     },
-    [contentRef, maxScale, minScale, viewportRef],
+    [commitTransform, contentRef, maxScale, minScale, viewportRef],
   )
 
-  const reset = useCallback((): void => setTransform(IDENTITY_ZOOM), [])
+  const reset = useCallback((): void => commitTransform(IDENTITY_ZOOM), [commitTransform])
   const zoomIn = useCallback((): void => zoomBy(ZOOM_IN_FACTOR), [zoomBy])
   const zoomOut = useCallback((): void => zoomBy(ZOOM_OUT_FACTOR), [zoomBy])
-  const panBy = useCallback((dx: number, dy: number): void => {
-    setTransform((prev) => ({ ...prev, x: prev.x + dx, y: prev.y + dy }))
-  }, [])
+  const panBy = useCallback(
+    (dx: number, dy: number): void => {
+      commitTransform((prev) => ({ ...prev, x: prev.x + dx, y: prev.y + dy }))
+    },
+    [commitTransform],
+  )
 
   return {
     transform,

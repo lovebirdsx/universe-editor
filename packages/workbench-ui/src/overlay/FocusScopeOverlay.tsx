@@ -36,6 +36,8 @@ export interface FocusScopeOverlayProps {
   shouldRestoreFocus?: (() => boolean) | undefined
   /** Focus this element instead of letting React Aria pick the first tabbable. */
   initialFocusRef?: RefObject<HTMLElement | null> | undefined
+  /** False leaves focus where it was on open (e.g. restored modal under preserve-focus). */
+  autoFocus?: boolean | undefined
   children: ReactNode
 }
 
@@ -45,6 +47,7 @@ export function FocusScopeOverlay({
   targetDocument,
   shouldRestoreFocus,
   initialFocusRef,
+  autoFocus = true,
   children,
 }: FocusScopeOverlayProps) {
   const doc = useOwnerDocument(targetDocument)
@@ -62,15 +65,19 @@ export function FocusScopeOverlay({
   })
 
   useLayoutEffect(() => {
-    if (!visible || initialFocusRef === undefined) return
+    if (!visible || !autoFocus || initialFocusRef === undefined) return
     initialFocusRef.current?.focus({ preventScroll: true })
-  }, [visible, initialFocusRef])
+  }, [visible, autoFocus, initialFocusRef])
 
   useDocumentEscape(visible, onEscape, doc)
 
   if (!visible) return null
   return (
-    <FocusScope contain restoreFocus={!ownsRestore} autoFocus={initialFocusRef === undefined}>
+    <FocusScope
+      contain
+      restoreFocus={!ownsRestore}
+      autoFocus={autoFocus && initialFocusRef === undefined}
+    >
       {children}
     </FocusScope>
   )

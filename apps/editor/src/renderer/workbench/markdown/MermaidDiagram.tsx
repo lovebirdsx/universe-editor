@@ -5,10 +5,10 @@
  *  expanded overlay for diagrams that need more room.
  *--------------------------------------------------------------------------------------------*/
 
-import { useRef, useState } from 'react'
+import { useRef } from 'react'
 import { localize } from '@universe-editor/platform'
 import type { MermaidSubgraphInfo, MermaidSubgraphView } from '@universe-editor/mermaid-runtime'
-import { useZoomPan } from '@universe-editor/workbench-ui'
+import { useZoomPan, type ZoomTransform } from '@universe-editor/workbench-ui'
 import { MermaidControls } from './MermaidControls.js'
 import { MermaidOverlay } from './MermaidOverlay.js'
 import { useMermaidMaxHeight } from './mermaidOptions.js'
@@ -24,6 +24,15 @@ export function MermaidDiagram({
   subgraphs,
   onSubgraphToggle,
   line,
+  expanded,
+  onExpand,
+  onClose,
+  initialTransform,
+  onTransformChange,
+  overlayInitialTransform,
+  onOverlayTransformChange,
+  overlayAutoFocus,
+  overlayRestored,
 }: {
   readonly svg: string
   readonly symbolLabels: ReadonlySet<string>
@@ -32,12 +41,26 @@ export function MermaidDiagram({
   readonly onSubgraphToggle: (id: string, view: MermaidSubgraphView) => void
   /** Source line of the fence, rendered as `data-line` for preview↔source mapping. */
   readonly line?: number
+  readonly expanded: boolean
+  readonly onExpand: () => void
+  readonly onClose: () => void
+  readonly initialTransform?: ZoomTransform | undefined
+  readonly onTransformChange?: ((transform: ZoomTransform) => void) | undefined
+  readonly overlayInitialTransform?: ZoomTransform | undefined
+  readonly onOverlayTransformChange?: ((transform: ZoomTransform) => void) | undefined
+  readonly overlayAutoFocus?: boolean | undefined
+  readonly overlayRestored?: boolean | undefined
 }) {
   const maxHeight = useMermaidMaxHeight()
   const viewportRef = useRef<HTMLDivElement | null>(null)
   const contentRef = useRef<HTMLDivElement | null>(null)
-  const zoom = useZoomPan({ viewportRef, contentRef, wheelZoom: 'modifier' })
-  const [expanded, setExpanded] = useState(false)
+  const zoom = useZoomPan({
+    viewportRef,
+    contentRef,
+    wheelZoom: 'modifier',
+    initialTransform,
+    onTransformChange,
+  })
   useMermaidSvgContent(contentRef, svg)
   const docLinks = useMermaidDocLinks({
     contentRef,
@@ -79,7 +102,7 @@ export function MermaidDiagram({
           }}
         />
       </div>
-      <MermaidControls variant="inline" zoom={zoom} onExpand={() => setExpanded(true)} />
+      <MermaidControls variant="inline" zoom={zoom} onExpand={onExpand} />
       {expanded ? (
         <MermaidOverlay
           svg={svg}
@@ -87,7 +110,15 @@ export function MermaidDiagram({
           links={links}
           subgraphs={subgraphs}
           onSubgraphToggle={onSubgraphToggle}
-          onClose={() => setExpanded(false)}
+          onClose={onClose}
+          {...(overlayAutoFocus !== undefined ? { autoFocus: overlayAutoFocus } : {})}
+          {...(overlayRestored === true ? { returnFocusRef: viewportRef } : {})}
+          {...(overlayInitialTransform !== undefined
+            ? { initialTransform: overlayInitialTransform }
+            : {})}
+          {...(onOverlayTransformChange !== undefined
+            ? { onTransformChange: onOverlayTransformChange }
+            : {})}
         />
       ) : null}
     </div>

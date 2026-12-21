@@ -72,6 +72,11 @@ import {
   MermaidSubgraphSourceToggleContext,
   type MermaidSubgraphSourceToggleHandler,
 } from './mermaidSubgraphSource.js'
+import {
+  MermaidViewStateScope,
+  mermaidViewStateKey,
+  useMermaidViewStateScope,
+} from './mermaidViewStateContext.js'
 import styles from './markdown.module.css'
 
 interface MarkdownViewProps {
@@ -292,7 +297,9 @@ export function MarkdownView({
                                 </MarkdownStreamingContext.Provider>
                               </>
                             ) : (
-                              nodes.map((node, i) => <MemoBlock key={i} node={node} />)
+                              nodes.map((node, i) => (
+                                <MemoBlock key={i} node={node} nodeIndex={i} />
+                              ))
                             )}
                           </div>
                         </MermaidSubgraphSourceToggleContext.Provider>
@@ -462,7 +469,7 @@ export const DocLinkContext = createContext<
   ((href: string, opts?: { target?: OpenTarget }) => void) | undefined
 >(undefined)
 
-function Block({ node }: { node: MdNode }): ReactNode {
+function Block({ node, nodeIndex }: { node: MdNode; nodeIndex?: number | undefined }): ReactNode {
   const mathOptions = useContext(MathOptionsContext)
   const lineAttr = node.line !== undefined ? { 'data-line': node.line } : {}
   switch (node.type) {
@@ -479,7 +486,7 @@ function Block({ node }: { node: MdNode }): ReactNode {
     }
     case 'code_fence': {
       const lang = node.lang?.toLowerCase()
-      if (lang === 'mermaid') return <MermaidFenceBlock node={node} />
+      if (lang === 'mermaid') return <MermaidFenceBlock node={node} nodeIndex={nodeIndex} />
       if (lang === 'math' && mathOptions.enabled) {
         return (
           <MathBlockNode
@@ -565,7 +572,7 @@ const SealedNodes = memo(function SealedNodes({ nodes }: { readonly nodes: reado
   return (
     <>
       {nodes.map((node, i) => (
-        <MemoBlock key={i} node={node} />
+        <MemoBlock key={i} node={node} nodeIndex={i} />
       ))}
     </>
   )
@@ -580,7 +587,7 @@ function TailNodes({ nodes, from }: { readonly nodes: readonly MdNode[]; from: n
   return (
     <>
       {nodes.slice(from).map((node, i) => (
-        <MemoBlock key={from + i} node={node} />
+        <MemoBlock key={from + i} node={node} nodeIndex={from + i} />
       ))}
     </>
   )
@@ -610,26 +617,39 @@ function CodeFenceBlock({ node }: { node: Extract<MdNode, { type: 'code_fence' }
  * is fed through context here (rather than importing FileLinkContext itself) to
  * keep the markdown renderer free of a circular import.
  */
-function MermaidFenceBlock({ node }: { node: Extract<MdNode, { type: 'code_fence' }> }): ReactNode {
+function MermaidFenceBlock({
+  node,
+  nodeIndex,
+}: {
+  node: Extract<MdNode, { type: 'code_fence' }>
+  nodeIndex?: number | undefined
+}): ReactNode {
   const openFileLink = useContext(FileLinkContext)
   const openSymbolLink = useContext(SymbolLinkContext)
   const handlerOwnsLinks = useContext(LinkHandlerContext) !== undefined
   const sourceToggle = useContext(MermaidSubgraphSourceToggleContext)
+  const parentScope = useMermaidViewStateScope()
   const fenceLine = node.line
+  const fenceSegment = `fence:${nodeIndex ?? 'nested'}:${fenceLine ?? 'none'}`
+  const occurrenceKey =
+    parentScope === null ? undefined : mermaidViewStateKey([...parentScope.path, fenceSegment])
   const onSubgraphToggle =
     sourceToggle !== undefined && fenceLine !== undefined
       ? (id: string, view: MermaidSubgraphView): boolean =>
           sourceToggle({ line: fenceLine, code: node.code, id, view })
       : undefined
   return (
-    <MermaidBlock
-      code={node.code}
-      openFileLink={openFileLink}
-      {...(openSymbolLink !== undefined ? { openSymbolLink } : {})}
-      linksEnabled={!handlerOwnsLinks}
-      {...(node.line !== undefined ? { line: node.line } : {})}
-      {...(onSubgraphToggle !== undefined ? { onSubgraphToggle } : {})}
-    />
+    <MermaidViewStateScope segment={fenceSegment}>
+      <MermaidBlock
+        key={occurrenceKey}
+        code={node.code}
+        openFileLink={openFileLink}
+        {...(openSymbolLink !== undefined ? { openSymbolLink } : {})}
+        linksEnabled={!handlerOwnsLinks}
+        {...(node.line !== undefined ? { line: node.line } : {})}
+        {...(onSubgraphToggle !== undefined ? { onSubgraphToggle } : {})}
+      />
+    </MermaidViewStateScope>
   )
 }
 

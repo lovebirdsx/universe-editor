@@ -34,6 +34,7 @@ import {
   type ServicesAccessor,
 } from '@universe-editor/platform'
 import type {
+  IEditorGroup,
   IFileSearchService as IFileSearchServiceType,
   IFileService as IFileServiceType,
   IUriIdentityService as IUriIdentityServiceType,
@@ -1178,6 +1179,31 @@ describe('ChatBody — focus surface survives an editor tab round trip', () => {
       groups.activeGroup.preserveFocusOnActivation?.(true)
     })
     expect(focusedSurface()).toBe('none')
+  })
+
+  it('does not let a stale expanded Mermaid snapshot suppress focus restoration', () => {
+    const group = {
+      id: 7,
+      activeEditor: { id: 'editor:session' },
+      isActive: true,
+      lastActivationPreservedFocus: false,
+    } as unknown as IEditorGroup
+    const store = AcpChatViewStateCache.mermaidViewState('s1', '7:editor:session')
+    store.write('fence', {
+      source: 'graph TD; A-->B',
+      inline: { scale: 1, x: 0, y: 0 },
+      expanded: true,
+      subgraphs: [],
+    })
+
+    render(
+      <ServicesContext.Provider value={makeInstantiation()}>
+        <EditorGroupContext.Provider value={group}>
+          <ChatBody session={makeSession('s1', items)} autoFocus />
+        </EditorGroupContext.Provider>
+      </ServicesContext.Provider>,
+    )
+    expect(focusedSurface()).toBe('prompt')
   })
 })
 

@@ -7,9 +7,12 @@
  *--------------------------------------------------------------------------------------------*/
 
 import {
+  useCallback,
+  useEffect,
   useRef,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
+  type RefObject,
 } from 'react'
 import { createPortal, flushSync } from 'react-dom'
 import { localize } from '@universe-editor/platform'
@@ -21,6 +24,7 @@ import {
   useVimSurface,
   useZoomPan,
   useZoomViewKeyboard,
+  type ZoomTransform,
 } from '@universe-editor/workbench-ui'
 import type { OpenTarget } from '../../services/editor/openTarget.js'
 import { createFallbackSurfaceRegistration } from '../vim/useWorkbenchVimFallback.js'
@@ -40,6 +44,10 @@ export function MermaidOverlay({
   subgraphs,
   onSubgraphToggle,
   onClose,
+  initialTransform,
+  onTransformChange,
+  autoFocus = true,
+  returnFocusRef,
 }: {
   readonly svg: string
   readonly symbolLabels: ReadonlySet<string>
@@ -47,6 +55,10 @@ export function MermaidOverlay({
   readonly subgraphs: readonly MermaidSubgraphInfo[]
   readonly onSubgraphToggle: (id: string, view: MermaidSubgraphView) => void
   readonly onClose: () => void
+  readonly initialTransform?: ZoomTransform | undefined
+  readonly onTransformChange?: ((transform: ZoomTransform) => void) | undefined
+  readonly autoFocus?: boolean | undefined
+  readonly returnFocusRef?: RefObject<HTMLElement | null> | undefined
 }) {
   const ownerDocument = useOwnerDocument()
   if (!ownerDocument) return null
@@ -58,6 +70,10 @@ export function MermaidOverlay({
       subgraphs={subgraphs}
       onSubgraphToggle={onSubgraphToggle}
       onClose={onClose}
+      initialTransform={initialTransform}
+      onTransformChange={onTransformChange}
+      autoFocus={autoFocus}
+      returnFocusRef={returnFocusRef}
       targetDocument={ownerDocument}
     />,
     ownerDocument.body,
@@ -71,6 +87,10 @@ function MermaidOverlayBody({
   subgraphs,
   onSubgraphToggle,
   onClose,
+  initialTransform,
+  onTransformChange,
+  autoFocus,
+  returnFocusRef,
   targetDocument,
 }: {
   readonly svg: string
@@ -79,12 +99,43 @@ function MermaidOverlayBody({
   readonly subgraphs: readonly MermaidSubgraphInfo[]
   readonly onSubgraphToggle: (id: string, view: MermaidSubgraphView) => void
   readonly onClose: () => void
+  readonly initialTransform?: ZoomTransform | undefined
+  readonly onTransformChange?: ((transform: ZoomTransform) => void) | undefined
+  readonly autoFocus?: boolean | undefined
+  readonly returnFocusRef?: RefObject<HTMLElement | null> | undefined
   readonly targetDocument: Document
 }) {
   const stageRef = useRef<HTMLDivElement | null>(null)
   const panelRef = useRef<HTMLDivElement | null>(null)
   const contentRef = useRef<HTMLDivElement | null>(null)
-  const zoom = useZoomPan({ viewportRef: stageRef, contentRef, wheelZoom: 'always' })
+  const zoom = useZoomPan({
+    viewportRef: stageRef,
+    contentRef,
+    wheelZoom: 'always',
+    initialTransform,
+    onTransformChange,
+  })
+  const autoFocusEnabled = autoFocus !== false
+  useEffect(() => {
+    if (!autoFocusEnabled) return
+    panelRef.current?.focus({ preventScroll: true })
+  }, [autoFocusEnabled])
+  const closingViaCommandRef = useRef(false)
+  const requestClose = useCallback((): void => {
+    const fallback = returnFocusRef?.current ?? null
+    onClose()
+    if (fallback === null) return
+    queueMicrotask(() => {
+      if (closingViaCommandRef.current) return
+      const active = targetDocument.activeElement
+      const lost =
+        active === null ||
+        active === targetDocument.body ||
+        active === targetDocument.documentElement ||
+        active.isConnected === false
+      if (lost && fallback.isConnected) fallback.focus({ preventScroll: true })
+    })
+  }, [onClose, returnFocusRef, targetDocument])
   useMermaidSvgContent(contentRef, svg)
   useMarkdownLinkDetailsNestedSurface(contentRef)
   const docLinks = useMermaidDocLinks({
@@ -98,7 +149,7 @@ function MermaidOverlayBody({
     // viewer gets out of the way; a new auxiliary window leaves this one
     // untouched, so the reader keeps its pan/zoom and stays fullscreen.
     onActivated: (target) => {
-      if (target !== 'newWindow') onClose()
+      if (target !== 'newWindow') requestClose()
     },
   })
   // Declared after useMermaidDocLinks so the SVG entry pass has run first.
@@ -106,7 +157,6 @@ function MermaidOverlayBody({
   const linkHints = useMarkdownLinkHints(stageRef, svg)
   const linkHintsActiveRef = useRef(false)
   linkHintsActiveRef.current = linkHints.active
-  const closingViaCommandRef = useRef(false)
   // Leader chords and Ctrl+O/I come from the shared fallback surface while the
   // zoom/pan keys stay local: fallback passes unmapped keys and digits through,
   // so the panel's own keydown still sees them. A matched command must close
@@ -140,22 +190,23 @@ function MermaidOverlayBody({
     targetRef: panelRef,
     viewportRef: stageRef,
     zoom,
-    onClose,
+    onClose: requestClose,
     enableClose: true,
   })
-  const backdropHandlers = useBackdropDismiss(onClose)
+  const backdropHandlers = useBackdropDismiss(requestClose)
   const closeOnContextMenu = (event: ReactMouseEvent<HTMLElement>): void => {
     event.preventDefault()
     event.stopPropagation()
-    onClose()
+    requestClose()
   }
   return (
     <FocusScopeOverlay
       visible
-      onEscape={onClose}
+      onEscape={requestClose}
       targetDocument={targetDocument}
       initialFocusRef={panelRef}
-      shouldRestoreFocus={() => !closingViaCommandRef.current}
+      autoFocus={autoFocusEnabled}
+      shouldRestoreFocus={() => !closingViaCommandRef.current && returnFocusRef === undefined}
     >
       <div
         className={styles['mermaidOverlayBackdrop']}
@@ -194,7 +245,7 @@ function MermaidOverlayBody({
           />
         </div>
         <LinkHintsOverlay linkHints={linkHints} />
-        <MermaidControls variant="overlay" zoom={zoom} onClose={onClose} />
+        <MermaidControls variant="overlay" zoom={zoom} onClose={requestClose} />
       </div>
     </FocusScopeOverlay>
   )
