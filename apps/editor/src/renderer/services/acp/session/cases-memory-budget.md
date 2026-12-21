@@ -4,25 +4,29 @@
 
 ## 红线：度量与释放必须是同一套遍历
 
-- 新增一个桶纳入度量（如 `AcpSession._orphanChildren`，`acpSession.ts:764`），就必须同时纳入释放，并把 trim 循环的 guard 上界同步放大（`MAX_ORPHAN_PARENT_ENTRIES = 64` 在 `acpContentLimits.ts:281`，循环在 `acpSession.ts:4444`；度量在 `acpSession.ts:2963`、释放遍历在 `acpSession.ts:3068`）。三处任一漏掉，账与堆立刻分叉。
-- **tally 与 `_measureResidentBytes()` 的等式要直接断言，别只断言 tally 本身**——tally 是共享预算读的数，遍历测了一个结构、释放了另一个结构时，会话读起来「在预算内」而堆还在涨。回归断言在 `AcpSession.liveBudget.test.ts` 的 `expectTallyMatchesMeasurement`（`:133`）。
+- 新增一个桶纳入度量（如 `AcpSession._orphanChildren`，`acpSession.ts:939`），就必须同时纳入释放，并把 trim 循环的 guard 上界同步放大（`MAX_ORPHAN_PARENT_ENTRIES = 64`，`packages/acp-view-model/src/contentLimits.ts:281`；循环在 `acpSession.ts:3609` 的 `_releaseResidentDownTo`；度量在 `acpSession.ts:3672` 的 `_measureResidentBytes`、释放遍历在 `acpSession.ts:3770` 的 `_trimTierHeavyItem`）。三处任一漏掉，账与堆立刻分叉。
+- **tally 与 `_measureResidentBytes()` 的等式要直接断言，别只断言 tally 本身**——tally 是共享预算读的数，遍历测了一个结构、释放了另一个结构时，会话读起来「在预算内」而堆还在涨。回归断言在 `AcpSession.liveBudget.test.ts` 的 `expectTallyMatchesMeasurement`（`:138`）。
 - 判据不是「有没有预算」，而是「**每一条常驻路径是否都被某个度量覆盖**」。同一形态复发过两次：一次是「只补了度量/释放的一边」（codex 回放事故，见下「children 三件套」），一次是「整个数据结构从未进入任何一套遍历」（`_observables` 活行，见下「改动追踪」）。
 - 诊断抓手：全体日志 grep 预算修剪告警**零命中**却在持续爬升 = 增长完全在记账之外（前提是 renderer console 拦截器确实落盘，本仓库装在 `main.tsx`）。
 
 ## 子代理 children：度量/释放/回写是不可拆的三件套
 
-- 子 agent 内容以独立 update **计入** `_liveIngestedBytes`，却嵌在父卡 `AcpToolCall.children` 上，而三处都当它不存在：`toolCallHeavyBytes`（`acpSession.ts:264`）不数、`trimToolCall`（`acpSession.ts:295`）保留、`_replaceToolCall`（`acpSession.ts:3103`）又拿 slot 上**未修剪**的 children 覆盖回替换值。
-- 三者叠加的两种失败形态：① 度量报 0 就 `break` → 预算永久超限、此后无界增长；② 只补度量不补释放 → `freed > 0` 恒真 → while 无限循环卡死主线程。
-- 修法是一组必须同改的改动：度量递归（children 是 `AcpChildItem` 联合，message 分支走 `messageHeavyBytes`，`acpSession.ts:264-310`）+ `trimToolCall` 递归修剪 + `_replaceToolCall` 优先用 `trimmed.children`（用未修剪的 children 回填等于撤销刚记过账的释放，循环会永远挑中同一张卡）+ 循环改 `for` 加进度守卫。**改任一必同时改另两个与 `_replaceToolCall`**，回归见 `AcpSession.liveBudget.test.ts` 的 children 用例。
+- 子 agent 内容以独立 update **计入** `_liveIngestedBytes`，却嵌在父卡 `AcpToolCall.children` 上，而三处都曾当它不存在：`toolCallHeavyBytes`（`acpSession.ts:321`）不数、`trimToolCall`（`acpSession.ts:347`）保留、`_replaceToolCall`（`acpSession.ts:3865`）又拿 slot 上**未修剪**的 children 覆盖回替换值。三者叠加的两种失败形态：① 度量报 0 就 `break` → 预算永久超限、此后无界增长；② 只补度量不补释放 → `freed > 0` 恒真 → while 无限循环卡死主线程。
+- 2026-12-21 起改为**子项粒度**：度量仍递归（`toolCallHeavyBytes` = 自身 `toolCallOwnHeavyBytes` + 递归 children），但 `trimToolCall` 只剪**自身 body**、保留 children 原样，每个 child message / child tool 自身 body 都是独立释放单元（`_trimChildUnits` 递归重建 children 后经 `_replaceToolCall` 写回 / 写回 `_orphanChildren`）。这样 sub-agent 内的 thought / 普通子工具卡能按自己的档位先于核心父卡释放；`_replaceToolCall` 仍必须优先采用替换值自带的 children（用 slot 上未修剪的 children 回填会撤销刚记过账的释放）。**新增可释放字段时度量口径、`trimToolCall` 保留字段、`_trimChildUnits` 的单元拆分和 `_replaceToolCall` 要一起改**，回归见 `AcpSession.liveBudget.test.ts` 的 children 用例（含 tally === measure 断言）。
 
 ## live 路径：只有逐块 cap 不够，必须有累计预算
 
-- 逐块 cap（`TERMINAL_OUTPUT_CAP` / `MESSAGE_TEXT_CAP` / `RAW_INPUT_CAP` / `MEDIA_DATA_CAP`，`acpContentLimits.ts:16-135`）只约束单块；`_messages` / `_toolCalls` / `_terminalOutput` 仍随大规模 Grep/Read 会话无界增长。**`LIVE_INGESTION_BUDGET = 256MB`**（`acpContentLimits.ts:227`）是 live 期的累计闸门：超限释放最旧的重内容，保卡片壳 + `memoryTrimmed` 标记，**新通知永远入库**。
-- 释放策略（2026-09-16 修订）：**用户消息（锚点）永不释放**、按收益优先（大块先走）、被剪消息留开头预览且通知由 UI 按标记渲染而**不入 `text`**（`memoryTrimmedNotice()`，`acpSession.ts:234`）、释放量按差值记账。首版严格按 timeline 位置「最旧优先」，结果首条用户消息——最贵的锚点——第一个被牺牲，通知文案还被写进 `text` 冒充用户原文。
-- **红线**：新增任何 session 内容入库路径时先问两句——「它被哪个预算覆盖？」「估算函数计到它了吗？」
+- 逐块 cap（`TERMINAL_OUTPUT_CAP` / `MESSAGE_TEXT_CAP` / `RAW_INPUT_CAP` / `MEDIA_DATA_CAP`，`acpContentLimits.ts:16-135`）只约束单块；`_messages` / `_toolCalls` / `_terminalOutput` 仍随大规模 Grep/Read 会话无界增长。**`LIVE_INGESTION_BUDGET = 256MB`**（`acpContentLimits.ts:227`）是 live 期的累计闸门：超限按优先级释放重内容，保卡片壳 + `memoryTrimmed` 标记，**新通知永远入库**。
+- 释放优先级（2026-12-21 修订，与 `acpOnlyMessagePolicy.ts` 共用判据）：**tier 0 = thought 消息 → tier 1 = onlyMessage 隐藏的普通工具卡 → tier 2 = onlyMessage 核心**（agent 文本消息、错误消息、关键工具卡：`isAlwaysKeptToolCall` = subagent/有 children、`switch_mode`、`requiresUserDecision`）；**user 消息永不释放**。档位严格优先于 4KB floor（`_releaseResidentDownTo` 按 `TRIM_TIERS` 外层循环，档内再跑 `[TRIM_MIN_RELEASE_BYTES, 0]` 两遍，同一遍内最旧优先且 timeline 先于 orphan）；`_protectedTailSlots`（共享预算压力释放）仍整体跳过受保护 slot 及其 children。可释放单元 = 顶层消息 / 工具卡自身 body（不含 children）/ 每个 child message / 每个 child tool 自身 body（递归），orphan stash 同样按单元处理；`trimToolCall` 保留 `requiresUserDecision`（否则关键提问卡被剪后从 onlyMessage 消失）和 children 原样；guard 上界 `_countTrimUnits()` 递归统计所有单元。
+- 裁剪正在流式输出的消息会把它 seal（`trimMessage` 置 `streaming: false`）；`_replaceMessage` 同步从 `_streamingIds` 摘除，否则下一个 chunk 会合并进截断预览并丢掉 `memoryTrimmed` 标记。
+- 被剪消息留开头预览（`memoryTrimmed` 通知由 UI 按标记渲染而**不入 `text`**，`memoryTrimmedNotice()`，`acpSession.ts:280`），释放量按实际 heavy 差值记账并在循环末 `_measureResidentBytes()` 兜底。**红线**：新增任何 session 内容入库路径时先问两句——「它被哪个预算覆盖？」「估算函数计到它了吗？」
 
-## 回放路径：renderer 估算的两处欠计
+## 回放路径：总账降级 + 核心账溢出，与 renderer 估算的两处欠计
 
+- **gate 分两本账**（`applyUpdate` 的 `isReplayingHistory` 分支，2026-12-21 修订）：`_replayIngestedBytes` 是总账（所有非 suppress 更新的原始 `replayCost`，含被丢/瘦身的，供 warn tally 与兼容断言）；`_replayCoreBytes` 只累计 onlyMessage 核心更新（`_isReplayCoreUpdate` 复用 `acpOnlyMessagePolicy.ts`：thought 非核心；普通 `tool_call`/`tool_call_update` 非核心；会被 `_absorbCompactionToolCall` 吸收的压缩调用、`isAlwaysKeptToolCall` 关键卡、user/agent chunk 与元数据为核心；retracted user chunk 不计核心账）。
+- **总账超 `REPLAY_INGESTION_BUDGET`（256MB）→ 降级（`_replayDegraded`）**：首次触发先物化 pending merge 并 `_measureResidentBytes()` 重同步一次、`console.warn` 一次；之后 **thought 更新直接丢弃**，**普通工具调用保留 slim 壳**（`blocks=[]`、`diffs` 只留 path、`text=''`、不保留 `rawInput`/terminal accumulator、`memoryTrimmed: true`，保留 title/kind/status/locations/mcp/exploreResultOf/stats/timing/`requiresUserDecision` 等壳字段，跳过 `_noteAgentOutput` 与 `tool_call_started` telemetry；changeTracker 仍记录 `readFileChanges`）。slim 不走原 `residentCost` 记账，而是 `_applyReplaySlimToolCallUpsert` 按 upsert 前后实际 heavy 差值更新 `_residentBytes`（先 flush pending merges），降级入口与 trim 末的重同步兜底历史估算漂移（核心更新仍按 `estimateUpdateCost` 全额记账，替换已有卡时可能偏离 measure，取决于旧语义）。**非核心超限只降级、不追加「会话历史过大」提示**（用户可见文案只在核心截断时出现）。
+- **核心账超预算 → `_replayOverflow`**：丢弃当前与后续全部回放更新，warn tally 含总账；`endHistoryReplay()` 仅在 overflow 时追加 `replayHistoryOverflowNotice()` 并清降级状态（`beginHistoryReplay` 重置 `_replayIngestedBytes/_replayCoreBytes/_replayDegraded/_replayOverflow`）。降级后核心更新仍走正常末尾 `residentCost` 记账与 live trim/shared reconcile；会被 `_absorbCompactionToolCall` 吸收的压缩调用先按核心分类再被 absorb，不生成精简卡；未被吸收的 legacy 压缩卡（例如无 native slot 的 claude compact / readOnly 预览）按普通工具卡 tier 规则，可被 slim。
+- **已知边界**：仅靠 `children.length > 0` 判定的老历史，若子项全是被丢弃的 thought，父卡可能失去 subagent 标记（当前 fork 均带 `subagent` 字段）；核心账是累计值（与旧 gate 同语义），live trim 释放后不回减，可能略早判定核心溢出。
 - `estimateUpdateResidentBytes` 曾不计 `terminal_output` / `rawInput` 的文本拷贝，且按 code unit 而非 UTF-16 字节计数 → 回放期低估。已补计并 ×2 估：`utf16Bytes`（`acpContentLimits.ts:293`）与 `contentBlockBytes`（`acpContentLimits.ts:298`）。
 - `rawOutput` / `locations` 是同类第二处，且只在 codex 上发作：终态 `tool_call_update` **恒**把命令输出发两份（`_meta.terminal_output*` 保留 + `rawOutput.formatted_output` 无人读），只估一份则构建型会话欠计约一半。修法 = 计入 `transientJsonBytes`（`acpContentLimits.ts:326`，调用点 `:397`）——它不驻留，但解码后要等 GC。
 - claude fork 侧的源头 cap 分两族，**别把主链与 sidecar 混用**：
@@ -46,6 +50,8 @@
 
 ## 测试与验证
 
-- `AcpSession.liveBudget.test.ts`：trim 后 `_residentBytes === _measureResidentBytes()`；trim 掉的子代理消息同时丢 `live`；children 用例守递归度量/递归修剪。
+- `AcpSession.liveBudget.test.ts`：trim 后 `_residentBytes === _measureResidentBytes()`；tier 优先级（thought 小块先于普通大卡、普通卡先于核心卡/agent 消息、user 永不剪、关键卡保留 `requiresUserDecision`、orphan 与 timeline 顺序、小 thought 受 floor 影响时仍先于大卡、子项 thought 先于普通子工具卡、流式 thought 被剪后下一 chunk 开新消息）；children 用例守子项粒度与递归重建；trim 掉的子代理消息同时丢 `live`。
+- `AcpSession.replayBudget.test.ts`：总账降级（丢 thought、slim 普通工具壳与字段裁剪、diff 路径保留、核心/子项继续加载、无 overflow notice）；核心账溢出才 overflow + notice；已常驻卡改 slim 的差值记账；slim 卡后续状态/关键标记升级；`tool_call_update` 首见的 AskUserQuestion 标为核心并带 `requiresUserDecision`；被吸收压缩调用不被精简、未吸收 legacy 压缩卡按普通卡 slim；下一次回放重置降级状态。
+- `acpOnlyMessagePolicy.test.ts`：onlyMessage 判据与 `messageTrimTier` / `toolCallTrimTier` / `childItemTrimTier` 档位回归。
 - `sessionChangeTracker.test.ts`：每会话/全局预算、加载剪枝、降级行为。
 - 相关 e2e：`diagnostics/agentStreamMemory.spec.ts`（`mdparse`/`mdreseal`/`childchunks` 的算法形状，不断言墙钟或 MB）。

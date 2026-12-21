@@ -4,18 +4,20 @@
  *  up to 1MB of terminal output. Once the tally passes the budget, heavy
  *  content is trimmed in place (card shell kept, a message keeps its opening as
  *  a preview, marked `memoryTrimmed`), so the newest output always lands and the
- *  renderer cannot OOM. Releases go largest-first rather than strictly
- *  oldest-first, and **user messages are never released** — the opening prompt
- *  is the anchor the whole conversation is read against and a rounding error
- *  next to the tool output that actually fills the budget. Budgets are injected
- *  small so the trim path is exercised cheaply, and are expressed in
- *  overhead-adjusted bytes (wire bytes × VIEW_MODEL_OVERHEAD_FACTOR).
+ *  renderer cannot OOM. Releases follow the onlyMessage priority tiers:
+ *  thoughts first, then ordinary tool bodies, then core content — within a
+ *  tier the `[4KB, 0]` passes prefer large releases before small ones — and
+ *  **user messages are never released** — the opening prompt is the anchor the
+ *  whole conversation is read against and a rounding error next to the tool
+ *  output that actually fills the budget. Budgets are injected small so the
+ *  trim path is exercised cheaply, and are expressed in overhead-adjusted bytes
+ *  (wire bytes × VIEW_MODEL_OVERHEAD_FACTOR).
  *--------------------------------------------------------------------------------------------*/
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { NoopTelemetryService } from '@universe-editor/platform'
 import type { SessionUpdate } from '@agentclientprotocol/sdk'
-import { AcpSession } from '../acpSession.js'
+import { AcpSession, type AcpChildItem } from '../acpSession.js'
 import { AcpResidentBudget } from '../acpResidentBudget.js'
 import {
   MAX_ORPHAN_PARENT_ENTRIES,
@@ -78,6 +80,10 @@ function terminalToolCall(id: string, text: string, subagent = false): SessionUp
 
 function agentTextChunk(text: string): SessionUpdate {
   return { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } }
+}
+
+function thoughtTextChunk(text: string): SessionUpdate {
+  return { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text } }
 }
 
 /** A sub-agent tool call, nested onto `parentId` via the claudeCode meta bag. */
@@ -167,17 +173,18 @@ describe('AcpSession — live resident budget', () => {
   })
 
   it('keeps the sub-agent marker on a trimmed card', () => {
-    // A long-running sub-agent is exactly the card the trim loop reaches first,
-    // and dropping the marker would flip its glyph back mid-run.
+    // Two core cards over budget: the older one is released while its marker
+    // survives — dropping it would flip its glyph back mid-run.
     session = createSession()
     vi.spyOn(console, 'warn').mockImplementation(() => {})
 
     session.applyUpdate(terminalToolCall('tc-a', 'x'.repeat(800), true))
-    session.applyUpdate(terminalToolCall('tc-b', 'y'.repeat(800)))
+    session.applyUpdate(terminalToolCall('tc-b', 'y'.repeat(800), true))
 
     const calls = session.toolCalls.get()
     expect(calls[0]?.memoryTrimmed).toBe(true)
     expect(calls[0]?.subagent).toBe(true)
+    expect(calls[1]?.memoryTrimmed).toBeUndefined()
   })
 
   it('keeps a trimmed sub-agent card’s run anchor and tally', () => {
@@ -197,7 +204,7 @@ describe('AcpSession — live resident budget', () => {
         '_universe/subagentStats': { model: 'gpt-5.5-codex', inputTokens: 10, outputTokens: 2 },
       },
     } as SessionUpdate)
-    session.applyUpdate(terminalToolCall('tc-b', 'y'.repeat(800)))
+    session.applyUpdate(terminalToolCall('tc-b', 'y'.repeat(800), true))
 
     const card = session.toolCalls.get()[0]!
     expect(card.memoryTrimmed).toBe(true)
@@ -223,17 +230,39 @@ describe('AcpSession — live resident budget', () => {
     expectTallyMatchesMeasurement(session)
   })
 
-  it('trims an old heavy message to its opening, then still reaches the card behind it', () => {
+  it('prefers trimming an ordinary card over an older core message', () => {
     session = createSession()
     vi.spyOn(console, 'warn').mockImplementation(() => {})
 
-    // 500 chars → 2000 wire bytes (block + text copy) → 6000 charged; then a
-    // 4800-byte tool card pushes the tally to 10800 > 6144 → the older message
-    // is trimmed. It keeps a preview, so the release (3600) does not cover the
-    // overrun on its own and the card behind it goes too: the tally a trim
-    // decrements must be what it actually freed, not what the message held.
+    // 500 chars → 6000 charged on the agent message (onlyMessage core, tier 2);
+    // the ordinary tool card behind it (4800, tier 1) pushes the tally to 10800
+    // > 6144. The card is hidden by onlyMessage, so it goes first even though
+    // it is newer — the reply stays readable.
     session.applyUpdate(agentTextChunk('a'.repeat(500)))
     session.applyUpdate(terminalToolCall('tc-a', 'x'.repeat(800)))
+
+    const messages = session.messages.get()
+    expect(messages).toHaveLength(1)
+    expect(messages[0]?.memoryTrimmed).toBeUndefined()
+    expect(messages[0]?.text).toBe('a'.repeat(500))
+
+    const calls = session.toolCalls.get()
+    expect(calls).toHaveLength(1)
+    expect(calls[0]?.memoryTrimmed).toBe(true)
+    expectTallyMatchesMeasurement(session)
+  })
+
+  it('trims an old heavy core message to its opening, then still reaches the key card behind it', () => {
+    session = createSession()
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+    // Both are onlyMessage core (tier 2), so the older agent message goes
+    // first. Its preview keeps 2400 of 6000 charged, so the release (3600) does
+    // not cover the overrun on its own and the sub-agent card behind it goes
+    // too: the tally a trim decrements must be what it actually freed, not what
+    // the message held.
+    session.applyUpdate(agentTextChunk('a'.repeat(500)))
+    session.applyUpdate(terminalToolCall('tc-a', 'x'.repeat(800), true))
 
     const messages = session.messages.get()
     expect(messages).toHaveLength(1)
@@ -295,6 +324,117 @@ describe('AcpSession — live resident budget', () => {
     expectTallyMatchesMeasurement(session)
   })
 
+  it('releases a small thought before a larger ordinary card (tier beats the release floor)', () => {
+    // Budget 7200: thought 220 chars → 2640 charged, ordinary card → 4800, total
+    // 7440. Trimming the thought to its 200-char preview frees 240 and lands
+    // exactly on budget. The thought is under the 4 KiB floor and the card is
+    // above it, but tier 0 outranks tier 1 regardless of size.
+    session = createSession(7200)
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+    session.applyUpdate(thoughtTextChunk('t'.repeat(220)))
+    session.applyUpdate(terminalToolCall('tc-a', 'x'.repeat(800)))
+
+    const thought = session.messages.get().find((m) => m.role === 'thought')
+    expect(thought?.memoryTrimmed).toBe(true)
+    expect(thought?.text).toBe('t'.repeat(MESSAGE_TRIM_PREVIEW_CHARS))
+    const call = session.toolCalls.get()[0]
+    expect(call?.memoryTrimmed).toBeUndefined()
+    expect(call?.text).toBe('x'.repeat(800))
+    expectTallyMatchesMeasurement(session)
+  })
+
+  it('keeps onlyMessage core cards while trimming a newer ordinary card', () => {
+    session = createSession()
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+    // Both 4800: the sub-agent card is onlyMessage core (tier 2), the ordinary
+    // card is hidden by onlyMessage (tier 1), so the newer ordinary card goes.
+    session.applyUpdate(terminalToolCall('tc-key', 'k'.repeat(800), true))
+    session.applyUpdate(terminalToolCall('tc-ordinary', 'o'.repeat(800)))
+
+    const calls = session.toolCalls.get()
+    expect(calls[0]?.memoryTrimmed).toBeUndefined()
+    expect(calls[0]?.text).toBe('k'.repeat(800))
+    expect(calls[1]?.memoryTrimmed).toBe(true)
+    expectTallyMatchesMeasurement(session)
+  })
+
+  it('keeps requiresUserDecision on a trimmed question card', () => {
+    session = createSession()
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+    const question: SessionUpdate = {
+      sessionUpdate: 'tool_call',
+      toolCallId: 'q-1',
+      title: 'AskUserQuestion',
+      kind: 'other',
+      status: 'in_progress',
+      content: [],
+      _meta: {
+        terminal_output: { data: 'q'.repeat(800) },
+        claudeCode: { toolName: 'AskUserQuestion' },
+      },
+    }
+    // The question card and the sub-agent card are both core (tier 2); the
+    // older question card is released but must remain in the onlyMessage set.
+    session.applyUpdate(question)
+    session.applyUpdate(terminalToolCall('tc-key', 'k'.repeat(800), true))
+
+    const card = session.toolCalls.get()[0]!
+    expect(card.memoryTrimmed).toBe(true)
+    expect(card.requiresUserDecision).toBe(true)
+    expect(card.text).toBe('')
+    expectTallyMatchesMeasurement(session)
+  })
+
+  it('releases an orphan thought before a timeline ordinary card', () => {
+    session = createSession(7200)
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+    session.applyUpdate({
+      sessionUpdate: 'agent_thought_chunk',
+      content: { type: 'text', text: 't'.repeat(220) },
+      _meta: { claudeCode: { parentToolUseId: 'ghost' } },
+    } as SessionUpdate)
+    session.applyUpdate(terminalToolCall('tc-a', 'x'.repeat(800)))
+
+    const stashed = (
+      session as unknown as { _orphanChildren: Map<string, readonly AcpChildItem[]> }
+    )._orphanChildren.get('ghost')
+    const thought = stashed?.[0]
+    expect(thought?.kind).toBe('message')
+    if (thought?.kind !== 'message') throw new Error('expected the orphan thought item')
+    expect(thought.message.memoryTrimmed).toBe(true)
+    const call = session.toolCalls.get()[0]
+    expect(call?.memoryTrimmed).toBeUndefined()
+    expect(call?.text).toBe('x'.repeat(800))
+    expectTallyMatchesMeasurement(session)
+  })
+
+  it('trims a timeline unit before a same-tier orphan stash', () => {
+    session = createSession()
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+    // Both ordinary tool cards (tier 1), 4800 each; the timeline unit goes first.
+    session.applyUpdate(childToolCall('ghost', 'orphan-child', 'c'.repeat(800)))
+    session.applyUpdate(terminalToolCall('tc-live', 'l'.repeat(800)))
+
+    const live = session.toolCalls.get().find((c) => c.id === 'tc-live')
+    expect(live?.memoryTrimmed).toBe(true)
+
+    session.applyUpdate(terminalToolCall('ghost', 'p'))
+    const parent = session.timeline.get().find((it) => it.kind === 'toolCall' && it.id === 'ghost')
+    expect(parent?.kind).toBe('toolCall')
+    if (parent?.kind !== 'toolCall') throw new Error('expected the adopted parent slot')
+    const child = parent.call.children?.[0]
+    expect(child?.kind).toBe('toolCall')
+    if (child?.kind !== 'toolCall') throw new Error('expected the adopted orphan child')
+    expect(child.call.memoryTrimmed).toBeUndefined()
+    expect(child.call.text).toBe('c'.repeat(800))
+    expectTallyMatchesMeasurement(session)
+  })
+
   it('does not trim anything while the live tally is under budget', () => {
     session = createSession()
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
@@ -308,7 +448,7 @@ describe('AcpSession — live resident budget', () => {
     expect(warn).not.toHaveBeenCalled()
   })
 
-  it('charges replayed history to the same resident tally and trims it too', () => {
+  it('charges replayed history to the same resident tally and trims lower-priority content first', () => {
     // A resumed transcript is resident content exactly like live output. The
     // tally used to ignore it, so a session restored from a huge history
     // reported ~0 bytes while holding all of it — several such sessions in one
@@ -320,15 +460,14 @@ describe('AcpSession — live resident budget', () => {
     // 500 chars → 6000 charged, under the 6144 budget on its own.
     session.applyUpdate(agentTextChunk('a'.repeat(500)))
     expect(session.messages.get()[0]?.memoryTrimmed).toBeUndefined()
-    // A live card on top pushes the total over — the replayed message is the
-    // oldest content, so it is what gets released.
+    // A live ordinary card on top pushes the total over — it is the only
+    // non-core content, so it goes while the replayed reply stays intact.
     session.endHistoryReplay()
     session.applyUpdate(terminalToolCall('tc-a', 'x'.repeat(800)))
 
     const messages = session.messages.get()
-    expect(messages[0]?.memoryTrimmed).toBe(true)
-    // The replayed message keeps a preview, so the card that pushed the total
-    // over is reached next.
+    expect(messages[0]?.memoryTrimmed).toBeUndefined()
+    expect(messages[0]?.text).toBe('a'.repeat(500))
     expect(session.toolCalls.get()[0]?.memoryTrimmed).toBe(true)
     expectTallyMatchesMeasurement(session)
   })
@@ -337,7 +476,9 @@ describe('AcpSession — live resident budget', () => {
     // Sub-agent content arrives as its own updates (charged to the budget) but
     // is retained nested on the parent card. If the trim measured or released
     // only the parent, the loop would keep re-picking a card it believes it
-    // freed — the tally would never come back under budget.
+    // freed — the tally would never come back under budget. The ordinary child
+    // card is tier 1 while the parent (a sub-agent card) is tier 2, so the
+    // child body goes while the parent shell stays intact.
     session = createSession()
     vi.spyOn(console, 'warn').mockImplementation(() => {})
 
@@ -348,8 +489,8 @@ describe('AcpSession — live resident budget', () => {
     const slot = session.timeline.get().find((it) => it.kind === 'toolCall' && it.id === 'parent')
     expect(slot?.kind).toBe('toolCall')
     if (slot?.kind !== 'toolCall') throw new Error('expected the parent tool-call slot')
-    expect(slot.call.memoryTrimmed).toBe(true)
-    expect(slot.call.text).toBe('')
+    expect(slot.call.memoryTrimmed).toBeUndefined()
+    expect(slot.call.text).toBe('p'.repeat(100))
     // The child shell survives (the card still renders) but its heavy text is gone.
     const child = slot.call.children?.[0]
     expect(child?.kind).toBe('toolCall')
@@ -360,6 +501,66 @@ describe('AcpSession — live resident budget', () => {
     const newest = session.toolCalls.get().find((c) => c.id === 'newest')
     expect(newest?.memoryTrimmed).toBeUndefined()
     expect(newest?.text).toBe('n'.repeat(800))
+    expectTallyMatchesMeasurement(session)
+  })
+
+  it('opens a fresh message when a streaming thought was trimmed', () => {
+    session = createSession()
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+    // 600 chars → 7200 charged, over the 6144 budget on arrival: the active
+    // thought is trimmed immediately and sealed, despite being the newest item.
+    session.applyUpdate(thoughtTextChunk('t'.repeat(600)))
+    const first = session.messages.get()[0]
+    expect(first?.memoryTrimmed).toBe(true)
+    expect(first?.streaming).toBe(false)
+    expect(first?.text).toBe('t'.repeat(MESSAGE_TRIM_PREVIEW_CHARS))
+
+    // The next chunk must open a fresh message instead of merging into the
+    // truncated preview (which would drop the trimmed notice).
+    session.applyUpdate(thoughtTextChunk('u'.repeat(100)))
+    const messages = session.messages.get()
+    expect(messages).toHaveLength(2)
+    expect(messages[0]?.memoryTrimmed).toBe(true)
+    expect(messages[0]?.text).toBe('t'.repeat(MESSAGE_TRIM_PREVIEW_CHARS))
+    expect(messages[1]?.role).toBe('thought')
+    expect(messages[1]?.text).toBe('u'.repeat(100))
+    expect(messages[1]?.streaming).toBe(true)
+    expectTallyMatchesMeasurement(session)
+  })
+
+  it('releases a child thought before a larger ordinary child tool card', () => {
+    session = createSession(7800)
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+    // Parent 600 (core tier 2), child thought 2640 (tier 0, under the 4 KiB
+    // floor), child ordinary tool 4800 (tier 1): total 8040 > 7800. Trimming
+    // the thought to its preview frees 240 and lands exactly on budget; the
+    // larger ordinary child card stays intact.
+    session.applyUpdate(terminalToolCall('parent', 'p'.repeat(100)))
+    session.applyUpdate({
+      sessionUpdate: 'agent_thought_chunk',
+      content: { type: 'text', text: 't'.repeat(220) },
+      _meta: { claudeCode: { parentToolUseId: 'parent' } },
+    } as SessionUpdate)
+    session.applyUpdate(childToolCall('parent', 'child', 'c'.repeat(800)))
+
+    const slot = session.timeline.get().find((it) => it.kind === 'toolCall' && it.id === 'parent')
+    expect(slot?.kind).toBe('toolCall')
+    if (slot?.kind !== 'toolCall') throw new Error('expected the parent tool-call slot')
+    const children = slot.call.children ?? []
+    const thought = children.find((c) => c.kind === 'message')
+    expect(thought?.kind).toBe('message')
+    if (thought?.kind !== 'message') throw new Error('expected the child thought slot')
+    expect(thought.message.memoryTrimmed).toBe(true)
+    expect(thought.message.text).toBe('t'.repeat(MESSAGE_TRIM_PREVIEW_CHARS))
+    const childTool = children.find((c) => c.kind === 'toolCall')
+    expect(childTool?.kind).toBe('toolCall')
+    if (childTool?.kind !== 'toolCall') throw new Error('expected the child tool slot')
+    expect(childTool.call.memoryTrimmed).toBeUndefined()
+    expect(childTool.call.text).toBe('c'.repeat(800))
+    expect(slot.call.memoryTrimmed).toBeUndefined()
+    expectTallyMatchesMeasurement(session)
   })
 
   it('drops the live flag from a trimmed sub-agent message', () => {
@@ -370,9 +571,9 @@ describe('AcpSession — live resident budget', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {})
 
     // 100 chars → 600 charged for the card, 4800 for the child message (block +
-    // text copy); the 450-char top-level message adds 5400 → 10800 > 6144. The
-    // card is released first — its charge includes the child, so both go — and
-    // the child message is left holding its preview.
+    // text copy); the 450-char top-level message adds 5400 → 10800 > 6144. All
+    // three are core (tier 2); the child message is the first above the release
+    // floor, so it is left holding its preview while the shells stay intact.
     session.applyUpdate(terminalToolCall('parent', 'p'.repeat(100)))
     session.applyUpdate(childTextChunk('parent', 'sub '.repeat(100)))
     expect(childMessagesOf(session, 'parent')[0]?.live).toBe(true)

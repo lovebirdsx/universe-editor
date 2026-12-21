@@ -70,7 +70,7 @@
 - **连接池 refcount**：同 agentId+cwd 的多会话共享一个子进程，省 spawn；池在 `acpClientService.ts`。
 - **空闲进程回收 / 休眠唤醒两档 / lastActivityAt 防抖动 / 关窗停 agent 走 willShutdown join**：见 [cases-session-recovery.md](cases-session-recovery.md)。
 - **持久化只存字符串元数据**：恢复时拿 `sessionIdOnAgent` 调 `loadSession` 重放。双桶 scope 见 `../CLAUDE.md`「持久化」。
-- **live 内存修剪：用户消息（锚点）永不释放**；释放按收益优先，被剪消息留开头预览、通知由 UI 渲染不入 text、按差值记账。
+- **live 内存修剪：用户永不释放**；按 onlyMessage 优先级释放 thought→工具→核心；回放过总账降级，核心超限才提示。
 
 ### 易踩坑速记
 
@@ -111,4 +111,4 @@
 - **断连/回收/唤醒/cancel/空会话重建/切凭据**：[cases-session-recovery.md](cases-session-recovery.md)——回收/唤醒两档、isDormant 三态、挂起卡衔接、cancel 三连。
 - **标题/timeline UI/计时**：[cases-session-ui.md](cases-session-ui.md)。
 - **输入框上下文**：[cases-prompt-input.md](cases-prompt-input.md)。
-- **内存预算**：[cases-memory-budget.md](cases-memory-budget.md)——度量/释放红线、children 修剪。
+- **内存预算**：[cases-memory-budget.md](cases-memory-budget.md)——度量/释放红线、档位与回放降级。

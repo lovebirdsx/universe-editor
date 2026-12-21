@@ -29,6 +29,7 @@ import type {
   PromptResponse,
   SessionConfigOption,
   SessionUpdate,
+  ToolCallContent,
 } from '@agentclientprotocol/sdk'
 import type { IAcpClientConnection } from '../acpClientService.js'
 import type { IAcpSessionHistoryService } from './acpSessionHistory.js'
@@ -105,6 +106,13 @@ import {
   splitToolCallContent,
 } from './acpSessionContent.js'
 import {
+  TRIM_TIERS,
+  isAlwaysKeptToolCall,
+  messageTrimTier,
+  toolCallTrimTier,
+  type TrimTier,
+} from './acpOnlyMessagePolicy.js'
+import {
   extractModelBreakdown,
   isAskUserQuestionToolCall,
   isClaudeCompactionToolCall,
@@ -148,6 +156,7 @@ import {
   type AcpSessionStatus,
   type AcpSubagentStats,
   type AcpToolCall,
+  type AcpToolCallDiff,
   type AcpToolCallStatus,
   type AcpUsage,
   type IAcpSession,
@@ -290,21 +299,27 @@ function stringBytes(s: string): number {
   return s.length * 2
 }
 
-/** Heavy resident bytes a tool card holds: the `text` copy, its content blocks,
- * its diff sides, the retained raw input, and the same for any sub-agent
- * children — exactly what trimming releases. Children must be counted: their
- * content arrives as its own updates (so it is charged to the budget), but it
- * is retained nested on the parent card, so a measure that skipped it would
- * report 0 for a card still holding megabytes and the trim loop would give up
- * with the budget overrun. `rawInput` is counted for the same reason it is
- * charged at ingest: the card retains it (`capRawInput`-bounded) until trimmed. */
-function toolCallHeavyBytes(call: AcpToolCall): number {
+/** Heavy resident bytes a tool call's own body holds — everything except its
+ *  children, which are measured and released as their own units so their trim
+ *  priority is not flattened into the parent card's. */
+function toolCallOwnHeavyBytes(call: AcpToolCall): number {
   let bytes = stringBytes(call.text) + estimateRawInputBytes(call.rawInput)
   for (const b of call.blocks) {
     if (b.type === 'text') bytes += stringBytes(b.text)
     else if (b.type === 'image' || b.type === 'audio') bytes += stringBytes(b.data)
   }
   for (const d of call.diffs) bytes += stringBytes(d.oldText) + stringBytes(d.newText)
+  return bytes
+}
+
+/** Heavy resident bytes a tool card holds: its own body plus the same for any
+ * sub-agent children — exactly what trimming releases. Children must be counted:
+ * their content arrives as its own updates (so it is charged to the budget), but
+ * it is retained nested on the parent card, so a measure that skipped it would
+ * report 0 for a card still holding megabytes and the trim loop would give up
+ * with the budget overrun. */
+function toolCallHeavyBytes(call: AcpToolCall): number {
+  let bytes = toolCallOwnHeavyBytes(call)
   for (const child of call.children ?? []) {
     bytes +=
       child.kind === 'toolCall' ? toolCallHeavyBytes(child.call) : messageHeavyBytes(child.message)
@@ -322,20 +337,14 @@ function messageHeavyBytes(message: AcpMessage): number {
   return bytes
 }
 
-/** Release a tool card's heavy content, keeping the shell (title / status /
+/** Release a tool card's own heavy content, keeping the shell (title / status /
  * kind / locations / diff paths / children) so the timeline still renders a
- * recognisable card marked `memoryTrimmed`. Children keep their own shells but
- * are trimmed too — `toolCallHeavyBytes` counts them, so leaving them intact
- * would report bytes the trim never actually released. The surviving fields are
- * listed explicitly: a new `AcpToolCall` field that must outlive a trim has to
- * be added below. */
+ * recognisable card marked `memoryTrimmed`. Children are left untouched: the
+ * trim traversal releases each child as its own unit so its priority tier
+ * still applies (a thought child goes before an ordinary child card, long
+ * before a core parent body). The surviving fields are listed explicitly: a
+ * new `AcpToolCall` field that must outlive a trim has to be added below. */
 function trimToolCall(call: AcpToolCall): AcpToolCall {
-  const children = call.children?.map(
-    (child): AcpChildItem =>
-      child.kind === 'toolCall'
-        ? { kind: 'toolCall', id: child.id, call: trimToolCall(child.call) }
-        : { kind: 'message', id: child.id, message: trimMessage(child.message) },
-  )
   return {
     id: call.id,
     title: call.title,
@@ -353,6 +362,8 @@ function trimToolCall(call: AcpToolCall): AcpToolCall {
     ...(call.mcpTool !== undefined ? { mcpTool: call.mcpTool } : {}),
     ...(call.locations !== undefined ? { locations: call.locations } : {}),
     ...(call.subagent === true ? { subagent: true } : {}),
+    // Kept so a user-decision card stays in the onlyMessage keep-set after trim.
+    ...(call.requiresUserDecision === true ? { requiresUserDecision: true as const } : {}),
     // Kept so the spawn card's jump/open actions survive the result card being
     // memory-trimmed; the diff paths below are preserved for the same reason.
     ...(call.exploreResultOf !== undefined ? { exploreResultOf: call.exploreResultOf } : {}),
@@ -367,7 +378,7 @@ function trimToolCall(call: AcpToolCall): AcpToolCall {
     ...(call.durationMs !== undefined ? { durationMs: call.durationMs } : {}),
     ...(call.settleReason !== undefined ? { settleReason: call.settleReason } : {}),
     ...(call.syntheticDenial === true ? { syntheticDenial: true } : {}),
-    ...(children !== undefined && children.length > 0 ? { children } : {}),
+    ...(call.children !== undefined && call.children.length > 0 ? { children: call.children } : {}),
   }
 }
 
@@ -394,6 +405,52 @@ function trimMessage(message: AcpMessage): AcpMessage {
       ? { selectionContexts: message.selectionContexts }
       : {}),
   }
+}
+
+/** Plan a message trim when it belongs to `tier` and holds at least the floor.
+ *  Returns the trimmed copy + exact freed overhead-adjusted bytes, or undefined. */
+function planMessageTrim(
+  message: AcpMessage,
+  tier: TrimTier,
+  minReleaseBytes: number,
+): { trimmed: AcpMessage; freed: number } | undefined {
+  if (messageTrimTier(message) !== tier) return undefined
+  const before = withViewModelOverhead(messageHeavyBytes(message))
+  if (before < minReleaseBytes) return undefined
+  const trimmed = trimMessage(message)
+  const freed = before - withViewModelOverhead(messageHeavyBytes(trimmed))
+  if (freed <= 0) return undefined
+  return { trimmed, freed }
+}
+
+/** Plan a tool card's own-body trim when it belongs to `tier` and holds at least
+ *  the floor. Children are not part of this unit. */
+function planToolCallOwnTrim(
+  call: AcpToolCall,
+  tier: TrimTier,
+  minReleaseBytes: number,
+): { trimmed: AcpToolCall; freed: number } | undefined {
+  if (toolCallTrimTier(call) !== tier) return undefined
+  const before = withViewModelOverhead(toolCallOwnHeavyBytes(call))
+  if (before < minReleaseBytes) return undefined
+  const trimmed = trimToolCall(call)
+  const freed = before - withViewModelOverhead(toolCallOwnHeavyBytes(trimmed))
+  if (freed <= 0) return undefined
+  return { trimmed, freed }
+}
+
+function slimDiff(path: string): AcpToolCallDiff {
+  return { path, oldText: '', newText: '' }
+}
+
+function slimDiffPaths(
+  content: readonly ToolCallContent[] | null | undefined,
+): readonly AcpToolCallDiff[] {
+  const diffs: AcpToolCallDiff[] = []
+  for (const item of content ?? []) {
+    if (item.type === 'diff') diffs.push(slimDiff(item.path))
+  }
+  return diffs
 }
 
 /**
@@ -1120,14 +1177,19 @@ export class AcpSession extends Disposable implements IAcpSession {
   private _suppressedPlanEvicted = 0
 
   /**
-   * Replay ingestion accounting (session/load, rewind): tallies the resident
-   * cost of replayed updates against `_replayIngestionBudget`. Past the budget
-   * the remaining replayed updates are dropped (`_replayOverflow`) so a
-   * multi-GB restored history cannot OOM the renderer; `endHistoryReplay`
-   * marks the truncation with a timeline notice. Reset per replay — the content
-   * those updates leave behind is tracked by {@link _residentBytes}.
+   * Replay ingestion accounting (session/load, rewind): `_replayIngestedBytes`
+   * tallies every non-suppressed replayed update against the total ingestion
+   * budget; `_replayCoreBytes` tallies only the onlyMessage-visible core
+   * (user/agent messages, key tool cards, compaction, metadata). Past the total
+   * budget `_replayDegraded` drops thoughts and slims ordinary tool cards so
+   * core content keeps loading; past the core budget `_replayOverflow` drops
+   * the remainder and `endHistoryReplay` marks the truncation with a timeline
+   * notice. Reset per replay — the content those updates leave behind is tracked
+   * by {@link _residentBytes}.
    */
   private _replayIngestedBytes = 0
+  private _replayCoreBytes = 0
+  private _replayDegraded = false
   private _replayOverflow = false
 
   /**
@@ -2000,6 +2062,8 @@ export class AcpSession extends Disposable implements IAcpSession {
   beginHistoryReplay(): void {
     this.isReplayingHistory.set(true, undefined)
     this._replayIngestedBytes = 0
+    this._replayCoreBytes = 0
+    this._replayDegraded = false
     this._replayOverflow = false
     this._suppressedToolCallIds.clear()
     this._suppressedEchoCount = 0
@@ -2025,6 +2089,7 @@ export class AcpSession extends Disposable implements IAcpSession {
       this._replayOverflow = false
       this._appendMessage('agent', replayHistoryOverflowNotice())
     }
+    this._replayDegraded = false
     // A card the agent never settled is replayed as pending again, so without
     // this the original symptom returns on every reopen and only clears once the
     // user sends another prompt. The window also covers the fork's tail-end
@@ -3495,19 +3560,18 @@ export class AcpSession extends Disposable implements IAcpSession {
   }
 
   /**
-   * Release the oldest heavy content until the resident tally is back under the
-   * budget. Unlike the replay gate (which drops the rest of the history), a
-   * live turn keeps every new update — only the oldest cards are slimmed,
-   * newest first-wins. Each trim releases the card's `text` / blocks / diffs
-   * (and the per-call terminal accumulator) while keeping the card shell on the
-   * timeline.
+   * Release lower-priority heavy content until the resident tally is back under
+   * the budget: thoughts first, then ordinary tool bodies, then onlyMessage
+   * core content (user anchors never). Unlike the replay gate (which drops the
+   * rest of the history), a live turn keeps every new update — lower-priority
+   * content is slimmed in place while keeping shells on the timeline.
    */
   private _trimLiveResidentContent(): void {
     const released = this._releaseResidentDownTo(this._liveIngestionBudget)
     if (released > 0) {
       console.warn(
         `[acp] session ${this.id}: content exceeded the resident budget, ` +
-          `released ${released} bytes from the oldest cards to protect memory`,
+          `released ${released} bytes from lower-priority content to protect memory`,
       )
     }
     // Only user-message anchors left to give: the budget is deliberately left
@@ -3534,7 +3598,7 @@ export class AcpSession extends Disposable implements IAcpSession {
    * actually released. Shared by the per-session budget and the cross-session
    * one, so both always release through the same traversal that measured the
    * content. The result may come back short: bytes held by user-message anchors
-   * are deliberately not releasable (see `_trimOldestHeavyItem`), and the
+   * are deliberately not releasable (see `_trimTierHeavyItem`), and the
    * cross-session budget reads a short release as "this session has nothing left
    * to give", moving on to the next one.
    *
@@ -3558,30 +3622,30 @@ export class AcpSession extends Disposable implements IAcpSession {
     }
     let released = 0
     const protectedSlots = this._protectedTailSlots(protectedTailBytes)
-    // Two passes, big releases first: a megabyte-scale overrun is answered with
-    // the tool output that caused it, not with a handful of early short messages
-    // that merely happen to sit at the head of the timeline. The second pass
-    // relaxes the floor to 0 and only runs once nothing heavy is left, so a card
-    // is never released for a few hundred bytes while a megabyte card remains.
+    // Priority tiers dominate the release floor: release every thought, then
+    // ordinary tool bodies, then the onlyMessage-visible core (still keeping
+    // user anchors). Within a tier, the first pass prefers big releases (a
+    // megabyte-scale overrun is answered without churning through tiny units)
+    // and the second pass relaxes the floor to 0 for the rest.
     //
-    // Each pass is bounded by the number of slots that can hold heavy content: a
-    // trim must strictly reduce the remaining heavy content, but if a future
-    // measure/release pair ever disagreed, an unbounded `while` would spin the
-    // main thread instead of merely overrunning the budget. Orphans count —
-    // `_trimOldestHeavyItem` releases through them last, so a bound that only
-    // counted timeline slots would cut the loop short and leave the budget over.
-    const guardMax = this._timeline.length + this._orphanItemCount() + 1
-    for (const minReleaseBytes of [TRIM_MIN_RELEASE_BYTES, 0]) {
-      for (let guard = guardMax; guard > 0; guard--) {
-        if (this._residentBytes <= targetBytes) break
-        const freed = this._trimOldestHeavyItem(minReleaseBytes, protectedSlots)
-        if (freed === 0) break
-        released += freed
-        this._residentBytes -= freed
+    // Each pass is bounded by the number of releasable units — timeline slots
+    // plus every nested child and orphan child: a trim must strictly reduce the
+    // remaining heavy content, but if a future measure/release pair ever
+    // disagreed, an unbounded `while` would spin the main thread instead of
+    // merely overrunning the budget.
+    const guardMax = this._countTrimUnits() + 1
+    trim: for (const tier of TRIM_TIERS) {
+      for (const minReleaseBytes of [TRIM_MIN_RELEASE_BYTES, 0]) {
+        for (let guard = guardMax; guard > 0; guard--) {
+          if (this._residentBytes <= targetBytes) break trim
+          const freed = this._trimTierHeavyItem(tier, minReleaseBytes, protectedSlots)
+          if (freed === 0) break
+          released += freed
+          this._residentBytes -= freed
+        }
       }
-      if (this._residentBytes <= targetBytes) break
     }
-    // Still over after both passes: everything releasable is gone (or the tally
+    // Still over after all tiers: everything releasable is gone (or the tally
     // drifted high, because it charges every update on arrival while some never
     // land — a retracted prompt's replay, a suppressed side-task baseline).
     // Resync it from what the timeline actually holds, so the shared budget
@@ -3632,6 +3696,33 @@ export class AcpSession extends Disposable implements IAcpSession {
     return bytes
   }
 
+  /** Number of independent heavy units the trim traversal can release: every
+   * message / tool body slot on the timeline, every nested child (recursively)
+   * and every orphan child. Feeds the release loop's progress guard. */
+  private _countTrimUnits(): number {
+    let count = 0
+    const countChildren = (children: readonly AcpChildItem[]): number => {
+      let n = 0
+      for (const child of children) {
+        n += 1
+        if (child.kind === 'toolCall' && child.call.children !== undefined) {
+          n += countChildren(child.call.children)
+        }
+      }
+      return n
+    }
+    for (const slot of this._timeline) {
+      if (slot.kind === 'message' || slot.kind === 'toolCall') {
+        count += 1
+        if (slot.kind === 'toolCall' && slot.call.children !== undefined) {
+          count += countChildren(slot.call.children)
+        }
+      }
+    }
+    for (const children of this._orphanChildren.values()) count += countChildren(children)
+    return count
+  }
+
   /** Timeline indices the shared budget must not trim: the newest slots whose
    * combined heavy content (as `_measureResidentBytes` charges it) fits in
    * `budgetBytes`. A slot that alone would overflow the budget is skipped rather than
@@ -3659,23 +3750,25 @@ export class AcpSession extends Disposable implements IAcpSession {
     return slots
   }
 
-  /** Trim the oldest timeline slot holding at least `minReleaseBytes` of heavy
-   * content, returning the bytes actually released (0 when nothing qualifies).
-   * The return value is the *difference* the trim makes, not what was measured
-   * before it: a trimmed message keeps a preview, so charging the pre-trim size
-   * would leave that residue uncounted and drift the tally away from
-   * `_measureResidentBytes`. Charged at the same overhead factor the ingestion
-   * side used — see `withViewModelOverhead`.
+  /** Release the oldest heavy unit belonging to `tier` (or the orphan stash when
+   * the timeline has none), returning the bytes actually released. A unit is a
+   * top-level message, a tool card's own body, or a child message / child tool
+   * own body — never a whole subtree, so a sub-agent child's own tier decides
+   * when its content goes. The return value is the *difference* the trim makes,
+   * not what was measured before it: a trimmed message keeps a preview, so
+   * charging the pre-trim size would leave that residue uncounted and drift the
+   * tally away from `_measureResidentBytes`. Charged at the same overhead factor
+   * the ingestion side used — see `withViewModelOverhead`.
    *
-   * User messages are never candidates: the opening prompt is the anchor every
-   * later turn is read against, and it is a rounding error next to the tool
-   * output that actually fills the budget. Falling through to the orphan stash
-   * matters: content stashed for a parent card that never landed is measured
-   * (see `_measureResidentBytes`) and so must be releasable, or the loop below
-   * would report 0 with megabytes still held. `protectedSlots` are never
-   * candidates (see `_protectedTailSlots`); the protection covers the timeline
-   * only — orphans are not on screen until their parent lands. */
-  private _trimOldestHeavyItem(
+   * User messages are never candidates at any depth: the opening prompt is the
+   * anchor every later turn is read against. `protectedSlots` are skipped whole
+   * (including their children; see `_protectedTailSlots`); orphans are not on
+   * screen until their parent lands, so tail protection does not cover them.
+   * Falling through to the orphan stash matters: content stashed for a parent
+   * card that never landed is measured (see `_measureResidentBytes`) and so must
+   * be releasable, or the loop above would report 0 with megabytes still held. */
+  private _trimTierHeavyItem(
+    tier: TrimTier,
     minReleaseBytes: number,
     protectedSlots: ReadonlySet<number>,
   ): number {
@@ -3683,70 +3776,88 @@ export class AcpSession extends Disposable implements IAcpSession {
       if (protectedSlots.has(i)) continue
       const slot = this._timeline[i]
       if (slot === undefined) continue
-      if (slot.kind === 'toolCall') {
-        const before = withViewModelOverhead(toolCallHeavyBytes(slot.call))
-        if (before < minReleaseBytes) continue
-        const trimmed = trimToolCall(slot.call)
-        const freed = before - withViewModelOverhead(toolCallHeavyBytes(trimmed))
-        if (freed <= 0) continue
-        this._replaceToolCall(slot.call.id, trimmed)
-        this._terminalOutput.delete(slot.call.id)
-        return freed
-      }
       if (slot.kind === 'message') {
-        if (slot.message.role === 'user') continue
-        const before = withViewModelOverhead(messageHeavyBytes(slot.message))
-        if (before < minReleaseBytes) continue
-        const trimmed = trimMessage(slot.message)
-        const freed = before - withViewModelOverhead(messageHeavyBytes(trimmed))
-        if (freed <= 0) continue
-        this._replaceMessage(slot.message.id, trimmed)
-        return freed
+        const plan = planMessageTrim(slot.message, tier, minReleaseBytes)
+        if (plan === undefined) continue
+        this._replaceMessage(slot.message.id, plan.trimmed)
+        return plan.freed
       }
+      if (slot.kind !== 'toolCall') continue
+      const own = planToolCallOwnTrim(slot.call, tier, minReleaseBytes)
+      if (own !== undefined) {
+        this._terminalOutput.delete(slot.call.id)
+        this._replaceToolCall(slot.call.id, own.trimmed)
+        return own.freed
+      }
+      const children = slot.call.children
+      if (children === undefined || children.length === 0) continue
+      const result = this._trimChildUnits(children, tier, minReleaseBytes)
+      if (result === undefined) continue
+      this._replaceToolCall(slot.call.id, { ...slot.call, children: result.children })
+      return result.freed
     }
-    return this._trimOrphanHeavyItem(minReleaseBytes)
-  }
-
-  /** Release the first heavy child of the oldest orphan parent, returning the bytes
-   * released. Ordered by the stash's insertion order (oldest parent first), which is
-   * as close to oldest-first as a bucket with no timestamps gets.
-   *
-   * Child messages carry no user-message exemption: they are released with the
-   * parent card they hang off, and the measure charges them there
-   * (`toolCallHeavyBytes`), so skipping one would report bytes the release never
-   * actually freed. Sub-agent children are never user messages. */
-  private _trimOrphanHeavyItem(minReleaseBytes: number): number {
     for (const [parentId, children] of this._orphanChildren) {
-      for (let i = 0; i < children.length; i++) {
-        const child = children[i]
-        if (child === undefined) continue
-        const before = withViewModelOverhead(
-          child.kind === 'toolCall'
-            ? toolCallHeavyBytes(child.call)
-            : messageHeavyBytes(child.message),
-        )
-        if (before < minReleaseBytes) continue
-        const trimmed: AcpChildItem =
-          child.kind === 'toolCall'
-            ? { kind: 'toolCall', id: child.id, call: trimToolCall(child.call) }
-            : { kind: 'message', id: child.id, message: trimMessage(child.message) }
-        const freed =
-          before -
-          withViewModelOverhead(
-            trimmed.kind === 'toolCall'
-              ? toolCallHeavyBytes(trimmed.call)
-              : messageHeavyBytes(trimmed.message),
-          )
-        if (freed <= 0) continue
-        this._orphanChildren.set(parentId, [
-          ...children.slice(0, i),
-          trimmed,
-          ...children.slice(i + 1),
-        ])
-        return freed
-      }
+      const result = this._trimChildUnits(children, tier, minReleaseBytes)
+      if (result === undefined) continue
+      this._orphanChildren.set(parentId, result.children)
+      return result.freed
     }
     return 0
+  }
+
+  /** Walk a child list in order and trim the first unit matching `tier`, returning
+   * the rebuilt list plus the bytes released. Rebuilds the parent chain so the
+   * caller can replace its root card / orphan bucket with the new children. */
+  private _trimChildUnits(
+    children: readonly AcpChildItem[],
+    tier: TrimTier,
+    minReleaseBytes: number,
+  ): { children: AcpChildItem[]; freed: number } | undefined {
+    for (let i = 0; i < children.length; i++) {
+      const child = children[i]
+      if (child === undefined) continue
+      if (child.kind === 'message') {
+        const plan = planMessageTrim(child.message, tier, minReleaseBytes)
+        if (plan === undefined) continue
+        return {
+          children: [
+            ...children.slice(0, i),
+            { kind: 'message', id: child.id, message: plan.trimmed },
+            ...children.slice(i + 1),
+          ],
+          freed: plan.freed,
+        }
+      }
+      const own = planToolCallOwnTrim(child.call, tier, minReleaseBytes)
+      if (own !== undefined) {
+        this._terminalOutput.delete(child.call.id)
+        return {
+          children: [
+            ...children.slice(0, i),
+            { kind: 'toolCall', id: child.id, call: own.trimmed },
+            ...children.slice(i + 1),
+          ],
+          freed: own.freed,
+        }
+      }
+      const nested = child.call.children
+      if (nested === undefined || nested.length === 0) continue
+      const nestedResult = this._trimChildUnits(nested, tier, minReleaseBytes)
+      if (nestedResult === undefined) continue
+      return {
+        children: [
+          ...children.slice(0, i),
+          {
+            kind: 'toolCall',
+            id: child.id,
+            call: { ...child.call, children: nestedResult.children },
+          },
+          ...children.slice(i + 1),
+        ],
+        freed: nestedResult.freed,
+      }
+    }
+    return undefined
   }
 
   /** Replace a tool card in both the lane array and the timeline slot (keeping
@@ -3778,6 +3889,10 @@ export class AcpSession extends Disposable implements IAcpSession {
 
   /** Replace a message in both the lane array and the timeline slot. */
   private _replaceMessage(id: string, trimmed: AcpMessage): void {
+    // A trimmed message is sealed by `trimMessage`; drop it from the open-stream
+    // set so the next chunk opens a fresh card instead of merging back into the
+    // truncated preview (which would also lose `memoryTrimmed`).
+    this._streamingIds.delete(id)
     const mi = this._messages.findIndex((m) => m.id === id)
     if (mi !== -1) {
       this._messages = [...this._messages.slice(0, mi), trimmed, ...this._messages.slice(mi + 1)]
@@ -3907,21 +4022,57 @@ export class AcpSession extends Disposable implements IAcpSession {
     // charges ONLY the retained half: every byte in it must be releasable by a
     // later trim, and transient bytes are not.
     const replayCost = withViewModelOverhead(cost.retained) + cost.transient
+    const parentId = readParentToolCallId(update)
+    let replaySlimToolCall = false
     if (this.isReplayingHistory.get()) {
-      // Budget gate for history replays: updates suppressed above never reach
-      // the timeline so they are not tallied; everything else counts against
-      // the budget, and once it overflows the remaining replay is dropped
-      // (only counted) instead of swelling the view model without bound.
+      // Total-replay ledger: every non-suppressed update counts, including the
+      // ones slimmed or dropped below, so the warning tally still describes the
+      // true burst size.
       this._replayIngestedBytes += replayCost
       if (this._replayOverflow) return
+      const retractedUserId =
+        update.sessionUpdate === 'user_message_chunk' ? readMessageId(update) : undefined
+      const retractedUserChunk =
+        retractedUserId !== undefined && this._retractedMessageIds.has(retractedUserId)
+      const core = this._isReplayCoreUpdate(update, parentId)
+      if (core && !retractedUserChunk) {
+        this._replayCoreBytes += replayCost
+        if (this._replayCoreBytes > this._replayIngestionBudget) {
+          this._replayOverflow = true
+          console.warn(
+            `[acp] session ${this.id}: history replay exceeded the ingestion budget ` +
+              `(${this._replayIngestedBytes}/${this._replayIngestionBudget} bytes resident); ` +
+              'dropping the remaining replayed updates',
+          )
+          return
+        }
+      }
       if (this._replayIngestedBytes > this._replayIngestionBudget) {
-        this._replayOverflow = true
-        console.warn(
-          `[acp] session ${this.id}: history replay exceeded the ingestion budget ` +
-            `(${this._replayIngestedBytes}/${this._replayIngestionBudget} bytes resident); ` +
-            'dropping the remaining replayed updates',
-        )
-        return
+        if (!this._replayDegraded) {
+          this._replayDegraded = true
+          // Resync once before slim updates start adjusting the tally by local
+          // heavy deltas: the full-loading phase may have accumulated estimate
+          // drift, and per-update global measures would be too costly.
+          if (this._pendingStreamingMerge !== undefined || this._pendingChildMerge !== undefined) {
+            const tx = this._batchedTx()
+            this._materializePendingStreamingMerge(tx)
+            this._materializePendingChildMerge(tx)
+          }
+          this._residentBytes = this._measureResidentBytes()
+          console.warn(
+            `[acp] session ${this.id}: history replay exceeded the ingestion budget ` +
+              `(${this._replayIngestedBytes}/${this._replayIngestionBudget} bytes resident); ` +
+              'dropping thoughts and releasing non-essential tool content',
+          )
+        }
+        if (!core) {
+          if (update.sessionUpdate === 'agent_thought_chunk') return
+          if (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update') {
+            replaySlimToolCall = true
+          } else {
+            return
+          }
+        }
       }
     }
     // Compaction tool calls are the agents' legacy ACP presentation of an event
@@ -3934,8 +4085,7 @@ export class AcpSession extends Disposable implements IAcpSession {
     ) {
       return
     }
-    const parentId = readParentToolCallId(update)
-    if (AGENT_OUTPUT_UPDATE_KINDS.has(update.sessionUpdate)) {
+    if (!replaySlimToolCall && AGENT_OUTPUT_UPDATE_KINDS.has(update.sessionUpdate)) {
       const upstreamError =
         update.sessionUpdate === 'agent_message_chunk' &&
         update.content.type === 'text' &&
@@ -4013,13 +4163,17 @@ export class AcpSession extends Disposable implements IAcpSession {
         // parent card and never touch the top-level streaming chain.
         const effectiveParent = this._resolveParent(update.toolCallId, parentId)
         if (effectiveParent == null) this._sealStreamingMessages()
-        const { blocks: splitBlocks, diffs } = splitToolCallContent(update.content ?? [])
-        const blocks = capToolCallBlocks(splitBlocks)
+        const split = replaySlimToolCall ? undefined : splitToolCallContent(update.content ?? [])
+        const blocks = replaySlimToolCall ? [] : capToolCallBlocks(split?.blocks ?? [])
+        const diffs = replaySlimToolCall ? slimDiffPaths(update.content) : (split?.diffs ?? [])
         const locations = readToolCallLocations(update.locations)
         const mcpServer = readMcpServer(update)
         const mcpTool = readMcpTool(update)
-        const terminalText = this._accumulateTerminalOutput(update.toolCallId, update)
-        const rawInput = capRawInput(update.rawInput)
+        if (replaySlimToolCall) this._terminalOutput.delete(update.toolCallId)
+        const terminalText = replaySlimToolCall
+          ? undefined
+          : this._accumulateTerminalOutput(update.toolCallId, update)
+        const rawInput = replaySlimToolCall ? undefined : capRawInput(update.rawInput)
         // Stamp a wall-clock start on top-level cards so the UI can show a run
         // duration (settled at completion). Child tool calls run inside a parent
         // card and don't get their own timer.
@@ -4033,37 +4187,40 @@ export class AcpSession extends Disposable implements IAcpSession {
         if (isAskUserQuestionToolCall(update)) {
           this._userDecisionToolCallIds.add(update.toolCallId)
         }
-        this._upsertToolCall(
-          {
-            id: update.toolCallId,
-            title: update.title,
-            kind: update.kind ?? 'unknown',
-            status: (update.status as AcpToolCallStatus | undefined) ?? 'pending',
-            blocks,
-            diffs,
-            text: terminalText ?? blocksToText(blocks),
-            ...(rawInput !== undefined ? { rawInput } : {}),
-            ...(locations !== undefined ? { locations } : {}),
-            ...(mcpServer !== undefined ? { mcpServer } : {}),
-            ...(mcpTool !== undefined ? { mcpTool } : {}),
-            ...(startedAt !== undefined ? { startedAt } : {}),
-            ...(subagent ? { subagent: true } : {}),
-            ...(exploreResultOf !== undefined ? { exploreResultOf } : {}),
-            ...(stats !== undefined ? { subagentStats: this._priceSubagentStats(stats) } : {}),
-            // The anchor of a spawn card rides its first report (a live codex spawn); a replay's
-            // duration arrives later as its own `_meta`-only update. Accept both here so a fork
-            // that reports the span in one go still lands its full run.
-            ...(timing?.startedAtMs !== undefined
-              ? { subagentRunStartedAt: timing.startedAtMs }
-              : {}),
-            ...(timing?.durationMs !== undefined ? { durationMs: timing.durationMs } : {}),
-          },
-          effectiveParent,
-        )
-        this._telemetry.publicLog('acp.tool_call_started', {
-          sessionId: this.id,
+        const card: AcpToolCall = {
+          id: update.toolCallId,
+          title: update.title,
           kind: update.kind ?? 'unknown',
-        })
+          status: (update.status as AcpToolCallStatus | undefined) ?? 'pending',
+          blocks,
+          diffs,
+          text: replaySlimToolCall ? '' : (terminalText ?? blocksToText(blocks)),
+          ...(rawInput !== undefined ? { rawInput } : {}),
+          ...(locations !== undefined ? { locations } : {}),
+          ...(mcpServer !== undefined ? { mcpServer } : {}),
+          ...(mcpTool !== undefined ? { mcpTool } : {}),
+          ...(startedAt !== undefined ? { startedAt } : {}),
+          ...(subagent ? { subagent: true } : {}),
+          ...(exploreResultOf !== undefined ? { exploreResultOf } : {}),
+          ...(stats !== undefined ? { subagentStats: this._priceSubagentStats(stats) } : {}),
+          // The anchor of a spawn card rides its first report (a live codex spawn); a replay's
+          // duration arrives later as its own `_meta`-only update. Accept both here so a fork
+          // that reports the span in one go still lands its full run.
+          ...(timing?.startedAtMs !== undefined
+            ? { subagentRunStartedAt: timing.startedAtMs }
+            : {}),
+          ...(timing?.durationMs !== undefined ? { durationMs: timing.durationMs } : {}),
+          ...(replaySlimToolCall ? { memoryTrimmed: true } : {}),
+        }
+        if (replaySlimToolCall) {
+          this._applyReplaySlimToolCallUpsert(card, effectiveParent)
+        } else {
+          this._upsertToolCall(card, effectiveParent)
+          this._telemetry.publicLog('acp.tool_call_started', {
+            sessionId: this.id,
+            kind: update.kind ?? 'unknown',
+          })
+        }
         break
       }
       case 'tool_call_update': {
@@ -4072,22 +4229,45 @@ export class AcpSession extends Disposable implements IAcpSession {
           effectiveParent != null
             ? this._findChildToolCall(effectiveParent, update.toolCallId)
             : this._toolCalls.find((t) => t.id === update.toolCallId)
-        const split = update.content != null ? splitToolCallContent(update.content) : undefined
-        const blocks =
-          split !== undefined ? capToolCallBlocks(split.blocks) : (existing?.blocks ?? [])
-        const diffs = split?.diffs ?? existing?.diffs ?? []
+        // The first update for a question can be a tool_call_update (Claude v2
+        // snapshots), so register the marker here too — replay core
+        // classification and onlyMessage rendering both rely on it.
+        if (isAskUserQuestionToolCall(update)) {
+          this._userDecisionToolCallIds.add(update.toolCallId)
+        }
+        const split =
+          !replaySlimToolCall && update.content != null
+            ? splitToolCallContent(update.content)
+            : undefined
+        const blocks = replaySlimToolCall
+          ? []
+          : split !== undefined
+            ? capToolCallBlocks(split.blocks)
+            : (existing?.blocks ?? [])
+        const incomingDiffs = replaySlimToolCall ? slimDiffPaths(update.content) : undefined
+        const diffs = replaySlimToolCall
+          ? incomingDiffs !== undefined && incomingDiffs.length > 0
+            ? incomingDiffs
+            : (existing?.diffs ?? []).map((d) => slimDiff(d.path))
+          : (split?.diffs ?? existing?.diffs ?? [])
         const mcpServer = readMcpServer(update) ?? existing?.mcpServer
         const mcpTool = readMcpTool(update) ?? existing?.mcpTool
         // `locations` is a full replacement when present (SDK "replace the
         // locations collection"); carry the last known set forward otherwise so
         // a late `_meta`-only update doesn't drop the clickable path.
         const locations = readToolCallLocations(update.locations) ?? existing?.locations
-        const terminalText = this._accumulateTerminalOutput(update.toolCallId, update)
+        if (replaySlimToolCall) this._terminalOutput.delete(update.toolCallId)
+        const terminalText = replaySlimToolCall
+          ? undefined
+          : this._accumulateTerminalOutput(update.toolCallId, update)
         // An oversized fresh raw input is dropped outright — no fallback to the
         // previously stored one (which was capped on the way in anyway); an
         // update that omits rawInput carries the existing value forward.
-        const rawInput =
-          update.rawInput !== undefined ? capRawInput(update.rawInput) : existing?.rawInput
+        const rawInput = replaySlimToolCall
+          ? undefined
+          : update.rawInput !== undefined
+            ? capRawInput(update.rawInput)
+            : existing?.rawInput
         // Sub-agent stats ride on late `_meta`-only updates; merge the fresh tally
         // over the last one (carry it forward when this update omits it) so the
         // running readout doesn't blink off between chunks.
@@ -4138,6 +4318,14 @@ export class AcpSession extends Disposable implements IAcpSession {
           existing?.title ??
           readAgentToolName(update) ??
           localize('acp.session.toolCallUntitled', 'Tool call')
+        // A meta-only update on a memory-trimmed card must not drop the marker:
+        // its content is gone and the UI relies on `memoryTrimmed` to explain why.
+        const preserveMemoryTrimmed =
+          existing?.memoryTrimmed === true &&
+          rawInput === undefined &&
+          blocks.length === 0 &&
+          diffs.every((d) => d.oldText === '' && d.newText === '') &&
+          (terminalText ?? blocksToText(blocks)) === ''
         const next: AcpToolCall = {
           id: update.toolCallId,
           title,
@@ -4145,7 +4333,7 @@ export class AcpSession extends Disposable implements IAcpSession {
           status,
           blocks,
           diffs,
-          text: terminalText ?? blocksToText(blocks),
+          text: replaySlimToolCall ? '' : (terminalText ?? blocksToText(blocks)),
           ...(rawInput !== undefined ? { rawInput } : {}),
           ...(locations !== undefined ? { locations } : {}),
           ...(mcpServer !== undefined ? { mcpServer } : {}),
@@ -4158,8 +4346,16 @@ export class AcpSession extends Disposable implements IAcpSession {
           ...(durationMs !== undefined ? { durationMs } : {}),
           ...(settleReason !== undefined ? { settleReason } : {}),
           ...(syntheticDenial ? { syntheticDenial: true } : {}),
+          ...(existing?.requiresUserDecision === true
+            ? { requiresUserDecision: true as const }
+            : {}),
+          ...(replaySlimToolCall || preserveMemoryTrimmed ? { memoryTrimmed: true } : {}),
         }
-        this._upsertToolCall(next, effectiveParent)
+        if (replaySlimToolCall) {
+          this._applyReplaySlimToolCallUpsert(next, effectiveParent)
+        } else {
+          this._upsertToolCall(next, effectiveParent)
+        }
         if (update.status === 'failed' && !this.isReplayingHistory.get()) {
           // publicLog, not publicLogError, for the same reason as
           // `acp.tool_call_orphaned` below: a Bash that exits non-zero or an
@@ -4344,8 +4540,9 @@ export class AcpSession extends Disposable implements IAcpSession {
         // unhandled SessionUpdate variants — ignored for now.
         break
     }
-    if (residentCost > 0) {
-      this._residentBytes += residentCost
+    const residentCharge = replaySlimToolCall ? 0 : residentCost
+    if (residentCharge > 0) {
+      this._residentBytes += residentCharge
       this._lastIngestAt = Date.now()
       // Replays are charged here too, not just live output: a `session/load`
       // that streams a whole transcript is exactly the case the guard exists
@@ -4801,6 +4998,113 @@ export class AcpSession extends Disposable implements IAcpSession {
     update: Extract<SessionUpdate, { sessionUpdate: 'tool_call' | 'tool_call_update' }>,
   ): boolean {
     return update.title === 'Compact conversation' && update.kind === 'think'
+  }
+
+  /** Whether a tool-call update belongs to the native compaction flow (mirrors
+   *  {@link _absorbCompactionToolCall}'s recognition so replay degradation never
+   *  slims or drops a compaction card that will be absorbed). An unabsorbed
+   *  legacy compaction card stays an ordinary tool card and follows its tier. */
+  private _isCompactionToolCallUpdate(
+    update: Extract<SessionUpdate, { sessionUpdate: 'tool_call' | 'tool_call_update' }>,
+    parentId: string | undefined,
+  ): boolean {
+    if (this.readOnly) return false
+    if (parentId !== undefined) return false
+    if (isClaudeCompactionToolCall(update)) {
+      return (
+        this._claudeCompactionToolCallIds.has(update.toolCallId) ||
+        this._compactionMergeTargetIndex() !== -1
+      )
+    }
+    return (
+      readContextCompaction(update) ||
+      this._codexCompactionToolCallIds.has(update.toolCallId) ||
+      this._isCodexCompactionToolCall(update)
+    )
+  }
+
+  private _findToolCallForReplayClassification(
+    id: string,
+    parentId: string | undefined,
+  ): AcpToolCall | undefined {
+    const slot = this._timeline.find((it) => it.kind === 'toolCall' && it.id === id)
+    if (slot?.kind === 'toolCall') return slot.call
+    const effectiveParent =
+      parentId !== undefined && parentId !== id ? parentId : this._toolCallParent.get(id)
+    if (effectiveParent === undefined) return undefined
+    const child = this._childrenOf(effectiveParent).find(
+      (c) => c.kind === 'toolCall' && c.id === id,
+    )
+    return child?.kind === 'toolCall' ? child.call : undefined
+  }
+
+  /** Whether a replayed update is onlyMessage-visible core content that must keep
+   *  loading after the replay ingestion budget has gone into degraded mode. */
+  private _isReplayCoreUpdate(update: SessionUpdate, parentId: string | undefined): boolean {
+    switch (update.sessionUpdate) {
+      case 'agent_thought_chunk':
+        return false
+      case 'tool_call':
+      case 'tool_call_update': {
+        if (this._isCompactionToolCallUpdate(update, parentId)) return true
+        const existing = this._findToolCallForReplayClassification(update.toolCallId, parentId)
+        const orphanChildren = this._orphanChildren.get(update.toolCallId)
+        const children =
+          existing?.children !== undefined && existing.children.length > 0
+            ? existing.children
+            : orphanChildren !== undefined && orphanChildren.length > 0
+              ? orphanChildren
+              : undefined
+        const requiresUserDecision =
+          existing?.requiresUserDecision === true ||
+          this._userDecisionToolCallIds.has(update.toolCallId) ||
+          isAskUserQuestionToolCall(update)
+        return isAlwaysKeptToolCall({
+          kind: update.kind ?? existing?.kind,
+          subagent: readSubagent(update) || existing?.subagent === true,
+          ...(children !== undefined ? { children } : {}),
+          ...(requiresUserDecision ? { requiresUserDecision: true } : {}),
+        })
+      }
+      default:
+        return true
+    }
+  }
+
+  /** Apply a degraded-replay slim tool card and adjust `_residentBytes` by the
+   *  actual heavy delta (the original update cost is not charged on this path). */
+  private _applyReplaySlimToolCallUpsert(
+    card: AcpToolCall,
+    effectiveParent: string | undefined,
+  ): void {
+    // Flush pending streaming merges before taking the snapshot: their bytes
+    // were already charged on arrival, so materialising them first keeps the
+    // local delta from double-counting them.
+    if (this._pendingStreamingMerge !== undefined || this._pendingChildMerge !== undefined) {
+      const tx = this._batchedTx()
+      this._materializePendingStreamingMerge(tx)
+      this._materializePendingChildMerge(tx)
+    }
+    const before = this._toolCallHeavyForUpsert(card.id, effectiveParent)
+    this._upsertToolCall(card, effectiveParent)
+    const after = this._toolCallHeavyForUpsert(card.id, effectiveParent)
+    const delta = withViewModelOverhead(after - before)
+    if (delta !== 0) this._residentBytes = Math.max(0, this._residentBytes + delta)
+  }
+
+  private _toolCallHeavyForUpsert(id: string, effectiveParent: string | undefined): number {
+    if (effectiveParent !== undefined) {
+      const child = this._childrenOf(effectiveParent).find(
+        (c) => c.kind === 'toolCall' && c.id === id,
+      )
+      return child?.kind === 'toolCall' ? toolCallHeavyBytes(child.call) : 0
+    }
+    let bytes = 0
+    const slot = this._timeline.find((it) => it.kind === 'toolCall' && it.id === id)
+    if (slot?.kind === 'toolCall') bytes += toolCallHeavyBytes(slot.call)
+    const orphans = this._orphanChildren.get(id)
+    if (orphans !== undefined) bytes += this._childrenHeavyBytes(orphans)
+    return bytes
   }
 
   /**
@@ -5348,14 +5652,6 @@ export class AcpSession extends Disposable implements IAcpSession {
     return this._orphanChildren.get(parentId) ?? []
   }
 
-  /** Stashed child items across every orphan parent. Feeds the trim loop's bound —
-   * see `_releaseResidentDownTo`. */
-  private _orphanItemCount(): number {
-    let count = 0
-    for (const children of this._orphanChildren.values()) count += children.length
-    return count
-  }
-
   private _findChildToolCall(parentId: string, id: string): AcpToolCall | undefined {
     const child = this._childrenOf(parentId).find((c) => c.kind === 'toolCall' && c.id === id)
     return child && child.kind === 'toolCall' ? child.call : undefined
@@ -5441,6 +5737,7 @@ export class AcpSession extends Disposable implements IAcpSession {
       ...(base.selectionContexts !== undefined
         ? { selectionContexts: base.selectionContexts }
         : {}),
+      ...(base.memoryTrimmed === true ? { memoryTrimmed: true } : {}),
     }
     const idx = this._messages.findIndex((m) => m === base)
     if (idx === -1) return
