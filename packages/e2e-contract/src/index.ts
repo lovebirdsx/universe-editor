@@ -1333,6 +1333,8 @@ export interface E2EProbe {
     lineNumber: number,
     column: number,
   ): { x: number; y: number } | undefined
+  /** Client coordinates of visible text in the active file editor, without scrolling it. */
+  getActiveEditorTextPoint(lineNumber: number, column: number): { x: number; y: number } | undefined
   /** Whether both definition and reference providers have registered for this language. */
   hasSymbolLocationProviders(languageId: string): boolean
   /** Register an independent Monaco declaration provider on the active modified model for this test. */

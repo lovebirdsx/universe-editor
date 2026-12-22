@@ -1063,6 +1063,7 @@ export const ZH_CN_MESSAGES: MessageMap = {
   'action.revealDeclaration.title': '转到声明',
   'action.revealDefinition.title': '转到定义',
   'action.revealDefinitionAside.title': '在侧边打开定义',
+  'action.revealDefinitionInNewWindow.title': '在辅助窗口打开定义',
   'action.save.title': '保存',
   'action.saveAs.title': '另存为…',
   'action.saveAll.title': '全部保存',

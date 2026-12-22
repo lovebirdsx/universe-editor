@@ -167,6 +167,19 @@ export class PeekNavigationContribution extends Disposable implements IWorkbench
         return
       }
 
+      if (e.key === 'Enter' && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+        const active = doc.activeElement
+        if (!isHTMLElementLike(active) || !active.closest('.ref-tree')) return
+        const row = active.closest('.monaco-list-row')
+        if (row?.querySelector('.monaco-tl-twistie')?.classList.contains('collapsible')) return
+        const exec = this._executeCommand
+        if (!exec) return
+        e.preventDefault()
+        e.stopPropagation()
+        void exec('openReference', 'newWindow')
+        return
+      }
+
       if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return
       // The peek can live in an auxiliary window; use that document's focus.
       const active = doc.activeElement

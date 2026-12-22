@@ -375,4 +375,25 @@ describe('PeekNavigationContribution bare navigation', () => {
     press('Enter')
     expect(h.executeCommand).not.toHaveBeenCalled()
   })
+
+  it('opens a leaf reference in a new window on Alt+Enter', async () => {
+    document.body.innerHTML = ''
+    const tree = document.createElement('div')
+    tree.className = 'ref-tree'
+    const row = document.createElement('div')
+    row.className = 'monaco-list-row'
+    const leaf = document.createElement('div')
+    leaf.tabIndex = 0
+    row.append(leaf)
+    tree.append(row)
+    document.body.append(tree)
+    leaf.focus()
+
+    const { list } = makeFakeList(tree, [{ id: 'a' }])
+    await createContribution(list)
+
+    const event = press('Enter', { altKey: true })
+    expect(h.executeCommand).toHaveBeenCalledWith('openReference', 'newWindow')
+    expect(event.defaultPrevented).toBe(true)
+  })
 })

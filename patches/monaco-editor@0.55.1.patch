@@ -75,6 +75,402 @@ index 193c4cb6da737184beff065c366b0c99be65a714..fec1183f046907f755dc71f4f35ee647
                  if (entries && entries[0] && entries[0].contentRect) {
                      observedDimenstion = { width: entries[0].contentRect.width, height: entries[0].contentRect.height };
                  }
+diff --git a/esm/vs/editor/contrib/gotoSymbol/browser/goToCommands.js b/esm/vs/editor/contrib/gotoSymbol/browser/goToCommands.js
+index 305cb4f4538780777033aa6c129d63487be96166..7cb9770cc128e37a0a085e9c6cd97023d9ac6b26 100644
+--- a/esm/vs/editor/contrib/gotoSymbol/browser/goToCommands.js
++++ b/esm/vs/editor/contrib/gotoSymbol/browser/goToCommands.js
+@@ -136,15 +136,16 @@ class SymbolNavigationAction extends EditorAction2 {
+     }
+     async _onResult(editorService, symbolNavService, editor, model, range) {
+         const gotoLocation = this._getGoToPreference(editor);
++        const openTarget = this.configuration.openTarget;
+         if (!(editor instanceof EmbeddedCodeEditorWidget) && (this.configuration.openInPeek || (gotoLocation === 'peek' && model.references.length > 1))) {
+-            this._openInPeek(editor, model, range);
++            this._openInPeek(editor, model, range, openTarget);
+         }
+         else {
+             const next = model.firstReference();
+             const peek = model.references.length > 1 && gotoLocation === 'gotoAndPeek';
+-            const targetEditor = await this._openReference(editor, editorService, next, this.configuration.openToSide, !peek);
++            const targetEditor = await this._openReference(editor, editorService, next, this.configuration.openToSide, !peek, openTarget);
+             if (peek && targetEditor) {
+-                this._openInPeek(targetEditor, model, range);
++                this._openInPeek(targetEditor, model, range, openTarget);
+             }
+             else {
+                 model.dispose();
+@@ -156,7 +157,7 @@ class SymbolNavigationAction extends EditorAction2 {
+             }
+         }
+     }
+-    async _openReference(editor, editorService, reference, sideBySide, highlight) {
++    async _openReference(editor, editorService, reference, sideBySide, highlight, openTarget) {
+         // range is the target-selection-range when we have one
+         // and the fallback is the 'full' range
+         let range = undefined;
+@@ -174,7 +175,8 @@ class SymbolNavigationAction extends EditorAction2 {
+             options: {
+                 selection: Range.collapseToStart(range),
+                 selectionRevealType: 3 /* TextEditorSelectionRevealType.NearTopIfOutsideViewport */,
+-                selectionSource: "code.jump" /* TextEditorSelectionSource.JUMP */
++                selectionSource: "code.jump" /* TextEditorSelectionSource.JUMP */,
++                ...(openTarget ? { openTarget } : {})
+             }
+         }, editor, sideBySide);
+         if (!targetEditor) {
+@@ -191,10 +193,10 @@ class SymbolNavigationAction extends EditorAction2 {
+         }
+         return targetEditor;
+     }
+-    _openInPeek(target, model, range) {
++    _openInPeek(target, model, range, openTarget) {
+         const controller = ReferencesController.get(target);
+         if (controller && target.hasModel()) {
+-            controller.toggleWidget(range ?? target.getSelection(), createCancelablePromise(_ => Promise.resolve(model)), this.configuration.openInPeek);
++            controller.toggleWidget(range ?? target.getSelection(), createCancelablePromise(_ => Promise.resolve(model)), this.configuration.openInPeek, openTarget);
+         }
+         else {
+             model.dispose();
+@@ -279,6 +281,21 @@ registerAction2(class OpenDefinitionToSideAction extends DefinitionAction {
+         CommandsRegistry.registerCommandAlias('editor.action.openDeclarationToTheSide', OpenDefinitionToSideAction.id);
+     }
+ });
++registerAction2(class OpenDefinitionInNewWindowAction extends DefinitionAction {
++    static { this.id = 'editor.action.revealDefinitionInNewWindow'; }
++    constructor() {
++        super({
++            openToSide: false,
++            openTarget: 'newWindow',
++            openInPeek: false,
++            muteMessage: false
++        }, {
++            id: OpenDefinitionInNewWindowAction.id,
++            title: localize2(2147483001, 'Open Definition in Auxiliary Window'),
++            precondition: ContextKeyExpr.and(EditorContextKeys.hasDefinitionProvider, EditorContextKeys.isInEmbeddedEditor.toNegated())
++        });
++    }
++});
+ registerAction2(class PeekDefinitionAction extends DefinitionAction {
+     static { this.id = 'editor.action.peekDefinition'; }
+     constructor() {
+diff --git a/esm/vs/editor/contrib/gotoSymbol/browser/link/clickLinkGesture.js b/esm/vs/editor/contrib/gotoSymbol/browser/link/clickLinkGesture.js
+index 1c36849ca04c120d2fd5afe6afa8d9462adcd81c..ddc3577744ed866b93cd1d7bd1144f3d0b798d9d 100644
+--- a/esm/vs/editor/contrib/gotoSymbol/browser/link/clickLinkGesture.js
++++ b/esm/vs/editor/contrib/gotoSymbol/browser/link/clickLinkGesture.js
+@@ -1,6 +1,7 @@
+ import { Emitter } from '../../../../../base/common/event.js';
+ import { Disposable } from '../../../../../base/common/lifecycle.js';
+ import { isMacintosh } from '../../../../../base/common/platform.js';
++import { localize } from '../../../../../nls.js';
+ 
+ /*---------------------------------------------------------------------------------------------
+  *  Copyright (c) Microsoft Corporation. All rights reserved.
+@@ -27,6 +28,11 @@ class ClickLinkMouseEvent {
+             this.hasTriggerModifier = true;
+         }
+         this.hasSideBySideModifier = hasModifier(source.event, opts.triggerSideBySideModifier);
++        // Shift on top of the link modifier routes the target to an auxiliary
++        // window. Workbench open handlers consume this; plain shift-clicks never
++        // reach here because the trigger modifier is required too.
++        this.hasNewWindowModifier = this.hasTriggerModifier && hasModifier(source.event, 'shiftKey');
++        this.openTarget = this.hasNewWindowModifier ? 'newWindow' : (this.hasSideBySideModifier ? 'side' : undefined);
+         this.isNoneOrSingleMouseDown = (source.event.detail <= 1);
+     }
+ }
+@@ -68,6 +74,32 @@ function createOptions(multiCursorModifier, mouseMiddleClickAction) {
+     }
+     return new ClickLinkOptions(6 /* KeyCode.Alt */, 'altKey', 5 /* KeyCode.Ctrl */, 'ctrlKey', mouseMiddleClickAction);
+ }
++function modifierLabel(modifier) {
++    switch (modifier) {
++        case 'metaKey':
++            return 'Cmd';
++        case 'ctrlKey':
++            return 'Ctrl';
++        case 'altKey':
++            return isMacintosh ? 'Option' : 'Alt';
++        default:
++            return modifier;
++    }
++}
++function formatNavigationGestureHint(opts) {
++    const trigger = modifierLabel(opts.triggerModifier);
++    const side = modifierLabel(opts.triggerSideBySideModifier);
++    return localize(2147483000, 'Go: {0} · Side: {1} · Auxiliary window: {2}', `${trigger}+Click`, `${trigger}+${side}+Click`, `${trigger}+Shift+Click`);
++}
++function getNavigationGestureHint(editor) {
++    const opts = createOptions(editor.getOption(86 /* EditorOption.multiCursorModifier */), editor.getOption(87 /* EditorOption.mouseMiddleClickAction */));
++    return formatNavigationGestureHint(opts);
++}
++function getNavigationGestureHintFromOptions(useMetaKey) {
++    const triggerModifier = useMetaKey ? (isMacintosh ? 'metaKey' : 'ctrlKey') : 'altKey';
++    const sideModifier = useMetaKey ? 'altKey' : (isMacintosh ? 'metaKey' : 'ctrlKey');
++    return formatNavigationGestureHint({ triggerModifier, triggerSideBySideModifier: sideModifier });
++}
+ class ClickLinkGesture extends Disposable {
+     constructor(editor, opts) {
+         super();
+@@ -158,4 +190,4 @@ class ClickLinkGesture extends Disposable {
+     }
+ }
+ 
+-export { ClickLinkGesture, ClickLinkKeyboardEvent, ClickLinkMouseEvent, ClickLinkOptions };
++export { ClickLinkGesture, ClickLinkKeyboardEvent, ClickLinkMouseEvent, ClickLinkOptions, getNavigationGestureHint, getNavigationGestureHintFromOptions };
+diff --git a/esm/vs/editor/contrib/gotoSymbol/browser/link/goToDefinitionAtPosition.js b/esm/vs/editor/contrib/gotoSymbol/browser/link/goToDefinitionAtPosition.js
+index c5471050ede2930b69920dcaf3f54c8d4fad5f11..97e27ff4e8ff365c1e1e101a64dab7ce204c4092 100644
+--- a/esm/vs/editor/contrib/gotoSymbol/browser/link/goToDefinitionAtPosition.js
++++ b/esm/vs/editor/contrib/gotoSymbol/browser/link/goToDefinitionAtPosition.js
+@@ -8,7 +8,7 @@ import { registerEditorContribution } from '../../../../browser/editorExtensions
+ import { Range } from '../../../../common/core/range.js';
+ import { ILanguageService } from '../../../../common/languages/language.js';
+ import { ITextModelService } from '../../../../common/services/resolverService.js';
+-import { ClickLinkGesture } from './clickLinkGesture.js';
++import { ClickLinkGesture, getNavigationGestureHint } from './clickLinkGesture.js';
+ import { PeekContext } from '../../../peekView/browser/peekView.js';
+ import { localize } from '../../../../../nls.js';
+ import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
+@@ -52,7 +52,7 @@ let GotoDefinitionAtPositionEditorContribution = class GotoDefinitionAtPositionE
+         }));
+         this.toUnhook.add(linkGesture.onExecute((mouseEvent) => {
+             if (this.isEnabled(mouseEvent)) {
+-                this.gotoDefinition(mouseEvent.target.position, mouseEvent.hasSideBySideModifier)
++                this.gotoDefinition(mouseEvent.target.position, mouseEvent.openTarget)
+                     .catch((error) => {
+                     onUnexpectedError(error);
+                 })
+@@ -151,7 +151,7 @@ let GotoDefinitionAtPositionEditorContribution = class GotoDefinitionAtPositionE
+                     combinedRange = Range.plusRange(combinedRange, originSelectionRange);
+                 }
+             }
+-            this.addDecoration(combinedRange, new MarkdownString().appendText(localize(1077, "Click to show {0} definitions.", results.length)));
++            this.addDecoration(combinedRange, new MarkdownString().appendText(localize(1077, "Click to show {0} definitions.", results.length)).appendMarkdown(`\n\n${getNavigationGestureHint(this.editor)}`));
+         }
+         else {
+             // Single result
+@@ -173,7 +173,12 @@ let GotoDefinitionAtPositionEditorContribution = class GotoDefinitionAtPositionE
+                 }
+                 const previewValue = this.getPreviewValue(textEditorModel, startLineNumber, result);
+                 const languageId = this.languageService.guessLanguageIdByFilepathOrFirstLine(textEditorModel.uri);
+-                this.addDecoration(linkRange, previewValue ? new MarkdownString().appendCodeblock(languageId ? languageId : '', previewValue) : undefined);
++                const hoverMessage = new MarkdownString();
++                if (previewValue) {
++                    hoverMessage.appendCodeblock(languageId ? languageId : '', previewValue);
++                }
++                hoverMessage.appendMarkdown(`\n\n${getNavigationGestureHint(this.editor)}`);
++                this.addDecoration(linkRange, hoverMessage);
+                 ref.dispose();
+             });
+         }
+@@ -240,11 +245,12 @@ let GotoDefinitionAtPositionEditorContribution = class GotoDefinitionAtPositionE
+         }
+         return getDefinitionsAtPosition(this.languageFeaturesService.definitionProvider, model, position, false, token);
+     }
+-    async gotoDefinition(position, openToSide) {
++    async gotoDefinition(position, openTarget) {
+         this.editor.setPosition(position);
+         return this.editor.invokeWithinContext((accessor) => {
++            const openToSide = openTarget === 'side';
+             const canPeek = !openToSide && this.editor.getOption(101 /* EditorOption.definitionLinkOpensInPeek */) && !this.isInPeekEditor(accessor);
+-            const action = new DefinitionAction({ openToSide, openInPeek: canPeek, muteMessage: true }, { title: { value: '', original: '' }, id: '', precondition: undefined });
++            const action = new DefinitionAction({ openToSide, ...(openTarget ? { openTarget } : {}), openInPeek: canPeek, muteMessage: true }, { title: { value: '', original: '' }, id: '', precondition: undefined });
+             return action.run(accessor);
+         });
+     }
+diff --git a/esm/vs/editor/contrib/gotoSymbol/browser/peek/referencesController.js b/esm/vs/editor/contrib/gotoSymbol/browser/peek/referencesController.js
+index 095246af95d4f4037610f3b317a0c2667467c810..a95274785ba977067ae5f425d10aa8bd53581788 100644
+--- a/esm/vs/editor/contrib/gotoSymbol/browser/peek/referencesController.js
++++ b/esm/vs/editor/contrib/gotoSymbol/browser/peek/referencesController.js
+@@ -53,6 +53,7 @@ let ReferencesController = class ReferencesController {
+         this._disposables = new DisposableStore();
+         this._requestIdPool = 0;
+         this._ignoreModelChangeEvent = false;
++        this._openTarget = undefined;
+         this._referenceSearchVisible = ctxReferenceSearchVisible.bindTo(contextKeyService);
+     }
+     dispose() {
+@@ -63,7 +64,7 @@ let ReferencesController = class ReferencesController {
+         this._widget = undefined;
+         this._model = undefined;
+     }
+-    toggleWidget(range, modelPromise, peekMode) {
++    toggleWidget(range, modelPromise, peekMode, openTarget) {
+         // close current widget and return early is position didn't change
+         let widgetPosition;
+         if (this._widget) {
+@@ -73,6 +74,7 @@ let ReferencesController = class ReferencesController {
+         if (!!widgetPosition && range.containsPosition(widgetPosition)) {
+             return;
+         }
++        this._openTarget = openTarget;
+         this._peekMode = peekMode;
+         this._referenceSearchVisible.set(true);
+         // close the widget on model/mode changes
+@@ -213,6 +215,7 @@ let ReferencesController = class ReferencesController {
+         this._model?.dispose();
+         this._referenceSearchVisible.reset();
+         this._disposables.clear();
++        this._openTarget = undefined;
+         this._widget = undefined;
+         this._model = undefined;
+         if (focusEditor) {
+@@ -224,10 +227,17 @@ let ReferencesController = class ReferencesController {
+         this._widget?.hide();
+         this._ignoreModelChangeEvent = true;
+         const range = Range.lift(ref.range).collapseToStart();
++        const openTarget = this._openTarget;
++        const openToSide = openTarget === 'side';
+         return this._editorService.openCodeEditor({
+             resource: ref.uri,
+-            options: { selection: range, selectionSource: "code.jump" /* TextEditorSelectionSource.JUMP */, pinned }
+-        }, this._editor).then(openedEditor => {
++            options: {
++                selection: range,
++                selectionSource: "code.jump" /* TextEditorSelectionSource.JUMP */,
++                pinned,
++                ...(openTarget ? { openTarget } : {})
++            }
++        }, this._editor, openToSide).then(openedEditor => {
+             this._ignoreModelChangeEvent = false;
+             if (!openedEditor || !this._widget) {
+                 // something went wrong...
+@@ -246,14 +256,16 @@ let ReferencesController = class ReferencesController {
+                 const model = this._model.clone();
+                 this.closeWidget();
+                 openedEditor.focus();
+-                other?.toggleWidget(range, createCancelablePromise(_ => Promise.resolve(model)), this._peekMode ?? false);
++                other?.toggleWidget(range, createCancelablePromise(_ => Promise.resolve(model)), this._peekMode ?? false, openTarget);
+             }
+         }, (err) => {
+             this._ignoreModelChangeEvent = false;
+             onUnexpectedError(err);
+         });
+     }
+-    openReference(ref, sideBySide, pinned) {
++    openReference(ref, sideBySide, pinned, openTargetOverride) {
++        const openTarget = sideBySide ? 'side' : (openTargetOverride ?? this._openTarget);
++        const openToSide = openTarget === 'side';
+         // clear stage
+         if (!sideBySide) {
+             this.closeWidget();
+@@ -261,8 +273,13 @@ let ReferencesController = class ReferencesController {
+         const { uri, range } = ref;
+         this._editorService.openCodeEditor({
+             resource: uri,
+-            options: { selection: range, selectionSource: "code.jump" /* TextEditorSelectionSource.JUMP */, pinned }
+-        }, this._editor, sideBySide);
++            options: {
++                selection: range,
++                selectionSource: "code.jump" /* TextEditorSelectionSource.JUMP */,
++                pinned,
++                ...(openTarget ? { openTarget } : {})
++            }
++        }, this._editor, openToSide);
+     }
+ };
+ ReferencesController = ReferencesController_1 = __decorate([
+@@ -371,11 +388,11 @@ KeybindingsRegistry.registerCommandAndKeybindingRule({
+         }
+     }
+ });
+-CommandsRegistry.registerCommand('openReference', (accessor) => {
++CommandsRegistry.registerCommand('openReference', (accessor, openTarget) => {
+     const listService = accessor.get(IListService);
+     const focus = listService.lastFocusedList?.getFocus();
+     if (Array.isArray(focus) && focus[0] instanceof OneReference) {
+-        withController(accessor, controller => controller.openReference(focus[0], false, true));
++        withController(accessor, controller => controller.openReference(focus[0], false, true, openTarget));
+     }
+ });
+ 
+diff --git a/esm/vs/editor/contrib/links/browser/links.js b/esm/vs/editor/contrib/links/browser/links.js
+index e32c004b36bf23e551e3fca43059c2349e191066..1d3d978b5897fa03642c00f2c7692fb0688661c8 100644
+--- a/esm/vs/editor/contrib/links/browser/links.js
++++ b/esm/vs/editor/contrib/links/browser/links.js
+@@ -13,7 +13,7 @@ import { registerEditorContribution, registerEditorAction, EditorAction } from '
+ import { ModelDecorationOptions } from '../../../common/model/textModel.js';
+ import { ILanguageFeatureDebounceService } from '../../../common/services/languageFeatureDebounce.js';
+ import { ILanguageFeaturesService } from '../../../common/services/languageFeatures.js';
+-import { ClickLinkGesture } from '../../gotoSymbol/browser/link/clickLinkGesture.js';
++import { ClickLinkGesture, getNavigationGestureHintFromOptions } from '../../gotoSymbol/browser/link/clickLinkGesture.js';
+ import { getLinks } from './getLinks.js';
+ import { localize, localize2 } from '../../../../nls.js';
+ import { INotificationService } from '../../../../platform/notification/common/notification.js';
+@@ -188,12 +188,13 @@ let LinkDetector = class LinkDetector extends Disposable {
+         if (!occurrence) {
+             return;
+         }
+-        this.openLinkOccurrence(occurrence, mouseEvent.hasSideBySideModifier, true /* from user gesture */);
++        this.openLinkOccurrence(occurrence, mouseEvent.hasSideBySideModifier, true /* from user gesture */, mouseEvent.openTarget);
+     }
+-    openLinkOccurrence(occurrence, openToSide, fromUserGesture = false) {
++    openLinkOccurrence(occurrence, openToSide, fromUserGesture = false, openTarget) {
+         if (!this.openerService) {
+             return;
+         }
++        const sideBySide = openToSide || openTarget === 'side';
+         const { link } = occurrence;
+         link.resolve(CancellationToken.None).then(uri => {
+             // Support for relative file URIs of the shape file://./relativeFile.txt or file:///./relativeFile.txt
+@@ -216,7 +217,14 @@ let LinkDetector = class LinkDetector extends Disposable {
+                     }
+                 }
+             }
+-            return this.openerService.open(uri, { openToSide, fromUserGesture, allowContributedOpeners: true, allowCommands: true, fromWorkspace: true });
++            return this.openerService.open(uri, {
++                openToSide: sideBySide,
++                fromUserGesture,
++                allowContributedOpeners: true,
++                allowCommands: true,
++                fromWorkspace: true,
++                ...(openTarget === 'newWindow' ? { editorOptions: { openTarget } } : {})
++            });
+         }, err => {
+             const messageOrError = err instanceof Error ? err.message : err;
+             // different error cases
+@@ -312,8 +320,24 @@ class LinkOccurrence {
+         changeAccessor.changeDecorationOptions(this.decorationId, LinkOccurrence._getOptions(this.link, useMetaKey, false));
+     }
+ }
++function isExternalLink(link) {
++    if (!link.url) {
++        return false;
++    }
++    const raw = link.url.toString();
++    if (/^[a-zA-Z]:[\\/]/.test(raw)) {
++        return false;
++    }
++    const match = /^([a-zA-Z][a-zA-Z0-9+.-]*):/.exec(raw);
++    if (!match) {
++        return false;
++    }
++    const scheme = match[1].toLowerCase();
++    return scheme !== 'file' && scheme !== 'untitled';
++}
+ function getHoverMessage(link, useMetaKey) {
+     const executeCmd = link.url && /^command:/i.test(link.url.toString());
++    const showTargetHint = !executeCmd && !isExternalLink(link);
+     const label = link.tooltip
+         ? link.tooltip
+         : executeCmd
+@@ -339,10 +363,17 @@ function getHoverMessage(link, useMetaKey) {
+         const hoverMessage = new MarkdownString('', true)
+             .appendLink(link.url.toString(true).replace(/ /g, '%20'), label, nativeLabel)
+             .appendMarkdown(` (${kb})`);
++        if (showTargetHint) {
++            hoverMessage.appendMarkdown(`\n\n${getNavigationGestureHintFromOptions(useMetaKey)}`);
++        }
+         return hoverMessage;
+     }
+     else {
+-        return new MarkdownString().appendText(`${label} (${kb})`);
++        const hoverMessage = new MarkdownString().appendText(`${label} (${kb})`);
++        if (showTargetHint) {
++            hoverMessage.appendMarkdown(`\n\n${getNavigationGestureHintFromOptions(useMetaKey)}`);
++        }
++        return hoverMessage;
+     }
+ }
+ class OpenLinkAction extends EditorAction {
 diff --git a/esm/vs/editor/contrib/stickyScroll/browser/stickyScrollWidget.js b/esm/vs/editor/contrib/stickyScroll/browser/stickyScrollWidget.js
 index add9b6ae422ce73d5e08edfd32d823d955cadd24..86bd1190ca0401aafd72b2f6e88a8f8fe80987c6 100644
 --- a/esm/vs/editor/contrib/stickyScroll/browser/stickyScrollWidget.js

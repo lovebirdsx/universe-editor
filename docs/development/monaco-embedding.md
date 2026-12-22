@@ -96,6 +96,17 @@ Vim 的六个 `g` 系列符号手势沿用 `editor-command` 映射。普通文�
 
 跨文件或侧开时，先捕获来源，再等目标窗格挂载并应用选区，最后一起记录两端。目标标签在中途关闭或来源在等待期间被编辑时，宿主结束这次打开并保留已有的前进记录。这个取消结果也会终止 standalone 的后续打开处理器，防止它把同 URI 侧开退回到原窗格。
 
+### 点击链接的打开落点（openTarget）
+
+代码编辑器的定义链接与 Markdown 文档链接支持三种点击落点：触发修饰键 + 点击（原地跳转）、叠加侧开修饰键（右侧组）、叠加 `Shift`（复用辅助窗口）。Monaco 补丁在 `clickLinkGesture.js` 解析 `openTarget: 'side' | 'newWindow'`，沿两条链路进入工作台：
+
+- 定义链路：`goToDefinitionAtPosition.js` → `goToCommands.js` 的 `DefinitionAction` → `openCodeEditor({ options: { openTarget } })`；多个结果进入 peek 时由 `referencesController.js` 保存，用户选择结果后在 `openReference` / `_gotoReference` 继续透传同一落点，peek 的 `Alt+Enter` 通过 `openReference` 的显式落点参数走同一路径。`OpenDefinitionInNewWindowAction`（`editor.action.revealDefinitionInNewWindow`）复用同一路径，默认无快捷键。
+- 文档链接：`links.js` 把 `openTarget = 'newWindow'` 放进 `openerService.open` 的 `editorOptions`；`side` 仍走 `openToSide`。
+
+`MonacoLoader.ICodeEditorOpenInput.options` 声明 `openTarget`，`EditorOpenerContribution` 读取它：仅 `default` 落点在源模型同资源时短路交给 Monaco 移光标；显式落点绕过该短路，经 `openWithTarget` 的 `openExistingInputWithTarget` / `openUriWithTarget` 打开，来源组取自打开处理器传入的 `source`（`getMountedEditorGroupId`）而不是全局活动组。`HistoryContribution` 对带 `openTarget` 的请求不再按同文件 Diff 光标跳转处理。悬停提示由 `getNavigationGestureHint` / `getNavigationGestureHintFromOptions` 按当前 `editor.multiCursorModifier` 生成，仅追加到可交由编辑器打开的本地链接（外部 scheme 保持原提示）；补丁新增文案的中文放在 `monacoNlsBootstrap.ts` 的 `PATCHED_MESSAGES_ZH_CN` 中维护，不要混进生成的 messages JSON。
+
+回归护栏：`editorLinkClickTargets.spec.ts`（真实 tsserver 的定义链接）、`editorDocumentLinkClickTargets.spec.ts`（Markdown 源码文档链接与外部链接对照），以及 `EditorOpenerContribution.test.ts`。
+
 ## peek 引用树的裸键方向导航（`h/j/k/l`）
 
 - 实现点在 `apps/editor/src/renderer/contributions/PeekNavigationContribution.ts` 的 window capture 分支：本地 `bareNavigationDirection()` 只认**不带任何修饰键**的 `h/j/k/l`（`e.key` 小写化，CapsLock 的 `J` 仍算；`Shift/Alt/Meta/Ctrl` 一律放行）。作用域是 `.ref-tree` 焦点 + `lastFocusedList.getHTMLElement().contains(activeElement)`（`IListService.lastFocusedList` 是 renderer 全局的，分屏 / 辅助窗口下可能指向别的树），并跳过可编辑焦点（`isEditableElement`），避免裸字母劫持树内输入控件。

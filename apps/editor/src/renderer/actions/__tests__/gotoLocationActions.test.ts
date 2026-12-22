@@ -19,7 +19,7 @@ import {
   registerAction2,
   type IDisposable,
 } from '@universe-editor/platform'
-import { gotoLocationActions } from '../gotoLocationActions.js'
+import { gotoLocationActions, NAVIGATION_COMMANDS } from '../gotoLocationActions.js'
 import { FileEditorInput } from '../../services/editor/FileEditorInput.js'
 import { UntitledEditorInput } from '../../services/editor/UntitledEditorInput.js'
 import { FileEditorRegistry } from '../../services/editor/FileEditorRegistry.js'
@@ -102,6 +102,7 @@ describe('gotoLocationActions', () => {
   it.each([
     'editor.action.revealDefinition',
     'editor.action.revealDefinitionAside',
+    'editor.action.revealDefinitionInNewWindow',
     'editor.action.peekDefinition',
     'editor.action.revealDeclaration',
     'editor.action.peekDeclaration',
@@ -185,6 +186,10 @@ describe('gotoLocationActions', () => {
     expect(KeybindingsRegistry.resolveKeybinding('ctrl+shift+f12')).toBe(
       'editor.action.peekImplementation',
     )
+    expect(
+      NAVIGATION_COMMANDS.find((c) => c.id === 'editor.action.revealDefinitionInNewWindow')
+        ?.keybinding,
+    ).toBeUndefined()
   })
 
   it('claims F12 only in a file or Diff text pane, including snapshots with native bindings', () => {

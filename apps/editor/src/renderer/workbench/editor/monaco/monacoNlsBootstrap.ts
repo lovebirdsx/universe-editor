@@ -17,9 +17,18 @@ import type { SupportedLocale } from '../../../../shared/i18n/availableLocales.j
 
 type Dict = Readonly<Record<string, string>>
 
+// Strings added by our Monaco patch rather than upstream; kept out of the
+// generated bundle so a rebuild does not drop the translations.
+const PATCHED_MESSAGES_ZH_CN: Dict = {
+  'Go: {0} · Side: {1} · Auxiliary window: {2}': '跳转：{0} · 侧边：{1} · 辅助窗口：{2}',
+  'Open Definition in Auxiliary Window': '在辅助窗口打开定义',
+}
+
 let _zhCn: Dict | null = null
 function getZhCn(): Dict {
-  if (_zhCn === null) _zhCn = JSON.parse(zhCnRaw) as Dict
+  if (_zhCn === null) {
+    _zhCn = { ...(JSON.parse(zhCnRaw) as Dict), ...PATCHED_MESSAGES_ZH_CN }
+  }
   return _zhCn
 }
 

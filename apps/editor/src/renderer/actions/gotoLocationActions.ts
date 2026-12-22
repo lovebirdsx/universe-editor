@@ -75,6 +75,14 @@ export const NAVIGATION_COMMANDS: readonly NavCommandDef[] = [
     keybinding: ['ctrl+k', 'f12'],
   },
   {
+    id: 'editor.action.revealDefinitionInNewWindow',
+    provider: 'editorHasDefinitionProvider',
+    title: localize2(
+      'action.revealDefinitionInNewWindow.title',
+      'Open Definition in Auxiliary Window',
+    ),
+  },
+  {
     id: 'editor.action.peekDefinition',
     provider: 'editorHasDefinitionProvider',
     title: localize2('action.peekDefinition.title', 'Peek Definition'),

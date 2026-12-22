@@ -26,6 +26,7 @@ import { ShowCommandsAction } from '../actions/layoutActions.js'
 const NAVIGATION_ICONS = new Map<string, string>([
   ['editor.action.revealDefinition', 'go-to-definition'],
   ['editor.action.revealDefinitionAside', 'open-preview-side'],
+  ['editor.action.revealDefinitionInNewWindow', 'open-preview'],
   ['editor.action.peekDefinition', 'open-preview'],
   ['editor.action.revealDeclaration', 'symbol-interface'],
   ['editor.action.peekDeclaration', 'open-preview'],

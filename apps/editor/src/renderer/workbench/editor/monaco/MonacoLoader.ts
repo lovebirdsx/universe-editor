@@ -38,7 +38,11 @@ export type { monaco }
 /** The resource-open request monaco hands a code-editor open handler. */
 export interface ICodeEditorOpenInput {
   readonly resource: monaco.Uri
-  readonly options?: { readonly selection?: monaco.IRange | monaco.IPosition }
+  readonly options?: {
+    readonly selection?: monaco.IRange | monaco.IPosition
+    /** Set by monaco's link/definition gestures; workbench owns the destination. */
+    readonly openTarget?: 'side' | 'newWindow'
+  }
 }
 
 /**

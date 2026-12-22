@@ -531,7 +531,11 @@ export class HistoryContribution extends Disposable implements IWorkbenchContrib
     const targetSelection = toHistorySelection(selection)
     const state = this._listeners.get(source as MonacoLikeEditor)
     if (!state) {
-      if (!sideBySide && source.getModel()?.uri.toString() === input.resource.toString()) {
+      if (
+        !sideBySide &&
+        !input.options?.openTarget &&
+        source.getModel()?.uri.toString() === input.resource.toString()
+      ) {
         const origin = captureDiffJumpSource(source)?.origin
         if (origin) {
           this._historyService.recordJump(origin, { ...origin, selection: targetSelection })

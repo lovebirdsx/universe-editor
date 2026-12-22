@@ -191,6 +191,8 @@ describe('openFreshInputWithTarget', () => {
 
     expect(result.handled).toBe(true)
     expect(result.editor).toBe(existing)
+    expect(result.group).toBe(main)
+    expect(result.group?.contains(result.editor!)).toBe(true)
     expect(input.isDisposed).toBe(true)
   })
 
@@ -238,14 +240,15 @@ describe('openFreshInputWithTarget', () => {
 })
 
 describe('openExistingInputWithTarget', () => {
-  it('focuses the input when the side group already contains it', async () => {
+  it('focuses the side clone instance when the side group already contains the input', async () => {
     const groups = makeGroups()
     const aux = new FakeAuxiliaryEditorWindowService(groups)
     const input = new CloneableEditor('a')
     const source = groups.activeGroup
     source.openEditor(input)
     const side = sideGroupOf(groups, source)
-    side.openEditor(input)
+    const clone = new CloneableEditor('a')
+    side.openEditor(clone)
 
     const result = await openExistingInputWithTarget(
       makeServices(groups, aux),
@@ -255,9 +258,39 @@ describe('openExistingInputWithTarget', () => {
     )
 
     expect(result.handled).toBe(true)
-    expect(result.editor).toBe(input)
+    expect(result.editor).toBe(clone)
     expect(result.group).toBe(side)
     expect(groups.activeGroup).toBe(side)
+    expect(source.contains(input)).toBe(true)
+  })
+
+  it('reports the unlocked destination when a locked side group forces a clone away', async () => {
+    const registration = EditorRegistry.registerEditorProvider({
+      typeId: CloneableEditor.TYPE_ID,
+      componentKey: 'file',
+      deserialize: (data) => CloneableEditor.deserialize(data),
+    })
+    disposables.push(registration)
+    const groups = makeGroups()
+    const aux = new FakeAuxiliaryEditorWindowService(groups)
+    const input = new CloneableEditor('a')
+    const source = groups.activeGroup
+    source.openEditor(input)
+    const side = sideGroupOf(groups, source)
+    side.lock(true)
+    groups.activateGroup(source)
+
+    const result = await openExistingInputWithTarget(
+      makeServices(groups, aux),
+      input,
+      source,
+      'side',
+    )
+
+    expect(result.handled).toBe(true)
+    expect(result.group).toBe(source)
+    expect(result.editor).toBe(input)
+    expect(result.group?.contains(result.editor!)).toBe(true)
   })
 
   it('clones a cloneable input instead of sharing the instance', async () => {

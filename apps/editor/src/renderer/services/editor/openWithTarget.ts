@@ -157,6 +157,13 @@ function focusInGroup(
   group.setActive(editor)
 }
 
+function sideDestination(groups: IEditorGroupsService, side: IEditorGroup): IEditorGroup {
+  if (!side.isLocked) return side
+  return (
+    side.part.groups.find((group) => !group.isLocked) ?? groups.addGroup(side, GroupDirection.Right)
+  )
+}
+
 /** Open an input that is not mounted in any group. */
 export async function openFreshInputWithTarget(
   s: OpenTargetServices,
@@ -168,8 +175,9 @@ export async function openFreshInputWithTarget(
 
   if (target === 'side') {
     const side = ensureSideGroup(s.groups, splitSource(s.groups, options.sourceGroup))
-    const opened = openInLockAwareGroup(s.groups, input, groupOpenOptions(options), side)
-    return { handled: true, editor: opened, group: side }
+    const destination = sideDestination(s.groups, side)
+    const opened = openInLockAwareGroup(s.groups, input, groupOpenOptions(options), destination)
+    return { handled: true, editor: opened, group: destination }
   }
 
   try {
@@ -209,27 +217,28 @@ export async function openExistingInputWithTarget(
     // in the active part instead.
     const side = ensureSideGroup(s.groups, splitSource(s.groups, options.sourceGroup ?? source))
     if (side.contains(input)) {
-      focusInGroup(s.groups, side, input)
-      return { handled: true, editor: input, group: side }
+      const existing = side.findEditor?.(input) ?? input
+      focusInGroup(s.groups, side, existing)
+      return { handled: true, editor: existing, group: side }
     }
+    const destination = sideDestination(s.groups, side)
     if (!options.singleton && canCloneEditorInputForSplit(input)) {
       const clone = s.inst.invokeFunction((accessor) => cloneEditorInputForSplit(input, accessor))
       if (clone) {
-        const opened = openInLockAwareGroup(s.groups, clone, groupOpenOptions(options), side)
-        return { handled: true, editor: opened, group: side }
+        const opened = openInLockAwareGroup(s.groups, clone, groupOpenOptions(options), destination)
+        return { handled: true, editor: opened, group: destination }
       }
     }
     const fresh = options.createFresh?.()
     if (fresh) {
-      const opened = openInLockAwareGroup(s.groups, fresh, groupOpenOptions(options), side)
-      return { handled: true, editor: opened, group: side }
+      const opened = openInLockAwareGroup(s.groups, fresh, groupOpenOptions(options), destination)
+      return { handled: true, editor: opened, group: destination }
     }
     // Locked groups reject new tabs; move into the lock-aware destination
     // instead of dropping the editor into a group the user froze.
-    const moveTo = side.isLocked ? s.groups.activeGroupForOpen : side
-    if (moveTo !== source) s.groups.moveEditor(input, moveTo, source)
-    focusInGroup(s.groups, moveTo, input)
-    return { handled: true, editor: input, group: moveTo }
+    if (destination !== source) s.groups.moveEditor(input, destination, source)
+    focusInGroup(s.groups, destination, input)
+    return { handled: true, editor: input, group: destination }
   }
 
   const mustMove = options.singleton === true || !canCloneEditorInputForSplit(input)
@@ -297,10 +306,7 @@ export async function openUriWithTarget(
     // Select the file before activating its group so history never observes
     // a visit to the unrelated tab that happened to be active on the right.
     const side = getOrCreateSideGroup(s.groups, splitSource(s.groups, options.sourceGroup))
-    const destination = side.isLocked
-      ? (side.part.groups.find((group) => !group.isLocked) ??
-        s.groups.addGroup(side, GroupDirection.Right))
-      : side
+    const destination = sideDestination(s.groups, side)
     if (options.preserveFocus) s.groups.activateGroup(side)
     const opened = openInLockAwareGroup(s.groups, input, groupOpenOptions(options), destination)
     return { handled: true, editor: opened, group: destination }

@@ -344,6 +344,31 @@ const NONE_TOKEN = {
   onCancellationRequested: () => ({ dispose: () => {} }),
 } as import('../workbench/editor/monaco/MonacoLoader.js').monaco.CancellationToken
 
+function activeEditorTextPoint(
+  pane: monaco.editor.ICodeEditor | undefined,
+  monacoNs: typeof monaco | undefined,
+  lineNumber: number,
+  column: number,
+): { x: number; y: number } | undefined {
+  const node = pane?.getDomNode()
+  if (!pane || !monacoNs || !node) return undefined
+  if (!pane.getVisibleRanges().some((r) => r.containsPosition({ lineNumber, column }))) {
+    return undefined
+  }
+  const caret = pane.getScrolledVisiblePosition({ lineNumber, column })
+  if (!caret) return undefined
+  const rect = node.getBoundingClientRect()
+  const x = rect.left + caret.left + 1
+  const y = rect.top + caret.top + caret.height / 2
+  if (!node.contains(node.ownerDocument.elementFromPoint(x, y))) return undefined
+  const target = pane.getTargetAtClientPoint(x, y)
+  return target?.type === monacoNs.editor.MouseTargetType.CONTENT_TEXT &&
+    target.position.lineNumber === lineNumber &&
+    target.position.column === column
+    ? { x, y }
+    : undefined
+}
+
 /** Same none-token, widened for the platform-typed workspace symbol providers. */
 /** Mirrors the workbench facade's publisher-trust storage key. */
 const TRUSTED_PUBLISHERS_KEY = 'extensions.trustedPublishers'
@@ -1067,26 +1092,18 @@ export function installE2EProbeIfEnabled(services: E2EProbeServices): IDisposabl
       const position = getActiveDiffPane(side)?.getPosition()
       return position ? { lineNumber: position.lineNumber, column: position.column } : undefined
     },
-    getActiveDiffTextPoint: (side, lineNumber, column) => {
-      const pane = getActiveDiffPane(side)
-      const monacoNs = MonacoLoader.peek()
-      const node = pane?.getDomNode()
-      if (!pane || !monacoNs || !node) return undefined
-      if (!pane.getVisibleRanges().some((r) => r.containsPosition({ lineNumber, column }))) {
-        return undefined
-      }
-      const caret = pane.getScrolledVisiblePosition({ lineNumber, column })
-      if (!caret) return undefined
-      const rect = node.getBoundingClientRect()
-      const x = rect.left + caret.left + 1
-      const y = rect.top + caret.top + caret.height / 2
-      if (!node.contains(node.ownerDocument.elementFromPoint(x, y))) return undefined
-      const target = pane.getTargetAtClientPoint(x, y)
-      return target?.type === monacoNs.editor.MouseTargetType.CONTENT_TEXT &&
-        target.position.lineNumber === lineNumber &&
-        target.position.column === column
-        ? { x, y }
-        : undefined
+    getActiveDiffTextPoint: (side, lineNumber, column) =>
+      activeEditorTextPoint(getActiveDiffPane(side), MonacoLoader.peek(), lineNumber, column),
+    getActiveEditorTextPoint: (lineNumber, column) => {
+      const group = services.editorGroupsService.activeGroup
+      const active = group?.activeEditor
+      if (!group || !(active instanceof FileEditorInput)) return undefined
+      return activeEditorTextPoint(
+        FileEditorRegistry.get(active, group.id),
+        MonacoLoader.peek(),
+        lineNumber,
+        column,
+      )
     },
     hasSymbolLocationProviders: (languageId) =>
       services.languageFeaturesService.hasDefinitionProvider(languageId) &&

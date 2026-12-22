@@ -45,7 +45,13 @@ import {
 import { isImageResource } from '../services/editor/imageFileTypes.js'
 import { IWindowFocusService } from '../services/windows/windowFocusService.js'
 import { IAuxiliaryEditorWindowService } from '../services/windows/auxiliaryEditorWindowService.js'
-import { openUriWithTarget } from '../services/editor/openWithTarget.js'
+import {
+  openExistingInputWithTarget,
+  openUriWithTarget,
+  type OpenTargetServices,
+} from '../services/editor/openWithTarget.js'
+import type { OpenTarget } from '../services/editor/openTarget.js'
+import { getMountedEditorGroupId } from '../workbench/editor/monaco/editorKeybindingContext.js'
 import {
   captureDiffJumpSource,
   toHistorySelection,
@@ -54,6 +60,11 @@ import {
 interface OpenedFile {
   editor: FileEditorInput
   group: IEditorGroup
+}
+
+interface TargetOpenOutcome {
+  readonly handled: boolean
+  readonly opened?: OpenedFile
 }
 
 export class EditorOpenerContribution extends Disposable implements IWorkbenchContribution {
@@ -83,10 +94,15 @@ export class EditorOpenerContribution extends Disposable implements IWorkbenchCo
     sideBySide = false,
   ): Promise<monaco.editor.ICodeEditor | null> {
     const resource = input.resource
+    const explicitTarget = input.options?.openTarget
+    const openTarget: OpenTarget = explicitTarget ?? (sideBySide ? 'side' : 'default')
     // Same-model navigation: let monaco's default handler move the cursor inside
     // the source editor (and report it as the opened editor, so a same-file
-    // reference keeps the peek open as VSCode does).
-    if (!sideBySide && source?.getModel()?.uri.toString() === resource.toString()) return null
+    // reference keeps the peek open as VSCode does). An explicit destination does
+    // want another editor view, even for the same file.
+    if (openTarget === 'default' && source?.getModel()?.uri.toString() === resource.toString()) {
+      return null
+    }
 
     const selection = input.options?.selection
     const jump = selection && captureDiffJumpSource(source)
@@ -99,6 +115,7 @@ export class EditorOpenerContribution extends Disposable implements IWorkbenchCo
     }
     const sourceGroup =
       (origin?.groupId !== undefined && this._groupsService.getGroup(origin.groupId)) ||
+      this._sourceGroupOf(source) ||
       this._groupsService.activeGroup
 
     const target = URI.parse(resource.toString())
@@ -123,21 +140,23 @@ export class EditorOpenerContribution extends Disposable implements IWorkbenchCo
     // a text FileEditorInput would show the binary as garbled text. There is no
     // text cursor to place, so report no monaco editor.
     if (isImageResource(target)) {
-      if (sideBySide) await this._openSide(target, sourceGroup)
-      else void this._editorResolver.openEditor(target, { pinned: true })
+      if (openTarget === 'default') void this._editorResolver.openEditor(target, { pinned: true })
+      else await this._openAtTarget(target, openTarget, sourceGroup)
       return null
     }
 
-    // Ctrl+Alt+click on a document link reaches us with sideBySide=true (Monaco
-    // folds the modifiers before calling the opener). Honor it instead of
-    // dropping the target into the current group.
-    const open = () =>
-      sideBySide ? this._openSide(target, sourceGroup) : this._revealExistingOrOpen(target)
-    let opened = await (origin ? this._history.openJumpTarget(target, open) : open())
-    if (!opened) {
-      if (origin) return cancelOpen()
-      opened = this._revealExistingOrOpen(target)
+    const open = async (): Promise<TargetOpenOutcome> => {
+      if (openTarget !== 'default') return this._openAtTarget(target, openTarget, sourceGroup)
+      return { handled: true, opened: this._revealExistingOrOpen(target) }
     }
+    let outcome = await (origin ? this._history.openJumpTarget(target, open) : open())
+    if (!outcome.opened) {
+      if (origin) return cancelOpen()
+      if (outcome.handled) return null
+      outcome = { handled: true, opened: this._revealExistingOrOpen(target) }
+    }
+    const opened = outcome.opened
+    if (!opened) return null
     // Owned wait: a target opened into a group that never mounts must not keep
     // the registry/input subscriptions alive past this contribution's lifetime.
     const editor = origin
@@ -194,23 +213,37 @@ export class EditorOpenerContribution extends Disposable implements IWorkbenchCo
     }
   }
 
-  /** A locked side group can route the actual mount to another group. */
-  private async _openSide(uri: URI, sourceGroup: IEditorGroup): Promise<OpenedFile | undefined> {
-    const result = await openUriWithTarget(
-      {
-        groups: this._groupsService,
-        aux: this._aux,
-        inst: this._instantiation,
-        uriIdentity: this._uriIdentity,
-        resolver: this._editorResolver,
-      },
-      uri,
-      'side',
-      { pinned: true, sourceGroup },
-    )
-    return result.handled && result.group && result.editor instanceof FileEditorInput
-      ? { group: result.group, editor: result.editor }
-      : undefined
+  /** Opens through the shared target helpers; a locked side group can route the
+   *  actual mount to another group. Reuses an existing input as a copy when needed. */
+  private async _openAtTarget(
+    uri: URI,
+    target: OpenTarget,
+    sourceGroup: IEditorGroup,
+  ): Promise<TargetOpenOutcome> {
+    const services: OpenTargetServices = {
+      groups: this._groupsService,
+      aux: this._aux,
+      inst: this._instantiation,
+      uriIdentity: this._uriIdentity,
+      resolver: this._editorResolver,
+    }
+    const existing = findExistingFileEditor(this._groupsService, this._uriIdentity, uri)
+    const result = existing
+      ? await openExistingInputWithTarget(services, existing.editor, existing.group, target, {
+          pinned: true,
+          sourceGroup,
+        })
+      : await openUriWithTarget(services, uri, target, { pinned: true, sourceGroup })
+    if (!result.handled) return { handled: false }
+    return result.editor instanceof FileEditorInput && result.group
+      ? { handled: true, opened: { group: result.group, editor: result.editor } }
+      : { handled: true }
+  }
+
+  private _sourceGroupOf(editor: monaco.editor.ICodeEditor | null): IEditorGroup | undefined {
+    if (!editor) return undefined
+    const groupId = getMountedEditorGroupId(editor)
+    return groupId === undefined ? undefined : this._groupsService.getGroup(groupId)
   }
 
   private async _isDirectory(uri: URI): Promise<boolean> {
