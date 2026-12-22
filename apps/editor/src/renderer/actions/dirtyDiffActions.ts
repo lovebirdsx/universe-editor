@@ -25,10 +25,8 @@ import { DiffEditorRegistry } from '../services/editor/DiffEditorRegistry.js'
 import { FileEditorInput } from '../services/editor/FileEditorInput.js'
 import { FileEditorRegistry } from '../services/editor/FileEditorRegistry.js'
 import { invocationOpenTarget } from '../services/editor/openTarget.js'
-import {
-  IDirtyDiffNavigationService,
-  findAdjacentChange,
-} from '../services/scm/DirtyDiffNavigationService.js'
+import { IDirtyDiffNavigationService } from '../services/scm/DirtyDiffNavigationService.js'
+import { jumpToDirtyDiffChange } from '../workbench/editor/dirtyDiffNavigation.js'
 import { IScmDecorationsService } from '../services/scm/ScmDecorationsService.js'
 import { resolveOpenChangesTarget } from '../services/scm/openChanges.js'
 import { scmHostPath } from '../services/scm/scmHostPath.js'
@@ -53,16 +51,8 @@ function goToChange(accessor: ServicesAccessor, direction: 'next' | 'previous'):
   const editor = FileEditorRegistry.get(active, group.id)
   if (!editor) return
 
-  const line = editor.getPosition()?.lineNumber ?? 1
-  const target = findAdjacentChange(
-    accessor.get(IDirtyDiffNavigationService).regions,
-    line,
-    direction,
-  )
-  if (!target) return
-
-  editor.setPosition({ lineNumber: target.startLine, column: 1 })
-  editor.revealLineInCenterIfOutsideViewport(target.startLine)
+  if (!jumpToDirtyDiffChange(editor, accessor.get(IDirtyDiffNavigationService).regions, direction))
+    return
   editor.focus()
 }
 

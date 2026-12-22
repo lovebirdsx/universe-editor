@@ -512,7 +512,7 @@ returnInputMethod(owner, service)           // 最后一个 borrower 归还打�
 
 `Ctrl+O` / `Ctrl+I` 在所有 surface 上都是 `goBack` / `goForward`，所以 view 焦点也进同一个 `IHistoryService` 栈，作为 `IHistoryViewEntry`（`kind: 'view'`，只有 `viewId`）与编辑器条目混排。
 
-- **只在 `vim.enabled` 开启时记录**：`HistoryContribution` 订阅 `IFocusTrackerService.onDidFocusChange` 与精确 key `'vim.enabled'`；关闭时 `removeViewEntries()` 清掉两个栈里的 view 条目，非 Vim 行为与 VSCode 一致。开启期间 Alt+←/→、标题栏按钮、鼠标侧键走同一个栈。
+- **只在 `vim.enabled` 开启时记录**：`HistoryContribution` 订阅 `IFocusTrackerService.onDidFocusChange` 与精确 key `'vim.enabled'`；关闭时 `removeViewEntries()` 清掉两个栈里的 view 条目，非 Vim 行为与 VSCode 一致。开启期间 Alt+←/→、标题栏按钮、鼠标侧键走同一个栈（文本编辑器或对比编辑器中按住 Alt 的侧键改走上一处 / 下一处修改）。
 - **哪些焦点算 view**：`services/history/historyLocation.ts` 的 `resolveHistoryLocation`。EditorArea（含辅助窗口）算编辑器；SideBar / Panel / SecondarySideBar 里带 `data-view-id` 且所在 Part 可见的算 view（过滤掉隐藏 Panel 里终端的瞬态焦点）；活动栏、状态栏、标题栏、quick input、菜单返回 undefined，保留上一次位置。
 - **editor → view**：先 `_flushActiveEditor()` 落下失焦时的光标（同时取消待发的 debounce，否则它会压到 view 之上），再 `recordView`。**view → editor**：把编辑器当前位置 record 在 view 之上；Go Back / Go Forward 落地时这次 record 被目标的抑制窗口吞掉，forward 不受影响。
 - **`recordView` 去重**：栈顶已是同一 view 时什么都不做（Ctrl+I 落地不清 forward）；否则删掉栈里旧的同 id 条目、合并因此相邻的同文件同行编辑器条目，再压栈并清 forward。所以在 view 和编辑器之间来回切换不会让栈增长。

@@ -28,6 +28,7 @@ import { renderMenuIcon } from '../icons/menuIcon.js'
 import type { monaco } from './monaco/MonacoLoader.js'
 import { MonacoLoader } from './monaco/MonacoLoader.js'
 import { attachDiffContextMenu } from './monaco/attachDiffContextMenu.js'
+import { attachEditorMouseNavigation } from './editorMouseNavigation.js'
 import type { EditorContextMenuState } from './monaco/attachEditorContextMenu.js'
 import { attachVim, type VimAttachment } from './vim/attachVim.js'
 import { openNativeEditorContextMenu } from './vim/nativeContextMenu.js'
@@ -135,6 +136,18 @@ export function DiffEditor({ input }: { input: IEditorInput }) {
   // Create the diff editor instance once Monaco is ready.
   useEffect(() => {
     if (!monacoNs || !containerRef.current) return
+    const detachMouseNavigation = attachEditorMouseNavigation(
+      containerRef.current,
+      (direction) => {
+        diffEditorRef.current?.goToDiff(direction)
+      },
+      () => {
+        const editor = diffEditorRef.current
+        return editor
+          ? [editor.getOriginalEditor().getDomNode(), editor.getModifiedEditor().getDomNode()]
+          : []
+      },
+    )
     const ed = monacoNs.editor.createDiffEditor(containerRef.current, {
       automaticLayout: true,
       editContext: true,
@@ -154,6 +167,7 @@ export function DiffEditor({ input }: { input: IEditorInput }) {
     diffEditorRef.current = ed
     const hoverGuard = MonacoLoader.trackEditorDispose(ed)
     return () => {
+      detachMouseNavigation.dispose()
       // Flush the current view state while the editor is still live (persist
       // scroll/cursor), then dispose. The set-model effect's cleanup runs after
       // this one on unmount and would otherwise flush against a dead editor.

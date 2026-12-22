@@ -29,6 +29,7 @@ import { renderMenuIcon } from '../icons/menuIcon.js'
 import type { monaco } from '../editor/monaco/MonacoLoader.js'
 import { MonacoLoader } from '../editor/monaco/MonacoLoader.js'
 import { attachDiffContextMenu } from '../editor/monaco/attachDiffContextMenu.js'
+import { attachEditorMouseNavigation } from '../editor/editorMouseNavigation.js'
 import type { EditorContextMenuState } from '../editor/monaco/attachEditorContextMenu.js'
 import { attachVim, type VimAttachment } from '../editor/vim/attachVim.js'
 import { openNativeEditorContextMenu } from '../editor/vim/nativeContextMenu.js'
@@ -187,6 +188,18 @@ export function SwarmDiffEditor({ input }: { input: IEditorInput }) {
   // Create the diff editor + inline-comment controller, set models.
   useEffect(() => {
     if (!monacoNs || !containerRef.current) return
+    const detachMouseNavigation = attachEditorMouseNavigation(
+      containerRef.current,
+      (direction) => {
+        diffEditorRef.current?.goToDiff(direction)
+      },
+      () => {
+        const editor = diffEditorRef.current
+        return editor
+          ? [editor.getOriginalEditor().getDomNode(), editor.getModifiedEditor().getDomNode()]
+          : []
+      },
+    )
     const ed = monacoNs.editor.createDiffEditor(containerRef.current, {
       automaticLayout: true,
       editContext: true,
@@ -320,6 +333,7 @@ export function SwarmDiffEditor({ input }: { input: IEditorInput }) {
     if (controller) loadComments()
 
     return () => {
+      detachMouseNavigation.dispose()
       controller?.dispose()
       controllerRef.current = null
       // Dispose before ed.dispose() so the final view-state flush reads a live editor.

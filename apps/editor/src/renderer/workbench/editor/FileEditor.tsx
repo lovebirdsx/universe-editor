@@ -26,15 +26,19 @@ import {
   IContextKeyService,
   IEditorGroupsService,
   IFocusStackService,
+  IUriIdentityService,
   localize,
   markAsSingleton,
   PartId,
 } from '@universe-editor/platform'
-import { useService } from '../useService.js'
+import { useOptionalService, useService } from '../useService.js'
 import type { monaco } from './monaco/MonacoLoader.js'
 import { MonacoLoader } from './monaco/MonacoLoader.js'
 import { createWorkbenchEditor } from './monaco/workbenchEditorFactory.js'
 import { attachVim } from './vim/attachVim.js'
+import { attachEditorMouseNavigation } from './editorMouseNavigation.js'
+import { jumpToDirtyDiffChange } from './dirtyDiffNavigation.js'
+import { IDirtyDiffNavigationService } from '../../services/scm/DirtyDiffNavigationService.js'
 import type { IVimEditorController } from './vim/vimEditorController.js'
 import { editorVimSurfaceKey } from './vim/vimSurfaceKeys.js'
 import { useSuggestWidgetCtrlNavigation } from './useSuggestWidgetCtrlNavigation.js'
@@ -146,10 +150,12 @@ export function FileEditor({ input }: { input: IEditorInput }) {
   const commandService = useService(ICommandService)
   const configService = useService(IConfigurationService)
   const contextKeyService = useService(IContextKeyService)
+  const uriIdentity = useService(IUriIdentityService)
   const focusStackService = useService(IFocusStackService)
   const vimModeService = useService(IVimModeService)
   const vimInputMethodService = useService(IVimInputMethodService)
   const recentEditsTracker = useService(IRecentEditsTracker)
+  const dirtyDiffNavigation = useOptionalService(IDirtyDiffNavigationService)
   const group = useContext(EditorGroupContext)
   const containerRef = useRef<HTMLDivElement | null>(null)
   const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | null>(null)
@@ -219,6 +225,20 @@ export function FileEditor({ input }: { input: IEditorInput }) {
         },
       },
       MonacoLoader.getOverrideServices(),
+    )
+    const detachMouseNavigation = attachEditorMouseNavigation(
+      containerRef.current,
+      (direction) => {
+        const input = fileInputRef.current
+        if (!(input instanceof FileEditorInput) || !dirtyDiffNavigation) return
+        if (
+          !dirtyDiffNavigation.resource ||
+          !uriIdentity.isEqual(dirtyDiffNavigation.resource, input.resource)
+        )
+          return
+        jumpToDirtyDiffChange(ed, dirtyDiffNavigation.regions, direction)
+      },
+      () => [ed.getDomNode()],
     )
     // Hijack Monaco's built-in F1 (StandaloneCommandsQuickAccess) so the
     // global, unified command palette wins regardless of focus.
@@ -386,6 +406,7 @@ export function FileEditor({ input }: { input: IEditorInput }) {
     vimControllerRef.current = vim.controller
     editorRef.current = ed
     return () => {
+      detachMouseNavigation.dispose()
       dropContainer.removeEventListener('dragover', armDropIntoEditorOnShift, true)
       dropContainer.removeEventListener('contextmenu', onContextMenu)
       contextMenuKeySub.dispose()

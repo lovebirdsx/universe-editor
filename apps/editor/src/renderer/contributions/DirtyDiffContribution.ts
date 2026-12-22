@@ -322,6 +322,7 @@ export class DirtyDiffContribution
     // previous file's regions right away: until `_render` publishes fresh ones,
     // any repaint (theme / setting change) would paint stale line numbers here.
     this._regions = []
+    this._navigation.setState({ resource: input.resource, headContent: undefined, regions: [] })
     this._editorStore.clear()
     this._registryStore.clear()
 
