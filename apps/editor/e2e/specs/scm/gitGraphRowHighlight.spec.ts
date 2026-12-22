@@ -155,22 +155,24 @@ test.describe('git graph row highlight', () => {
         })
         .toBeGreaterThan(0)
 
-      // Reveal the *older* commit: the default HEAD selection moves off the newer
-      // row, so the row under experiment starts out unselected — which is what
-      // makes the hover and the click below actual state changes.
-      await page.evaluate(
-        (hash) => window.__E2E__!.runCommand('_workbench.openGitGraph', hash),
-        firstHash,
-      )
+      // Open the full graph first: revealing the older commit before any page is
+      // loaded scopes the history to that commit and would hide the newer row.
+      // Once focused on the list, ArrowDown moves the default HEAD selection off
+      // the row under experiment so the hover and click below are real state
+      // changes.
+      await page.evaluate(() => window.__E2E__!.runCommand('git-graph.view'))
 
       const editor = page.locator('[data-testid="gitGraph-editor"]')
       await expect(editor).toBeVisible()
-      await expect(editor.locator(`[data-hash="${firstHash}"]`)).toHaveClass(/rowSelected/, {
+      await expect(editor.locator('[data-testid="gitGraph-scrollBody"]')).toBeFocused({
         timeout: 30_000,
       })
-
       const row = editor.locator(`[data-hash="${secondHash}"]`)
-      await expect(row).toBeVisible()
+      await expect(row).toBeVisible({ timeout: 30_000 })
+      await expect(row).toHaveClass(/rowSelected/, { timeout: 30_000 })
+
+      await page.keyboard.press('ArrowDown')
+      await expect(editor.locator(`[data-hash="${firstHash}"]`)).toHaveClass(/rowSelected/)
 
       const graphWidth = await row.evaluate((el) =>
         Number.parseFloat(getComputedStyle(el.parentElement!).getPropertyValue('--graph-width')),

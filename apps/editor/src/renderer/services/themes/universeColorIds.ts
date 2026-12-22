@@ -309,6 +309,12 @@ export const UNIVERSE_COLOR_DEFINITIONS: readonly UniverseColorDefinition[] = [
   ),
   d('editorWarning.foreground', '#cca700', '#bf8803', 'Foreground color of editor warnings.'),
   d(
+    'editorInfo.background',
+    'rgba(56, 128, 214, 0.15)',
+    'rgba(56, 128, 214, 0.15)',
+    'Background color of editor info banners.',
+  ),
+  d(
     'editor.blameForeground',
     'editor.mutedForeground',
     'editor.mutedForeground',
