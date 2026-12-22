@@ -52,6 +52,7 @@ test.describe('@p1 image editor', () => {
 
   test('"Reopen With..." switches a .png from image to file', async ({ page, workbench }) => {
     await workbench.waitForRestored()
+    await workbench.waitForBootstrapFocusSettled()
 
     const tmpDir = mkTempDir('universe-editor-e2e-image-reopen-')
     const pngFile = join(tmpDir, 'pixel.png')

@@ -99,6 +99,7 @@ test.describe('@p1 release notes', () => {
 test.describe('@p0 release notes reader vim', () => {
   test('release notes answer the shared reader keys', async ({ page, workbench }) => {
     await workbench.waitForRestored()
+    await workbench.waitForBootstrapFocusSettled()
     await setVimEnabled(page, true)
     await workbench.runCommand('workbench.action.showReleaseNotes')
 

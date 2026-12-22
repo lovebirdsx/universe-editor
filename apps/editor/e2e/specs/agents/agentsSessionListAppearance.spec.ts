@@ -150,6 +150,7 @@ test.describe('@p1 agents session row states', () => {
     test(`${theme}：聚焦行整体高亮、打开中的会话行画边框`, async ({ page, workbench }) => {
       test.slow()
       await workbench.waitForRestored()
+      await workbench.waitForBootstrapFocusSettled()
       await page.evaluate((name) => {
         window.__E2E__!.updateConfigValue('workbench.colorTheme', `Universe ${name}`)
       }, theme)

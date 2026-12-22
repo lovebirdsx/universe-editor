@@ -38,6 +38,7 @@ async function cursorLine(page: import('@playwright/test').Page): Promise<number
 test.describe('@p1 diff keyboard navigation', () => {
   test('Alt+PageDown/Up walks hunks while focus stays in a view', async ({ page, workbench }) => {
     await workbench.waitForRestored()
+    await workbench.waitForBootstrapFocusSettled()
     const original = makeOriginal()
     const modified = makeModified()
 
@@ -73,8 +74,7 @@ test.describe('@p1 diff keyboard navigation', () => {
   test('Vim ]c / [c walks hunks from a list surface', async ({ page, workbench }) => {
     test.slow()
     await workbench.waitForRestored()
-    await page.evaluate(() => window.__E2E__!.whenUserSettingsInitialized())
-    await workbench.runCommand('_workbench.updateConfiguration', 'vim.enabled', true)
+    await setVimEnabled(page, true)
     await expect.poll(() => workbench.getContextKey<boolean>('vimEnabled')).toBe(true)
 
     const dir = mkTempDir('ue2-diffvimnav-')
@@ -104,6 +104,22 @@ test.describe('@p1 diff keyboard navigation', () => {
       [original, modified] as const,
     )
     await expect.poll(() => cursorLine(page), { timeout: 10_000 }).toBe(FIRST_CHANGE_LINE)
+
+    // `]c` only resolves when the tree owns focus, the diff is visible to the
+    // list surface and the list Vim surface is published — all settle asynchronously
+    // after the diff opens with preserveFocus.
+    await expect
+      .poll(() => page.evaluate(() => window.__E2E__!.getContextKey('focusedPart')))
+      .toBe('sideBar')
+    await expect
+      .poll(() => page.evaluate(() => window.__E2E__!.getContextKey('focusedView')))
+      .toBe('workbench.view.explorer.tree')
+    await expect
+      .poll(() => page.evaluate(() => window.__E2E__!.getContextKey('textCompareEditorVisible')))
+      .toBe(true)
+    await expect
+      .poll(() => page.evaluate(() => window.__E2E__!.getContextKey('vimSurface')))
+      .toBe('list')
 
     // The editor surface never sees these strokes, so the list keymap must route
     // them to the compare editor.

@@ -9,11 +9,13 @@
 import { expect, test } from '../../fixtures/sharedApp.js'
 
 test.describe('@p1 titlebar', () => {
-  test('clicking the command center opens Quick Open', async ({ page, workbench }) => {
-    // Gate on the one-shot bootstrap focus restore: Escape restores focus to the
-    // command-center pill below, but a late bootstrap restore would steal it to the
-    // Explorer tree (slow CI settles the restore after the click).
+  // Tests drive focus or open overlays right after startup; a late one-shot
+  // bootstrap focus restore would steal focus mid-test on a slow machine.
+  test.beforeEach(async ({ workbench }) => {
     await workbench.waitForBootstrapFocusSettled()
+  })
+
+  test('clicking the command center opens Quick Open', async ({ page, workbench }) => {
     await page.getByTestId('titlebar-command-center').click()
     await workbench.quickInput.waitForVisible()
     await expect(workbench.quickInput.input).toBeFocused()

@@ -30,6 +30,7 @@ async function openPalette(page: Page, workbench: WorkbenchPO): Promise<void> {
 
 async function openEchoSession(page: Page, workbench: WorkbenchPO): Promise<void> {
   await workbench.waitForRestored()
+  await workbench.waitForBootstrapFocusSettled()
   // Short prompts are the norm here; skip the first-message confirmation dialog.
   await page.evaluate(() =>
     window.__E2E__!.updateConfigValue('acp.prompt.confirmShortFirstMessageLength', 0),

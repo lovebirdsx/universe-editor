@@ -69,6 +69,9 @@ async function waitForRestored(page: import('@playwright/test').Page): Promise<v
     Boolean((window as unknown as Record<string, unknown>)['__E2E__']),
   )
   await evaluateWhenRestored(page)
+  // Keyboard resize drives a view outside the editor area; a late one-shot
+  // bootstrap focus restore would pull focus back mid-test.
+  await page.evaluate(() => window.__E2E__!.whenBootstrapFocusSettled())
 }
 
 async function launchWithState(userDataDir: string) {

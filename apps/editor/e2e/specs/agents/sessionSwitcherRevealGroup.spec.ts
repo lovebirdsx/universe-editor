@@ -87,6 +87,7 @@ test.describe('@regression Alt+S reveals a session tab that lives in another gro
     workbench,
   }) => {
     await workbench.waitForRestored()
+    await workbench.waitForBootstrapFocusSettled()
     await page.evaluate(([id, p]) => window.__E2E__!.installAcpEchoAgent(id, p), [
       'echo',
       ECHO_AGENT_PATH,

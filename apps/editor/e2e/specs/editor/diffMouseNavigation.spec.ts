@@ -27,6 +27,7 @@ async function cursorLine(page: Page): Promise<number | undefined> {
 test.describe('@p1 editor mouse navigation', () => {
   test('Alt + side buttons walk diff hunks', async ({ page, workbench }) => {
     await workbench.waitForRestored()
+    await workbench.waitForBootstrapFocusSettled()
     const original = makeOriginal()
     const modified = makeModified()
     await page.evaluate(

@@ -43,6 +43,7 @@ test.describe('@p1 editorResolver', () => {
 
   test('"Reopen With..." switches from dummyEditor back to file', async ({ page, workbench }) => {
     await workbench.waitForRestored()
+    await workbench.waitForBootstrapFocusSettled()
 
     const tmpDir = mkTempDir('universe-editor-e2e-reopen-')
     const dummyFile = join(tmpDir, 'chart.dummy')

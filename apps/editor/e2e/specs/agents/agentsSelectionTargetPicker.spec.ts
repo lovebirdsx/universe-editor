@@ -87,6 +87,7 @@ test.describe('@p1 agents selection target picker', () => {
     launchWorkspace,
   }) => {
     await workbench.waitForRestored()
+    await workbench.waitForBootstrapFocusSettled()
     await installEchoAgent(page)
     const idA = await newSession(page)
     const idB = await newSession(page)
@@ -113,6 +114,7 @@ test.describe('@p1 agents selection target picker', () => {
 
   test('does not ask when a single chat is open', async ({ page, workbench, launchWorkspace }) => {
     await workbench.waitForRestored()
+    await workbench.waitForBootstrapFocusSettled()
     await installEchoAgent(page)
     const idA = await newSession(page)
     await openSelectedFile(page, launchWorkspace)
@@ -131,6 +133,7 @@ test.describe('@p1 agents selection target picker', () => {
     launchWorkspace,
   }) => {
     await workbench.waitForRestored()
+    await workbench.waitForBootstrapFocusSettled()
     await installEchoAgent(page)
     const idA = await newSession(page)
     await openSelectedFile(page, launchWorkspace)
@@ -148,6 +151,7 @@ test.describe('@p1 agents selection target picker', () => {
     launchWorkspace,
   }) => {
     await workbench.waitForRestored()
+    await workbench.waitForBootstrapFocusSettled()
     await installEchoAgent(page)
     await newSession(page)
     const idB = await newSession(page)

@@ -40,6 +40,7 @@ test.describe('@p1 outline keyboard navigation', () => {
   test('arrows drive the outline; Ctrl+P stays global', async ({ page, workbench }) => {
     test.slow()
     await workbench.waitForRestored()
+    await workbench.waitForBootstrapFocusSettled()
 
     const { dir, jsonPath } = writeWorkspace()
     await page.evaluate((fsPath) => window.__E2E__!.openWorkspace(fsPath), dir)

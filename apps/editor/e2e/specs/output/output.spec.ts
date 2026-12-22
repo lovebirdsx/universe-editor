@@ -50,6 +50,9 @@ test.describe('@p1 output panel', () => {
     workbench,
   }) => {
     await workbench.waitForRestored()
+    // Wait out the one-shot bootstrap focus restore, otherwise it can steal
+    // focus back to the Explorer mid-open and flake the focus assertion.
+    await workbench.waitForBootstrapFocusSettled()
     if (!(await workbench.getContextKey<boolean>('panelVisible'))) {
       await workbench.runCommand('workbench.action.toggleOutput')
     }

@@ -27,7 +27,7 @@ import {
   type PlaywrightWorkerOptions,
 } from '@playwright/test'
 import { join } from 'node:path'
-import { realpathSync, rmSync } from 'node:fs'
+import { readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import {
   WorkbenchPO,
   expectNoExtHostUnhandledRejections,
@@ -274,6 +274,25 @@ async function wipeWorkspacesDir(userDataDir: string): Promise<void> {
 }
 
 /**
+ * Rewrite the pristine userData and tag settings.json with a unique epoch so
+ * the reset can wait until the renderer has processed the watcher-driven
+ * external reload of that seed. Without it, the debounced notification lands
+ * after the test has already written its first setting, and `UserSettingsSync`
+ * reloads the baseline over it (config value and context key revert).
+ */
+const RESET_EPOCH_KEY = '__e2e.resetEpoch'
+let resetEpochSeq = 0
+function seedBaselineUserDataWithEpoch(userDataDir: string): string {
+  seedBaselineUserData(userDataDir)
+  const epoch = `${Date.now()}-${++resetEpochSeq}`
+  const settingsPath = join(userDataDir, 'settings.json')
+  const settings = JSON.parse(readFileSync(settingsPath, 'utf8')) as Record<string, unknown>
+  settings[RESET_EPOCH_KEY] = epoch
+  writeFileSync(settingsPath, JSON.stringify(settings, null, 2), 'utf8')
+  return epoch
+}
+
+/**
  * Reset the shared instance to a clean first-frame: rewrite userData to the
  * initial content, then reload the window so the renderer rebuilds from that
  * clean on-disk state. The reload reads the disk we just rewrote — the old
@@ -323,7 +342,14 @@ async function resetWindow(page: Page, userDataDir: string): Promise<void> {
       // cache in the gap between the pre-reload reset and the reload itself.
       // Flush it out, drop the cache again, and put the pristine disk back.
       await page.evaluate(() => window.__E2E__!.reloadStorageFromDisk())
-      seedBaselineUserData(userDataDir)
+      // Wait for the fresh renderer's initial hydration before tagging the seed,
+      // so the epoch can only appear through the external watcher reload.
+      await page.evaluate(() => window.__E2E__!.whenUserSettingsInitialized())
+      const resetEpoch = seedBaselineUserDataWithEpoch(userDataDir)
+      await page.waitForFunction(
+        ({ key, value }) => window.__E2E__!.getConfigurationValue(key) === value,
+        { key: RESET_EPOCH_KEY, value: resetEpoch },
+      )
       await page.evaluate(() => window.__E2E__!.whenRestored())
       // Belt-and-braces: the folder was already closed before the reload above,
       // so this is normally a no-op (closeFolder early-returns with no current

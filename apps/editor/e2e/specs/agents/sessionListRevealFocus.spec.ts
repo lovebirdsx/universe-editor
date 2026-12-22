@@ -108,6 +108,7 @@ test.describe('@regression session list — activating an already-open session',
   }) => {
     test.slow()
     await workbench.waitForRestored()
+    await workbench.waitForBootstrapFocusSettled()
     await page.evaluate(([id, p]) => window.__E2E__!.installAcpEchoAgent(id, p), [
       'echo',
       ECHO_AGENT_PATH,
@@ -154,6 +155,7 @@ test.describe('@regression session list — activating an already-open session',
   }) => {
     test.slow()
     await workbench.waitForRestored()
+    await workbench.waitForBootstrapFocusSettled()
     await page.evaluate(([id, p]) => window.__E2E__!.installAcpEchoAgent(id, p), [
       'echo',
       ECHO_AGENT_PATH,

@@ -19,6 +19,12 @@ import { setVimEnabled } from '../../pages/vimHelpers.js'
 import type { Page } from '@playwright/test'
 import { mkTempDir } from '@universe-editor/e2e-harness'
 
+// Tests drive keyboard focus right after startup; a late one-shot bootstrap
+// focus restore would steal focus back into the editor mid-test.
+test.beforeEach(async ({ workbench }) => {
+  await workbench.waitForBootstrapFocusSettled()
+})
+
 // Move DOM focus out of the editor onto a real focusable element (an activity
 // bar item). The project's Ctrl+K chord navigation is only authoritative while
 // no editor widget holds focus — when an editor is focused, Monaco parses Ctrl+K
@@ -335,7 +341,6 @@ test.describe('@p1 editor group move — vim <leader>w H/J/K/L', () => {
   }) => {
     test.slow()
     await workbench.waitForRestored()
-    await workbench.waitForBootstrapFocusSettled()
     await setVimEnabled(page, true)
 
     // Two editors in one group; B is active.

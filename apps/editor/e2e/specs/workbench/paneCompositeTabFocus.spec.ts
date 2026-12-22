@@ -23,6 +23,7 @@ const AI_DEBUG_VIEW = 'workbench.view.aiDebug.main'
 test.describe('@p1 pane composite tab focus', () => {
   test('clicking the AI Debug tab focuses its list', async ({ page, workbench }) => {
     await workbench.waitForRestored()
+    await workbench.waitForBootstrapFocusSettled()
 
     // Open the Secondary Side Bar so its tab strip is on screen.
     if ((await workbench.getContextKey<boolean>('secondarySideBarVisible')) !== true) {

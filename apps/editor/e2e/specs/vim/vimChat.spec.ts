@@ -40,6 +40,10 @@ async function startEchoSessionWithOptions(page: Page): Promise<void> {
     .poll(() => page.evaluate(() => window.__E2E__!.getActiveEditorTypeId()), POLL)
     .toBe('acp.session')
   await expect(page.getByTestId('acp-prompt-drop-host')).toBeVisible({ timeout: 10000 })
+  // The session appears optimistically before `session/new` returns its config
+  // bag, so Alt+1 would hit an empty bar and report 0 entries. Wait for the
+  // first entry to render (mirrors agents/agentsConfigBarKeyboard).
+  await expect(page.getByTestId('acp-config-model-trigger')).toBeAttached({ timeout: 10000 })
 }
 
 /**

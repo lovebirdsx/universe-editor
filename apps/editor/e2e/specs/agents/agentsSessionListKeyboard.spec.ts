@@ -79,6 +79,7 @@ test.describe('@p1 agents session list keyboard navigation', () => {
   }) => {
     test.slow()
     await workbench.waitForRestored()
+    await workbench.waitForBootstrapFocusSettled()
 
     await page.evaluate(([id, p]) => window.__E2E__!.installAcpEchoAgent(id, p), [
       'echo',
@@ -141,6 +142,7 @@ test.describe('@p1 agents session list keyboard navigation', () => {
   test('Enter opens the session under the cursor', async ({ page, workbench }) => {
     test.slow()
     await workbench.waitForRestored()
+    await workbench.waitForBootstrapFocusSettled()
 
     await page.evaluate(([id, p]) => window.__E2E__!.installAcpEchoAgent(id, p), [
       'echo',
@@ -186,6 +188,7 @@ test.describe('@p1 agents session list keyboard navigation', () => {
   test('the ContextMenu key opens one row-anchored menu', async ({ page, workbench }) => {
     test.slow()
     await workbench.waitForRestored()
+    await workbench.waitForBootstrapFocusSettled()
 
     await page.evaluate(([id, p]) => window.__E2E__!.installAcpEchoAgent(id, p), [
       'echo',

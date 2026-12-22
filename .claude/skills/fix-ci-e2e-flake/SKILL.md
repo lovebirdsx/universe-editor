@@ -53,7 +53,7 @@ description: 诊断并修复 CI 偶发、本地稳过的 Playwright e2e 失败�
 - 失败仅集中 DnD 类且重跑能过=headless 手势时序 → 案例 46；锁屏时剪贴板用例必败 → 案例 47
 - 终端 spec 在 WSL 下 initial+retry 确定性挂、续行文本比预期多一个 `"`（CI 全绿）=把 pty 对输入的回显当成了 shell 输出（缓冲区含某段文本 ≠ shell 执行过；快 shell 赢 race、慢 `$SHELL` 必输），定位判据锚「行首」→ 案例 87
 - 新写「重启后状态仍在」用例 initial 挂/retry 过、failed 在自建 poll 等持久化值、received 里混入别的类型条目（view）=renderer 的 debounce 写还没落盘就 `closeApp` + 对整份持久化容器严格相等 → 案例 88
-- chord 用例卡 `defocusEditor` 等 focus 变 false+retry 秒过=defocus 时序噪声（观察中）→ 案例 48
+- chord 用例卡 `defocusEditor` 等 focus 变 false+retry 秒过=无 workspace 启动的 bootstrap 一次性焦点恢复抢焦（2026-12 定案）→ 案例 48/124
 - `Alt+<n>` 偶发等于没按（`element(s) not found` 恒 0 / received 恒初值）+ 失败现场 DOM `activeElement` 已在目标区内而 `when` 里的 `*Focus` 键读到反向值 = **焦点键陈旧**（逐 Part 键由 tracker 记账；同一次按的上下文不同会走不同代码路径——浮层开着走 React handler、关着走全局 binding）→ 案例 90（已修：键改 DOM 派生 + 原子读不变量断言）
 - 列表相等断言 received 是 expected 前缀子集+采样点为固定 sleep=增量渲染截半，poll 到收敛 → 案例 49
 - sash 拖拽/尺寸持久化 spec，reload 后目标 pane 高度稳定卡等分值=异步 reconcile 落后于 Allotment 首次布局、preferredSize 挂载后是 no-op → 案例 50；**修完同断言再挂**=等分值经 onChange→debounce 落盘污染磁盘，恢复路径修得再好读的也是脏值，须收窄落盘权到用户动作 → 案例 50b；**再挂且诊断现场 mem==DOM==贪心值**（磁盘干净）=mem 记账被 onChange 覆盖、storedSizesKey/target 读脏 mem 锁死，恢复目标必须读独立的 persisted 权威源（save 序列化也走它）+settle 窗口内持续校验 → 案例 50c
@@ -121,6 +121,9 @@ description: 诊断并修复 CI 偶发、本地稳过的 Playwright e2e 失败�
 - 辅助窗口 `Shift+F12` 后等不到 peek，子文档输入框已聚焦、引用可查但 `editorTextFocus=false`：点击已有焦点的元素不会再发 `focusin`，查 Monaco 的活跃文档 → 案例 120
 - reload 恢复后立刻 `Shift+F12`、peek 30s 不出现、同一 job 的 retry 同形态且该用例多次 flaky=布局 Restored 先于扩展宿主重连（`editorHasReferenceProvider=false`，一次性按键被 `when` 过滤）叠加慢机窗口焦点/选区路由；慢 gate 前移 + 按键前断言 active window/focusedPart/activeUri/选区/DOM focus + `traceKeybinding` 可解析 → 案例 121
 - openFileUri 后只等 `editorTextFocus` 便设光标/折叠：`j` 直接跳到块尾（received 稳定是外层折叠块后的行号）、折叠后可见行数偏少=新编辑器先聚焦空 placeholder model，真实文件 model 尚未解析注册，set* 探针静默返回 false；补内容就绪门控 + poll 消费返回值并回读落点 + 精确折叠行数 → 案例 122
+- `Alt+1` 打开配置栏偶发 0 entries、popover 5s not found：session 乐观打开先于 `session/new` 配置包，prompt 可见 ≠ NavWidget entries 已渲染；等 `acp-config-model-trigger` attached → 案例 123
+- `waitForRestored()` 后立刻操作侧栏/非编辑器区焦点，`focusedPart` 收到 `editorArea` / `defocusEditor` 等 `editorFocus=false` 超时：bootstrap 一次性焦点恢复迟到抢焦；spec 加 `waitForBootstrapFocusSettled()` gate + diff list surface 按键前 poll 全部 context key 前提 → 案例 124
+- sharedApp 重置后立刻写配置、`getConfiguration`/context key 双双回退为 `false`（或 `vimSurface` 恒 `""`）：`resetWindow` 的 post-reload seed 是 external 文件事件，迟到 reload 覆盖测试写入；fixture 用 `__e2e.resetEpoch` sentinel 轮询等 external reload 落地 → 案例 125
 
 ## 关键参考路径
 - `apps/editor/e2e/specs/<领域>/` —— 按领域分目录的 e2e spec（文件名不带 `smoke.` 前缀，优先级靠 tag；共享 helper 在 `apps/editor/e2e/pages/`）；`@p0` 阻塞 CI，`@p1` 次级

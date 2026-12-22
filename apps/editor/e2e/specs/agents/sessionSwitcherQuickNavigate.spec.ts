@@ -97,6 +97,7 @@ test.describe('@p0 Alt+S quick-navigate', () => {
     workbench,
   }) => {
     await workbench.waitForRestored()
+    await workbench.waitForBootstrapFocusSettled()
     await page.evaluate(([id, p]) => window.__E2E__!.installAcpEchoAgent(id, p), [
       'echo',
       ECHO_AGENT_PATH,
@@ -161,6 +162,7 @@ test.describe('@p0 Alt+S quick-navigate', () => {
     workbench,
   }) => {
     await workbench.waitForRestored()
+    await workbench.waitForBootstrapFocusSettled()
     await page.evaluate(([id, p]) => window.__E2E__!.installAcpEchoAgent(id, p), [
       'echo',
       ECHO_AGENT_PATH,
@@ -215,6 +217,7 @@ test.describe('@p0 Alt+S quick-navigate', () => {
     workbench,
   }) => {
     await workbench.waitForRestored()
+    await workbench.waitForBootstrapFocusSettled()
     await page.evaluate(([id, p]) => window.__E2E__!.installAcpEchoAgent(id, p), [
       'echo',
       ECHO_AGENT_PATH,

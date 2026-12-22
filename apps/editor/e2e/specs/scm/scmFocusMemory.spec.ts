@@ -46,6 +46,7 @@ test.describe('@p1 SCM focus memory', () => {
     if (!launchWorkspace) throw new Error('workspaceSeeder must provide launchWorkspace')
 
     await workbench.waitForRestored()
+    await workbench.waitForBootstrapFocusSettled()
     await expect
       .poll(() => workbench.getScmSourceControlCount(), {
         timeout: 60_000,
