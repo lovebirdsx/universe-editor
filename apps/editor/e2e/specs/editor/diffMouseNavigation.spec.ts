@@ -51,10 +51,10 @@ test.describe('@p1 editor mouse navigation', () => {
     expect(point).toBeDefined()
     const cdp = await page.context().newCDPSession(page)
     try {
-      await pressSideButton(cdp, point!.x, point!.y, 'forward', 1, 0)
+      await pressSideButton(cdp, point!.x, point!.y, 'back', 1, 0)
       await expect.poll(() => cursorLine(page), { timeout: 10_000 }).toBe(SECOND_CHANGE_LINE)
 
-      await pressSideButton(cdp, point!.x, point!.y, 'back', 1, 1)
+      await pressSideButton(cdp, point!.x, point!.y, 'forward', 1, 1)
       await expect.poll(() => cursorLine(page), { timeout: 10_000 }).toBe(FIRST_CHANGE_LINE)
     } finally {
       await cdp.detach()

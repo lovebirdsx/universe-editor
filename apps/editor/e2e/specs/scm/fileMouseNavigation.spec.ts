@@ -80,21 +80,21 @@ test.describe('@p1 file dirty-diff mouse navigation', () => {
       const y = box!.y + box!.height * 0.5
       const cdp = await page.context().newCDPSession(page)
       try {
-        await pressSideButton(cdp, x, y, 'forward', 1, 0)
+        await pressSideButton(cdp, x, y, 'back', 1, 0)
         await expect
           .poll(() => page.evaluate(() => window.__E2E__!.getActiveEditorCursor()?.lineNumber), {
             timeout: 10_000,
           })
           .toBe(FIRST_CHANGE_LINE)
 
-        await pressSideButton(cdp, x, y, 'forward', 1, 1)
+        await pressSideButton(cdp, x, y, 'back', 1, 1)
         await expect
           .poll(() => page.evaluate(() => window.__E2E__!.getActiveEditorCursor()?.lineNumber), {
             timeout: 10_000,
           })
           .toBe(SECOND_CHANGE_LINE)
 
-        await pressSideButton(cdp, x, y, 'back', 1, 1)
+        await pressSideButton(cdp, x, y, 'forward', 1, 1)
         await expect
           .poll(() => page.evaluate(() => window.__E2E__!.getActiveEditorCursor()?.lineNumber), {
             timeout: 10_000,

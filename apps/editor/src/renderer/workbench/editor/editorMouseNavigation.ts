@@ -40,7 +40,8 @@ export function attachEditorMouseNavigation(
     claimedButton = event.button
     event.preventDefault()
     event.stopPropagation()
-    onNavigate(event.button === 3 ? 'previous' : 'next')
+    // 与浏览器“后退/前进”习惯相反：后退侧键落下一处更改，前进侧键落上一处更改
+    onNavigate(event.button === 3 ? 'next' : 'previous')
   }
 
   // The browser can perform side-button history navigation on release. Follow

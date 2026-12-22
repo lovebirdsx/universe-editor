@@ -20,7 +20,7 @@ describe('attachEditorMouseNavigation', () => {
 
     const down = mouseEvent('mousedown', { button: 3, altKey: true })
     child.dispatchEvent(down)
-    expect(onNavigate).toHaveBeenCalledExactlyOnceWith('previous')
+    expect(onNavigate).toHaveBeenCalledExactlyOnceWith('next')
     expect(down.defaultPrevented).toBe(true)
 
     const up = mouseEvent('mouseup', { button: 3 })
@@ -30,7 +30,7 @@ describe('attachEditorMouseNavigation', () => {
 
     const forward = mouseEvent('mousedown', { button: 4, altKey: true })
     child.dispatchEvent(forward)
-    expect(onNavigate).toHaveBeenLastCalledWith('next')
+    expect(onNavigate).toHaveBeenLastCalledWith('previous')
   })
 
   it('leaves side buttons without Alt, other buttons, and presses outside untouched', () => {
@@ -107,7 +107,7 @@ describe('attachEditorMouseNavigation', () => {
     expect(nestedDown.defaultPrevented).toBe(false)
 
     ownChild.dispatchEvent(mouseEvent('mousedown', { button: 4, altKey: true }))
-    expect(onNavigate).toHaveBeenCalledExactlyOnceWith('next')
+    expect(onNavigate).toHaveBeenCalledExactlyOnceWith('previous')
   })
 
   it('clears a claimed press when the button is released outside the editor', () => {
@@ -140,7 +140,7 @@ describe('attachEditorMouseNavigation', () => {
 
     child.dispatchEvent(mouseEvent('mousedown', { button: 4, altKey: true }))
     expect(onOuter).not.toHaveBeenCalled()
-    expect(onInner).toHaveBeenCalledExactlyOnceWith('next')
+    expect(onInner).toHaveBeenCalledExactlyOnceWith('previous')
   })
 
   it('stops handling after dispose', () => {
