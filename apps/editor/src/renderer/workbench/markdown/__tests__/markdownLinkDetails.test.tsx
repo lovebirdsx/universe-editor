@@ -242,6 +242,7 @@ describe('resolveMarkdownLink', () => {
       context(root, new Map(), {
         resolveCommit: async () => ({
           status: 'ok',
+          repoRoot: '/repo',
           hash,
           message: 'Fix login',
           author: 'Alice',
@@ -286,7 +287,14 @@ describe('resolveMarkdownLink', () => {
     const controller = new AbortController()
     controller.abort()
     const resolveCommit = async () =>
-      ({ status: 'ok', hash: 'a'.repeat(40), message: '', author: '', date: 0 }) as const
+      ({
+        status: 'ok',
+        repoRoot: '/repo',
+        hash: 'a'.repeat(40),
+        message: '',
+        author: '',
+        date: 0,
+      }) as const
     expect(
       await resolveMarkdownLink(
         link,

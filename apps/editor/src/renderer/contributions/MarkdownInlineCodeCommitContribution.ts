@@ -63,7 +63,9 @@ export class MarkdownInlineCodeCommitContribution
     if (resolution.status !== 'ok') return null
     return [
       {
-        uri: monacoNs.Uri.parse(gitGraphCommitTargetUri(resolution.hash).toString()),
+        uri: monacoNs.Uri.parse(
+          gitGraphCommitTargetUri(resolution.hash, resolution.repoRoot).toString(),
+        ),
         range: {
           startLineNumber: span.lineNumber,
           startColumn: span.startColumn,

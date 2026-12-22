@@ -197,7 +197,7 @@ describe('GitGraphEditor reveal → Commit Changes follow', () => {
     await flush()
 
     await act(async () => {
-      gitGraphViewState.pendingReveal.set(HASH_B, undefined)
+      gitGraphViewState.pendingReveal.set({ hash: HASH_B }, undefined)
       await flush()
     })
 
@@ -216,7 +216,7 @@ describe('GitGraphEditor reveal → Commit Changes follow', () => {
     await flush()
 
     await act(async () => {
-      gitGraphViewState.pendingReveal.set(HASH_B, undefined)
+      gitGraphViewState.pendingReveal.set({ hash: HASH_B }, undefined)
       await flush()
     })
 
@@ -234,7 +234,7 @@ describe('GitGraphEditor reveal → Commit Changes follow', () => {
     await flush()
 
     await act(async () => {
-      gitGraphViewState.pendingReveal.set(HASH_B, undefined)
+      gitGraphViewState.pendingReveal.set({ hash: HASH_B }, undefined)
       await flush()
     })
 
@@ -251,7 +251,7 @@ describe('GitGraphEditor reveal → Commit Changes follow', () => {
     await flush()
 
     await act(async () => {
-      gitGraphViewState.pendingReveal.set(HASH_B, undefined)
+      gitGraphViewState.pendingReveal.set({ hash: HASH_B }, undefined)
       await flush()
     })
 

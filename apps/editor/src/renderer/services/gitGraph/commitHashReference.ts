@@ -14,13 +14,23 @@ export function parseCommitHashReference(text: string): string | undefined {
   return COMMIT_HASH_REF.test(trimmed) ? trimmed.toLowerCase() : undefined
 }
 
-/** Synthetic editor target F12 returns; EditorOpenerContribution routes it to Git Graph. */
-export function gitGraphCommitTargetUri(hash: string): URI {
-  return URI.from({ scheme: 'universe', path: '/gitGraph', query: `commit=${hash}` })
+export interface GitGraphCommitTarget {
+  readonly hash: string
+  readonly repoRoot?: string
 }
 
-export function parseGitGraphCommitTarget(uri: URI): string | undefined {
+/** Synthetic editor target F12 returns; EditorOpenerContribution routes it to Git Graph. */
+export function gitGraphCommitTargetUri(hash: string, repoRoot?: string): URI {
+  const query = new URLSearchParams({ commit: hash })
+  if (repoRoot !== undefined) query.set('repo', repoRoot)
+  return URI.from({ scheme: 'universe', path: '/gitGraph', query: query.toString() })
+}
+
+export function parseGitGraphCommitTarget(uri: URI): GitGraphCommitTarget | undefined {
   if (uri.scheme !== 'universe' || uri.path !== '/gitGraph') return undefined
-  const commit = new URLSearchParams(uri.query).get('commit')
-  return commit !== null && FULL_COMMIT_HASH.test(commit) ? commit.toLowerCase() : undefined
+  const params = new URLSearchParams(uri.query)
+  const commit = params.get('commit')
+  if (commit === null || !FULL_COMMIT_HASH.test(commit)) return undefined
+  const repo = params.get('repo')
+  return repo ? { hash: commit.toLowerCase(), repoRoot: repo } : { hash: commit.toLowerCase() }
 }

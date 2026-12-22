@@ -21,6 +21,7 @@ import {
   GitGraphCommands,
   type GitGraphCommitBatchDto,
   type GitGraphCommitDto,
+  type GitGraphLoadOptions,
   type GitGraphLoadResult,
   type GitGraphRepoDto,
 } from '@universe-editor/extensions-common'
@@ -72,14 +73,14 @@ function batch(
 }
 
 function renderEditor(options: {
-  getCommits: (options: { maxCommits?: number }) => GitGraphLoadResult | undefined
+  getCommits: (options: GitGraphLoadOptions) => GitGraphLoadResult | undefined
   count?: number
   confirm?: (opts: unknown) => Promise<{ confirmed: boolean }>
 }) {
   const executeCommand = vi.fn(async (id: string, arg?: unknown) => {
     switch (id) {
       case GitGraphCommands.getCommits:
-        return options.getCommits((arg ?? {}) as { maxCommits?: number })
+        return options.getCommits((arg ?? {}) as GitGraphLoadOptions)
       case GitGraphCommands.getRepos:
         return [{ root: '/repo', name: 'repo' }] as GitGraphRepoDto[]
       case GitGraphCommands.countCommits:
@@ -324,9 +325,13 @@ describe('GitGraphEditor load all', () => {
     expect(getCommitsCount()).toBe(before)
   })
 
-  it('does not page in a reveal after Load all (the streamed list is authoritative)', async () => {
-    const { executeCommand, queryByTestId } = renderEditor({
-      getCommits: () => resultWith([C1, C2, C3], true),
+  it('switches a fully loaded graph to a scoped history for an unlisted commit', async () => {
+    const target = '9999999999999999999999999999999999999999'
+    const { executeCommand } = renderEditor({
+      getCommits: (options) =>
+        options.scopeCommit === target
+          ? resultWith([commit(target, 'old', 100)], false)
+          : resultWith([C1, C2, C3], true),
     })
     await flush()
     await act(async () => {
@@ -335,19 +340,15 @@ describe('GitGraphEditor load all', () => {
     await flush()
     const streamId = streamIdOf(executeCommand)
     await feed(batch(streamId, [C1, C2], { done: true }))
-    const getCommitsCount = (): number =>
-      executeCommand.mock.calls.filter((c) => c[0] === GitGraphCommands.getCommits).length
-    const before = getCommitsCount()
-    const commitsBefore = gitGraphViewState.result?.commits.map((c) => c.hash)
 
     await act(async () => {
-      gitGraphViewState.revealCommit?.('9999999999999999999999999999999999999999')
+      gitGraphViewState.revealCommit?.(target)
     })
     await flush()
 
-    expect(getCommitsCount()).toBe(before)
-    expect(gitGraphViewState.result?.commits.map((c) => c.hash)).toEqual(commitsBefore)
-    expect(queryByTestId('gitGraph-loadAll')).toBeNull()
+    expect(gitGraphViewState.scopeCommit).toBe(target)
+    expect(gitGraphViewState.selection).toEqual([target])
+    expect(gitGraphViewState.result?.commits.map((c) => c.hash)).toEqual([target])
   })
 
   it('keeps the paged HEAD when the stream metadata lookup failed', async () => {

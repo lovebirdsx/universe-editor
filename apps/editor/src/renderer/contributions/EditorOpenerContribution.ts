@@ -122,9 +122,9 @@ export class EditorOpenerContribution extends Disposable implements IWorkbenchCo
       this._groupsService.activeGroup
 
     const target = URI.parse(resource.toString())
-    const commitHash = parseGitGraphCommitTarget(target)
-    if (commitHash !== undefined) {
-      await this._commands.executeCommand('_workbench.openGitGraph', commitHash)
+    const commit = parseGitGraphCommitTarget(target)
+    if (commit !== undefined) {
+      await this._commands.executeCommand('_workbench.openGitGraph', commit)
       return null
     }
     // A directory link target (e.g. a markdown `[dir](D:/foo)`) can't be shown as

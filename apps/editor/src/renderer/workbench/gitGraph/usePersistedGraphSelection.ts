@@ -22,7 +22,7 @@ import { useEffect, useRef, useState } from 'react'
 import { IStorageService, StorageScope, type ISettableObservable } from '@universe-editor/platform'
 import { useService } from '../useService.js'
 
-export interface UsePersistedGraphSelectionOptions {
+export interface UsePersistedGraphSelectionOptions<T = string> {
   /** Workspace-scoped storage key, e.g. 'gitGraph.lastSelectedCommit'. */
   readonly storageKey: string
   /** Current selection (component state mirrored from the module store). */
@@ -34,7 +34,9 @@ export interface UsePersistedGraphSelectionOptions {
    *  in-memory cache, so no storage restore runs. */
   readonly result: unknown
   /** Reveal channel consumed by the mounted editor's reveal effect. */
-  readonly pendingReveal: ISettableObservable<string | null>
+  readonly pendingReveal: ISettableObservable<T | null>
+  /** Wrap a bare row id for the view's reveal channel (defaults to the id itself). */
+  readonly toReveal?: (hash: string) => T
   /** Synthetic row ids (uncommitted / pending nodes) that must not be persisted. */
   readonly excludedIds: readonly string[]
   /** First selectable row of the current list (synthetic rows already filtered
@@ -53,17 +55,18 @@ export interface UsePersistedGraphSelectionOptions {
  *  re-runs when the decision lands. Cached sessions start at 'none'. */
 type RestoreState = 'pending' | 'dispatched' | 'none'
 
-export function usePersistedGraphSelection({
+export function usePersistedGraphSelection<T = string>({
   storageKey,
   selection,
   effectiveRepo,
   result,
   pendingReveal,
+  toReveal,
   excludedIds,
   defaultRowId,
   selectDefault,
   persist = true,
-}: UsePersistedGraphSelectionOptions): void {
+}: UsePersistedGraphSelectionOptions<T>): void {
   const storage = useService(IStorageService)
 
   const freshSession = result === null
@@ -104,8 +107,8 @@ export function usePersistedGraphSelection({
       return
     }
     setRestoreState('dispatched')
-    pendingReveal.set(hash, undefined)
-  }, [restoreState, storedMap, result, effectiveRepo, selection, pendingReveal])
+    pendingReveal.set(toReveal ? toReveal(hash) : (hash as T), undefined)
+  }, [restoreState, storedMap, result, effectiveRepo, selection, pendingReveal, toReveal])
 
   // Any non-empty selection — user's, restored or defaulted — disarms the
   // default selection, so a later deliberate deselect is never re-selected.

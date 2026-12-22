@@ -1,9 +1,7 @@
 /*---------------------------------------------------------------------------------------------
- *  Copyright (c) Universe Editor Authors. All rights reserved.
- *  Coverage for the reveal bridge (`_workbench.openGitGraph` → viewState):
- *  an already-loaded commit is selected in place; an unloaded one pages in
- *  older history (bounded by the reveal page cap); a reveal requested while
- *  the tab was unmounted is consumed from pendingReveal after the first load.
+ *  Coverage for commit navigation into Git Graph. A loaded commit is selected
+ *  in place; any other commit loads a history slice rooted at that commit, even
+ *  when the graph was closed and no regular page was ever loaded.
  *--------------------------------------------------------------------------------------------*/
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -22,6 +20,7 @@ import {
 import {
   GitGraphCommands,
   type GitGraphCommitDto,
+  type GitGraphLoadOptions,
   type GitGraphLoadResult,
   type GitGraphRepoDto,
 } from '@universe-editor/extensions-common'
@@ -34,9 +33,8 @@ import {
 } from '../../../services/gitGraph/gitGraphViewState.js'
 import { GitGraphEditor } from '../GitGraphEditor.js'
 
-const PAGE1_HASH = '1111111111111111111111111111111111111111'
-const PAGE2_HASH = '2222222222222222222222222222222222222222'
-const MISSING_HASH = 'ffffffffffffffffffffffffffffffffffffffff'
+const LOADED_HASH = '1111111111111111111111111111111111111111'
+const TARGET_HASH = '2222222222222222222222222222222222222222'
 
 function commit(hash: string, message: string): GitGraphCommitDto {
   return {
@@ -54,7 +52,7 @@ function commit(hash: string, message: string): GitGraphCommitDto {
   }
 }
 
-function resultWith(commits: GitGraphCommitDto[], moreAvailable: boolean): GitGraphLoadResult {
+function resultWith(commits: GitGraphCommitDto[], moreAvailable = false): GitGraphLoadResult {
   return {
     commits,
     head: commits[0]?.hash ?? null,
@@ -65,14 +63,14 @@ function resultWith(commits: GitGraphCommitDto[], moreAvailable: boolean): GitGr
 }
 
 function renderEditor(
-  getCommits: (options: {
-    maxCommits?: number
-  }) => GitGraphLoadResult | undefined | Promise<GitGraphLoadResult | undefined>,
+  getCommits: (
+    options: GitGraphLoadOptions,
+  ) => GitGraphLoadResult | undefined | Promise<GitGraphLoadResult | undefined>,
 ) {
-  const executeCommand = vi.fn(async (id: string, arg?: { maxCommits?: number }) => {
+  const executeCommand = vi.fn(async (id: string, arg?: unknown) => {
     switch (id) {
       case GitGraphCommands.getCommits:
-        return getCommits(arg ?? {})
+        return getCommits((arg ?? {}) as GitGraphLoadOptions)
       case GitGraphCommands.getRepos:
         return [{ root: '/repo', name: 'repo' }] as GitGraphRepoDto[]
       default:
@@ -121,12 +119,7 @@ function renderEditor(
   return { executeCommand, ...utils }
 }
 
-// Wrapped in act: exiting act flushes React's passive effects, which is what
-// re-registers viewState.revealCommit with a fresh result/limit closure after
-// the initial load (a bare setTimeout flush races the scheduler).
 async function flush(): Promise<void> {
-  // Several rounds: the storage-read → restore-decision → default-selection
-  // chain schedules one React render per step.
   for (let round = 0; round < 10; round++) {
     await act(async () => {
       for (let i = 0; i < 8; i++) await Promise.resolve()
@@ -139,6 +132,7 @@ async function flush(): Promise<void> {
 function resetViewState(): void {
   gitGraphViewState.revealCommit = null
   gitGraphViewState.pendingReveal.set(null, undefined)
+  gitGraphViewState.scopeCommit = null
   gitGraphViewState.result = null
   gitGraphViewState.selection = []
   gitGraphViewState.repos = []
@@ -164,225 +158,165 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-describe('GitGraphEditor reveal', () => {
-  it('selects an already-loaded commit in place without paging', async () => {
+describe('GitGraphEditor commit navigation', () => {
+  it('selects an already-loaded commit in place without starting a scoped query', async () => {
     const gate = CommandsRegistry.registerCommand(GitGraphCommands.getCommits, () => undefined)
     try {
-      const { executeCommand } = renderEditor(() =>
-        resultWith([commit(PAGE1_HASH, 'first')], false),
-      )
+      const { executeCommand } = renderEditor(() => resultWith([commit(LOADED_HASH, 'first')]))
       await flush()
 
       await act(async () => {
-        gitGraphViewState.revealCommit?.(PAGE1_HASH)
+        gitGraphViewState.revealCommit?.(LOADED_HASH)
         await flush()
       })
 
-      expect(gitGraphViewState.selection).toEqual([PAGE1_HASH])
+      expect(gitGraphViewState.selection).toEqual([LOADED_HASH])
+      expect(gitGraphViewState.scopeCommit).toBeNull()
       expect(scrollIntoViewSpy).toHaveBeenCalledWith({ block: 'center' })
-      const getCommitsCalls = executeCommand.mock.calls.filter(
-        (c) => c[0] === GitGraphCommands.getCommits,
+      const scopeCalls = executeCommand.mock.calls.filter(
+        (c) => c[0] === GitGraphCommands.getCommits && (c[1] as GitGraphLoadOptions).scopeCommit,
       )
-      // Initial load only — no extra pages were pulled for the reveal.
-      expect(
-        getCommitsCalls.every(
-          (c) => (c[1] as { maxCommits?: number })?.maxCommits === GIT_GRAPH_PAGE_SIZE,
-        ),
-      ).toBe(true)
+      expect(scopeCalls).toHaveLength(0)
     } finally {
       gate.dispose()
     }
   })
 
-  it('pages in older history with a growing maxCommits until the commit is loaded', async () => {
+  it('loads a history slice rooted at an unloaded commit and selects its first row', async () => {
     const gate = CommandsRegistry.registerCommand(GitGraphCommands.getCommits, () => undefined)
     try {
+      const { executeCommand, queryByTestId } = renderEditor((options) =>
+        options.scopeCommit === TARGET_HASH
+          ? resultWith([commit(TARGET_HASH, 'target'), commit(LOADED_HASH, 'parent')])
+          : resultWith([commit(LOADED_HASH, 'first')], true),
+      )
+      await flush()
+
+      await act(async () => {
+        gitGraphViewState.revealCommit?.(TARGET_HASH)
+        await flush()
+      })
+
+      expect(gitGraphViewState.scopeCommit).toBe(TARGET_HASH)
+      expect(gitGraphViewState.selection).toEqual([TARGET_HASH])
+      expect(queryByTestId('gitGraph-scopeBanner')).not.toBeNull()
+      const scoped = executeCommand.mock.calls.filter(
+        (c) =>
+          c[0] === GitGraphCommands.getCommits &&
+          (c[1] as GitGraphLoadOptions).scopeCommit === TARGET_HASH,
+      )
+      expect(scoped).toHaveLength(1)
+      expect((scoped[0]![1] as GitGraphLoadOptions).maxCommits).toBe(GIT_GRAPH_PAGE_SIZE)
+    } finally {
+      gate.dispose()
+    }
+  })
+
+  it('uses the scoped query as the initial load when the graph was closed', async () => {
+    const gate = CommandsRegistry.registerCommand(GitGraphCommands.getCommits, () => undefined)
+    try {
+      gitGraphViewState.pendingReveal.set({ hash: TARGET_HASH }, undefined)
       const { executeCommand } = renderEditor((options) =>
-        (options.maxCommits ?? 0) > GIT_GRAPH_PAGE_SIZE
-          ? resultWith([commit(PAGE1_HASH, 'first'), commit(PAGE2_HASH, 'older')], true)
-          : resultWith([commit(PAGE1_HASH, 'first')], true),
+        options.scopeCommit === TARGET_HASH
+          ? resultWith([commit(TARGET_HASH, 'target')])
+          : resultWith([commit(LOADED_HASH, 'unrelated')]),
       )
       await flush()
 
-      await act(async () => {
-        gitGraphViewState.revealCommit?.(PAGE2_HASH)
-        await flush()
-      })
-
-      expect(gitGraphViewState.selection).toEqual([PAGE2_HASH])
-      expect(gitGraphViewState.limit).toBe(GIT_GRAPH_PAGE_SIZE * 2)
-      const pagedLimits = executeCommand.mock.calls
-        .filter((c) => c[0] === GitGraphCommands.getCommits)
-        .map((c) => (c[1] as { maxCommits?: number })?.maxCommits)
-      expect(pagedLimits).toContain(GIT_GRAPH_PAGE_SIZE * 2)
+      const loads = executeCommand.mock.calls.filter((c) => c[0] === GitGraphCommands.getCommits)
+      expect(loads).toHaveLength(1)
+      expect((loads[0]![1] as GitGraphLoadOptions).scopeCommit).toBe(TARGET_HASH)
+      expect(gitGraphViewState.selection).toEqual([TARGET_HASH])
     } finally {
       gate.dispose()
     }
   })
 
-  it('stops paging at the reveal page cap and leaves the selection untouched', async () => {
+  it('switches to the repository named by the navigation target before loading', async () => {
     const gate = CommandsRegistry.registerCommand(GitGraphCommands.getCommits, () => undefined)
     try {
-      const { executeCommand } = renderEditor(() => resultWith([commit(PAGE1_HASH, 'first')], true))
-      await flush()
-
-      await act(async () => {
-        gitGraphViewState.revealCommit?.(MISSING_HASH)
-        await flush()
-      })
-
-      // The missing hash never got selected — the open-time default selection stands.
-      expect(gitGraphViewState.selection).toEqual([PAGE1_HASH])
-      const pagedLimits = executeCommand.mock.calls
-        .filter((c) => c[0] === GitGraphCommands.getCommits)
-        .map((c) => (c[1] as { maxCommits?: number })?.maxCommits)
-        .filter((n): n is number => typeof n === 'number' && n > GIT_GRAPH_PAGE_SIZE)
-      expect(pagedLimits).toHaveLength(20)
-      expect(Math.max(...pagedLimits)).toBe(GIT_GRAPH_PAGE_SIZE * 21)
-    } finally {
-      gate.dispose()
-    }
-  })
-
-  it('consumes pendingReveal once the mounted editor finishes its first load', async () => {
-    const gate = CommandsRegistry.registerCommand(GitGraphCommands.getCommits, () => undefined)
-    try {
-      gitGraphViewState.pendingReveal.set(PAGE1_HASH, undefined)
-      renderEditor(() => resultWith([commit(PAGE1_HASH, 'first')], false))
-      await flush()
-      await act(async () => {
-        await flush()
-      })
-
-      expect(gitGraphViewState.pendingReveal.get()).toBeNull()
-      expect(gitGraphViewState.selection).toEqual([PAGE1_HASH])
-    } finally {
-      gate.dispose()
-    }
-  })
-
-  it('consumes a pendingReveal that arrives while the editor is already mounted', async () => {
-    // The `_workbench.openGitGraph` bridge always writes the observable queue —
-    // the mounted editor must pick it up reactively (this is what makes the
-    // reveal highlight robust across the openEditor tab-switch race).
-    const gate = CommandsRegistry.registerCommand(GitGraphCommands.getCommits, () => undefined)
-    try {
-      renderEditor(() => resultWith([commit(PAGE1_HASH, 'first')], false))
-      await flush()
-      // The open-time default selection already landed on the first row.
-      expect(gitGraphViewState.selection).toEqual([PAGE1_HASH])
-
-      await act(async () => {
-        gitGraphViewState.pendingReveal.set(PAGE1_HASH, undefined)
-        await flush()
-      })
-
-      expect(gitGraphViewState.pendingReveal.get()).toBeNull()
-      expect(gitGraphViewState.selection).toEqual([PAGE1_HASH])
-      expect(scrollIntoViewSpy).toHaveBeenCalledWith({ block: 'center' })
-    } finally {
-      gate.dispose()
-    }
-  })
-
-  it('keeps the reveal selection when an in-flight revalidate resolves after the reveal', async () => {
-    const gate = CommandsRegistry.registerCommand(GitGraphCommands.getCommits, () => undefined)
-    try {
-      // A cached result makes the mount dispatch a background revalidate (base
-      // limit) instead of a fresh load.
-      gitGraphViewState.result = resultWith([commit(PAGE1_HASH, 'first')], true)
-      let releaseRevalidate: (() => void) | undefined
-      let call = 0
-      renderEditor(async (options) => {
-        if (++call === 1) {
-          await new Promise<void>((r) => (releaseRevalidate = r))
-          return resultWith([commit(PAGE1_HASH, 'first')], true)
-        }
-        return (options.maxCommits ?? 0) > GIT_GRAPH_PAGE_SIZE
-          ? resultWith([commit(PAGE1_HASH, 'first'), commit(PAGE2_HASH, 'older')], true)
-          : resultWith([commit(PAGE1_HASH, 'first')], true)
-      })
-      await flush()
-      expect(releaseRevalidate).toBeDefined()
-
-      // Reveal arrives while the mount revalidate is still in flight; it pages
-      // in the target commit and selects it.
-      await act(async () => {
-        gitGraphViewState.revealCommit?.(PAGE2_HASH)
-        await flush()
-      })
-      expect(gitGraphViewState.selection).toEqual([PAGE2_HASH])
-
-      // The stale revalidate lands last — it must not clobber the paged-in
-      // result (which would filter the reveal selection out).
-      await act(async () => {
-        releaseRevalidate?.()
-        await flush()
-      })
-
-      expect(gitGraphViewState.selection).toEqual([PAGE2_HASH])
-      expect(gitGraphViewState.result?.commits.some((c) => c.hash === PAGE2_HASH)).toBe(true)
-    } finally {
-      gate.dispose()
-    }
-  })
-
-  it('scrolls to a commit that only exists after paging', async () => {
-    const gate = CommandsRegistry.registerCommand(GitGraphCommands.getCommits, () => undefined)
-    try {
-      renderEditor((options) =>
-        (options.maxCommits ?? 0) > GIT_GRAPH_PAGE_SIZE
-          ? resultWith([commit(PAGE1_HASH, 'first'), commit(PAGE2_HASH, 'older')], true)
-          : resultWith([commit(PAGE1_HASH, 'first')], true),
+      scmViewState.setSelectedRepo('/repo')
+      const { executeCommand } = renderEditor((options) =>
+        options.scopeCommit === TARGET_HASH
+          ? resultWith([commit(TARGET_HASH, 'submodule commit')])
+          : resultWith([commit(LOADED_HASH, 'main commit')]),
       )
       await flush()
+      executeCommand.mockClear()
 
       await act(async () => {
-        gitGraphViewState.revealCommit?.(PAGE2_HASH)
+        gitGraphViewState.revealCommit?.({
+          hash: TARGET_HASH,
+          repoRoot: '/workspace/submodule',
+        })
         await flush()
       })
 
-      expect(gitGraphViewState.selection).toEqual([PAGE2_HASH])
-      // The paged-in row enters the DOM only after React commits the reveal's
-      // result — the scroll must wait for it rather than fire-and-forget.
-      const scrolledRows = scrollIntoViewSpy.mock.contexts.map((el) =>
-        (el as Element).getAttribute('data-hash'),
+      const ids = executeCommand.mock.calls.map((c) => c[0])
+      expect(ids.indexOf(GitGraphCommands.setRepo)).toBeLessThan(
+        ids.indexOf(GitGraphCommands.getCommits),
       )
-      expect(scrolledRows).toContain(PAGE2_HASH)
+      expect(executeCommand).toHaveBeenCalledWith(GitGraphCommands.setRepo, '/workspace/submodule')
+      expect(gitGraphViewState.selection).toEqual([TARGET_HASH])
     } finally {
       gate.dispose()
     }
   })
 
-  it('keeps the reveal selection when the initial load resolves after the reveal', async () => {
+  it('keeps the commit scope for Load all and its preflight count', async () => {
+    const gates = [
+      CommandsRegistry.registerCommand(GitGraphCommands.getCommits, () => undefined),
+      CommandsRegistry.registerCommand(GitGraphCommands.countCommits, () => undefined),
+      CommandsRegistry.registerCommand(GitGraphCommands.startCommitStream, () => undefined),
+    ]
+    try {
+      gitGraphViewState.pendingReveal.set({ hash: TARGET_HASH }, undefined)
+      const { executeCommand } = renderEditor((options) =>
+        options.scopeCommit === TARGET_HASH
+          ? resultWith([commit(TARGET_HASH, 'target')], true)
+          : resultWith([commit(LOADED_HASH, 'first')]),
+      )
+      await flush()
+      executeCommand.mockClear()
+
+      await act(async () => {
+        gitGraphViewState.loadAll?.()
+        await flush()
+      })
+
+      const stream = executeCommand.mock.calls.find(
+        (c) => c[0] === GitGraphCommands.startCommitStream,
+      )
+      expect(stream?.[1]).toMatchObject({ scopeCommit: TARGET_HASH })
+      const count = executeCommand.mock.calls.find((c) => c[0] === GitGraphCommands.countCommits)
+      expect(count?.[1]).toMatchObject({ scopeCommit: TARGET_HASH })
+    } finally {
+      for (const gate of gates) gate.dispose()
+    }
+  })
+
+  it('returns from a scoped history to the full graph query', async () => {
     const gate = CommandsRegistry.registerCommand(GitGraphCommands.getCommits, () => undefined)
     try {
-      // First getCommits call (the initial load) stays pending until released;
-      // any later call (the reveal's own paging) resolves immediately.
-      let releaseInitialLoad: (() => void) | undefined
-      let call = 0
-      renderEditor(async () => {
-        if (++call === 1) await new Promise<void>((r) => (releaseInitialLoad = r))
-        return resultWith([commit(PAGE1_HASH, 'first')], false)
-      })
+      gitGraphViewState.pendingReveal.set({ hash: TARGET_HASH }, undefined)
+      const { executeCommand, getByTestId, queryByTestId } = renderEditor((options) =>
+        options.scopeCommit === TARGET_HASH
+          ? resultWith([commit(TARGET_HASH, 'target')])
+          : resultWith([commit(LOADED_HASH, 'first')]),
+      )
       await flush()
-      expect(releaseInitialLoad).toBeDefined()
+      executeCommand.mockClear()
 
-      // Reveal arrives while the initial load is still in flight (the action
-      // calls revealCommit right after openEditor resolves).
       await act(async () => {
-        gitGraphViewState.revealCommit?.(PAGE1_HASH)
+        getByTestId('gitGraph-scopeBanner').querySelector('button')?.click()
         await flush()
       })
 
-      // The late initial load lands afterwards; its "fresh load" selection
-      // reset must not clobber the reveal.
-      await act(async () => {
-        releaseInitialLoad?.()
-        await flush()
-      })
-
-      expect(gitGraphViewState.selection).toEqual([PAGE1_HASH])
+      expect(gitGraphViewState.scopeCommit).toBeNull()
+      expect(queryByTestId('gitGraph-scopeBanner')).toBeNull()
+      const loads = executeCommand.mock.calls.filter((c) => c[0] === GitGraphCommands.getCommits)
+      expect(loads).toHaveLength(1)
+      expect((loads[0]![1] as GitGraphLoadOptions).scopeCommit).toBeUndefined()
     } finally {
       gate.dispose()
     }

@@ -30,8 +30,14 @@ describe('parseCommitHashReference', () => {
 
 describe('Git Graph commit target URIs', () => {
   it('round-trips a full hash through the synthetic universe URI', () => {
-    expect(parseGitGraphCommitTarget(gitGraphCommitTargetUri(HASH))).toBe(HASH)
-    expect(parseGitGraphCommitTarget(gitGraphCommitTargetUri(HASH.toUpperCase()))).toBe(HASH)
+    expect(parseGitGraphCommitTarget(gitGraphCommitTargetUri(HASH))).toEqual({ hash: HASH })
+    expect(parseGitGraphCommitTarget(gitGraphCommitTargetUri(HASH.toUpperCase()))).toEqual({
+      hash: HASH,
+    })
+    expect(parseGitGraphCommitTarget(gitGraphCommitTargetUri(HASH, '/repo/sub'))).toEqual({
+      hash: HASH,
+      repoRoot: '/repo/sub',
+    })
   })
 
   it('rejects other resources and short hashes', () => {

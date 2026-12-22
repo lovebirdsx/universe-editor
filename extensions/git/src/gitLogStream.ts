@@ -29,7 +29,10 @@ export interface LogArgsOptions {
   order?: GitGraphStreamOptions['order']
   includeRemotes?: boolean
   maxCount?: number
+  scopeCommit?: string
 }
+
+const FULL_COMMIT_HASH = /^[0-9a-f]{40}$/i
 
 export function orderFlag(order?: GitGraphStreamOptions['order']): string {
   switch (order) {
@@ -53,8 +56,18 @@ export function buildRefArgs(includeRemotes: boolean): string[] {
 export function buildLogArgs(opts: LogArgsOptions): string[] {
   const args = ['log', '-z', `--format=${LOG_FORMAT}`, orderFlag(opts.order)]
   if (opts.maxCount !== undefined) args.push(`--max-count=${opts.maxCount}`)
-  args.push(...buildRefArgs(opts.includeRemotes !== false))
+  args.push(...buildQueryRevArgs(opts))
   return args
+}
+
+/** Revision arguments for one graph query, optionally rooted at a commit. */
+export function buildQueryRevArgs(opts: {
+  includeRemotes?: boolean
+  scopeCommit?: string | undefined
+}): string[] {
+  if (opts.scopeCommit === undefined) return buildRefArgs(opts.includeRemotes !== false)
+  if (!FULL_COMMIT_HASH.test(opts.scopeCommit)) throw new Error('Invalid commit scope')
+  return [opts.scopeCommit.toLowerCase()]
 }
 
 /** Decode one NUL-delimited log record into the graph DTO. */

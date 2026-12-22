@@ -88,6 +88,7 @@ import {
   gitGraphViewState,
   GIT_GRAPH_PAGE_SIZE,
   type GitGraphLoadMode,
+  type GitGraphRevealTarget,
   type GitGraphSettings,
 } from '../../services/gitGraph/gitGraphViewState.js'
 import { scmViewState } from '../scm/scmViewState.js'
@@ -129,8 +130,6 @@ const PERSISTENCE_EXCLUDED_IDS = [UNCOMMITTED_HASH]
 /** Idle delay before an external git change triggers a background reload. */
 const AUTO_REFRESH_DEBOUNCE = 500
 
-/** Reveal paging cap: stop paging in history after this many extra pages. */
-const MAX_REVEAL_PAGES = 20
 /** Minimum width (px) a draggable column can shrink to. */
 const MIN_COL_WIDTH = 60
 
@@ -507,7 +506,11 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
   const storage = useService(IStorageService)
   const viewsService = useService(IViewsService)
   const viewDescriptorService = useService(IViewDescriptorService)
+  const graphCommandsReady = useCommandRegistered(GitGraphCommands.getCommits)
   const [result, setResult] = useState<GitGraphLoadResult | null>(() => gitGraphViewState.result)
+  const [scopeCommit, setScopeCommit] = useState<string | null>(() => gitGraphViewState.scopeCommit)
+  const scopeCommitRef = useRef(scopeCommit)
+  scopeCommitRef.current = scopeCommit
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(() => gitGraphViewState.result === null)
   const [menu, setMenu] = useState<GitGraphMenuState | null>(null)
@@ -542,16 +545,19 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
 
   // The current getCommits options, kept in a ref so load/revalidate stay stable
   // callbacks while always reading the latest settings/limit.
-  const queryRef = useRef<GitGraphLoadOptions>({
-    maxCommits: limit,
-    order: settings.order,
-    includeRemotes: settings.includeRemotes,
-  })
-  queryRef.current = {
-    maxCommits: limit,
-    order: settings.order,
-    includeRemotes: settings.includeRemotes,
-  }
+  const limitRef = useRef(limit)
+  limitRef.current = limit
+  const makeQuery = useCallback(
+    (scope: string | null): GitGraphLoadOptions => ({
+      maxCommits: limitRef.current,
+      order: settings.order,
+      includeRemotes: settings.includeRemotes,
+      ...(scope !== null ? { scopeCommit: scope } : {}),
+    }),
+    [settings.order, settings.includeRemotes],
+  )
+  const queryRef = useRef<GitGraphLoadOptions>(makeQuery(scopeCommit))
+  queryRef.current = makeQuery(scopeCommit)
 
   const scrollRef = useRef<HTMLDivElement>(null)
   const searchInputRef = useRef<HTMLInputElement>(null)
@@ -564,6 +570,11 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
   // Guards against revalidate clobbering the intermediate pages pulled in by
   // revealCommit (auto-refresh fires independently of the reveal loop).
   const revealingRef = useRef(false)
+  const navigatingRef = useRef(false)
+  // An explicit commit jump may target a repository other than the one the SCM
+  // view has selected. Pin it so the SCM mirror does not undo the jump when the
+  // repository list finishes loading; a later SCM selection change still wins.
+  const pinnedRepoRef = useRef<{ repo: string; scm: string | undefined } | null>(null)
   // Generation counter over getCommits dispatches (load / revalidate / reveal):
   // continuations only land while still the latest dispatch, so a stale
   // revalidate already in flight when a reveal starts cannot resolve afterwards
@@ -594,6 +605,7 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
     dialog,
     order: settings.order,
     includeRemotes: settings.includeRemotes,
+    scopeCommit,
     result,
     setResult,
     setSelection,
@@ -667,6 +679,19 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
   useEffect(() => {
     gitGraphViewState.loadMode = loadMode
   }, [loadMode])
+  useEffect(() => {
+    gitGraphViewState.scopeCommit = scopeCommit
+  }, [scopeCommit])
+
+  const activateScope = useCallback((scope: string | null) => {
+    scopeCommitRef.current = scope
+    setScopeCommit(scope)
+    gitGraphViewState.scopeCommit = scope
+    const next = { ...queryRef.current }
+    if (scope === null) delete next.scopeCommit
+    else next.scopeCommit = scope
+    queryRef.current = next
+  }, [])
 
   const load = useCallback(() => {
     let cancelled = false
@@ -816,93 +841,116 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
     [commands, fetchCommitPayload],
   )
 
-  // Reveal entry point (timeline / blame / Commit Changes → the observable
-  // `gitGraphViewState.pendingReveal`): select the
-  // commit and scroll it into view, paging in older history until the commit is
-  // loaded. Synchronous per-page awaits keep the ordering simple; the loop stops
-  // on a hit, on `moreAvailable === false`, or at the page cap (unknown hash →
-  // silently no-op, matching reveal semantics elsewhere).
-  const revealCommit = useCallback(
-    (hash: string) => {
-      // Requested while the initial load is still in flight: re-queue it
-      // instead of racing that load — the load's "fresh load" continuation
-      // resets the selection, which would clobber a reveal whose own fetch
-      // resolved first. The pendingReveal effect re-dispatches once the first
-      // page lands.
-      if (result === null) {
-        gitGraphViewState.pendingReveal.set(hash, undefined)
-        return
-      }
-      // The full stream is already pulling every commit; paging here would race
-      // it. Select now when the commit is loaded, otherwise wait for its batch.
-      if (streamActiveRef.current) {
-        setSearchQuery('')
-        if (result.commits.some((c) => c.hash === hash)) {
-          setSelection([hash])
-          followCommitChanges(hash)
-          pendingScrollRef.current = hash
-          scrollPendingReveal()
-        } else {
-          pendingStreamRevealRef.current = hash
-        }
-        return
-      }
-      // After Load all the streamed list is authoritative; paging here would
-      // replace it with a much shorter page and lose everything beyond it.
-      if (loadModeRef.current !== 'paged') {
-        setSearchQuery('')
-        if (result.commits.some((c) => c.hash === hash)) {
-          setSelection([hash])
-          followCommitChanges(hash)
-          pendingScrollRef.current = hash
-          scrollPendingReveal()
-        }
-        return
-      }
+  // Navigate requests come from links, blame, timeline and selection restore.
+  // A commit already in the visible graph is selected in place; otherwise the
+  // graph switches to a history slice rooted at that commit. A slice guarantees
+  // the target is present even when it is older than the loaded page or is no
+  // longer reachable from any branch.
+  const navigateToCommit = useCallback(
+    (target: GitGraphRevealTarget) => {
+      const hash = target.hash.toLowerCase()
+      const seq = ++fetchSeqRef.current
+      navigatingRef.current = true
+      pendingScrollRef.current = null
       void (async () => {
         revealingRef.current = true
-        const seq = ++fetchSeqRef.current
+        setLoading(true)
+        setError(null)
+        let previousScope = scopeCommitRef.current
         try {
-          // A filter would hide the target row.
-          setSearchQuery('')
-          let current = result
-          let nextLimit = limit
-          for (
-            let i = 0;
-            i < MAX_REVEAL_PAGES && !current?.commits.some((c) => c.hash === hash);
-            i++
-          ) {
-            if (current && !current.moreAvailable) break
-            nextLimit += GIT_GRAPH_PAGE_SIZE
-            const r = await commands.executeCommand<GitGraphLoadResult>(
-              GitGraphCommands.getCommits,
-              { ...queryRef.current, maxCommits: nextLimit },
-            )
-            // Superseded by a newer dispatch (e.g. a manual refresh) — yield.
-            if (seq !== fetchSeqRef.current) return
-            if (!r) break
-            setResult(r)
-            current = r
+          const currentRepo = resolveEffectiveRepoRoot(repos, selectedRepo)
+          const repoRoot = target.repoRoot ?? currentRepo ?? (await discoverEffectiveRepoRoot())
+          if (seq !== fetchSeqRef.current) return
+          const switchingRepo = repoRoot !== null && repoRoot !== currentRepo
+
+          const current = resultRef.current
+          if (!switchingRepo && current?.commits.some((c) => c.hash === hash)) {
+            setSearchQuery('')
+            setSelection([hash])
+            followCommitChanges(hash)
+            pendingScrollRef.current = hash
+            scrollPendingReveal()
+            return
           }
-          if (!current?.commits.some((c) => c.hash === hash)) return
-          if (nextLimit !== limit) setLimit(nextLimit)
+
+          cancelLoadAllCommits()
+          if (repoRoot !== null) {
+            await commands.executeCommand(GitGraphCommands.setRepo, repoRoot)
+            if (seq !== fetchSeqRef.current) return
+            if (switchingRepo) {
+              previousScope = null
+              pinnedRepoRef.current = { repo: repoRoot, scm: scmViewState.selectedRepo.get() }
+              setSelectedRepo(repoRoot)
+              gitGraphViewState.selectedRepo = repoRoot
+            }
+          }
+
+          activateScope(hash)
+          const scopedQuery: GitGraphLoadOptions = {
+            ...makeQuery(hash),
+            maxCommits: GIT_GRAPH_PAGE_SIZE,
+          }
+          const next = await commands.executeCommand<GitGraphLoadResult>(
+            GitGraphCommands.getCommits,
+            scopedQuery,
+          )
+          if (seq !== fetchSeqRef.current) return
+          if (!next?.commits.some((c) => c.hash === hash)) {
+            activateScope(previousScope)
+            setError(
+              localize('gitGraph.commitUnavailable', 'Commit {hash} is unavailable.', {
+                hash: hash.slice(0, 7),
+              }),
+            )
+            return
+          }
+          setResult(next)
+          resultRef.current = next
+          setLimit(GIT_GRAPH_PAGE_SIZE)
+          limitRef.current = GIT_GRAPH_PAGE_SIZE
+          setLoadMode('paged')
+          loadModeRef.current = 'paged'
+          setSearchQuery('')
           setSelection([hash])
           followCommitChanges(hash)
-          // Scroll now when the row is already rendered (re-reveal of a loaded
-          // commit commits no state change); otherwise the layout effect picks
-          // it up once the row lands in the DOM.
           pendingScrollRef.current = hash
           scrollPendingReveal()
+        } catch (e) {
+          if (seq === fetchSeqRef.current) {
+            activateScope(previousScope)
+            setError(e instanceof Error ? e.message : String(e))
+          }
         } finally {
-          revealingRef.current = false
+          if (seq === fetchSeqRef.current) {
+            revealingRef.current = false
+            navigatingRef.current = false
+            setLoading(false)
+          }
         }
       })()
     },
-    [commands, result, limit, scrollPendingReveal, followCommitChanges],
+    [
+      activateScope,
+      cancelLoadAllCommits,
+      commands,
+      discoverEffectiveRepoRoot,
+      followCommitChanges,
+      makeQuery,
+      repos,
+      scrollPendingReveal,
+      selectedRepo,
+    ],
   )
 
-  // Resolve a reveal that was queued while the stream was still running, as
-  // soon as the batch carrying the hash lands.
+  const revealCommit = useCallback(
+    (target: string | GitGraphRevealTarget) => {
+      navigateToCommit(typeof target === 'string' ? { hash: target } : target)
+    },
+    [navigateToCommit],
+  )
+
+  // Resolve a reveal queued while the stream was still running, as soon as the
+  // batch carrying the hash lands.
   useEffect(() => {
     const hash = pendingStreamRevealRef.current
     if (!hash || !result) return
@@ -914,9 +962,8 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
     scrollPendingReveal()
   }, [result, followCommitChanges, scrollPendingReveal])
 
-  // A stream that ends without producing the queued commit (cancelled, failed,
-  // or history rewritten) leaves the request dangling; a later unrelated result
-  // must not suddenly select it.
+  // A stream that ends without producing the queued commit leaves the request
+  // dangling; a later unrelated result must not suddenly select it.
   useEffect(() => {
     if (streamState.phase !== 'streaming' && streamState.phase !== 'counting') {
       pendingStreamRevealRef.current = null
@@ -930,15 +977,15 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
     }
   }, [revealCommit])
 
-  // Reveal requests land in the observable pendingReveal (the bridge action
-  // writes it, possibly before this instance mounted); consume it reactively,
-  // once the first page is in.
+  // Requests are consumed as soon as the graph can issue queries, not after the
+  // first normal page: when the target is outside that page the scoped query is
+  // the initial query.
   const pendingReveal = useObservable(gitGraphViewState.pendingReveal)
   useEffect(() => {
-    if (pendingReveal === null || result === null) return
+    if (pendingReveal === null || !graphCommandsReady) return
     gitGraphViewState.pendingReveal.set(null, undefined)
-    revealCommit(pendingReveal)
-  }, [pendingReveal, result, revealCommit])
+    navigateToCommit(typeof pendingReveal === 'string' ? { hash: pendingReveal } : pendingReveal)
+  }, [pendingReveal, graphCommandsReady, navigateToCommit])
 
   // Background reload: refresh data in place without the loading flicker, keeping
   // the current selection when its commit still exists. Used by auto-refresh and
@@ -1041,14 +1088,13 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
   // found" and resolves undefined, which `load` would misread as "unavailable".
   // Gate the initial queries on registration; the loading state simply persists
   // until the extension is up.
-  const graphCommandsReady = useCommandRegistered(GitGraphCommands.getCommits)
-
   // Initial load only when nothing is cached; a cached tab revalidates in the
   // background so re-activating it shows fresh data without a flash. If a
   // non-default repo was selected previously, re-assert it on the extension side
   // first (its active-repo state may have reset across an app restart).
   useEffect(() => {
-    if (!graphCommandsReady) return
+    if (!graphCommandsReady || navigatingRef.current) return
+    if (gitGraphViewState.pendingReveal.get() !== null) return
     const start = (): (() => void) | undefined => {
       if (gitGraphViewState.result) {
         revalidate()
@@ -1099,9 +1145,11 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
 
   const onSelectRepo = useCallback(
     (root: string) => {
+      pinnedRepoRef.current = null
       cancelLoadAllCommits()
       pendingStreamRevealRef.current = null
       pendingScrollRef.current = null
+      activateScope(null)
       setLoadMode('paged')
       setSelectedRepo(root)
       void (async () => {
@@ -1109,8 +1157,17 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
         load()
       })()
     },
-    [commands, load, cancelLoadAllCommits],
+    [activateScope, commands, load, cancelLoadAllCommits],
   )
+
+  const showFullGraph = useCallback(() => {
+    cancelLoadAllCommits()
+    pendingStreamRevealRef.current = null
+    pendingScrollRef.current = null
+    activateScope(null)
+    setLoadMode('paged')
+    load()
+  }, [activateScope, load, cancelLoadAllCommits])
 
   // Mirror the SCM-selected repo into the graph. Compare against the live
   // `selectedRepo` (seeded from the surviving module store) rather than a ref —
@@ -1127,6 +1184,12 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
     // as our selection: issuing a reload would re-fetch identical data and flash
     // a second "loading" (the first-open double-load).
     const effectiveRepo = selectedRepo ?? repos[0]?.root ?? null
+    const pinned = pinnedRepoRef.current
+    if (pinned !== null) {
+      if (pinned.scm === undefined) pinned.scm = scmSelectedRepo
+      else if (scmSelectedRepo !== pinned.scm) pinnedRepoRef.current = null
+      if (pinnedRepoRef.current !== null && selectedRepo === pinned.repo) return
+    }
     if (scmSelectedRepo === effectiveRepo) {
       if (selectedRepo === null) setSelectedRepo(scmSelectedRepo)
       return
@@ -2271,9 +2334,11 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
     }))
     return computeGraphLayout(commits, result.head, {
       grid: GRID,
-      onlyFollowFirstParent: settings.onlyFollowFirstParent,
+      // The scope root is the reason this view exists; a layout option must not
+      // remove it from the graph.
+      onlyFollowFirstParent: settings.onlyFollowFirstParent && scopeCommit === null,
     })
-  }, [result, filteredCommits, settings.onlyFollowFirstParent, isFiltering])
+  }, [result, filteredCommits, scopeCommit, settings.onlyFollowFirstParent, isFiltering])
 
   const graphWidth = layout?.width ?? GRID.offsetX * 2
   // Lane collapse only applies while searching; the normal view always renders
@@ -2429,15 +2494,17 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
     [commands],
   )
 
-  usePersistedGraphSelection({
+  usePersistedGraphSelection<GitGraphRevealTarget>({
     storageKey: 'gitGraph.lastSelectedCommit',
     selection,
     effectiveRepo: resolveEffectiveRepoRoot(repos, selectedRepo),
     result,
     pendingReveal: gitGraphViewState.pendingReveal,
+    toReveal: (hash) => ({ hash }),
     excludedIds: PERSISTENCE_EXCLUDED_IDS,
     defaultRowId: rowKeys.find((k) => k !== UNCOMMITTED_HASH) ?? null,
     selectDefault: selectFromKeyboard,
+    persist: scopeCommit === null,
   })
   useVimSurfaceKeymap(vimSurfaceKeyFor('list', 'git-graph'), GIT_GRAPH_SURFACE_KEYMAP)
   const onRowsKeyDown = useGraphKeyboardNav({
@@ -2710,6 +2777,18 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
         )}
       </div>
 
+      {scopeCommit !== null && (
+        <div className={styles['scopeBanner']} data-testid="gitGraph-scopeBanner">
+          <span>
+            {localize('gitGraph.scope', 'Showing history from {hash}', {
+              hash: scopeCommit.slice(0, 7),
+            })}
+          </span>
+          <button type="button" onClick={showFullGraph}>
+            {localize('gitGraph.scope.back', 'Show full graph')}
+          </button>
+        </div>
+      )}
       {loading && <div className={styles['status']}>{localize('common.loading', 'Loading…')}</div>}
       {error && <div className={styles['error']}>{error}</div>}
 

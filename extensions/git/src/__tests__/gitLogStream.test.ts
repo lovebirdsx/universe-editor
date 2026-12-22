@@ -31,6 +31,18 @@ describe('buildRefArgs / buildLogArgs', () => {
     expect(buildLogArgs({ includeRemotes: false, maxCount: 42 })).toContain('--max-count=42')
     expect(buildLogArgs({ includeRemotes: false })).not.toContain('--max-count=42')
   })
+
+  it('replaces the ref graph with a single commit scope', () => {
+    const hash = 'F66A215921234567890ABCDEF1234567890ABCDE'
+    const args = buildLogArgs({ scopeCommit: hash, includeRemotes: true })
+    expect(args).toContain(hash.toLowerCase())
+    expect(args).not.toContain('--branches')
+    expect(args).not.toContain('HEAD')
+  })
+
+  it('rejects a malformed scope instead of falling back to all refs', () => {
+    expect(() => buildLogArgs({ scopeCommit: '--all' })).toThrow('Invalid commit scope')
+  })
 })
 
 describe('CommitLogParser', () => {

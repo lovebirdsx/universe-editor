@@ -21,7 +21,18 @@ import {
 import { resolveGitRepoRoot } from '../acp/commitRef.js'
 import type { IScmService } from '../extensions/ScmService.js'
 
-export type CommitResolution = GitGraphCommitResolutionDto | { status: 'noRepo' }
+export type CommitResolution =
+  | {
+      status: 'ok'
+      repoRoot: string
+      hash: string
+      message: string
+      author: string
+      date: number
+    }
+  | { status: 'missing' }
+  | { status: 'ambiguous' }
+  | { status: 'noRepo' }
 
 export interface CommitReferenceDeps {
   readonly commands: ICommandService | undefined
@@ -31,10 +42,10 @@ export interface CommitReferenceDeps {
 }
 
 const MAX_CACHE_ENTRIES = 500
-const cache = new Map<string, GitGraphCommitResolutionDto & { status: 'ok' }>()
+const cache = new Map<string, Extract<CommitResolution, { status: 'ok' }>>()
 const inflight = new Map<string, Promise<CommitResolution>>()
 
-function cacheGet(key: string): (GitGraphCommitResolutionDto & { status: 'ok' }) | undefined {
+function cacheGet(key: string): Extract<CommitResolution, { status: 'ok' }> | undefined {
   const hit = cache.get(key)
   if (!hit) return undefined
   cache.delete(key)
@@ -42,7 +53,7 @@ function cacheGet(key: string): (GitGraphCommitResolutionDto & { status: 'ok' })
   return hit
 }
 
-function cacheSet(key: string, value: GitGraphCommitResolutionDto & { status: 'ok' }): void {
+function cacheSet(key: string, value: Extract<CommitResolution, { status: 'ok' }>): void {
   cache.set(key, value)
   if (cache.size > MAX_CACHE_ENTRIES) {
     const oldest = cache.keys().next().value
@@ -103,7 +114,7 @@ export function resolveCommitReference(
     }),
   )
     .then((result): CommitResolution => {
-      const resolution = normalizeResolution(result)
+      const resolution = normalizeResolution(result, repoRoot)
       if (resolution.status === 'ok') cacheSet(key, resolution)
       return resolution
     })
@@ -115,7 +126,7 @@ export function resolveCommitReference(
   return promise
 }
 
-function normalizeResolution(result: unknown): CommitResolution {
+function normalizeResolution(result: unknown, repoRoot: string): CommitResolution {
   if (typeof result !== 'object' || result === null) return { status: 'missing' }
   const status = (result as { status?: unknown }).status
   if (status === 'missing' || status === 'ambiguous') return { status }
@@ -124,6 +135,7 @@ function normalizeResolution(result: unknown): CommitResolution {
   if (typeof hash !== 'string' || !/^[0-9a-f]{40}$/i.test(hash)) return { status: 'missing' }
   return {
     status: 'ok',
+    repoRoot,
     hash,
     message:
       typeof (result as { message?: unknown }).message === 'string'
@@ -152,7 +164,10 @@ export async function openCommitInGitGraph(
     const mods =
       target === 'newWindow' ? { altKey: true } : target === 'side' ? { ctrlKey: true } : undefined
     await runWithInvocationModifiers(mods, () =>
-      deps.commands?.executeCommand('_workbench.openGitGraph', resolution.hash),
+      deps.commands?.executeCommand('_workbench.openGitGraph', {
+        hash: resolution.hash,
+        repoRoot: resolution.repoRoot,
+      }),
     )
     return
   }

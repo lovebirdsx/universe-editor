@@ -54,6 +54,7 @@ export interface UseGitGraphCommitStreamOptions {
   dialog: IDialogService
   order: GitGraphSettings['order']
   includeRemotes: boolean
+  scopeCommit: string | null
   result: GitGraphLoadResult | null
   setResult: Dispatch<SetStateAction<GitGraphLoadResult | null>>
   setSelection: Dispatch<SetStateAction<string[]>>
@@ -82,6 +83,7 @@ export function useGitGraphCommitStream({
   dialog,
   order,
   includeRemotes,
+  scopeCommit,
   result,
   setResult,
   setSelection,
@@ -92,8 +94,8 @@ export function useGitGraphCommitStream({
   const phaseRef = useRef(state.phase)
   phaseRef.current = state.phase
 
-  const optionsRef = useRef({ order, includeRemotes })
-  optionsRef.current = { order, includeRemotes }
+  const optionsRef = useRef({ order, includeRemotes, scopeCommit })
+  optionsRef.current = { order, includeRemotes, scopeCommit }
   const loggerRef = useRef(logger)
   loggerRef.current = logger
 
@@ -269,7 +271,11 @@ export function useGitGraphCommitStream({
       return
     }
     const generation = ++generationRef.current
-    const { order: nextOrder, includeRemotes: nextRemotes } = optionsRef.current
+    const {
+      order: nextOrder,
+      includeRemotes: nextRemotes,
+      scopeCommit: nextScope,
+    } = optionsRef.current
     setState({ phase: 'counting', loaded: 0, total: null, capped: false, error: null })
 
     void (async () => {
@@ -277,6 +283,7 @@ export function useGitGraphCommitStream({
         const count = await commands.executeCommand<number>(GitGraphCommands.countCommits, {
           order: nextOrder,
           includeRemotes: nextRemotes,
+          ...(nextScope !== null ? { scopeCommit: nextScope } : {}),
         })
         if (!mountedRef.current || generation !== generationRef.current) return
         // 0 is also what the extension returns when the count fails; the button
@@ -324,6 +331,7 @@ export function useGitGraphCommitStream({
           streamId,
           order: nextOrder,
           includeRemotes: nextRemotes,
+          ...(nextScope !== null ? { scopeCommit: nextScope } : {}),
           // Always cap, not only when the preflight count exceeded it: a failed
           // count reports 0 and must not turn the safety limit off.
           maxCommits: LOAD_ALL_MAX_COMMITS,

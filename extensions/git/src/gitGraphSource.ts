@@ -31,7 +31,13 @@ import {
   type ShowCommitChangesPayload,
 } from '@universe-editor/extensions-common'
 import { gitExec, gitExecBinary } from './gitService.js'
-import { FIELD, buildLogArgs, buildRefArgs, mapLogRecord, type LogRefs } from './gitLogStream.js'
+import {
+  FIELD,
+  buildLogArgs,
+  buildQueryRevArgs,
+  mapLogRecord,
+  type LogRefs,
+} from './gitLogStream.js'
 import { discoverRepos, type DiscoverOptions } from './repoDiscovery.js'
 import { normalizeUriArg } from './extension.js'
 import { parseWorktrees } from './worktreeParser.js'
@@ -166,6 +172,7 @@ export async function getCommits(
     ...(opts.order !== undefined ? { order: opts.order } : {}),
     includeRemotes: opts.includeRemotes !== false,
     maxCount: max + 1,
+    ...(opts.scopeCommit !== undefined ? { scopeCommit: opts.scopeCommit } : {}),
   })
 
   const [res, meta] = await Promise.all([
@@ -226,7 +233,7 @@ export async function loadGraphMetadata(
   const [refs, uncommittedChanges, stashes, worktrees] = await Promise.all([
     getRefs(root, log),
     countUncommitted(root, log),
-    getStashes(root, log),
+    opts.scopeCommit === undefined ? getStashes(root, log) : Promise.resolve([]),
     getWorktreesByHash(root, opts.workspaceRoot ?? root, log),
   ])
   return { refs, uncommittedChanges, stashes, worktrees }
@@ -238,13 +245,11 @@ export async function countCommits(
   opts: GitGraphLoadOptions,
   log?: Log,
 ): Promise<number> {
-  const verify = await gitExec(['rev-parse', '--verify', '-q', 'HEAD'], root, log)
-  if (verify.exitCode !== 0) return 0
-  const res = await gitExec(
-    ['rev-list', '--count', ...buildRefArgs(opts.includeRemotes !== false)],
-    root,
-    log,
-  )
+  if (opts.scopeCommit === undefined) {
+    const verify = await gitExec(['rev-parse', '--verify', '-q', 'HEAD'], root, log)
+    if (verify.exitCode !== 0) return 0
+  }
+  const res = await gitExec(['rev-list', '--count', ...buildQueryRevArgs(opts)], root, log)
   if (res.exitCode !== 0) return 0
   const total = Number(res.stdout.trim())
   return Number.isFinite(total) ? total : 0

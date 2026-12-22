@@ -18,7 +18,10 @@ import { GitGraphEditorInput } from '../services/editor/GitGraphEditorInput.js'
 import { invocationOpenTarget } from '../services/editor/openTarget.js'
 import { openSingletonEditor, openTargetServicesFrom } from '../services/editor/openWithTarget.js'
 import { revealEditorInGroups } from '../services/editor/revealEditorInGroups.js'
-import { gitGraphViewState } from '../services/gitGraph/gitGraphViewState.js'
+import {
+  gitGraphViewState,
+  type GitGraphRevealTarget,
+} from '../services/gitGraph/gitGraphViewState.js'
 import { IWindowFocusService } from '../services/windows/windowFocusService.js'
 
 const CATEGORY = localize2('command.category.gitGraph', 'Git Graph')
@@ -63,6 +66,14 @@ export class ViewGitGraphAction extends Action2 {
   }
 }
 
+function normalizeRevealTarget(target: unknown): GitGraphRevealTarget | null {
+  if (typeof target === 'string') return target === '' ? null : { hash: target }
+  if (typeof target !== 'object' || target === null) return null
+  const { hash, repoRoot } = target as { hash?: unknown; repoRoot?: unknown }
+  if (typeof hash !== 'string' || hash === '') return null
+  return typeof repoRoot === 'string' && repoRoot !== '' ? { hash, repoRoot } : { hash }
+}
+
 /**
  * Bridge for extension-host / cross-feature callers (MainThreadCommands only
  * lets `_workbench.*` through): open the Git Graph and reveal the given commit.
@@ -79,16 +90,13 @@ export class OpenGitGraphFromExtensionAction extends Action2 {
     })
   }
 
-  override async run(accessor: ServicesAccessor, hash?: unknown): Promise<void> {
+  override async run(accessor: ServicesAccessor, target?: unknown): Promise<void> {
+    const reveal = normalizeRevealTarget(target)
+    // Queue before opening so the newly mounted editor sees the request during
+    // initialization instead of first loading an unrelated page. The mounted
+    // editor consumes it reactively, avoiding the openEditor/commit race.
+    if (reveal) gitGraphViewState.pendingReveal.set(reveal, undefined)
     await openGitGraph(accessor)
-    if (typeof hash !== 'string' || hash === '') return
-    // Always route through the observable pendingReveal, never a directly
-    // registered revealCommit: openEditor resolves before React commits the
-    // tab switch, so a registered callback could still belong to the
-    // about-to-unmount editor instance — its selection/scroll would die with
-    // it (the "reveal shows no highlight" bug). The mounted editor consumes
-    // pendingReveal reactively, with a fresh closure.
-    gitGraphViewState.pendingReveal.set(hash, undefined)
   }
 }
 

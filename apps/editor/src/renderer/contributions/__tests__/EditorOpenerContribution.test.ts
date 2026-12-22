@@ -352,7 +352,7 @@ describe('EditorOpenerContribution', () => {
     )
 
     expect(result).toBeNull()
-    expect(commands.executeCommand).toHaveBeenCalledWith('_workbench.openGitGraph', hash)
+    expect(commands.executeCommand).toHaveBeenCalledWith('_workbench.openGitGraph', { hash })
     expect(resolver.createEditorInput).not.toHaveBeenCalled()
     expect(groups.count).toBe(1)
   })

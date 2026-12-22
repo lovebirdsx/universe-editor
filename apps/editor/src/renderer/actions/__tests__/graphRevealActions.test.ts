@@ -74,7 +74,7 @@ describe('graph reveal bridge actions', () => {
     // The mounted editor consumes the observable queue reactively; calling the
     // callback directly could hit a stale instance mid-tab-switch.
     expect(revealCommit).not.toHaveBeenCalled()
-    expect(gitGraphViewState.pendingReveal.get()).toBe(HASH)
+    expect(gitGraphViewState.pendingReveal.get()).toEqual({ hash: HASH })
   })
 
   it('stashes the hash in pendingReveal while the git graph is unmounted', async () => {
@@ -83,7 +83,7 @@ describe('graph reveal bridge actions', () => {
     await run(OpenGitGraphFromExtensionAction.ID, HASH)
 
     expect(openEditor).toHaveBeenCalledTimes(1)
-    expect(gitGraphViewState.pendingReveal.get()).toBe(HASH)
+    expect(gitGraphViewState.pendingReveal.get()).toEqual({ hash: HASH })
   })
 
   it('opens the git graph without a reveal for a missing/invalid hash', async () => {

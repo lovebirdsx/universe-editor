@@ -117,6 +117,7 @@ test.describe('@p1 markdown commit hash navigation', () => {
       await expect(editor.locator(`[data-hash="${firstHash}"]`)).toHaveClass(/rowSelected/, {
         timeout: 30_000,
       })
+      await expect(editor.getByTestId('gitGraph-scopeBanner')).toBeVisible()
     } finally {
       await closeApp(app)
     }
@@ -143,11 +144,11 @@ test.describe('@p1 markdown commit hash navigation', () => {
               ({ uri, line, column }) => window.__E2E__!.getMarkdownDefinition(uri, line, column),
               { uri: uri!, line: 3, column: 8 },
             )
-            return uris.map((u) => decodeURIComponent(u))
+            return uris.some((u) => decodeURIComponent(u).includes(`commit=${firstHash}`))
           },
           { timeout: 30_000 },
         )
-        .toContain(`universe:/gitGraph?commit=${firstHash}`)
+        .toBe(true)
 
       await expect
         .poll(() => page.evaluate(() => window.__E2E__!.setActiveEditorCursor(3, 8)), {

@@ -193,7 +193,10 @@ describe('openCommitInGitGraph', () => {
     await openCommitInGitGraph(deps, source, SHORT, 'side')
     await openCommitInGitGraph(deps, source, SHORT, 'newWindow')
 
-    expect(executeCommand).toHaveBeenCalledWith('_workbench.openGitGraph', HASH)
+    expect(executeCommand).toHaveBeenCalledWith('_workbench.openGitGraph', {
+      hash: HASH,
+      repoRoot: '/repo',
+    })
     expect(seen[0]).toBeUndefined()
     expect(seen[1]).toMatchObject({ ctrlKey: true, altKey: false })
     expect(seen[2]).toMatchObject({ altKey: true, ctrlKey: false })

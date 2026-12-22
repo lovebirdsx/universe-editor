@@ -100,6 +100,8 @@ export interface GitGraphLoadOptions {
   order?: 'date' | 'author-date' | 'topo'
   /** Include remote-tracking branches as starting refs. Defaults to true. */
   includeRemotes?: boolean
+  /** Full commit hash whose history replaces the normal ref/HEAD graph. */
+  scopeCommit?: string
 }
 
 /** Result of `git-graph.getCommits`. */
@@ -125,6 +127,8 @@ export interface GitGraphStreamOptions {
   includeRemotes?: boolean
   /** Stop after this many commits (safety cap). Unlimited when omitted. */
   maxCommits?: number
+  /** Full commit hash whose history replaces the normal ref/HEAD graph. */
+  scopeCommit?: string
 }
 
 /** Metadata delivered with the first stream batch. */

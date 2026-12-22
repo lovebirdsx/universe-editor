@@ -850,3 +850,24 @@
   opacity: 0.5;
   cursor: default;
 }
+
+.scopeBanner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 4px 12px;
+  flex: 0 0 auto;
+  border-bottom: 1px solid var(--vscode-workbench-border);
+  background: var(--vscode-editorInfo-background, var(--vscode-editor-background));
+  color: var(--vscode-editor-foreground);
+}
+
+.scopeBanner button {
+  border: 1px solid var(--vscode-workbench-border);
+  border-radius: 3px;
+  padding: 1px 8px;
+  background: var(--vscode-button-secondaryBackground, transparent);
+  color: var(--vscode-button-secondaryForeground, inherit);
+  cursor: pointer;
+}

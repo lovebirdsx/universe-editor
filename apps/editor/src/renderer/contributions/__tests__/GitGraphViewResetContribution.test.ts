@@ -77,7 +77,7 @@ function seedPreviousWorkspaceState(): void {
   gitGraphViewState.scrollTop = 120
   gitGraphViewState.searchQuery = 'fix'
   gitGraphViewState.limit = 1000
-  gitGraphViewState.pendingReveal.set('a1b2c3d', undefined)
+  gitGraphViewState.pendingReveal.set({ hash: 'a1b2c3d' }, undefined)
 }
 
 function setup(initial: IWorkspace | null = null) {
