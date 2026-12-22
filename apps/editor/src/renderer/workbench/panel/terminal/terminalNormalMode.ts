@@ -131,7 +131,7 @@ export interface TerminalNormalModeOptions {
   readonly inputMethodService?: IVimInputMethodService | undefined
   /** Reads `vim.autoSwitchInputMethod`; defaults to enabled when omitted. */
   readonly autoSwitchInputMethod?: (() => boolean) | undefined
-  /** Reads `terminal.integrated.autoSwitchInputMethodOnFocus`; defaults to enabled. */
+  /** Reads `terminal.integrated.autoSwitchInputMethodOnFocus`; defaults to disabled. */
   readonly autoSwitchInputMethodOnFocus?: (() => boolean) | undefined
   readonly copySelection: TerminalNormalModeCopy
   /** Writes yanked text to the OS clipboard. Defaults to no-op. */
@@ -1241,12 +1241,12 @@ export class TerminalNormalModeController {
       !this.isSearchFocused() &&
       !this.isNormalMode() &&
       this._focusSwitchArmed &&
-      this._options.autoSwitchInputMethodOnFocus?.() !== false
+      this._options.autoSwitchInputMethodOnFocus?.() === true
     ) {
       if (!this._focusSwitchApplied) {
         this._focusSwitchApplied = true
         requestInputMethod(this, service, 'english')
-        suspendInputMethod(this, service)
+        suspendInputMethod(this, service, { preserveUserChoice: true })
       }
       return
     }

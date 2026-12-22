@@ -319,8 +319,8 @@ export function TerminalInstance({
             autoSwitchInputMethod: () =>
               configService?.get<boolean>('vim.autoSwitchInputMethod') !== false,
             autoSwitchInputMethodOnFocus: () =>
-              configService?.get<boolean>('terminal.integrated.autoSwitchInputMethodOnFocus') !==
-              false,
+              configService?.get<boolean>('terminal.integrated.autoSwitchInputMethodOnFocus') ===
+              true,
             escapeToNormal: () =>
               configService?.get<TerminalEscapeToNormal>('vim.terminal.escapeToNormal') ?? 'auto',
             copySelection: (target) => copyTerminalSelection(target),

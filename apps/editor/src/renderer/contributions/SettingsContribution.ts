@@ -1057,10 +1057,10 @@ export class SettingsContribution extends Disposable implements IWorkbenchContri
           },
           'terminal.integrated.autoSwitchInputMethodOnFocus': {
             type: 'boolean',
-            default: true,
+            default: false,
             description: localize(
               'settings.terminal.integrated.autoSwitchInputMethodOnFocus.description',
-              'Switch the OS input method to English once whenever a terminal gains focus or returns from Normal mode to Insert, without locking it: you can still switch back by hand. Windows only; ignored elsewhere. Terminal Normal mode keeps its own English hold under `vim.autoSwitchInputMethod`.',
+              'Switch the OS input method to English once whenever a terminal gains focus or returns from Normal mode to Insert, without locking it: you can still switch back by hand. When leaving the terminal, the input method from before focus is restored only if you did not switch it yourself in the meantime. Windows only; ignored elsewhere. Terminal Normal mode keeps its own English hold under `vim.autoSwitchInputMethod`.',
             ),
           },
         },

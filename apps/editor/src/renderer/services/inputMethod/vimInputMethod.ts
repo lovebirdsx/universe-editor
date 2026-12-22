@@ -14,7 +14,10 @@
  *  surface's English.
  *--------------------------------------------------------------------------------------------*/
 
-import type { IVimInputMethodService } from '../../../shared/ipc/vimInputMethodService.js'
+import type {
+  IVimInputMethodService,
+  SuspendInputMethodOptions,
+} from '../../../shared/ipc/vimInputMethodService.js'
 
 export type VimInputMethodTarget = 'english' | 'native'
 
@@ -27,6 +30,8 @@ let inputMethodState: InputMethodState = null
 let englishOwner: VimInputMethodOwner | null = null
 /** The owner whose English was suspended for a Vim-owned text input. */
 let suspendedBy: VimInputMethodOwner | null = null
+/** Whether this suspension should skip restoring if the user switched by hand. */
+let suspendedPreserveUserChoice = false
 let reassertQueued = false
 let inputMethodChain: Promise<void> = Promise.resolve()
 /** Surfaces (currently Quick Pick) that borrow English without owning the lock. */
@@ -35,6 +40,7 @@ let borrowSession: {
   readonly previousOwner: VimInputMethodOwner | null
   readonly previousState: InputMethodState
   readonly previousSuspender: VimInputMethodOwner | null
+  readonly previousPreserveUserChoice: boolean
 } | null = null
 
 /**
@@ -59,6 +65,7 @@ export function requestInputMethod(
   if (desired === inputMethodState) return
   inputMethodState = desired
   suspendedBy = null
+  suspendedPreserveUserChoice = false
   enqueueSwitch(desired, owner, service)
 }
 
@@ -70,15 +77,19 @@ export function requestInputMethod(
 export function suspendInputMethod(
   owner: VimInputMethodOwner,
   service: IVimInputMethodService,
+  options?: SuspendInputMethodOptions,
 ): void {
   if (englishOwner !== owner || inputMethodState !== 'english') return
   inputMethodState = 'suspended'
   englishOwner = null
   suspendedBy = owner
+  suspendedPreserveUserChoice = options?.preserveUserChoice === true
+  const preserveUserChoice = suspendedPreserveUserChoice
   inputMethodChain = inputMethodChain
     .then(async () => {
       if (inputMethodState !== 'suspended') return
-      await service.suspend()
+      if (preserveUserChoice) await service.suspend({ preserveUserChoice: true })
+      else await service.suspend()
     })
     .catch((error: unknown) => {
       console.debug('[vim] input method suspend failed; restoring', error)
@@ -87,6 +98,7 @@ export function suspendInputMethod(
       if (inputMethodState !== 'suspended' || suspendedBy !== owner) return
       inputMethodState = 'native'
       suspendedBy = null
+      suspendedPreserveUserChoice = false
       // Main may have applied the suspend before the call failed; restore so
       // both sides agree on native instead of leaving Insert in English.
       inputMethodChain = inputMethodChain
@@ -115,6 +127,7 @@ export function borrowInputMethod(
       previousOwner: englishOwner,
       previousState: inputMethodState,
       previousSuspender: suspendedBy,
+      previousPreserveUserChoice: suspendedPreserveUserChoice,
     }
   }
   borrowers.add(owner)
@@ -122,8 +135,13 @@ export function borrowInputMethod(
   // active without the lock. Take the suspension over: otherwise that surface's
   // focus-out release would restore Chinese while the picker is open.
   if (inputMethodState === 'suspended' && suspendedBy !== null && !borrowers.has(suspendedBy)) {
+    const preserveUserChoice = suspendedPreserveUserChoice
     requestInputMethod(owner, service, 'english')
-    suspendInputMethod(owner, service)
+    suspendInputMethod(
+      owner,
+      service,
+      preserveUserChoice ? { preserveUserChoice: true } : undefined,
+    )
     return
   }
   // Nested borrower: the outermost one already claimed and suspended English.
@@ -153,6 +171,7 @@ export function returnInputMethod(
     if (session.previousSuspender !== null) {
       inputMethodState = 'suspended'
       suspendedBy = session.previousSuspender
+      suspendedPreserveUserChoice = session.previousPreserveUserChoice
       englishOwner = null
       return
     }
@@ -244,6 +263,7 @@ export function resetVimInputMethodForTests(): void {
   inputMethodState = null
   englishOwner = null
   suspendedBy = null
+  suspendedPreserveUserChoice = false
   reassertQueued = false
   inputMethodChain = Promise.resolve()
   borrowers.clear()

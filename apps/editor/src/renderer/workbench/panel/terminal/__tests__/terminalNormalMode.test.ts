@@ -134,7 +134,7 @@ function makeController(
     ...(overrides.autoSwitch !== undefined ? { autoSwitchInputMethod: overrides.autoSwitch } : {}),
     ...(overrides.autoSwitchOnFocus !== undefined
       ? { autoSwitchInputMethodOnFocus: overrides.autoSwitchOnFocus }
-      : {}),
+      : { autoSwitchInputMethodOnFocus: () => true }),
     ...(overrides.isSearchFocused !== undefined
       ? { isSearchFocused: overrides.isSearchFocused }
       : {}),
@@ -760,11 +760,29 @@ describe('TerminalNormalModeController input method', () => {
     controller.handleFocusIn()
 
     expect(requestInputMethod).toHaveBeenLastCalledWith(controller, inputMethod, 'english')
-    expect(suspendInputMethod).toHaveBeenLastCalledWith(controller, inputMethod)
+    expect(suspendInputMethod).toHaveBeenLastCalledWith(controller, inputMethod, {
+      preserveUserChoice: true,
+    })
 
     vi.mocked(requestInputMethod).mockClear()
     vi.mocked(suspendInputMethod).mockClear()
     controller.syncInputMethod()
+
+    expect(requestInputMethod).not.toHaveBeenCalled()
+    expect(suspendInputMethod).not.toHaveBeenCalled()
+  })
+
+  it('does not switch on focus when the option is omitted (default disabled)', () => {
+    const inputMethod = fakeInputMethod()
+    const controller = new TerminalNormalModeController({
+      surfaceKey: 'terminal:t1',
+      target: new FakeTerminal(),
+      vimModeService: fakeVimService(),
+      inputMethodService: inputMethod,
+      copySelection: async () => {},
+    })
+
+    controller.handleFocusIn()
 
     expect(requestInputMethod).not.toHaveBeenCalled()
     expect(suspendInputMethod).not.toHaveBeenCalled()
@@ -797,7 +815,9 @@ describe('TerminalNormalModeController input method', () => {
     state.searchFocused = false
     controller.handleFocusIn()
     expect(requestInputMethod).toHaveBeenLastCalledWith(controller, inputMethod, 'english')
-    expect(suspendInputMethod).toHaveBeenLastCalledWith(controller, inputMethod)
+    expect(suspendInputMethod).toHaveBeenLastCalledWith(controller, inputMethod, {
+      preserveUserChoice: true,
+    })
   })
 
   it('re-runs the Insert one-shot after a focus switch', () => {
@@ -873,7 +893,9 @@ describe('TerminalNormalModeController input method', () => {
     vi.mocked(requestInputMethod).mockClear()
     controller.handleFocusIn()
     expect(requestInputMethod).toHaveBeenLastCalledWith(controller, inputMethod, 'english')
-    expect(suspendInputMethod).toHaveBeenLastCalledWith(controller, inputMethod)
+    expect(suspendInputMethod).toHaveBeenLastCalledWith(controller, inputMethod, {
+      preserveUserChoice: true,
+    })
   })
 
   it('stops the switch when the option is turned off at runtime', () => {

@@ -11,6 +11,15 @@
 
 import { createDecorator } from '@universe-editor/platform'
 
+export interface SuspendInputMethodOptions {
+  /**
+   * Skip restoring the saved input method on the next restore when the user
+   * switched the input method by hand while the hold was suspended. Defaults
+   * to false (always restore).
+   */
+  preserveUserChoice?: boolean
+}
+
 export interface IVimInputMethodService {
   readonly _serviceBrand: undefined
   /**
@@ -24,7 +33,7 @@ export interface IVimInputMethodService {
    * may switch by hand. The input method saved for Insert is kept untouched; the
    * next {@link switchToEnglish} re-holds English without replacing it.
    */
-  suspend(): Promise<void>
+  suspend(options?: SuspendInputMethodOptions): Promise<void>
   /** Restore the input method saved by the last {@link switchToEnglish}. */
   restore(): Promise<void>
 }

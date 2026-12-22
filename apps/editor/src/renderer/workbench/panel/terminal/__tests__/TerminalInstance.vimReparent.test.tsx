@@ -213,17 +213,29 @@ describe('TerminalInstance Normal mode across reparent', () => {
   })
 
   it('switches a focused Insert terminal to English once and does not lock it', async () => {
-    const { mount, textarea, inputMethod } = setup({ mode: 'insert' })
+    const { mount, textarea, inputMethod } = setup({ mode: 'insert', autoSwitchOnFocus: true })
     mount()
 
     await act(async () => textarea.focus())
     expect(requestInputMethod).toHaveBeenLastCalledWith(expect.any(Object), inputMethod, 'english')
-    expect(suspendInputMethod).toHaveBeenLastCalledWith(expect.any(Object), inputMethod)
+    expect(suspendInputMethod).toHaveBeenLastCalledWith(expect.any(Object), inputMethod, {
+      preserveUserChoice: true,
+    })
 
     vi.mocked(requestInputMethod).mockClear()
     vi.mocked(suspendInputMethod).mockClear()
     await act(async () => textarea.blur())
     expect(releaseInputMethod).toHaveBeenLastCalledWith(expect.any(Object), inputMethod)
+    expect(requestInputMethod).not.toHaveBeenCalled()
+    expect(suspendInputMethod).not.toHaveBeenCalled()
+  })
+
+  it('defaults to off when the setting is absent', async () => {
+    const { mount, textarea } = setup({ mode: 'insert' })
+    mount()
+
+    await act(async () => textarea.focus())
+
     expect(requestInputMethod).not.toHaveBeenCalled()
     expect(suspendInputMethod).not.toHaveBeenCalled()
   })

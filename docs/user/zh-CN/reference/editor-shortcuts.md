@@ -163,7 +163,7 @@
 - **某个键被快捷键抢走了**：你若给该键绑定了自己的快捷键，Vim 会让行（保留键除外），见下文[优先级](#优先级用户键位保留集与自定义映射)。
 - **`Ctrl+V` 不能粘贴 / `Ctrl+R` 变成重做**：编辑器文本 Normal 下这些 Ctrl 键归 Vim；需要粘贴先 `i` 进入 Insert，或用 `p`。
 - **想在终端里用**：终端默认是 Insert（按键属于 shell），按 `Ctrl+Shift+\` 进入终端 Normal Mode。
-- **中文输入法停在中文**：`vim.autoSwitchInputMethod`（默认开，仅 Windows）会在 Normal 下切英文、Insert 恢复；Normal 持有英文期间若按 `Win+Space` 或单按 `Shift` 切到中文，也会自动拉回英文。只有**当前有焦点**的界面会切；切到别的应用（Alt+Tab）或窗口失焦时会还给你原来的输入法，回来后再切英文；多个分屏同时打开时，后台的编辑器不会抢走当前编辑器的英文。Quick Pick（`Ctrl+P` / `Ctrl+Shift+P` / `@` / `#` / 路径输入）由 `quickInput.autoSwitchInputMethod`（默认开，仅 Windows）单独控制：打开时借用英文但不锁定，可按 `Shift` 切回中文，关闭后恢复打开前的输入法；`showInputBox` 等自由文本输入框不受影响。终端另有 `terminal.integrated.autoSwitchInputMethodOnFocus`（默认开，仅 Windows）：每次聚焦终端、以及从 Normal 按 `i` / `a` / `q` 回到 Insert 时切一次英文但不锁定，方便直接打命令；想输入中文可手动切回，见[终端 Normal Mode](#终端-normal-mode)。Output 面板的 Normal 也由 `vim.autoSwitchInputMethod` 管理，其中 Monaco 查找框聚焦时保持原生输入法。
+- **中文输入法停在中文**：`vim.autoSwitchInputMethod`（默认开，仅 Windows）会在 Normal 下切英文、Insert 恢复；Normal 持有英文期间若按 `Win+Space` 或单按 `Shift` 切到中文，也会自动拉回英文。只有**当前有焦点**的界面会切；切到别的应用（Alt+Tab）或窗口失焦时会还给你原来的输入法，回来后再切英文；多个分屏同时打开时，后台的编辑器不会抢走当前编辑器的英文。Quick Pick（`Ctrl+P` / `Ctrl+Shift+P` / `@` / `#` / 路径输入）由 `quickInput.autoSwitchInputMethod`（默认开，仅 Windows）单独控制：打开时借用英文但不锁定，可按 `Shift` 切回中文，关闭后恢复打开前的输入法；`showInputBox` 等自由文本输入框不受影响。终端另有 `terminal.integrated.autoSwitchInputMethodOnFocus`（默认关，仅 Windows）：开启后每次聚焦终端、以及从 Normal 按 `i` / `a` / `q` 回到 Insert 时切一次英文但不锁定，方便直接打命令；想输入中文可手动切回，离开终端时仅在期间未手动切换过输入法的情况下恢复进入前的输入法（手动切换过则保留选择），见[终端 Normal Mode](#终端-normal-mode)。Output 面板的 Normal 也由 `vim.autoSwitchInputMethod` 管理，其中 Monaco 查找框聚焦时保持原生输入法。
 - **想临时关掉某一块**：`vim.surfaces.*` 可按界面关闭，例如 `vim.surfaces.editor` 只关编辑器文本（含 Chat 输入框、Output 面板与未打开编辑器时的空白编辑区）；`vim.surfaces.fallback` 关掉工作台兜底（见下方「没有专属界面的区域」）。
 - **想看当前有哪些键**：`Space ?`（键位速查表）或命令「Vim：显示当前键位映射」。
 
@@ -446,7 +446,7 @@ Panel / 辅助侧边栏的**标签式**容器标题聚焦时：`h` / `l` 切换�
 
 终端的默认模式是 Insert（所有按键直接送给 shell）。在 shell 提示符下按 `Esc`（或 `Ctrl+[`）进入 Normal Mode；vim / less / tmux 等全屏程序占用 alternate screen 时，`Esc` 会原样透传给它们。`Ctrl+Shift+\`（`workbench.action.terminal.enterNormalMode`）始终可以显式进入。进入时会按 `vim.autoSwitchInputMethod` 把输入法切到英文。Normal Mode 下：
 
-聚焦终端（打开面板、点进终端、Alt+Tab 回来）时，若 `terminal.integrated.autoSwitchInputMethodOnFocus` 开启（默认，仅 Windows），会先把系统输入法切到英文一次，但不锁定：随后仍可用 `Win+Space` / `Alt+Shift` / `Shift` 手动切回中文。从 Normal 按 `i` / `a` / `q` 回到 Insert 时同样会再切一次英文。终端搜索框聚焦时保持原生输入法，关闭搜索返回终端后会再切一次英文。
+聚焦终端（打开面板、点进终端、Alt+Tab 回来）时，若 `terminal.integrated.autoSwitchInputMethodOnFocus` 开启（默认关闭，仅 Windows），会先把系统输入法切到英文一次，但不锁定：随后仍可用 `Win+Space` / `Alt+Shift` / `Shift` 手动切回中文。从 Normal 按 `i` / `a` / `q` 回到 Insert 时同样会再切一次英文。终端搜索框聚焦时保持原生输入法，关闭搜索返回终端后会再切一次英文。离开终端（失焦、切换窗口、关闭）时，若期间没有手动切换过输入法，会恢复到进入终端前的输入法；期间手动切换过则保留你的选择（仅靠 `Shift` 切换中英且未安装英文键盘布局时的例外见[设置说明](../customization/settings.md)）。
 
 | 操作 | 键位 |
 | --- | --- |
@@ -467,7 +467,7 @@ Normal Mode 是只读的：写命令（`d`、`c`、`p`、`x` 等）会提示不�
 
 存在 Visual 选区或鼠标选区时，第一次按 `Esc`、`i`、`a`、`q` 只清除选区并留在 Normal，再按一次才回到 shell。
 
-`vim.terminal.escapeToNormal` 控制 `Esc` 的进入策略：`auto`（默认：普通 buffer 进入、alternate screen 透传）、`always`（总是进入）、`double`（连续按两次，中间按下其它键则不成立）、`off`（只能用 `Ctrl+Shift+\`）。`vim.surfaces.terminalNormalMode` 设为 `false` 可整体关闭终端 Normal Mode。Insert 模式下终端保持原有的 Ctrl 组合与 shell 行为。把终端在面板与编辑器区之间移动（拖动 / 「移到编辑器区」）不会打断 Normal Mode：模式保持，焦点仍在时继续使用英文输入法。从 Normal 按 `i` / `a` / `q` 回到 Insert 时会按 `terminal.integrated.autoSwitchInputMethodOnFocus` 再切一次英文（不锁定）。
+`vim.terminal.escapeToNormal` 控制 `Esc` 的进入策略：`auto`（默认：普通 buffer 进入、alternate screen 透传）、`always`（总是进入）、`double`（连续按两次，中间按下其它键则不成立）、`off`（只能用 `Ctrl+Shift+\`）。`vim.surfaces.terminalNormalMode` 设为 `false` 可整体关闭终端 Normal Mode。Insert 模式下终端保持原有的 Ctrl 组合与 shell 行为。把终端在面板与编辑器区之间移动（拖动 / 「移到编辑器区」）不会打断 Normal Mode：模式保持，焦点仍在时继续使用英文输入法。从 Normal 按 `i` / `a` / `q` 回到 Insert 时会按 `terminal.integrated.autoSwitchInputMethodOnFocus`（默认关闭）再切一次英文（不锁定）。
 
 ### 优先级：用户键位、保留集与自定义映射
 

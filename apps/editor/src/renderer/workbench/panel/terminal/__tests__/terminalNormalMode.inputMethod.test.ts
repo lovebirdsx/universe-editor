@@ -52,13 +52,17 @@ function setup() {
   }
   const make = (
     surfaceKey = 'terminal:t1',
-    options: { autoSwitchInputMethod?: () => boolean } = {},
+    options: {
+      autoSwitchInputMethod?: () => boolean
+      autoSwitchInputMethodOnFocus?: () => boolean
+    } = {},
   ) =>
     new TerminalNormalModeController({
       surfaceKey,
       target: makeTerminal(),
       vimModeService: vim,
       inputMethodService: inputMethod,
+      autoSwitchInputMethodOnFocus: options.autoSwitchInputMethodOnFocus ?? (() => true),
       ...(options.autoSwitchInputMethod === undefined
         ? {}
         : { autoSwitchInputMethod: options.autoSwitchInputMethod }),
@@ -131,7 +135,19 @@ describe('TerminalNormalModeController input method (real ownership guard)', () 
 
     expect(inputMethod.switchToEnglish).toHaveBeenCalledTimes(1)
     expect(inputMethod.suspend).toHaveBeenCalledTimes(1)
+    expect(inputMethod.suspend).toHaveBeenLastCalledWith({ preserveUserChoice: true })
     expect(inputMethod.restore).not.toHaveBeenCalled()
+  })
+
+  it('does not switch a focused Insert terminal when the focus switch is off', async () => {
+    const { make, inputMethod } = setup()
+    const terminal = make('terminal:t1', { autoSwitchInputMethodOnFocus: () => false })
+
+    terminal.handleFocusIn()
+    await settle()
+
+    expect(inputMethod.switchToEnglish).not.toHaveBeenCalled()
+    expect(inputMethod.suspend).not.toHaveBeenCalled()
   })
 
   it('does not repeat the switch when another sync runs in the same focus', async () => {

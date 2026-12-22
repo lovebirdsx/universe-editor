@@ -414,6 +414,55 @@ describe('vimInputMethod', () => {
     expect(service.restore).toHaveBeenCalledTimes(1)
   })
 
+  it('forwards preserveUserChoice on suspend and clears it on the next hold', async () => {
+    const service = createService()
+    const terminal = {}
+    const editor = {}
+    requestInputMethod(terminal, service, 'english')
+    await flush()
+    suspendInputMethod(terminal, service, { preserveUserChoice: true })
+    await flush()
+    expect(service.suspend).toHaveBeenLastCalledWith({ preserveUserChoice: true })
+
+    requestInputMethod(editor, service, 'english')
+    await flush()
+    suspendInputMethod(editor, service)
+    await flush()
+    expect(service.suspend).toHaveBeenLastCalledWith()
+  })
+
+  it('carries preserveUserChoice through a picker taking over a suspension', async () => {
+    const service = createService()
+    const terminal = {}
+    const picker = {}
+    const secondPicker = {}
+    requestInputMethod(terminal, service, 'english')
+    await flush()
+    suspendInputMethod(terminal, service, { preserveUserChoice: true })
+    await flush()
+
+    borrowInputMethod(picker, service)
+    await flush()
+    expect(service.suspend).toHaveBeenLastCalledWith({ preserveUserChoice: true })
+
+    returnInputMethod(picker, service)
+    await flush()
+    expect(service.restore).not.toHaveBeenCalled()
+
+    // Returning restores the terminal's suspended session, so a later takeover
+    // must still see the preserved policy.
+    vi.mocked(service.suspend).mockClear()
+    borrowInputMethod(secondPicker, service)
+    await flush()
+    expect(service.suspend).toHaveBeenLastCalledWith({ preserveUserChoice: true })
+    returnInputMethod(secondPicker, service)
+    await flush()
+
+    releaseInputMethod(terminal, service)
+    await flush()
+    expect(service.restore).toHaveBeenCalledTimes(1)
+  })
+
   it('restores only after the last nested borrower returns', async () => {
     const service = createService()
     const first = {}

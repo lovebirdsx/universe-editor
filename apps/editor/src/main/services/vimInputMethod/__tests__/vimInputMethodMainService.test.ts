@@ -65,8 +65,10 @@ function createFakeWindow(initialFocused = true) {
       focused = false
       emit('blur')
     },
-    emitLanguageChange() {
-      hooks.get(WM_INPUTLANGCHANGE)?.(Buffer.alloc(8), Buffer.alloc(8))
+    emitLanguageChange(hkl = 0) {
+      const lParam = Buffer.alloc(8)
+      if (hkl !== 0) lParam.writeUInt32LE(hkl, 0)
+      hooks.get(WM_INPUTLANGCHANGE)?.(Buffer.alloc(8), lParam)
     },
     close() {
       destroyed = true
@@ -77,6 +79,7 @@ function createFakeWindow(initialFocused = true) {
 }
 
 const ZH_CN_HKL = 0x08040804
+const ZH_TW_HKL = 0x04040404
 const EN_US_HKL = 0x04090409
 const HWND = 0x100
 const THREAD_ID = 42
@@ -884,6 +887,9 @@ describe('VimInputMethodMainService', () => {
         windowA,
         windowB,
         layout: () => layout,
+        setLayout: (next: number) => {
+          layout = next
+        },
       }
     }
 
@@ -1036,6 +1042,520 @@ describe('VimInputMethodMainService', () => {
       expect(h.layout()).toBe(ZH_CN_HKL)
 
       h.serviceB.dispose()
+    })
+
+    it('applies the preserved-user-choice policy on a deferred restore', async () => {
+      const h = createSharedHarness()
+      h.windowA.emitFocus()
+      await h.serviceA.switchToEnglish()
+      await h.serviceA.suspend({ preserveUserChoice: true })
+      h.setLayout(ZH_TW_HKL)
+
+      // B records its restore while unfocused; focus replays it later.
+      await h.serviceB.restore()
+      expect(h.layout()).toBe(ZH_TW_HKL)
+
+      h.windowB.emitFocus()
+      await flushAsync()
+      expect(h.layout()).toBe(ZH_TW_HKL)
+      expect(h.shared.saved).toBeNull()
+
+      h.serviceA.dispose()
+      h.serviceB.dispose()
+    })
+  })
+
+  describe('preserving the user input-method choice while suspended', () => {
+    const flushAsync = () => new Promise((resolve) => setTimeout(resolve, 0))
+
+    function createTrackingApi(state: { layout: number; posts: number[][] }): Win32Imports {
+      return createApi({
+        GetKeyboardLayout: () => state.layout,
+        PostMessageW: (hwnd: number, message: number, wParam: number, lParam: number) => {
+          state.posts.push([hwnd, message, wParam, lParam])
+          state.layout = lParam
+          return 1
+        },
+      })
+    }
+
+    function createConversionApi(state: { layout: number; conversion: number }) {
+      const setStatus = vi.fn((_himc: number, value: number) => {
+        state.conversion = value
+        return 1
+      })
+      const api = createApi({
+        GetKeyboardLayout: () => state.layout,
+        LoadKeyboardLayoutW: () => 0,
+        ImmGetContext: () => 0x200,
+        ImmGetConversionStatus: (_himc, out) => {
+          out[0] = state.conversion
+          return 1
+        },
+        ImmSetConversionStatus: setStatus,
+      })
+      return { api, setStatus }
+    }
+
+    it('restores the pre-focus layout when the user left English alone', async () => {
+      const state = { layout: ZH_CN_HKL, posts: [] as number[][] }
+      const shared = new VimInputMethodSharedState()
+      const service = new VimInputMethodMainService(
+        createLogger(),
+        async () => createTrackingApi(state),
+        undefined,
+        shared,
+      )
+
+      await service.switchToEnglish()
+      await service.suspend({ preserveUserChoice: true })
+      expect(state.layout).toBe(EN_US_HKL)
+
+      await service.restore()
+
+      expect(state.layout).toBe(ZH_CN_HKL)
+      expect(state.posts.at(-1)).toEqual([HWND, 0x0050, 0, ZH_CN_HKL])
+      expect(shared.saved).toBeNull()
+    })
+
+    it('keeps the layout the user picked instead of restoring', async () => {
+      const state = { layout: ZH_CN_HKL, posts: [] as number[][] }
+      const shared = new VimInputMethodSharedState()
+      const service = new VimInputMethodMainService(
+        createLogger(),
+        async () => createTrackingApi(state),
+        undefined,
+        shared,
+      )
+
+      await service.switchToEnglish()
+      await service.suspend({ preserveUserChoice: true })
+      state.layout = ZH_TW_HKL
+
+      await service.restore()
+
+      expect(state.layout).toBe(ZH_TW_HKL)
+      expect(state.posts).toHaveLength(1)
+      expect(shared.saved).toBeNull()
+
+      await service.restore()
+      expect(state.posts).toHaveLength(1)
+    })
+
+    it('remembers a manual layout switch even when the user switches back to English', async () => {
+      const state = { layout: ZH_CN_HKL, posts: [] as number[][] }
+      const shared = new VimInputMethodSharedState()
+      const service = new VimInputMethodMainService(
+        createLogger(),
+        async () => createTrackingApi(state),
+        undefined,
+        shared,
+      )
+      const tracked = createFakeWindow()
+      service.trackWindow(tracked.win)
+
+      await service.switchToEnglish()
+      await service.suspend({ preserveUserChoice: true })
+
+      state.layout = ZH_TW_HKL
+      tracked.emitLanguageChange(ZH_TW_HKL)
+      await flushAsync()
+      state.layout = EN_US_HKL
+      tracked.emitLanguageChange(EN_US_HKL)
+      await flushAsync()
+
+      await service.restore()
+      expect(state.layout).toBe(EN_US_HKL)
+      expect(shared.saved).toBeNull()
+
+      service.dispose()
+    })
+
+    it('does not mistake a pending English request for a user switch', async () => {
+      const posts: number[][] = []
+      const shared = new VimInputMethodSharedState()
+      // PostMessageW succeeds but the OS layout has not changed yet.
+      const api = createApi({
+        GetKeyboardLayout: () => ZH_CN_HKL,
+        PostMessageW: (hwnd: number, message: number, wParam: number, lParam: number) => {
+          posts.push([hwnd, message, wParam, lParam])
+          return 1
+        },
+      })
+      const service = new VimInputMethodMainService(
+        createLogger(),
+        async () => api,
+        undefined,
+        shared,
+      )
+
+      await service.switchToEnglish()
+      await service.suspend({ preserveUserChoice: true })
+      await service.restore()
+
+      expect(posts.at(-1)).toEqual([HWND, 0x0050, 0, ZH_CN_HKL])
+      expect(shared.saved).toBeNull()
+    })
+
+    it('honours the policy when the app blurs while suspended', async () => {
+      const state = { layout: ZH_CN_HKL, posts: [] as number[][] }
+      const shared = new VimInputMethodSharedState()
+      const service = new VimInputMethodMainService(
+        createLogger(),
+        async () => createTrackingApi(state),
+        undefined,
+        shared,
+      )
+      const tracked = createFakeWindow()
+      service.trackWindow(tracked.win)
+
+      await service.switchToEnglish()
+      await service.suspend({ preserveUserChoice: true })
+      state.layout = ZH_TW_HKL
+      tracked.emitBlur()
+      await flushAsync()
+      await flushAsync()
+
+      expect(state.layout).toBe(ZH_TW_HKL)
+      expect(shared.saved).toBeNull()
+      service.dispose()
+    })
+
+    it('restores conversion-mode Chinese when the user left it alone', async () => {
+      const state = { layout: ZH_CN_HKL, conversion: 0x0001 }
+      const shared = new VimInputMethodSharedState()
+      const { api } = createConversionApi(state)
+      const service = new VimInputMethodMainService(
+        createLogger(),
+        async () => api,
+        undefined,
+        shared,
+      )
+
+      await service.switchToEnglish()
+      await service.suspend({ preserveUserChoice: true })
+      await service.restore()
+
+      expect(state.conversion).toBe(0x0001)
+      expect(shared.saved).toBeNull()
+    })
+
+    it('keeps conversion-mode English when the user flipped back to Chinese', async () => {
+      const state = { layout: ZH_CN_HKL, conversion: 0x0001 }
+      const shared = new VimInputMethodSharedState()
+      const { api, setStatus } = createConversionApi(state)
+      const service = new VimInputMethodMainService(
+        createLogger(),
+        async () => api,
+        undefined,
+        shared,
+      )
+
+      await service.switchToEnglish()
+      await service.suspend({ preserveUserChoice: true })
+      expect(setStatus).toHaveBeenCalledTimes(1)
+      state.conversion = 0x0001
+
+      await service.restore()
+
+      expect(setStatus).toHaveBeenCalledTimes(1)
+      expect(state.conversion).toBe(0x0001)
+      expect(shared.saved).toBeNull()
+    })
+
+    it('keeps conversion-mode state when the user switched layouts', async () => {
+      const state = { layout: ZH_CN_HKL, conversion: 0x0001 }
+      const shared = new VimInputMethodSharedState()
+      const { api, setStatus } = createConversionApi(state)
+      const service = new VimInputMethodMainService(
+        createLogger(),
+        async () => api,
+        undefined,
+        shared,
+      )
+
+      await service.switchToEnglish()
+      await service.suspend({ preserveUserChoice: true })
+      state.layout = ZH_TW_HKL
+
+      await service.restore()
+
+      expect(setStatus).toHaveBeenCalledTimes(1)
+      expect(state.layout).toBe(ZH_TW_HKL)
+      expect(shared.saved).toBeNull()
+    })
+
+    it('adopts a hand-picked layout when English is re-held for Normal or a picker', async () => {
+      const state = { layout: ZH_CN_HKL, posts: [] as number[][] }
+      const shared = new VimInputMethodSharedState()
+      const service = new VimInputMethodMainService(
+        createLogger(),
+        async () => createTrackingApi(state),
+        undefined,
+        shared,
+      )
+      const tracked = createFakeWindow()
+      service.trackWindow(tracked.win)
+
+      await service.switchToEnglish()
+      await service.suspend({ preserveUserChoice: true })
+      state.layout = ZH_TW_HKL
+      tracked.emitLanguageChange(ZH_TW_HKL)
+      await flushAsync()
+
+      // Esc into Normal (or a filter picker taking over) re-holds English.
+      await service.switchToEnglish()
+      expect(state.layout).toBe(EN_US_HKL)
+      await service.suspend({ preserveUserChoice: true })
+
+      await service.restore()
+      expect(state.layout).toBe(ZH_TW_HKL)
+      expect(shared.saved).toBeNull()
+      service.dispose()
+    })
+
+    it('adopts a hand-picked layout even when the terminal began in English', async () => {
+      const state = { layout: EN_US_HKL, posts: [] as number[][] }
+      const shared = new VimInputMethodSharedState()
+      const service = new VimInputMethodMainService(
+        createLogger(),
+        async () => createTrackingApi(state),
+        undefined,
+        shared,
+      )
+      const tracked = createFakeWindow()
+      service.trackWindow(tracked.win)
+
+      await service.switchToEnglish()
+      expect(shared.saved).toBeNull()
+      await service.suspend({ preserveUserChoice: true })
+      state.layout = ZH_TW_HKL
+      tracked.emitLanguageChange(ZH_TW_HKL)
+      await flushAsync()
+
+      await service.switchToEnglish()
+      expect(state.layout).toBe(EN_US_HKL)
+      await service.suspend({ preserveUserChoice: true })
+      await service.restore()
+
+      expect(state.layout).toBe(ZH_TW_HKL)
+      expect(shared.saved).toBeNull()
+      service.dispose()
+    })
+
+    it('keeps English when the hand-picked choice was English before re-holding', async () => {
+      const state = { layout: ZH_CN_HKL, posts: [] as number[][] }
+      const shared = new VimInputMethodSharedState()
+      const service = new VimInputMethodMainService(
+        createLogger(),
+        async () => createTrackingApi(state),
+        undefined,
+        shared,
+      )
+      const tracked = createFakeWindow()
+      service.trackWindow(tracked.win)
+
+      await service.switchToEnglish()
+      await service.suspend({ preserveUserChoice: true })
+      state.layout = ZH_TW_HKL
+      tracked.emitLanguageChange(ZH_TW_HKL)
+      await flushAsync()
+      state.layout = EN_US_HKL
+      tracked.emitLanguageChange(EN_US_HKL)
+      await flushAsync()
+
+      await service.switchToEnglish()
+      expect(shared.saved).toBeNull()
+      await service.suspend({ preserveUserChoice: true })
+      await service.restore()
+
+      expect(state.layout).toBe(EN_US_HKL)
+      expect(state.posts.some((post) => post[3] === ZH_CN_HKL)).toBe(false)
+      service.dispose()
+    })
+
+    it('captures the original layout when suspend runs without a prior applied switch', async () => {
+      const state = { layout: ZH_CN_HKL, posts: [] as number[][] }
+      const shared = new VimInputMethodSharedState()
+      const service = new VimInputMethodMainService(
+        createLogger(),
+        async () => createTrackingApi(state),
+        undefined,
+        shared,
+      )
+
+      await service.suspend({ preserveUserChoice: true })
+      expect(state.layout).toBe(EN_US_HKL)
+      expect(shared.saved).not.toBeNull()
+
+      await service.restore()
+      expect(state.layout).toBe(ZH_CN_HKL)
+      expect(shared.saved).toBeNull()
+    })
+
+    it('keeps the hand-picked layout when the same suspension is replayed', async () => {
+      const state = { layout: ZH_CN_HKL, posts: [] as number[][] }
+      const shared = new VimInputMethodSharedState()
+      const service = new VimInputMethodMainService(
+        createLogger(),
+        async () => createTrackingApi(state),
+        undefined,
+        shared,
+      )
+      const tracked = createFakeWindow()
+      const subscription = service.trackWindow(tracked.win)
+
+      await service.switchToEnglish()
+      await service.suspend({ preserveUserChoice: true })
+      state.layout = ZH_TW_HKL
+      tracked.emitLanguageChange(ZH_TW_HKL)
+      await flushAsync()
+      const postsBeforeReplay = state.posts.length
+
+      // Focus / desired replay applies the suspended state again.
+      await service.suspend({ preserveUserChoice: true })
+      expect(state.layout).toBe(ZH_TW_HKL)
+      expect(state.posts).toHaveLength(postsBeforeReplay)
+
+      await service.restore()
+      expect(state.layout).toBe(ZH_TW_HKL)
+      expect(shared.saved).toBeNull()
+      subscription.dispose()
+      service.dispose()
+    })
+
+    it('recaptures the user layout when focus replays a suspension after blur', async () => {
+      const state = { layout: ZH_CN_HKL, posts: [] as number[][] }
+      const shared = new VimInputMethodSharedState()
+      const service = new VimInputMethodMainService(
+        createLogger(),
+        async () => createTrackingApi(state),
+        undefined,
+        shared,
+      )
+      const tracked = createFakeWindow()
+      service.trackWindow(tracked.win)
+
+      await service.switchToEnglish()
+      await service.suspend({ preserveUserChoice: true })
+      state.layout = ZH_TW_HKL
+      tracked.emitBlur()
+      await flushAsync()
+      await flushAsync()
+      expect(state.layout).toBe(ZH_TW_HKL)
+      expect(shared.saved).toBeNull()
+
+      tracked.emitFocus()
+      await flushAsync()
+      await flushAsync()
+      expect(state.layout).toBe(EN_US_HKL)
+
+      await service.restore()
+      expect(state.layout).toBe(ZH_TW_HKL)
+      expect(shared.saved).toBeNull()
+      service.dispose()
+    })
+
+    it('does not trust an expired pending English request as a user switch', async () => {
+      let now = 1_000
+      let layout = ZH_CN_HKL
+      const posts: number[][] = []
+      const api = createApi({
+        GetKeyboardLayout: () => layout,
+        PostMessageW: (...args: number[]) => {
+          posts.push(args)
+          return 1
+        },
+      })
+      const shared = new VimInputMethodSharedState()
+      const service = new VimInputMethodMainService(
+        createLogger(),
+        async () => api,
+        () => now,
+        shared,
+      )
+
+      await service.switchToEnglish()
+      await service.suspend({ preserveUserChoice: true })
+      // The OS never applied the English request; the user switched by hand
+      // while the window was unfocused, so no language-change hook was seen.
+      layout = ZH_TW_HKL
+      now += 5_000
+      await service.restore()
+
+      expect(layout).toBe(ZH_TW_HKL)
+      expect(posts.some((post) => post[3] === ZH_CN_HKL)).toBe(false)
+      expect(shared.saved).toBeNull()
+    })
+
+    it('reapplies the user layout after a late English request lands', async () => {
+      let layout = ZH_CN_HKL
+      const posts: number[][] = []
+      const api = createApi({
+        GetKeyboardLayout: () => layout,
+        PostMessageW: (...args: number[]) => {
+          posts.push(args)
+          return 1
+        },
+      })
+      const shared = new VimInputMethodSharedState()
+      const service = new VimInputMethodMainService(
+        createLogger(),
+        async () => api,
+        undefined,
+        shared,
+      )
+      const tracked = createFakeWindow()
+      service.trackWindow(tracked.win)
+
+      await service.switchToEnglish()
+      await service.suspend({ preserveUserChoice: true })
+      layout = ZH_TW_HKL
+      tracked.emitLanguageChange(ZH_TW_HKL)
+      await flushAsync()
+
+      await service.restore()
+      expect(posts.at(-1)).toEqual([HWND, 0x0050, 0, ZH_TW_HKL])
+      expect(shared.saved).toBeNull()
+      service.dispose()
+    })
+
+    it('restores conservatively when the conversion status cannot be read', async () => {
+      let conversion = 0x0001
+      let failNextRead = false
+      const setStatus = vi.fn((_himc: number, value: number) => {
+        conversion = value
+        return 1
+      })
+      const api = createApi({
+        GetKeyboardLayout: () => ZH_CN_HKL,
+        LoadKeyboardLayoutW: () => 0,
+        ImmGetContext: () => 0x200,
+        ImmGetConversionStatus: (_himc, out) => {
+          if (failNextRead) {
+            failNextRead = false
+            return 0
+          }
+          out[0] = conversion
+          return 1
+        },
+        ImmSetConversionStatus: setStatus,
+      })
+      const shared = new VimInputMethodSharedState()
+      const service = new VimInputMethodMainService(
+        createLogger(),
+        async () => api,
+        undefined,
+        shared,
+      )
+
+      await service.switchToEnglish()
+      await service.suspend({ preserveUserChoice: true })
+      failNextRead = true
+      await service.restore()
+
+      expect(conversion).toBe(0x0001)
+      expect(shared.saved).toBeNull()
     })
   })
 })

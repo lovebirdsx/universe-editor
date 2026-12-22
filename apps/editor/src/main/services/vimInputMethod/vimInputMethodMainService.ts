@@ -17,7 +17,10 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Disposable, toDisposable, type IDisposable, type ILogger } from '@universe-editor/platform'
-import type { IVimInputMethodService } from '../../../shared/ipc/vimInputMethodService.js'
+import type {
+  IVimInputMethodService,
+  SuspendInputMethodOptions,
+} from '../../../shared/ipc/vimInputMethodService.js'
 
 const IME_CMODE_NATIVE = 0x0001
 // 0 = load the layout without activating it on the calling (main) thread; the
@@ -29,6 +32,8 @@ export const WM_INPUTLANGCHANGE = 0x0051
 const EN_US_KLID = '00000409'
 const HOOK_REASSERT_WINDOW_MS = 500
 const MAX_HOOK_REASSERTS = 3
+// A posted layout switch normally reaches the OS within a frame.
+const ENGLISH_SWITCH_PENDING_MS = 1000
 
 /** Minimal BrowserWindow surface needed to observe OS input-language switches. */
 export interface InputMethodTrackedWindow {
@@ -61,7 +66,7 @@ export interface Win32Imports {
 
 type SavedInputMethod =
   | { readonly kind: 'layout'; readonly hwnd: number; readonly hkl: number }
-  | { readonly kind: 'conversion'; readonly hwnd: number }
+  | { readonly kind: 'conversion'; readonly hwnd: number; readonly layoutHkl: number }
 
 export type VimInputMethodDesired = 'english' | 'native' | 'suspended'
 
@@ -75,6 +80,15 @@ export class VimInputMethodSharedState {
   saved: SavedInputMethod | null = null
   englishHeld = false
   suspended = false
+  /** Skip restoring saved if the user switches by hand during this suspension. */
+  suspendedPreserveUserChoice = false
+  /** A suspended session with preserveUserChoice saw the user change the layout. */
+  manualChangeWhileSuspended = false
+  /** The layout the user picked during a suspended session (0 when unknown). */
+  manualLayoutHkl = 0
+  /** A layout-switch request to English was posted but not observed yet. */
+  englishSwitchPending = false
+  englishSwitchPendingAt = 0
   activeHwnd = 0
   readonly desiredByOwner = new Map<object, VimInputMethodDesired>()
   focusedOwner: object | null = null
@@ -140,6 +154,8 @@ export class VimInputMethodMainService implements IVimInputMethodService, IDispo
   private readonly trackedWindows = new Map<InputMethodTrackedWindow, IDisposable>()
   private readonly loadApi: () => Promise<Win32Imports | null>
   private readonly now: () => number
+  /** Latest suspend policy, replayed when focus later applies a deferred suspend. */
+  private pendingSuspendOptions: SuspendInputMethodOptions | undefined
 
   constructor(
     private readonly logger: ILogger,
@@ -184,8 +200,9 @@ export class VimInputMethodMainService implements IVimInputMethodService, IDispo
         win.unhookWindowMessage?.(WM_INPUTLANGCHANGE)
       }
     })
-    win.hookWindowMessage?.(WM_INPUTLANGCHANGE, () => {
-      void this.onInputLanguageChanged(win)
+    win.hookWindowMessage?.(WM_INPUTLANGCHANGE, (_wParam: Buffer, lParam: Buffer) => {
+      const observedHkl = lParam.length >= 4 ? lParam.readUInt32LE(0) : 0
+      void this.onInputLanguageChanged(win, observedHkl)
     })
     win.once?.('closed', onClosed)
     win.on?.('focus', onFocus)
@@ -263,12 +280,14 @@ export class VimInputMethodMainService implements IVimInputMethodService, IDispo
    * hand, and that choice is not the IME Insert restores: `saved` is kept as is
    * and the next `switchToEnglish()` re-holds English without replacing it.
    */
-  suspend(): Promise<void> {
+  suspend(options?: SuspendInputMethodOptions): Promise<void> {
     if (this.disposed) return Promise.resolve()
+    this.pendingSuspendOptions = options
     this.shared.desiredByOwner.set(this, 'suspended')
     if (!this.shouldApply('suspended')) return Promise.resolve()
+    const suspendOptions = options
     return this.enqueue(async () => {
-      if (this.shouldApply('suspended')) await this.doSuspend()
+      if (this.shouldApply('suspended')) await this.doSuspend(suspendOptions)
     })
   }
 
@@ -312,7 +331,7 @@ export class VimInputMethodMainService implements IVimInputMethodService, IDispo
       if (desired === 'english') {
         await this.doSwitchToEnglish()
       } else if (desired === 'suspended') {
-        await this.doSuspend()
+        await this.doSuspend(this.pendingSuspendOptions)
       } else {
         await this.doRestore()
       }
@@ -329,9 +348,17 @@ export class VimInputMethodMainService implements IVimInputMethodService, IDispo
     // A suspended hold was released for a Vim-owned text input; re-holding must
     // not let the input's hand-picked layout replace the Insert restore target.
     if (this.shared.suspended) {
+      const preserve = this.shared.suspendedPreserveUserChoice
+      const manualChanged = this.shared.manualChangeWhileSuspended
+      const manualLayoutHkl = this.shared.manualLayoutHkl
       this.shared.suspended = false
+      this.clearSuspendedSession()
+      if (preserve && manualChanged) this.adoptUserChoiceBeforeRehold(api, manualLayoutHkl)
       return this.reassertEnglish(api, false)
     }
+    // A fresh English hold ends any stale suspended policy (e.g. a failed
+    // conditional restore that kept its saved target for a retry).
+    this.clearSuspendedSession()
     // Once English is held (or a previous switch is still waiting to restore),
     // re-check what is really active without clobbering the state to restore.
     if (this.shared.englishHeld || this.shared.saved !== null) return this.reassertEnglish(api)
@@ -347,7 +374,10 @@ export class VimInputMethodMainService implements IVimInputMethodService, IDispo
             this.logger.warn(`[vim] failed to request input-language change for hwnd ${hwnd}`)
             return false
           }
+          this.markEnglishSwitchPending()
           this.shared.saved = { kind: 'layout', hwnd, hkl: currentHkl }
+        } else {
+          this.clearEnglishSwitchPending()
         }
         this.shared.englishHeld = true
         this.shared.activeHwnd = hwnd
@@ -361,7 +391,9 @@ export class VimInputMethodMainService implements IVimInputMethodService, IDispo
         return false
       }
       // Already English: nothing to restore later, but English is active.
-      if (outcome === 'changed') this.shared.saved = { kind: 'conversion', hwnd }
+      if (outcome === 'changed') {
+        this.shared.saved = { kind: 'conversion', hwnd, layoutHkl: currentHkl }
+      }
       this.shared.englishHeld = true
       this.shared.activeHwnd = hwnd
       return true
@@ -371,18 +403,60 @@ export class VimInputMethodMainService implements IVimInputMethodService, IDispo
     }
   }
 
-  private async doSuspend(): Promise<void> {
+  private async doSuspend(options?: SuspendInputMethodOptions): Promise<void> {
     if (this.disposed) return
     const api = await this.loadApi()
     if (api === null || this.disposed || !this.shouldApply('suspended')) return
+    const preserve = options?.preserveUserChoice === true
+    // Replaying the same suspension (focus / desired replay) must not pull the
+    // user's hand-picked layout back to English or reset their choice tracking.
+    if (this.shared.suspended && this.shared.suspendedPreserveUserChoice && preserve) return
     // Normal already asked for English; a quick Esc -> s can reach us before
-    // the OS applied it, so apply it here without touching the saved target.
+    // the OS applied it, so apply it here without replacing an existing saved
+    // target. A missing target (first switch failed or was deferred) still
+    // records the current method so leaving can restore it.
     // A failure is best-effort: stay suspended anyway, or the language-change
     // hook would pull the box back to English the moment the user picks Chinese.
-    this.reassertEnglish(api, false)
+    this.reassertEnglish(api, this.shared.saved === null)
     this.shared.suspended = true
+    this.shared.suspendedPreserveUserChoice = preserve
+    this.shared.manualChangeWhileSuspended = false
+    this.shared.manualLayoutHkl = 0
     this.shared.englishHeld = false
     this.shared.activeHwnd = 0
+  }
+
+  /**
+   * Re-holding English after a preserveUserChoice suspension must make the
+   * user's hand-picked method the new restore target, not the pre-focus
+   * baseline we deliberately skipped restoring.
+   */
+  private adoptUserChoiceBeforeRehold(api: Win32Imports, manualLayoutHkl: number): void {
+    try {
+      const { hwnd, threadId } = this.resolveTarget(api)
+      if (hwnd === 0) return
+      const englishHkl = api.LoadKeyboardLayoutW(EN_US_KLID, KLF_LOAD_ONLY)
+      if (englishHkl !== 0) {
+        const chosen =
+          manualLayoutHkl !== 0
+            ? manualLayoutHkl
+            : threadId !== 0
+              ? api.GetKeyboardLayout(threadId)
+              : 0
+        if (chosen === 0) return
+        // The user ended on English by hand: there is nothing to restore later.
+        this.shared.saved = chosen === englishHkl ? null : { kind: 'layout', hwnd, hkl: chosen }
+        return
+      }
+      if (manualLayoutHkl === 0) return
+      if (this.shared.saved?.kind === 'conversion') {
+        this.shared.saved = { ...this.shared.saved, hwnd, layoutHkl: manualLayoutHkl }
+      } else {
+        this.shared.saved = { kind: 'layout', hwnd, hkl: manualLayoutHkl }
+      }
+    } catch (error) {
+      this.logger.warn('[vim] failed to keep the hand-picked input method', error)
+    }
   }
 
   /**
@@ -417,14 +491,16 @@ export class VimInputMethodMainService implements IVimInputMethodService, IDispo
       const { hwnd, threadId } = this.resolveTarget(api)
       if (hwnd === 0) return false
       if (this.shared.saved?.kind === 'conversion') {
+        const currentHkl =
+          threadId !== 0 ? api.GetKeyboardLayout(threadId) : this.shared.saved.layoutHkl
         const outcome = this.setConversionMode(api, hwnd, false)
         if (outcome === 'failed') return false
         // The user may have flipped the IME back to Chinese, or the saved target
         // may be gone: the window in use now is what Insert must restore.
         if (outcome === 'changed' && rememberHandPicked) {
-          this.shared.saved = { kind: 'conversion', hwnd }
+          this.shared.saved = { kind: 'conversion', hwnd, layoutHkl: currentHkl }
         } else if (this.shared.saved.hwnd !== hwnd) {
-          this.shared.saved = { ...this.shared.saved, hwnd }
+          this.shared.saved = { ...this.shared.saved, hwnd, layoutHkl: currentHkl }
         }
         this.shared.englishHeld = true
         this.shared.activeHwnd = hwnd
@@ -439,6 +515,7 @@ export class VimInputMethodMainService implements IVimInputMethodService, IDispo
             this.logger.warn(`[vim] failed to re-request English for hwnd ${hwnd}`)
             return false
           }
+          this.markEnglishSwitchPending()
           // The user picked this layout by hand while we held English: it is the
           // target Insert has to restore, so replace any stale saved state.
           if (rememberHandPicked) {
@@ -446,22 +523,26 @@ export class VimInputMethodMainService implements IVimInputMethodService, IDispo
           } else if (this.shared.saved !== null && this.shared.saved.hwnd !== hwnd) {
             this.shared.saved = { ...this.shared.saved, hwnd }
           }
-        } else if (this.shared.saved !== null && this.shared.saved.hwnd !== hwnd) {
-          // Still English: retarget the restore state at the window in use, so a
-          // closed or stale saved hwnd cannot strand Insert in English.
-          this.shared.saved = { ...this.shared.saved, hwnd }
+        } else {
+          this.clearEnglishSwitchPending()
+          if (this.shared.saved !== null && this.shared.saved.hwnd !== hwnd) {
+            // Still English: retarget the restore state at the window in use, so a
+            // closed or stale saved hwnd cannot strand Insert in English.
+            this.shared.saved = { ...this.shared.saved, hwnd }
+          }
         }
         this.shared.englishHeld = true
         this.shared.activeHwnd = hwnd
         return true
       }
+      const currentHkl = threadId !== 0 ? api.GetKeyboardLayout(threadId) : 0
       const outcome = this.setConversionMode(api, hwnd, false)
       if (outcome === 'failed') return false
       if (
         (outcome === 'changed' && rememberHandPicked) ||
         (this.shared.saved !== null && this.shared.saved.hwnd !== hwnd)
       ) {
-        this.shared.saved = { kind: 'conversion', hwnd }
+        this.shared.saved = { kind: 'conversion', hwnd, layoutHkl: currentHkl }
       }
       this.shared.englishHeld = true
       this.shared.activeHwnd = hwnd
@@ -472,28 +553,36 @@ export class VimInputMethodMainService implements IVimInputMethodService, IDispo
     }
   }
 
-  private onInputLanguageChanged(win: InputMethodTrackedWindow): Promise<void> {
+  private onInputLanguageChanged(
+    win: InputMethodTrackedWindow,
+    observedHkl: number = 0,
+  ): Promise<void> {
     if (this.disposed) return Promise.resolve()
     if (win.isDestroyed?.() === true || win.isFocused?.() === false) return Promise.resolve()
     return this.enqueue(async () => {
+      if (this.disposed) return
+      if (win.isDestroyed?.() === true || win.isFocused?.() === false) return
+      if (this.shared.suspended) {
+        await this.noteSuspendedLanguageChange(win, observedHkl)
+        return
+      }
       if (
-        this.disposed ||
         !this.shared.englishHeld ||
         this.shared.desiredByOwner.get(this) !== 'english' ||
         !this.shouldApply('english')
       ) {
         return
       }
-      if (win.isDestroyed?.() === true || win.isFocused?.() === false) return
       const api = await this.loadApi()
       if (api === null || !this.shared.englishHeld || this.disposed) return
       try {
         const { hwnd, threadId } = this.resolveTarget(api)
         if (hwnd === 0 || threadId === 0) return
+        const currentHkl = api.GetKeyboardLayout(threadId)
         const englishHkl = api.LoadKeyboardLayoutW(EN_US_KLID, KLF_LOAD_ONLY)
         if (englishHkl !== 0 && this.shared.saved?.kind !== 'conversion') {
-          const currentHkl = api.GetKeyboardLayout(threadId)
           if (currentHkl === englishHkl) {
+            this.clearEnglishSwitchPending()
             // Our own pull-back: keep the restore state, but point it at the window
             // the user is typing in now.
             if (this.shared.saved !== null && this.shared.saved.hwnd !== hwnd) {
@@ -508,6 +597,7 @@ export class VimInputMethodMainService implements IVimInputMethodService, IDispo
             )
             return
           }
+          this.markEnglishSwitchPending()
           // The user switched by hand while English was locked: remember it so
           // Insert restores the layout they actually chose.
           this.shared.saved = { kind: 'layout', hwnd, hkl: currentHkl }
@@ -522,12 +612,90 @@ export class VimInputMethodMainService implements IVimInputMethodService, IDispo
           outcome === 'changed' ||
           (this.shared.saved !== null && this.shared.saved.hwnd !== hwnd)
         ) {
-          this.shared.saved = { kind: 'conversion', hwnd }
+          this.shared.saved = { kind: 'conversion', hwnd, layoutHkl: currentHkl }
         }
       } catch (error) {
         this.logger.warn('[vim] failed to handle input-language change', error)
       }
     })
+  }
+
+  /**
+   * A suspended one-shot terminal switch stops holding English so the user can
+   * pick Chinese by hand. Track whether a layout change moved away from the
+   * forced English layout so exit does not restore over the user's choice.
+   */
+  private async noteSuspendedLanguageChange(
+    win: InputMethodTrackedWindow,
+    observedHkl: number,
+  ): Promise<void> {
+    const shared = this.shared
+    if (!shared.suspended || !shared.suspendedPreserveUserChoice) return
+    const saved = shared.saved
+    if (win.isDestroyed?.() === true || win.isFocused?.() === false) return
+    const api = await this.loadApi()
+    if (api === null || this.disposed || !shared.suspended) return
+    try {
+      const target = this.resolveTarget(api).hwnd || saved?.hwnd || 0
+      const threadId = target !== 0 ? api.GetWindowThreadProcessId(target, [null]) : 0
+      const currentHkl =
+        observedHkl !== 0 ? observedHkl : threadId !== 0 ? api.GetKeyboardLayout(threadId) : 0
+      if (currentHkl === 0) return
+      if (saved?.kind === 'conversion') {
+        if (currentHkl !== saved.layoutHkl) {
+          shared.manualChangeWhileSuspended = true
+          shared.manualLayoutHkl = currentHkl
+        }
+        return
+      }
+      const englishHkl = api.LoadKeyboardLayoutW(EN_US_KLID, KLF_LOAD_ONLY)
+      if (englishHkl === 0) {
+        // Conversion mode with no saved target (already English on entry): a
+        // language change can only be a layout picked by hand.
+        if (saved === null) {
+          shared.manualChangeWhileSuspended = true
+          shared.manualLayoutHkl = currentHkl
+        }
+        return
+      }
+      if (currentHkl === englishHkl) {
+        if (shared.englishSwitchPending) {
+          this.clearEnglishSwitchPending()
+          return
+        }
+        // The user picked English by hand (possibly after switching away first).
+        shared.manualChangeWhileSuspended = true
+        shared.manualLayoutHkl = englishHkl
+        return
+      }
+      shared.manualChangeWhileSuspended = true
+      shared.manualLayoutHkl = currentHkl
+    } catch (error) {
+      this.logger.warn('[vim] failed to track input-language change while suspended', error)
+    }
+  }
+
+  private markEnglishSwitchPending(): void {
+    this.shared.englishSwitchPending = true
+    this.shared.englishSwitchPendingAt = this.now()
+  }
+
+  private clearEnglishSwitchPending(): void {
+    this.shared.englishSwitchPending = false
+    this.shared.englishSwitchPendingAt = 0
+  }
+
+  private hasPendingEnglishSwitch(): boolean {
+    if (!this.shared.englishSwitchPending) return false
+    if (this.now() - this.shared.englishSwitchPendingAt <= ENGLISH_SWITCH_PENDING_MS) return true
+    this.clearEnglishSwitchPending()
+    return false
+  }
+
+  private clearSuspendedSession(): void {
+    this.shared.suspendedPreserveUserChoice = false
+    this.shared.manualChangeWhileSuspended = false
+    this.shared.manualLayoutHkl = 0
   }
 
   private consumeHookReassertBudget(): boolean {
@@ -547,17 +715,40 @@ export class VimInputMethodMainService implements IVimInputMethodService, IDispo
   /**
    * Restore the saved input method. `keepSaved` is used by the app-blur path:
    * other applications must not inherit English, but a suspended surface still
-   * needs the baseline once the window regains focus.
+   * needs the baseline once the window regains focus. A preserveUserChoice
+   * session where the user changed the method clears that stale baseline; the
+   * next suspension captures the user's choice as its new baseline.
    */
   private async doRestore(keepSaved = false): Promise<void> {
     if (!this.shouldApply('native')) return
+    const preserveUserChoice = this.shared.suspendedPreserveUserChoice
+    const manualChanged = this.shared.manualChangeWhileSuspended
+    const manualLayoutHkl = this.shared.manualLayoutHkl
+    const saved = this.shared.saved
+    const api = await this.loadApi()
+    if (this.disposed || !this.shouldApply('native')) return
     this.shared.englishHeld = false
     this.shared.suspended = false
     this.shared.activeHwnd = 0
-    const saved = this.shared.saved
-    if (saved === null) return
-    const api = await this.loadApi()
-    if (api === null || !this.shouldApply('native')) return
+    if (api === null || saved === null) {
+      this.clearSuspendedSession()
+      this.clearEnglishSwitchPending()
+      return
+    }
+    if (preserveUserChoice) {
+      // Skip restoring the pre-focus input method once the user has picked a
+      // different one by hand; a stale baseline must not override their choice.
+      const unchanged = manualChanged ? false : this.isStillForcedEnglish(api, saved)
+      if (unchanged === false) {
+        if (manualChanged && saved.kind === 'layout') {
+          this.reapplyUserLayoutChoice(api, manualLayoutHkl)
+        }
+        this.clearEnglishSwitchPending()
+        this.clearSuspendedSession()
+        if (this.shared.saved === saved) this.shared.saved = null
+        return
+      }
+    }
     // Restore where the user is typing now, not where Normal was entered: the
     // saved window may have been closed or belongs to another workbench window.
     // `saved` is cleared only once the OS accepted the restore: a transient
@@ -581,8 +772,96 @@ export class VimInputMethodMainService implements IVimInputMethodService, IDispo
         }
       }
       if (!keepSaved && this.shared.saved === saved) this.shared.saved = null
+      this.clearEnglishSwitchPending()
+      this.clearSuspendedSession()
     } catch (error) {
       this.logger.warn('[vim] failed to restore input method', error)
+    }
+  }
+
+  /**
+   * A late English request posted before the user switched by hand (or an
+   * English state that took over while they picked another layout) must not
+   * leave the user stranded in English after they leave.
+   */
+  private reapplyUserLayoutChoice(api: Win32Imports, choiceHkl: number): void {
+    if (choiceHkl === 0) return
+    try {
+      const englishHkl = api.LoadKeyboardLayoutW(EN_US_KLID, KLF_LOAD_ONLY)
+      if (englishHkl === 0 || choiceHkl === englishHkl) return
+      const { hwnd, threadId } = this.resolveTarget(api)
+      if (hwnd === 0 || threadId === 0) return
+      const currentHkl = api.GetKeyboardLayout(threadId)
+      const pending = this.hasPendingEnglishSwitch()
+      if (currentHkl === choiceHkl && !pending) return
+      if (currentHkl !== englishHkl && !pending) return
+      if (api.PostMessageW(hwnd, WM_INPUTLANGCHANGEREQUEST, 0, choiceHkl) === 0) {
+        this.logger.warn(`[vim] failed to keep the user's input language for hwnd ${hwnd}`)
+      }
+    } catch (error) {
+      this.logger.warn('[vim] failed to reapply the user input method', error)
+    }
+  }
+
+  /**
+   * Whether the OS input method is still the English state forced by the last
+   * switch. `null` means it could not be read and callers should keep the old
+   * restore behaviour. Conversion-mode Shift toggles that leave English and come
+   * back do not emit WM_INPUTLANGCHANGE and therefore read as English here.
+   */
+  private isStillForcedEnglish(
+    api: Win32Imports,
+    saved: Exclude<SavedInputMethod, null>,
+  ): boolean | null {
+    try {
+      const target = this.resolveTarget(api).hwnd || saved.hwnd
+      if (target === 0) return null
+      const threadId = api.GetWindowThreadProcessId(target, [null])
+      if (threadId === 0) return null
+      const currentHkl = api.GetKeyboardLayout(threadId)
+      if (saved.kind === 'layout') {
+        const englishHkl = api.LoadKeyboardLayoutW(EN_US_KLID, KLF_LOAD_ONLY)
+        if (englishHkl === 0) return null
+        if (currentHkl === englishHkl) {
+          this.clearEnglishSwitchPending()
+          return true
+        }
+        // The async English request may simply not have reached the OS yet. If
+        // another layout is already active, the user switched while we were
+        // waiting rather than the request still being in flight.
+        if (!this.hasPendingEnglishSwitch()) return false
+        if (currentHkl === saved.hkl) return true
+        return false
+      }
+      if (currentHkl !== saved.layoutHkl) return false
+      const native = this.readConversionNative(api, target)
+      if (native === null) return null
+      return !native
+    } catch (error) {
+      this.logger.warn('[vim] failed to read the current input method', error)
+      return null
+    }
+  }
+
+  /** `null` when the IME conversion status cannot be read. */
+  private readConversionNative(api: Win32Imports, hwnd: number): boolean | null {
+    const threadId = api.GetWindowThreadProcessId(hwnd, [null])
+    if (threadId === 0) return null
+    const currentThread = api.GetCurrentThreadId()
+    const attached = api.AttachThreadInput(currentThread, threadId, 1) !== 0
+    try {
+      const himc = api.ImmGetContext(hwnd)
+      if (himc === 0) return null
+      try {
+        const conversion: [number | null] = [null]
+        const sentence: [number | null] = [null]
+        if (api.ImmGetConversionStatus(himc, conversion, sentence) === 0) return null
+        return ((conversion[0] ?? 0) & IME_CMODE_NATIVE) !== 0
+      } finally {
+        api.ImmReleaseContext(hwnd, himc)
+      }
+    } finally {
+      if (attached) api.AttachThreadInput(currentThread, threadId, 0)
     }
   }
 
