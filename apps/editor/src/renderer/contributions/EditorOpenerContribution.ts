@@ -18,6 +18,7 @@
 import {
   Disposable,
   DisposableStore,
+  ICommandService,
   IEditorGroupsService,
   IEditorResolverService,
   IFileService,
@@ -45,6 +46,7 @@ import {
 import { isImageResource } from '../services/editor/imageFileTypes.js'
 import { IWindowFocusService } from '../services/windows/windowFocusService.js'
 import { IAuxiliaryEditorWindowService } from '../services/windows/auxiliaryEditorWindowService.js'
+import { parseGitGraphCommitTarget } from '../services/gitGraph/commitHashReference.js'
 import {
   openExistingInputWithTarget,
   openUriWithTarget,
@@ -78,6 +80,7 @@ export class EditorOpenerContribution extends Disposable implements IWorkbenchCo
     @IWindowFocusService private readonly _windowFocus: IWindowFocusService,
     @IAuxiliaryEditorWindowService private readonly _aux: IAuxiliaryEditorWindowService,
     @IHistoryService private readonly _history: IHistoryService,
+    @ICommandService private readonly _commands: ICommandService,
   ) {
     super()
     void MonacoLoader.registerCodeEditorOpenHandler((input, source, sideBySide) =>
@@ -119,6 +122,11 @@ export class EditorOpenerContribution extends Disposable implements IWorkbenchCo
       this._groupsService.activeGroup
 
     const target = URI.parse(resource.toString())
+    const commitHash = parseGitGraphCommitTarget(target)
+    if (commitHash !== undefined) {
+      await this._commands.executeCommand('_workbench.openGitGraph', commitHash)
+      return null
+    }
     // A directory link target (e.g. a markdown `[dir](D:/foo)`) can't be shown as
     // an editor — open it in a new window. Text mode can't observe Alt through
     // monaco, so we always use a new window here (parity with a dropped folder).

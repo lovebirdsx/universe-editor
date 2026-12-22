@@ -99,4 +99,12 @@ describe('readMarkdownLinkContextTarget', () => {
       ),
     ).toEqual({ kind: 'symbol', href: 'Foo.bar()' })
   })
+
+  it('classifies commit hash links', () => {
+    expect(
+      readMarkdownLinkContextTarget(
+        anchorFrom('<a data-testid="md-commit" href="f66a21592">f66a21592</a>'),
+      ),
+    ).toEqual({ kind: 'commit', href: 'f66a21592' })
+  })
 })

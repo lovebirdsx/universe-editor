@@ -40,6 +40,13 @@ function KindIcon({ kind }: { readonly kind: LinkDetailKind }): ReactNode {
           <path d="M6 3H4.5v10H6M10 3h1.5v10H10" fill="none" stroke="currentColor" />
         </svg>
       )
+    case 'commit':
+      return (
+        <svg viewBox="0 0 16 16" aria-hidden="true">
+          <circle cx="8" cy="8" r="2.5" fill="none" stroke="currentColor" />
+          <path d="M2 8h3.5M10.5 8H14" fill="none" stroke="currentColor" />
+        </svg>
+      )
     case 'doc':
       return (
         <svg viewBox="0 0 16 16" aria-hidden="true">

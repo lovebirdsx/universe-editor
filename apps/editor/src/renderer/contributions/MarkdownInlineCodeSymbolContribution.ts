@@ -21,6 +21,7 @@ import {
   isSymbolReference,
   resolveSymbolReference,
 } from '../services/languageFeatures/symbolReference.js'
+import { parseCommitHashReference } from '../services/gitGraph/commitHashReference.js'
 import { MonacoLoader, type monaco } from '../workbench/editor/monaco/MonacoLoader.js'
 
 export class MarkdownInlineCodeSymbolContribution
@@ -49,7 +50,8 @@ export class MarkdownInlineCodeSymbolContribution
   ): Promise<monaco.languages.Location[] | null> {
     if (model.isDisposed()) return null
     const span = findInlineCodeSpanAt(model.getValue(), position.lineNumber, position.column)
-    if (!span || !isSymbolReference(span.text)) return null
+    if (!span || parseCommitHashReference(span.text) !== undefined) return null
+    if (!isSymbolReference(span.text)) return null
     const entries = await this._resolve(span.text, token)
     if (token.isCancellationRequested || entries.length === 0) return null
     return entries.map((entry) => ({ uri: entry.uri, range: entry.range }))

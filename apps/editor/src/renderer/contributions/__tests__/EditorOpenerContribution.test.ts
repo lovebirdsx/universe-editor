@@ -9,6 +9,7 @@ import {
   EditorInput,
   EditorRegistry,
   GroupDirection,
+  ICommandService,
   IEditorResolverService,
   IFileService,
   IInstantiationService,
@@ -23,6 +24,7 @@ import { FileEditorInput } from '../../services/editor/FileEditorInput.js'
 import { FileEditorRegistry } from '../../services/editor/FileEditorRegistry.js'
 import { HistoryService } from '../../services/history/HistoryService.js'
 import { IWindowFocusService } from '../../services/windows/windowFocusService.js'
+import { gitGraphCommitTargetUri } from '../../services/gitGraph/commitHashReference.js'
 import { EditorOpenerContribution } from '../EditorOpenerContribution.js'
 
 const openHandlerState = vi.hoisted(() => ({
@@ -149,9 +151,11 @@ function setup() {
   }
   const windows = { openWindow: vi.fn() }
   const windowFocus = { focusGroup: vi.fn() }
+  const commands = { executeCommand: vi.fn() }
   services.set(IEditorResolverService, resolver as never)
   services.set(IWindowsService, windows as never)
   services.set(IWindowFocusService, windowFocus as never)
+  services.set(ICommandService, commands as never)
   const provider = EditorRegistry.registerEditorProvider({
     typeId: FileEditorInput.TYPE_ID,
     componentKey: 'file',
@@ -168,6 +172,7 @@ function setup() {
     windowFocus as never,
     aux as never,
     history,
+    commands as never,
   )
   disposables.push(contribution)
   const newInput = (uri: URI) => {
@@ -175,7 +180,7 @@ function setup() {
     inputs.push(input)
     return input
   }
-  return { inst, groups, aux, resolver, windows, contribution, newInput, createdInputs }
+  return { inst, groups, aux, resolver, windows, commands, contribution, newInput, createdInputs }
 }
 
 async function waitForFileInGroup(group: IEditorGroup): Promise<FileEditorInput> {
@@ -330,5 +335,25 @@ describe('EditorOpenerContribution', () => {
     expect(aux.calls).toHaveLength(1)
     expect(createdInputs).toHaveLength(1)
     expect(createdInputs[0]!.isDisposed).toBe(true)
+  })
+
+  it('routes synthetic Git Graph commit targets to _workbench.openGitGraph', async () => {
+    const { groups, resolver, commands, newInput } = setup()
+    const sourceUri = URI.file('/ws/a.ts')
+    const sourceInput = newInput(sourceUri)
+    groups.activeGroup.openEditor(sourceInput, { pinned: true })
+    const sourceEditor = makeFakeEditor(sourceUri)
+    FileEditorRegistry.register(sourceInput, sourceEditor as never, groups.activeGroup.id)
+    const hash = 'f66a215921234567890abcdef1234567890abcde'
+
+    const result = await openHandlerState.handler?.(
+      { resource: gitGraphCommitTargetUri(hash), options: {} },
+      sourceEditor,
+    )
+
+    expect(result).toBeNull()
+    expect(commands.executeCommand).toHaveBeenCalledWith('_workbench.openGitGraph', hash)
+    expect(resolver.createEditorInput).not.toHaveBeenCalled()
+    expect(groups.count).toBe(1)
   })
 })

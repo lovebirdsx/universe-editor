@@ -64,6 +64,7 @@ function PromptMarkdownBlock({ source }: { readonly source: string }): ReactNode
         text={source}
         testId="acp-prompt-markdown-block"
         symbolLinks
+        commitLinks
         {...(baseUri ? { baseUri } : {})}
       />
     </PromptBlockErrorBoundary>

@@ -191,6 +191,7 @@ export function MarkdownPreviewEditor({ input }: { input: IEditorInput }) {
         baseUri={baseUri}
         previewLinks
         symbolLinks
+        commitLinks
         frontmatter={renderFrontmatter ? 'table' : 'hidden'}
         math={mathEnabled}
         onContextMenu={linkMenu.onContextMenu}

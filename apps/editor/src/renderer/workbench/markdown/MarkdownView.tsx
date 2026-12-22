@@ -54,6 +54,8 @@ import { MarkdownStreamingContext } from './markdownStreamingContext.js'
 import { useOptionalService } from '../useService.js'
 import { useMarkdownFileLink, type MarkdownFileLinkHandler } from './useMarkdownFileLink.js'
 import { useMarkdownSymbolLink, type OpenMarkdownSymbol } from './useMarkdownSymbolLink.js'
+import { useMarkdownCommitLink, type MarkdownCommitLinkApi } from './useMarkdownCommitLink.js'
+import { parseCommitHashReference } from '../../services/gitGraph/commitHashReference.js'
 import { isSymbolReference } from '../../services/languageFeatures/symbolReference.js'
 import {
   isOpenTargetEnter,
@@ -99,6 +101,13 @@ interface MarkdownViewProps {
    * and the ACP chat; release notes keep plain code spans.
    */
   readonly symbolLinks?: boolean
+  /**
+   * Treat hash-shaped inline code (`f66a21592`) as a git commit reference:
+   * render it as a link, show commit details on hover, and open the Git Graph
+   * at that row on click / F12. Enabled by the markdown readers and the ACP
+   * chat; release notes keep plain code spans.
+   */
+  readonly commitLinks?: boolean
   /**
    * When true the text is the live tail of a streaming agent message that grows
    * one chunk at a time; parse it incrementally (sealed-prefix cache) instead of
@@ -180,6 +189,7 @@ export function MarkdownView({
   baseUri,
   previewLinks,
   symbolLinks,
+  commitLinks,
   streaming,
   initialAnchor,
   renderImage,
@@ -225,6 +235,7 @@ export function MarkdownView({
   }, [heapGauges])
   const openFileLink = useMarkdownFileLink(baseUri, previewLinks ?? false)
   const openSymbolLink = useMarkdownSymbolLink()
+  const commitLink = useMarkdownCommitLink(baseUri)
   const resourceAccess = useOptionalService(IResourceAccessService)
   const workspaceFolder = useOptionalService(IWorkspaceService)?.current?.folder
   // Grant the universe-app protocol read access to the document's directory
@@ -247,6 +258,7 @@ export function MarkdownView({
     docLinks,
     streaming: streaming === true,
     describeLink,
+    resolveCommit: commitLinks ? commitLink.resolve : undefined,
   })
   const scrollToAnchor = useMemo(
     () =>
@@ -274,39 +286,43 @@ export function MarkdownView({
           <BaseUriContext.Provider value={baseUri}>
             <InlineCodeMarkdownLinkContext.Provider value={previewLinks ?? false}>
               <SymbolLinkContext.Provider value={symbolLinks ? openSymbolLink : undefined}>
-                <ImageRenderContext.Provider value={renderImage ?? defaultRenderImage}>
-                  <FrontmatterModeContext.Provider value={frontmatter}>
-                    <LinkHandlerContext.Provider value={linkHandler}>
-                      <MarkdownLinkDetailsProvider value={linkDetails}>
-                        <MermaidSubgraphSourceToggleContext.Provider
-                          value={onMermaidSubgraphToggle}
-                        >
-                          <div
-                            ref={rootRef}
-                            className={
-                              className ? `${styles['markdown']} ${className}` : styles['markdown']
-                            }
-                            {...(testId !== undefined ? { 'data-testid': testId } : {})}
-                            onContextMenu={onContextMenu}
+                <CommitLinkContext.Provider value={commitLinks ? commitLink : undefined}>
+                  <ImageRenderContext.Provider value={renderImage ?? defaultRenderImage}>
+                    <FrontmatterModeContext.Provider value={frontmatter}>
+                      <LinkHandlerContext.Provider value={linkHandler}>
+                        <MarkdownLinkDetailsProvider value={linkDetails}>
+                          <MermaidSubgraphSourceToggleContext.Provider
+                            value={onMermaidSubgraphToggle}
                           >
-                            {streaming ? (
-                              <>
-                                <SealedNodes nodes={sealedNodes} />
-                                <MarkdownStreamingContext.Provider value={true}>
-                                  <TailNodes nodes={nodes} from={sealedNodes.length} />
-                                </MarkdownStreamingContext.Provider>
-                              </>
-                            ) : (
-                              nodes.map((node, i) => (
-                                <MemoBlock key={i} node={node} nodeIndex={i} />
-                              ))
-                            )}
-                          </div>
-                        </MermaidSubgraphSourceToggleContext.Provider>
-                      </MarkdownLinkDetailsProvider>
-                    </LinkHandlerContext.Provider>
-                  </FrontmatterModeContext.Provider>
-                </ImageRenderContext.Provider>
+                            <div
+                              ref={rootRef}
+                              className={
+                                className
+                                  ? `${styles['markdown']} ${className}`
+                                  : styles['markdown']
+                              }
+                              {...(testId !== undefined ? { 'data-testid': testId } : {})}
+                              onContextMenu={onContextMenu}
+                            >
+                              {streaming ? (
+                                <>
+                                  <SealedNodes nodes={sealedNodes} />
+                                  <MarkdownStreamingContext.Provider value={true}>
+                                    <TailNodes nodes={nodes} from={sealedNodes.length} />
+                                  </MarkdownStreamingContext.Provider>
+                                </>
+                              ) : (
+                                nodes.map((node, i) => (
+                                  <MemoBlock key={i} node={node} nodeIndex={i} />
+                                ))
+                              )}
+                            </div>
+                          </MermaidSubgraphSourceToggleContext.Provider>
+                        </MarkdownLinkDetailsProvider>
+                      </LinkHandlerContext.Provider>
+                    </FrontmatterModeContext.Provider>
+                  </ImageRenderContext.Provider>
+                </CommitLinkContext.Provider>
               </SymbolLinkContext.Provider>
             </InlineCodeMarkdownLinkContext.Provider>
           </BaseUriContext.Provider>
@@ -442,6 +458,10 @@ const InlineCodeMarkdownLinkContext = createContext(false)
 // labels. Undefined in consumers that keep them plain (release notes, extension
 // READMEs, help pages).
 export const SymbolLinkContext = createContext<OpenMarkdownSymbol | undefined>(undefined)
+
+// Git commit navigation for hash-shaped inline code. Undefined in consumers that
+// keep them plain (release notes, help pages).
+export const CommitLinkContext = createContext<MarkdownCommitLinkApi | undefined>(undefined)
 
 /**
  * Consumer-owned link activation (release notes). While set, a non-http(s),
@@ -772,6 +792,7 @@ function InlineImage({ src, alt }: { src: string; alt: string }) {
 function InlineCode({ text }: { text: string }) {
   const openFileLink = useContext(FileLinkContext)
   const openSymbolLink = useContext(SymbolLinkContext)
+  const openCommitLink = useContext(CommitLinkContext)
   const insideLink = useContext(InsideLinkContext)
   const renderMarkdownLink = useContext(InlineCodeMarkdownLinkContext)
   // A host that owns link resolution (LinkHandlerContext) must not get file links
@@ -789,6 +810,35 @@ function InlineCode({ text }: { text: string }) {
 
   const match = matchFullFilePath(text)
   if (!match || insideLink || handlerOwnsLinks) {
+    // Commit hashes can be identifier-shaped (`f66a21592`), so check them before
+    // the workspace-symbol branch.
+    if (
+      openCommitLink &&
+      !insideLink &&
+      !handlerOwnsLinks &&
+      parseCommitHashReference(text) !== undefined
+    ) {
+      const onClick = (e: React.MouseEvent<HTMLAnchorElement>): void => {
+        e.preventDefault()
+        openCommitLink.open(text, { target: resolveOpenTarget(e) })
+      }
+      const onKeyDown = (e: React.KeyboardEvent<HTMLAnchorElement>): void => {
+        if (!isOpenTargetEnter(e)) return
+        e.preventDefault()
+        openCommitLink.open(text, { target: resolveOpenTarget(e) })
+      }
+      return (
+        <a
+          href={text}
+          onClick={onClick}
+          onKeyDown={onKeyDown}
+          className={`${styles['inlineCode']} ${styles['mdLink']}`}
+          data-testid="md-commit"
+        >
+          {text}
+        </a>
+      )
+    }
     // Identifier-shaped code spans are workspace symbol references. File-name
     // shaped spans are handled by the file branch above; only insideLink or a
     // host-owned link handler keep them as plain code.

@@ -416,6 +416,7 @@ function MarkdownBlock({ text, streaming }: { text: string; streaming: boolean }
         testId="acp-markdown"
         streaming={streaming}
         symbolLinks
+        commitLinks
         renderImage={renderChatImage}
         {...(baseUri ? { baseUri } : {})}
         onContextMenu={linkMenu.onContextMenu}

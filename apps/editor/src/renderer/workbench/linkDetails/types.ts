@@ -1,4 +1,12 @@
-export type LinkDetailKind = 'web' | 'file' | 'heading' | 'symbol' | 'doc' | 'action' | 'other'
+export type LinkDetailKind =
+  | 'web'
+  | 'file'
+  | 'heading'
+  | 'symbol'
+  | 'commit'
+  | 'doc'
+  | 'action'
+  | 'other'
 
 export interface LinkDetailStatus {
   readonly severity: 'warning' | 'info'

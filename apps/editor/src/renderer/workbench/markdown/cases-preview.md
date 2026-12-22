@@ -62,6 +62,17 @@
 - **已知限制**：围栏代码块、跨行内联代码（源码侧；预览经 parser 已成单行文本不受影响）、已有链接文字里的反引号不激活。provider 懒注册——语言扩展未激活/项目未加载时查不到，与 `Ctrl+T` 一致。多层限定名（`App.Foo.bar`）要求 provider 上报完整容器链；TS 只给直接容器，故 TS 下只可靠支持一层限定名（不做会把 `Other.Foo.bar` 误判成 `App.Foo.bar` 的末段放宽）。原生 tsgo 的 `containerName` 行为未验证，本次链路以 tsls 为准。TS 扩展在 renderer 过滤前把 navto 结果截到 256 条（VSCode parity），超大项目里叶名极常见时限定名目标可能落在截断尾部；这是既有上限，本次未下推容器过滤。
 - **测试**：`services/languageFeatures/__tests__/symbolReference.test.ts` / `markdownInlineCodeSpan.test.ts`、`workbench/markdown/__tests__/MarkdownView.symbolLinks.test.tsx` / `useMarkdownSymbolLink.test.tsx`；选择器侧 `quickInput/__tests__/WorkspaceSymbolQuickAccessProvider.test.ts`、`acp/__tests__/contextSuggestions.test.ts`、`mobileGateway/__tests__/promptRefSearch.test.ts`；e2e `apps/editor/e2e/specs/preview/markdownSymbolNavigation.spec.ts`（真实 tsserver，覆盖预览点击、Ctrl+点击、`f` 提示、源码 F12、限定名成员）与 `extensions/typescript/e2e/specs/tsWorkspaceSymbolQualified.spec.ts`（`Ctrl+T` 限定名）。
 
+### 内联代码提交哈希跳转（Git Graph）
+
+反引号内容整段为 7–40 位 hex（不区分大小写，如 `` `f66a21592` ``）时渲染为 `data-testid="md-commit"` 的 `a[href]`，悬停看提交详情，单击/回车打开 Git Graph 并滚动选中该行；源码编辑器里 `F12` / `Ctrl+点击` 走 definition provider。`commitLinks` opt-in prop 由预览、文档中心、ACP 聊天/富 Prompt、扩展 README 开启；Release Notes 等 `linkHandler` 宿主保持 `<code>`。
+
+- **识别与优先级**：`services/gitGraph/commitHashReference.ts` 的 `parseCommitHashReference`（trim 后匹配 `^[0-9a-fA-F]{7,40}$`，返回小写）。`MarkdownView` 的 `InlineCode` 里 commit 分支必须排在 symbol 分支**之前**（`f66a21592` 同时符合 `isSymbolReference`，顺序错了会被符号解析吞掉）；源码侧 `MarkdownInlineCodeSymbolContribution` 对 hash 形态提前返回 `null`。
+- **解析命令**：契约 `GitGraphCommitResolutionDto` / `GitGraphCommands.resolveCommit`；git 扩展 `resolveCommit(root, ref, log)` 用 `git rev-parse --verify <ref>^{commit}` 解析完整 40 位 hash 并按 stderr 区分 ambiguous/missing，再用 `git show -s --format=...` 取 subject/author/date。命令显式接收 `{ root, ref }`，不读写模块级 `graph.current`。
+- **仓库选择与缓存**：`services/gitGraph/resolveCommitReference.ts` 优先选包含文档 URI 的 git SCM 根（`IUriIdentityService.relativePathUnder`，取相对路径最短/最深），否则回退 `resolveGitRepoRoot`（选中或首个 git 仓库）；无 git 仓库返回 `noRepo`。成功结果按「仓库根比较键 + ref」做有界 LRU + in-flight 去重，失败不缓存（fetch 后重试能拿到新结果）。打开用 `runWithInvocationModifiers` 保留 Ctrl/Alt 落点调用 `_workbench.openGitGraph <完整 40 位 hash>`；失败按 missing/ambiguous/noRepo 发 `markdown.commit*` warning。
+- **悬停详情卡**：`LinkDetailKind` 增加 `commit`；`describeMarkdownLinkBase` 同步返回短 hash + `Git commit`，`resolveMarkdownLink` 异步换成 subject 与 `短哈希 · 作者 · 时间`，失败带 warning 状态；`readMarkdownLinkContextTarget` 在 `md-symbol` 之前识别 `md-commit`，右键菜单复用 `linkElement.click()` / 复制原 hash。
+- **源码编辑器**：`MarkdownInlineCodeCommitContribution` 注册 markdown definition provider，成功时返回合成 URI `universe:/gitGraph?commit=<fullHash>`；`EditorOpenerContribution._open` 在目录/文件判断前拦截并执行 `_workbench.openGitGraph`，返回 `null`。解析失败返回 `null`（不弹通知，避免 Ctrl+hover 探测刷提示）。
+- **测试**：`services/gitGraph/__tests__/commitHashReference.test.ts` / `resolveCommitReference.test.ts`、`workbench/markdown/__tests__/MarkdownView.commitLinks.test.tsx` / `useMarkdownCommitLink.test.tsx`、`markdownLinkDetails.test.tsx`、`linkContextMenu/__tests__/markdownLinkContext.test.ts`、`contributions/__tests__/MarkdownInlineCodeCommitContribution.test.ts`、`EditorOpenerContribution.test.ts`、`extensions/git/src/__tests__/gitGraphSource.resolveCommit.test.ts`；e2e `apps/editor/e2e/specs/preview/markdownCommitNavigation.spec.ts`。
+
 ## Mermaid 图内的引用链接
 
 `mermaidLinks.ts` 在 SVG 提交后做三阶段 DOM 后处理，每阶段重新收集文本节点；共享渲染前的源码预处理负责让 flowchart 复合标签能到达这一步（`packages/mermaid-runtime/src/mermaidSource.ts`，由 `MermaidLoader.render` 调用，桌面与手机端共用）：

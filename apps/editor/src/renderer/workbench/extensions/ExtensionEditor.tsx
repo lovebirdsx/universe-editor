@@ -316,7 +316,7 @@ function ReadmeContent({
   return (
     <>
       <MarkdownReaderOverlays find={find} linkHints={linkHints} rootRef={bodyRef} />
-      <MarkdownView text={readme} />
+      <MarkdownView text={readme} commitLinks />
       {helpVisible && <MarkdownPreviewHelp onClose={closeHelp} />}
     </>
   )

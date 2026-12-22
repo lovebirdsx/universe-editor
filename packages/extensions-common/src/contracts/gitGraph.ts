@@ -179,6 +179,21 @@ export interface GitGraphCommitDetailsDto {
   files: GitGraphFileChangeDto[]
 }
 
+/** Outcome of `git-graph.resolveCommit` — short-hash lookup for markdown links. */
+export type GitGraphCommitResolutionDto =
+  | {
+      status: 'ok'
+      /** Full 40-char commit hash. */
+      hash: string
+      /** Commit subject. */
+      message: string
+      author: string
+      /** Author date, Unix seconds. */
+      date: number
+    }
+  | { status: 'missing' }
+  | { status: 'ambiguous' }
+
 /** Argument for `git-graph.openFileDiff` — opens a file's diff in a diff editor. */
 export interface GitGraphFileDiffRequest {
   /** Repository root; defaults to the graph's current repo when omitted. */
@@ -207,6 +222,7 @@ export const GitGraphCommands = {
   startCommitStream: 'git-graph.startCommitStream',
   cancelCommitStream: 'git-graph.cancelCommitStream',
   getCommitDetails: 'git-graph.getCommitDetails',
+  resolveCommit: 'git-graph.resolveCommit',
   compareCommits: 'git-graph.compareCommits',
   getBranches: 'git-graph.getBranches',
   openFileDiff: 'git-graph.openFileDiff',

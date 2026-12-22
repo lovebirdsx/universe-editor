@@ -139,6 +139,13 @@ describe('describeMarkdownLink', () => {
     const repeated = anchor('<a href="https://example.com" data-link-description="notes">notes</a>')
     expect(describeMarkdownLink(repeated.link, context(repeated.root))?.description).toBeUndefined()
   })
+
+  it('describes a commit hash link', () => {
+    const { root, link } = anchor('<a data-testid="md-commit" href="f66a21592">f66a21592</a>')
+    const details = describeMarkdownLink(link, context(root))
+    expect(details).toMatchObject({ kind: 'commit', title: 'f66a21592' })
+    expect(details?.location).toBe('Git commit')
+  })
 })
 
 describe('resolveMarkdownLink', () => {
@@ -225,5 +232,67 @@ describe('resolveMarkdownLink', () => {
     const { root, link } = anchor('<a href="./guide.md">guide</a>')
     const details = await resolveMarkdownLink(link, context(root, files), controller.signal)
     expect(details).toBeUndefined()
+  })
+
+  it('resolves a commit hash into subject, short hash and author', async () => {
+    const hash = 'f66a215921234567890abcdef1234567890abcde'
+    const { root, link } = anchor('<a data-testid="md-commit" href="f66a21592">f66a21592</a>')
+    const details = await resolveMarkdownLink(
+      link,
+      context(root, new Map(), {
+        resolveCommit: async () => ({
+          status: 'ok',
+          hash,
+          message: 'Fix login',
+          author: 'Alice',
+          date: 1700000000,
+        }),
+      }),
+      new AbortController().signal,
+    )
+    expect(details?.kind).toBe('commit')
+    expect(details?.title).toBe('Fix login')
+    expect(details?.location).toContain('f66a215')
+    expect(details?.location).toContain('Alice')
+    expect(details?.status).toBeUndefined()
+  })
+
+  it('warns for missing, ambiguous and no-repo commit resolutions', async () => {
+    for (const status of ['missing', 'ambiguous', 'noRepo'] as const) {
+      const { root, link } = anchor('<a data-testid="md-commit" href="f66a21592">f66a21592</a>')
+      const details = await resolveMarkdownLink(
+        link,
+        context(root, new Map(), {
+          resolveCommit: async () =>
+            status === 'noRepo'
+              ? { status: 'noRepo' }
+              : status === 'ambiguous'
+                ? { status: 'ambiguous' }
+                : { status: 'missing' },
+        }),
+        new AbortController().signal,
+      )
+      expect(details?.kind).toBe('commit')
+      expect(details?.status?.severity).toBe('warning')
+    }
+  })
+
+  it('skips commit resolution when no resolver is provided or the card closed', async () => {
+    const { root, link } = anchor('<a data-testid="md-commit" href="f66a21592">f66a21592</a>')
+    expect(
+      await resolveMarkdownLink(link, context(root), new AbortController().signal),
+    ).toBeUndefined()
+
+    const controller = new AbortController()
+    controller.abort()
+    const resolveCommit = async () =>
+      ({ status: 'ok', hash: 'a'.repeat(40), message: '', author: '', date: 0 }) as const
+    expect(
+      await resolveMarkdownLink(
+        link,
+        context(root, new Map(), { resolveCommit }),
+        controller.signal,
+      ),
+    ).toBeUndefined()
   })
 })

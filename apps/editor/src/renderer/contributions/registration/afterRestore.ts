@@ -13,6 +13,7 @@ import { BugRecordingOrphanContribution } from '../BugRecordingOrphanContributio
 import { JsonSchemaContextContribution } from '../JsonSchemaContextContribution.js'
 import { JsonLanguageFeaturesContribution } from '../JsonLanguageFeaturesContribution.js'
 import { MarkdownInlineCodeSymbolContribution } from '../MarkdownInlineCodeSymbolContribution.js'
+import { MarkdownInlineCodeCommitContribution } from '../MarkdownInlineCodeCommitContribution.js'
 import { InlineCompletionContribution } from '../InlineCompletionContribution.js'
 import { AiFixCodeActionContribution } from '../AiFixCodeActionContribution.js'
 import { AiStatusBarContribution } from '../AiStatusBarContribution.js'
@@ -155,6 +156,12 @@ ContributionsRegistry.registerContribution(
 ContributionsRegistry.registerContribution(
   'workbench.contrib.markdownInlineCodeSymbols',
   MarkdownInlineCodeSymbolContribution,
+  WorkbenchPhase.AfterRestore,
+)
+
+ContributionsRegistry.registerContribution(
+  'workbench.contrib.markdownInlineCodeCommits',
+  MarkdownInlineCodeCommitContribution,
   WorkbenchPhase.AfterRestore,
 )
 

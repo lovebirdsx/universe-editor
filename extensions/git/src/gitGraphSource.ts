@@ -26,6 +26,7 @@ import {
   type GitGraphLoadResult as GitGraphLoadResultDto,
   type GitGraphFileChangeDto,
   type GitGraphCommitDetailsDto,
+  type GitGraphCommitResolutionDto,
   type GitGraphFileDiffRequest as GitGraphFileDiffRequestDto,
   type ShowCommitChangesPayload,
 } from '@universe-editor/extensions-common'
@@ -56,6 +57,40 @@ export type GitGraphCommitDetails = GitGraphCommitDetailsDto
 export type GitGraphFileDiffRequest = GitGraphFileDiffRequestDto
 
 const OPEN_FILE_DIFF_COMMAND = 'git-graph.openFileDiff'
+
+const HASH_REF = /^[0-9a-fA-F]{7,40}$/
+const FULL_HASH = /^[0-9a-f]{40}$/
+
+/** Resolve a (possibly abbreviated) commit hash in one repository. */
+export async function resolveCommit(
+  root: string,
+  ref: string,
+  log?: (msg: string) => void,
+): Promise<GitGraphCommitResolutionDto> {
+  const normalized = ref.trim().toLowerCase()
+  if (!HASH_REF.test(normalized)) return { status: 'missing' }
+  const verified = await gitExec(['rev-parse', '--verify', `${normalized}^{commit}`], root, log)
+  if (verified.exitCode !== 0) {
+    return /ambiguous/i.test(verified.stderr) ? { status: 'ambiguous' } : { status: 'missing' }
+  }
+  const hash = verified.stdout.trim().toLowerCase()
+  if (!FULL_HASH.test(hash)) return { status: 'missing' }
+  const show = await gitExec(
+    ['show', '-s', `--format=%H${FIELD}%an${FIELD}%at${FIELD}%s`, hash],
+    root,
+    log,
+  )
+  if (show.exitCode !== 0) return { status: 'missing' }
+  const [fullHash, author, at, ...subjectParts] = show.stdout.replace(/\r?\n$/, '').split(FIELD)
+  if (!fullHash || !FULL_HASH.test(fullHash)) return { status: 'missing' }
+  return {
+    status: 'ok',
+    hash: fullHash,
+    message: subjectParts.join(FIELD),
+    author: author ?? '',
+    date: Number(at ?? 0),
+  }
+}
 
 /** The empty tree object — diff base for the very first commit's added files. */
 const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'

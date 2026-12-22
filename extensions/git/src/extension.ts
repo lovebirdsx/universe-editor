@@ -41,6 +41,7 @@ import type { DiscardTarget } from './repositoryTypes.js'
 import {
   getCommits as getGitGraphCommits,
   getCommitDetails as getGitGraphCommitDetails,
+  resolveCommit as resolveGitGraphCommit,
   getRepos as getGitGraphRepos,
   getBranches as getGitGraphBranches,
   compareCommits as compareGitGraphCommits,
@@ -247,6 +248,7 @@ function registerGitGraphStubs(): Disposable[] {
   return [
     commands.registerCommand('git-graph.getRepos', () => []),
     commands.registerCommand('git-graph.getCommits', () => null),
+    commands.registerCommand('git-graph.resolveCommit', () => ({ status: 'missing' })),
     commands.registerCommand('git-graph.countCommits', () => 0),
     commands.registerCommand('git-graph.startCommitStream', () => false),
     commands.registerCommand('git-graph.cancelCommitStream', () => false),
@@ -610,6 +612,11 @@ function registerGitCommands(
     register('git-graph.getCommitDetails', (...args: unknown[]) => {
       const hash = args[0] as string
       return getGitGraphCommitDetails(graph.current, hash, log)
+    }),
+    register('git-graph.resolveCommit', (...args: unknown[]) => {
+      const req = (args[0] ?? {}) as { root?: string; ref?: string }
+      if (typeof req.ref !== 'string' || req.ref.length === 0) return { status: 'missing' }
+      return resolveGitGraphCommit(req.root || graph.current, req.ref, log)
     }),
     register('git-graph.compareCommits', (...args: unknown[]) => {
       const [from, to] = args as [string, string]

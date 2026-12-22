@@ -11,6 +11,7 @@ export type MarkdownLinkContextTarget =
   | { readonly kind: 'external'; readonly href: string }
   | { readonly kind: 'anchor'; readonly href: string }
   | { readonly kind: 'symbol'; readonly href: string }
+  | { readonly kind: 'commit'; readonly href: string }
   | {
       readonly kind: 'file'
       /** The raw `href`, copied verbatim by the menu. */
@@ -37,6 +38,10 @@ export function readMarkdownLinkContextTarget(
 ): MarkdownLinkContextTarget | undefined {
   const href = anchor.getAttribute('href') ?? ''
   const testId = anchor.getAttribute('data-testid')
+  if (testId === 'md-commit') {
+    const value = href || anchor.textContent || ''
+    return value.length > 0 ? { kind: 'commit', href: value } : undefined
+  }
   if (testId === 'md-symbol') {
     const value = href || anchor.textContent || ''
     return value.length > 0 ? { kind: 'symbol', href: value } : undefined

@@ -25,6 +25,7 @@ import {
   markdownLinkCandidates,
 } from './markdownLinkResolve.js'
 import { isImagePath } from '../../contributions/markdownPasteLinks.js'
+import type { CommitResolution } from '../../services/gitGraph/resolveCommitReference.js'
 
 export interface MarkdownLinkDetailsContext {
   readonly root: HTMLElement
@@ -38,6 +39,7 @@ export interface MarkdownLinkDetailsContext {
   readonly docLinks: boolean
   readonly streaming: boolean
   readonly describeLink: ((href: string) => LinkDetails | undefined) | undefined
+  readonly resolveCommit?: ((text: string) => Promise<CommitResolution>) | undefined
 }
 
 export function describeMarkdownLink(
@@ -65,6 +67,13 @@ function describeMarkdownLinkBase(
   const target = readMarkdownLinkContextTarget(anchor)
   if (!target) return undefined
   const href = target.href
+  if (target.kind === 'commit') {
+    return {
+      kind: 'commit',
+      title: href,
+      location: localize('linkDetails.gitCommit', 'Git commit'),
+    }
+  }
   if (target.kind === 'symbol') {
     const label = anchor.textContent?.trim() || href
     return {
@@ -206,7 +215,9 @@ export async function resolveMarkdownLink(
   signal: AbortSignal,
 ): Promise<LinkDetails | undefined> {
   const target = readMarkdownLinkContextTarget(anchor)
-  if (!target || target.kind !== 'file') return undefined
+  if (!target) return undefined
+  if (target.kind === 'commit') return resolveCommitLink(target, context, signal)
+  if (target.kind !== 'file') return undefined
   if (context.docLinks && isRelativeMarkdownLink(target.href)) return undefined
   if (!target.path || !context.fileService) return undefined
   if (signal.aborted) return undefined
@@ -279,6 +290,39 @@ export async function resolveMarkdownLink(
         ? `${display} · #${target.fragment}`
         : display,
   }
+}
+
+async function resolveCommitLink(
+  target: Extract<MarkdownLinkContextTarget, { kind: 'commit' }>,
+  context: MarkdownLinkDetailsContext,
+  signal: AbortSignal,
+): Promise<LinkDetails | undefined> {
+  const resolveCommit = context.resolveCommit
+  if (!resolveCommit || signal.aborted) return undefined
+  const resolution = await resolveCommit(target.href)
+  if (signal.aborted) return undefined
+  const base: LinkDetails = {
+    kind: 'commit',
+    title: target.href,
+    location: localize('linkDetails.gitCommit', 'Git commit'),
+  }
+  if (resolution.status === 'ok') {
+    const short = resolution.hash.slice(0, 7)
+    const date = resolution.date > 0 ? new Date(resolution.date * 1000).toLocaleString() : undefined
+    const location = [short, resolution.author, date].filter((p) => p && p.length > 0).join(' · ')
+    return {
+      kind: 'commit',
+      title: resolution.message || short,
+      location,
+    }
+  }
+  const statusText =
+    resolution.status === 'ambiguous'
+      ? localize('linkDetails.commitAmbiguous', 'This hash matches multiple commits')
+      : resolution.status === 'noRepo'
+        ? localize('linkDetails.commitNoRepo', 'No Git repository is open')
+        : localize('linkDetails.commitMissing', 'No commit found with this hash')
+  return { ...base, status: { severity: 'warning', text: statusText } }
 }
 
 function isRelativeMarkdownLink(href: string): boolean {

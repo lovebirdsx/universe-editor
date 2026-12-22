@@ -18,6 +18,7 @@ import {
   registerLinkDetailsSurface,
 } from '../linkDetails/linkDetailsRegistry.js'
 import type { LinkDetails } from '../linkDetails/types.js'
+import type { CommitResolution } from '../../services/gitGraph/resolveCommitReference.js'
 
 export interface MarkdownLinkDetailsOptions {
   readonly text: string
@@ -26,6 +27,7 @@ export interface MarkdownLinkDetailsOptions {
   readonly docLinks: boolean
   readonly streaming: boolean
   readonly describeLink: ((href: string) => LinkDetails | undefined) | undefined
+  readonly resolveCommit?: ((text: string) => Promise<CommitResolution>) | undefined
 }
 
 type SurfaceContext = Omit<MarkdownLinkDetailsContext, 'root'>
@@ -56,6 +58,7 @@ export function useMarkdownLinkDetailsSurface(
     docLinks: options.docLinks,
     streaming: options.streaming,
     describeLink: options.describeLink,
+    resolveCommit: options.resolveCommit,
   })
   // Keep one stable identity so surfaces register once and read the latest
   // props through the mutated object (and the controller's activeSurface
@@ -71,6 +74,7 @@ export function useMarkdownLinkDetailsSurface(
     docLinks: options.docLinks,
     streaming: options.streaming,
     describeLink: options.describeLink,
+    resolveCommit: options.resolveCommit,
   })
 
   useRegisterSurface(rootRef, contextRef.current)
@@ -85,6 +89,7 @@ export function useMarkdownLinkDetailsSurface(
     options.docLinks,
     options.streaming,
     options.describeLink,
+    options.resolveCommit,
     rootRef,
   ])
 
