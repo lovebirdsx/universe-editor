@@ -173,10 +173,16 @@ win32 整体 toLowerCase），但**所有拿它做字符串前缀匹配的对侧
 实测（反向隧道 `-R` 空闲数小时后）卡顿发生在共享隧道上，30–60s 内所有新 ssh 会话一起卡住，立即重试无效。
 代价是传输真正静默时失败最多推迟到约 100s。start/stop/deploy 等有副作用的命令永不自动重试。
 
-**命令契约与 git-bash 拒绝**：所有 Windows 远端命令是单条 `cmd /d /s /c "<body>"`，body 禁双引号、禁 `$`、
-禁反引号，行首必须 `cd /d %USERPROFILE%&`（Win32-OpenSSH 对 admin 会话初始 cwd 是 System32，本机非 admin
-复现不出）；git-bash / MSYS 作 DefaultShell 在探测期就拒绝——MSYS runtime 会把 `/d /s /c` argv 重写成盘符路径，
-cmd 进交互模式静默挂死（vscode remote-ssh 同此限制）。逐字契约与快照测试在 `remoteDeploy.ts`。
+**命令契约与 git-bash 拒绝**：Windows 命令正文仍是单条 `cmd` 脚本，禁双引号、禁 `$`、禁反引号，行首必须
+`cd /d %USERPROFILE%&`（Win32-OpenSSH 对 admin 会话初始 cwd 是 System32，本机非 admin 复现不出）；git-bash /
+MSYS 作 DefaultShell 在探测期就拒绝——MSYS runtime 会把 `/d /s /c` argv 重写成盘符路径，cmd 进交互模式静默
+挂死（vscode remote-ssh 同此限制）。正文由 `remoteTransport.ts` 写进远端临时 `.cmd` 后执行。
+
+**Windows 控制面禁止普通 exec，数据面禁止 `scp`**：普通 ssh exec 会创建真实控制台；Windows Terminal 设为
+默认终端后会接管它，长命令闪窗口，瞬间退出的探测留下 `0x800700e8` 错误窗。Windows 探测和控制命令必须经
+`ssh -tt` 在无窗口 ConPTY 中执行，stdout/stderr/退出码落到远端文件后再用 SFTP 取回（PTY 流是终端绘制，不能当
+原样 stdout 解析）；文件上传下载一律走 `sftp -b` 子系统，不走会启动远端 shell 的旧 `scp`。首次探测也遵循这条，
+不能等确认平台后再切换，否则 Windows 上的 uname 探测已经弹窗。
 
 **受管 node（Windows）**：nodejs.org 的 zip + 远端系统自带的 `%SystemRoot%\System32\tar.exe`（bsdtar 支持 zip）；
 Windows 的 node 包**没有 `bin/` 子目录**，写路径时别照抄 POSIX 形态。

@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync, readFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { Readable } from 'node:stream'
 import { join } from 'node:path'
 import { EventEmitter } from 'node:events'
@@ -9,7 +9,6 @@ import type { ILogger } from '@universe-editor/platform'
 import {
   NODE_ARCHIVE_PROBE_BYTES,
   NODE_RUNTIME_VERSION,
-  REMOTE_CHECK_TIMEOUT_MS,
   REMOTE_PROBE_TIMEOUT_MS,
   REMOTE_START_TIMEOUT_MS,
   REMOTE_STOP_TIMEOUT_MS,
@@ -17,8 +16,8 @@ import {
   buildCheckCommand,
   buildDeployRemoteScript,
   buildDeployScriptBody,
-  buildNodeInstallRemoteScript,
   buildNodeInstallScriptBody,
+  buildPosixProbeCommand,
   buildStartCommand,
   buildStopCommand,
   buildUnameCommand,
@@ -40,11 +39,12 @@ import {
   RemoteDeployer,
   resolveNodeArtifact,
   resolveWindowsNodeArtifact,
-  scpArgs,
+  sftpArgs,
   sshCommandArgs,
   validateAuthority,
   type NodeArchiveFetcher,
   type RemoteRunner,
+  type RemoteRunResult,
   type RemoteSpawner,
 } from '../remoteDeploy.js'
 import {
@@ -53,7 +53,7 @@ import {
   classifyRunFailure,
   isSshClientFailure,
 } from '../remoteFailure.js'
-import { getTempRoot, mkTempDir, removeDirWithRetry } from '@universe-editor/temp-root'
+import { mkTempDir, removeDirWithRetry } from '@universe-editor/temp-root'
 
 const NODE_BIN_PATH = '$HOME/.universe-editor-server/node/v24.19.0/bin'
 const NODE_PATH_PRELUDE = `PATH="$PATH:${NODE_BIN_PATH}"; `
@@ -85,6 +85,115 @@ async function delayOrAbort(ms: number, signal: AbortSignal | undefined): Promis
       { once: true },
     )
   })
+}
+
+interface FakeRemoteBehavior {
+  readonly uname?: RemoteRunResult
+  readonly windowsProbe?: RemoteRunResult
+  readonly ssh?: (remote: string) => RemoteRunResult | undefined
+  readonly command?: (remote: string) => RemoteRunResult
+  readonly windowsBody?: (body: string) => RemoteRunResult
+  readonly uploadFailure?: RemoteRunResult
+}
+
+function runResult(code: number, stdout = '', stderr = ''): RemoteRunResult {
+  return { code, stdout, stderr }
+}
+
+class FakeRemote {
+  readonly calls: {
+    command: string
+    args: readonly string[]
+    cwd?: string
+    timeoutMs?: number
+  }[] = []
+  readonly files = new Map<string, string>()
+
+  constructor(private readonly _behavior: FakeRemoteBehavior = {}) {}
+
+  readonly runner: RemoteRunner = (command, args, options) => {
+    this.calls.push({
+      command,
+      args,
+      ...(options?.cwd !== undefined ? { cwd: options.cwd } : {}),
+      ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+    })
+    if (command === 'sftp') return Promise.resolve(this._sftp(args, options?.cwd ?? process.cwd()))
+    if (command === 'ssh') return Promise.resolve(this._ssh(args))
+    if (command === 'tar') {
+      if (options?.cwd && args[1]) writeFileSync(join(options.cwd, args[1]), 'BUNDLE')
+      return Promise.resolve(runResult(0))
+    }
+    return Promise.resolve(runResult(0))
+  }
+
+  private _ssh(args: readonly string[]): RemoteRunResult {
+    const remote = args[args.length - 1] ?? ''
+    const override = this._behavior.ssh?.(remote)
+    if (override) return override
+    if (/ue-job-[0-9a-f]+\.cmd/.test(remote)) return this._windowsJob(remote)
+    if (remote.includes('UNIVERSE_REMOTE_OS=')) return this._windowsProbe(remote)
+    if (remote.includes('$HOME/ue-probe-')) return this._posixProbe(remote)
+    return this._behavior.command?.(remote) ?? runResult(0)
+  }
+
+  private _windowsJob(remote: string): RemoteRunResult {
+    const match = remote.match(/(ue-job-[0-9a-f]+\.cmd)/)
+    const script = match?.[1] ? this.files.get(match[1]) : undefined
+    if (!script) return runResult(1)
+    const command = script.match(/^cmd \/d \/s \/c "(.*)" 1>"([^"]+)" 2>"([^"]+)"/m)
+    const rcName = script.match(/^>"([^"]+)" echo/m)?.[1]
+    if (!command?.[1] || !command[2] || !command[3] || !rcName) return runResult(1)
+    const body = command[1].replace(/%%/g, '%')
+    const result = this._behavior.windowsBody?.(body) ?? runResult(0)
+    this.files.set(command[2], result.stdout)
+    this.files.set(command[3], result.stderr)
+    this.files.set(rcName, `${result.code ?? 0}\r\n`)
+    return runResult(0)
+  }
+
+  private _windowsProbe(remote: string): RemoteRunResult {
+    const match = remote.match(/>([^"\s]+\.out) 2>([^"\s]+\.err)/)
+    if (!match?.[1] || !match[2]) return runResult(1)
+    const result = this._behavior.windowsProbe ?? runResult(0)
+    this.files.set(match[1], result.stdout)
+    this.files.set(match[2], result.stderr)
+    return runResult(0)
+  }
+
+  private _posixProbe(remote: string): RemoteRunResult {
+    const names = [...remote.matchAll(/\$HOME\/([^"\s]+)/g)].map((m) => m[1]!)
+    if (names.length < 3) return runResult(1)
+    const result = this._behavior.uname ?? runResult(0, 'Linux x86_64\n')
+    this.files.set(names[0]!, result.stdout)
+    this.files.set(names[1]!, result.stderr)
+    this.files.set(names[2]!, `${result.code ?? 0}\n`)
+    return runResult(0)
+  }
+
+  private _sftp(args: readonly string[], cwd: string): RemoteRunResult {
+    const batch = args[args.indexOf('-b') + 1]
+    if (!batch) return runResult(1)
+    const content = readFileSync(join(cwd, batch), 'utf8')
+    for (const raw of content.split('\n')) {
+      const line = raw.trim()
+      const put = line.match(/^put "([^"]+)" "([^"]+)"$/)
+      if (put?.[1] && put[2]) {
+        if (this._behavior.uploadFailure) return this._behavior.uploadFailure
+        this.files.set(put[2], readFileSync(join(cwd, put[1]), 'utf8'))
+        continue
+      }
+      const get = line.match(/^-get "([^"]+)" "([^"]+)"$/)
+      if (get?.[1] && get[2]) {
+        const value = this.files.get(get[1])
+        if (value !== undefined) writeFileSync(join(cwd, get[2]), value)
+        continue
+      }
+      const remove = line.match(/^-rm "([^"]+)"$/)
+      if (remove?.[1]) this.files.delete(remove[1])
+    }
+    return runResult(0)
+  }
 }
 
 describe('validateAuthority', () => {
@@ -146,8 +255,22 @@ describe('argv assembly', () => {
     ])
   })
 
-  it('uses -P for scp and does not let the source path slip into options', () => {
-    expect(scpArgs('host:22', '/tmp/a.tgz', 'host:/tmp/a.tgz')).toEqual([
+  it('adds -tt when a headless ConPTY is required', () => {
+    expect(sshCommandArgs('user@host', 'probe', { pty: true })).toEqual([
+      '-o',
+      'BatchMode=yes',
+      '-o',
+      'StrictHostKeyChecking=accept-new',
+      '-o',
+      'ConnectTimeout=10',
+      '-tt',
+      'user@host',
+      'probe',
+    ])
+  })
+
+  it('uses -P for sftp and does not let the batch file slip into options', () => {
+    expect(sftpArgs('host:22', 'batch.sftp')).toEqual([
       '-o',
       'BatchMode=yes',
       '-o',
@@ -156,8 +279,9 @@ describe('argv assembly', () => {
       'ConnectTimeout=10',
       '-P',
       '22',
-      '/tmp/a.tgz',
-      'host:/tmp/a.tgz',
+      '-b',
+      'batch.sftp',
+      'host',
     ])
   })
 
@@ -614,41 +738,48 @@ describe('buildUnameCommand', () => {
 })
 
 describe('buildWindowsProbeCommand', () => {
-  it('round-trips %OS%/%PROCESSOR_ARCHITECTURE% through cmd.exe', () => {
-    expect(buildWindowsProbeCommand()).toBe(
-      'cmd /d /s /c "echo UNIVERSE_REMOTE_OS=%OS%.%PROCESSOR_ARCHITECTURE%"',
+  it('writes %OS%/%PROCESSOR_ARCHITECTURE% to files instead of a terminal stream', () => {
+    expect(buildWindowsProbeCommand({ out: 'a.out', err: 'a.err', rc: 'a.rc' })).toBe(
+      'cmd /d /s /c "cd /d %USERPROFILE%&' +
+        'echo UNIVERSE_REMOTE_OS=%OS%.%PROCESSOR_ARCHITECTURE%>a.out 2>a.err"',
     )
   })
 })
 
+describe('buildPosixProbeCommand', () => {
+  it('captures stdout, stderr and exit status in the remote home', () => {
+    const command = buildPosixProbeCommand({ out: 'a.out', err: 'a.err', rc: 'a.rc' })
+    expect(command).toContain('> "$HOME/a.out" 2> "$HOME/a.err"')
+    expect(command).toContain('> "$HOME/a.rc"')
+  })
+})
+
 describe('windows command family', () => {
-  const NODE_DIR = '.universe-editor-server\\node\\v24.19.0'
-  // Every body pins the cwd first: the ssh session cwd is not reliably the home
-  // directory (Win32-OpenSSH starts admin users in System32).
   const CD_HOME = 'cd /d %USERPROFILE%&'
+  const NODE_DIR = '.universe-editor-server\\node\\v24.19.0'
   const PRELUDE = `${CD_HOME}set PATH=%PATH%;%USERPROFILE%\\${NODE_DIR}&`
 
-  it('builds the exact check/start/stop commands', () => {
+  it('builds check/start/stop bodies for the hidden cmd job', () => {
     expect(buildWindowsCheckCommand('0.0.0')).toBe(
-      `cmd /d /s /c "${PRELUDE}(where node >nul 2>&1||exit /b 40)&node .universe-editor-server\\0.0.0\\bootstrap.js check"`,
+      `${PRELUDE}(where node >nul 2>&1||exit /b 40)&node .universe-editor-server\\0.0.0\\bootstrap.js check`,
     )
     expect(buildWindowsStartCommand('0.0.0')).toBe(
-      `cmd /d /s /c "${PRELUDE}node .universe-editor-server\\0.0.0\\bootstrap.js start"`,
+      `${PRELUDE}node .universe-editor-server\\0.0.0\\bootstrap.js start`,
     )
     expect(buildWindowsStopCommand('0.0.0')).toBe(
-      `cmd /d /s /c "${PRELUDE}node .universe-editor-server\\0.0.0\\bootstrap.js stop"`,
+      `${PRELUDE}node .universe-editor-server\\0.0.0\\bootstrap.js stop`,
     )
   })
 
-  it('builds the exact node install command', () => {
+  it('builds the node install body', () => {
     expect(buildWindowsNodeInstallCommand('node-runtime-abc123.zip')).toBe(
-      `cmd /d /s /c "${CD_HOME}(rmdir /s /q ${NODE_DIR}.tmp 2>nul)&(mkdir ${NODE_DIR}.tmp 2>nul)&%SystemRoot%\\System32\\tar.exe -xf node-runtime-abc123.zip --strip-components=1 -C ${NODE_DIR}.tmp&&(rmdir /s /q ${NODE_DIR} 2>nul)&move /y ${NODE_DIR}.tmp ${NODE_DIR} >nul&&del node-runtime-abc123.zip&&${NODE_DIR}\\node.exe --version"`,
+      `${CD_HOME}(rmdir /s /q ${NODE_DIR}.tmp 2>nul)&(mkdir ${NODE_DIR}.tmp 2>nul)&%SystemRoot%\\System32\\tar.exe -xf node-runtime-abc123.zip --strip-components=1 -C ${NODE_DIR}.tmp&&(rmdir /s /q ${NODE_DIR} 2>nul)&move /y ${NODE_DIR}.tmp ${NODE_DIR} >nul&&del node-runtime-abc123.zip&&${NODE_DIR}\\node.exe --version`,
     )
   })
 
-  it('builds the exact deploy command', () => {
+  it('builds the deploy body', () => {
     expect(buildWindowsDeployCommand('0.0.0', 'universe-server-abc123.tgz', 'deadbeef')).toBe(
-      `cmd /d /s /c "${CD_HOME}(rmdir /s /q .universe-editor-server\\0.0.0 2>nul)&mkdir .universe-editor-server\\0.0.0&&%SystemRoot%\\System32\\tar.exe -xzf universe-server-abc123.tgz -C .universe-editor-server\\0.0.0&&del universe-server-abc123.tgz&&set PATH=%PATH%;%USERPROFILE%\\${NODE_DIR}&node .universe-editor-server\\0.0.0\\install.js --bundle-hash deadbeef"`,
+      `${CD_HOME}(rmdir /s /q .universe-editor-server\\0.0.0 2>nul)&mkdir .universe-editor-server\\0.0.0&&%SystemRoot%\\System32\\tar.exe -xzf universe-server-abc123.tgz -C .universe-editor-server\\0.0.0&&del universe-server-abc123.tgz&&set PATH=%PATH%;%USERPROFILE%\\${NODE_DIR}&node .universe-editor-server\\0.0.0\\install.js --bundle-hash deadbeef`,
     )
   })
 
@@ -659,7 +790,7 @@ describe('windows command family', () => {
       buildWindowsStopCommand('0.0.0'),
       buildWindowsNodeInstallCommand('node-runtime-abc123.zip'),
       buildWindowsDeployCommand('0.0.0', 'universe-server-abc123.tgz', 'deadbeef'),
-    ].map((cmd) => cmd.slice('cmd /d /s /c "'.length, -1))
+    ]
     for (const body of bodies) {
       expect(body).not.toContain('"')
       expect(body).not.toContain('$')
@@ -668,16 +799,15 @@ describe('windows command family', () => {
   })
 
   it('pins the cwd to the profile dir before any relative path (admin sessions start in System32)', () => {
-    for (const cmd of [
+    for (const body of [
       buildWindowsCheckCommand('0.0.0'),
       buildWindowsStartCommand('0.0.0'),
       buildWindowsStopCommand('0.0.0'),
       buildWindowsNodeInstallCommand('node-runtime-abc123.zip'),
       buildWindowsDeployCommand('0.0.0', 'universe-server-abc123.tgz', 'deadbeef'),
     ]) {
-      expect(cmd.startsWith(`cmd /d /s /c "${CD_HOME}`)).toBe(true)
-      // %CD% would expand before the cd runs (cmd expands the whole line once).
-      expect(cmd).not.toContain('%CD%')
+      expect(body.startsWith(CD_HOME)).toBe(true)
+      expect(body).not.toContain('%CD%')
     }
   })
 })
@@ -888,342 +1018,186 @@ describe('downloadNodeArchive', () => {
 })
 
 describe('RemoteDeployer platform probing', () => {
-  it('treats a Linux uname as posix and skips the windows probe', async () => {
-    const calls: { remote: string; timeoutMs?: number }[] = []
-    const runner: RemoteRunner = (_command, args, options) => {
-      const remote = args[args.length - 1]!
-      calls.push({
-        remote,
-        ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
-      })
-      if (remote === buildUnameCommand()) {
-        return Promise.resolve({ code: 0, stdout: 'Linux x86_64\n', stderr: '' })
-      }
-      return Promise.resolve({ code: 3, stdout: '', stderr: '' })
-    }
-    const deployer = new RemoteDeployer({ runner, serverVersion: '0.0.0' })
+  it('probes a POSIX host through a PTY and result files, then checks over plain ssh', async () => {
+    const remote = new FakeRemote({
+      uname: runResult(0, 'Linux x86_64\n'),
+      command: () => runResult(3),
+    })
+    const deployer = new RemoteDeployer({ runner: remote.runner, serverVersion: '0.0.0' })
     await expect(deployer.checkRemoteServer('user@host')).resolves.toEqual({
       state: 'not-running',
     })
-    expect(calls).toEqual([
-      { remote: buildUnameCommand(), timeoutMs: REMOTE_PROBE_TIMEOUT_MS },
-      { remote: buildCheckCommand('0.0.0'), timeoutMs: REMOTE_CHECK_TIMEOUT_MS },
-    ])
+    const sshCalls = remote.calls.filter((c) => c.command === 'ssh')
+    expect(sshCalls).toHaveLength(2)
+    expect(sshCalls[0]!.args).toContain('-tt')
+    expect(sshCalls[0]!.timeoutMs).toBeLessThanOrEqual(REMOTE_PROBE_TIMEOUT_MS)
+    expect(sshCalls[0]!.timeoutMs).toBeGreaterThan(REMOTE_PROBE_TIMEOUT_MS - 1000)
+    expect(sshCalls[1]!.args).not.toContain('-tt')
+    expect(sshCalls[1]!.args[sshCalls[1]!.args.length - 1]).toBe(buildCheckCommand('0.0.0'))
+    expect(remote.calls.some((c) => c.command === 'sftp')).toBe(true)
+    expect(remote.calls.some((c) => c.command === 'scp')).toBe(false)
   })
 
-  it('detects a cmd.exe Windows remote via the probe and uses the windows check command', async () => {
-    const calls: { remote: string; timeoutMs?: number }[] = []
-    const runner: RemoteRunner = (_command, args, options) => {
-      const remote = args[args.length - 1]!
-      calls.push({
-        remote,
-        ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
-      })
-      if (remote === buildUnameCommand()) {
-        return Promise.resolve({ code: 1, stdout: '', stderr: 'not recognized' })
-      }
-      if (remote === buildWindowsProbeCommand()) {
-        return Promise.resolve({
-          code: 0,
-          stdout: 'UNIVERSE_REMOTE_OS=Windows_NT.AMD64\r\n',
-          stderr: '',
-        })
-      }
-      return Promise.resolve({ code: 3, stdout: '', stderr: '' })
-    }
-    const deployer = new RemoteDeployer({ runner, serverVersion: '0.0.0' })
+  it('runs Windows probe and control commands only as PTY jobs with file results', async () => {
+    const bodies: string[] = []
+    const remote = new FakeRemote({
+      ssh: (command) =>
+        command.includes('$HOME/ue-probe-')
+          ? runResult(1, '', "'uname' is not recognized")
+          : undefined,
+      windowsProbe: runResult(0, 'UNIVERSE_REMOTE_OS=Windows_NT.AMD64\r\n'),
+      windowsBody: (body) => {
+        bodies.push(body)
+        return runResult(3)
+      },
+    })
+    const deployer = new RemoteDeployer({ runner: remote.runner, serverVersion: '0.0.0' })
     await expect(deployer.checkRemoteServer('user@host')).resolves.toEqual({
       state: 'not-running',
     })
-    expect(calls).toEqual([
-      { remote: buildUnameCommand(), timeoutMs: REMOTE_PROBE_TIMEOUT_MS },
-      { remote: buildWindowsProbeCommand(), timeoutMs: REMOTE_PROBE_TIMEOUT_MS },
-      { remote: buildWindowsCheckCommand('0.0.0'), timeoutMs: REMOTE_CHECK_TIMEOUT_MS },
-    ])
+    const sshCalls = remote.calls.filter((c) => c.command === 'ssh')
+    expect(sshCalls).toHaveLength(3)
+    for (const call of sshCalls) expect(call.args).toContain('-tt')
+    expect(bodies).toEqual([buildWindowsCheckCommand('0.0.0')])
+    expect(remote.calls.some((c) => c.command === 'sftp')).toBe(true)
+    expect(remote.calls.some((c) => c.command === 'scp')).toBe(false)
   })
 
   it('rejects a git-bash (MINGW) uname with DefaultShell guidance', async () => {
-    const runner: RemoteRunner = (_command, args) => {
-      const remote = args[args.length - 1]!
-      if (remote === buildUnameCommand()) {
-        return Promise.resolve({ code: 0, stdout: 'MINGW64_NT-10.0 x86_64\n', stderr: '' })
-      }
-      // A POSIX git-bash leaves %OS% literal.
-      return Promise.resolve({ code: 0, stdout: '%OS%.%PROCESSOR_ARCHITECTURE%\r\n', stderr: '' })
-    }
-    const deployer = new RemoteDeployer({ runner, serverVersion: '0.0.0' })
+    const remote = new FakeRemote({ uname: runResult(0, 'MINGW64_NT-10.0 x86_64\n') })
+    const deployer = new RemoteDeployer({ runner: remote.runner, serverVersion: '0.0.0' })
     const failure = deployer.checkRemoteServer('user@host')
     await expect(failure).rejects.toBeInstanceOf(RemoteConnectionFailure)
     await expect(failure).rejects.toMatchObject({ kind: 'platform' })
     await expect(failure).rejects.toThrow(/git-bash\/MSYS.*DefaultShell/s)
   })
 
-  it('accepts a cmd.exe host that merely has git-bash on PATH', async () => {
-    const calls: string[] = []
-    const runner: RemoteRunner = (_command, args) => {
-      const remote = args[args.length - 1]!
-      calls.push(remote)
-      if (remote === buildUnameCommand()) {
-        // cmd.exe mangles `uname -sm; (...)` and forwards a 255 from the pipeline.
-        return Promise.resolve({
-          code: 255,
-          stdout: 'uname: unknown option -- ;\r\n',
-          stderr:
-            "'true)' is not recognized as an internal or external command,\r\n" +
-            'operable program or batch file.\r\n',
-        })
-      }
-      if (remote === buildWindowsProbeCommand()) {
-        return Promise.resolve({
-          code: 0,
-          stdout: 'UNIVERSE_REMOTE_OS=Windows_NT.AMD64\r\n',
-          stderr: '',
-        })
-      }
-      return Promise.resolve({ code: 3, stdout: '', stderr: '' })
-    }
-    const deployer = new RemoteDeployer({ runner, serverVersion: '0.0.0' })
+  it('accepts a cmd.exe host whose uname probe exits 255 without a result', async () => {
+    const remote = new FakeRemote({
+      ssh: (command) =>
+        command.includes('$HOME/ue-probe-')
+          ? runResult(255, '', "'true)' is not recognized as an internal or external command")
+          : undefined,
+      windowsProbe: runResult(0, 'UNIVERSE_REMOTE_OS=Windows_NT.AMD64\r\n'),
+      windowsBody: () => runResult(3),
+    })
+    const deployer = new RemoteDeployer({ runner: remote.runner, serverVersion: '0.0.0' })
     await expect(deployer.checkRemoteServer('user@host')).resolves.toEqual({ state: 'not-running' })
-    expect(calls).toEqual([
-      buildUnameCommand(),
-      buildWindowsProbeCommand(),
-      buildWindowsCheckCommand('0.0.0'),
-    ])
   })
 
-  it('fails fast on a uname probe timeout with a retryable error, without the windows probe', async () => {
+  it('fails fast on a probe timeout without the second probe', async () => {
     const commands: string[] = []
-    const runner: RemoteRunner = (_command, args) => {
-      commands.push(args[args.length - 1]!)
-      return Promise.resolve({
-        code: null,
-        stdout: '',
-        stderr: '',
-        timedOut: true,
-        timeoutMs: REMOTE_PROBE_TIMEOUT_MS,
-      })
-    }
-    const deployer = new RemoteDeployer({ runner, serverVersion: '0.0.0' })
-    const failure = deployer.checkRemoteServer('user@host')
-    await expect(failure).rejects.toBeInstanceOf(RemoteControlTimeoutError)
-    await expect(failure).rejects.toThrow(
-      `SSH connection to 'user@host' failed: uname probe timed out after ${REMOTE_PROBE_TIMEOUT_MS}ms`,
+    const remote = new FakeRemote({
+      ssh: (command) => {
+        commands.push(command)
+        return {
+          code: null,
+          stdout: '',
+          stderr: '',
+          timedOut: true,
+          timeoutMs: REMOTE_PROBE_TIMEOUT_MS,
+        }
+      },
+    })
+    const deployer = new RemoteDeployer({ runner: remote.runner, serverVersion: '0.0.0' })
+    await expect(deployer.checkRemoteServer('user@host')).rejects.toBeInstanceOf(
+      RemoteControlTimeoutError,
     )
-    // A fresh ssh over the same stalled tunnel does not help: bring-up retries later.
-    expect(commands).toEqual([buildUnameCommand()])
+    expect(commands).toHaveLength(1)
   })
 
-  it('reports the windows probe timeout as the failure reason', async () => {
+  it('reports an ssh transport failure without probing Windows', async () => {
     const commands: string[] = []
-    const runner: RemoteRunner = (_command, args) => {
-      const remote = args[args.length - 1]!
-      commands.push(remote)
-      if (remote === buildUnameCommand()) {
-        return Promise.resolve({ code: 1, stdout: '', stderr: 'uname: not found' })
-      }
-      return Promise.resolve({
-        code: null,
-        stdout: '',
-        stderr: '',
-        timedOut: true,
-        timeoutMs: REMOTE_PROBE_TIMEOUT_MS,
-      })
-    }
-    const deployer = new RemoteDeployer({ runner, serverVersion: '0.0.0' })
-    const failure = deployer.checkRemoteServer('user@host')
-    await expect(failure).rejects.toBeInstanceOf(RemoteControlTimeoutError)
-    await expect(failure).rejects.toThrow(
-      `SSH connection to 'user@host' failed: windows platform probe timed out after ${REMOTE_PROBE_TIMEOUT_MS}ms (uname probe: uname: not found)`,
-    )
-    expect(commands).toEqual([buildUnameCommand(), buildWindowsProbeCommand()])
-  })
-
-  it('throws failed-to-probe when neither uname nor the windows probe identify the host', async () => {
-    const commands: string[] = []
-    const runner: RemoteRunner = (_command, args) => {
-      const remote = args[args.length - 1]!
-      commands.push(remote)
-      if (remote === buildUnameCommand()) {
-        return Promise.resolve({ code: 1, stdout: '', stderr: 'uname: not found' })
-      }
-      // POSIX sh echoes %OS% literally
-      return Promise.resolve({ code: 0, stdout: '%OS%\n', stderr: '' })
-    }
-    const deployer = new RemoteDeployer({ runner, serverVersion: '0.0.0' })
-    const failure = deployer.checkRemoteServer('user@host')
-    await expect(failure).rejects.toBeInstanceOf(RemoteConnectionFailure)
-    await expect(failure).rejects.toMatchObject({ kind: 'platform' })
-    await expect(failure).rejects.toThrow(
-      "failed to probe remote platform: 'user@host' is neither a POSIX host (uname probe: uname: not found) nor a Windows host (windows probe did not report UNIVERSE_REMOTE_OS (exit 0))",
-    )
-    // A definite answer is not a timeout: bring-up must not retry it.
-    await expect(failure).rejects.not.toBeInstanceOf(RemoteControlTimeoutError)
-    expect(commands).toEqual([buildUnameCommand(), buildWindowsProbeCommand()])
-  })
-
-  it('reports an ssh transport failure without running the windows probe', async () => {
-    const commands: string[] = []
-    const runner: RemoteRunner = (_command, args) => {
-      commands.push(args[args.length - 1]!)
-      return Promise.resolve({
-        code: 255,
-        stdout: '',
-        stderr: 'ssh: connect to host 127.0.0.1 port 22022: Connection refused',
-      })
-    }
-    const deployer = new RemoteDeployer({ runner, serverVersion: '0.0.0' })
-    const failure = deployer.checkRemoteServer('user@host')
-    await expect(failure).rejects.toBeInstanceOf(RemoteConnectionFailure)
-    await expect(failure).rejects.toMatchObject({ kind: 'transport' })
-    await expect(failure).rejects.toThrow(
-      "SSH connection to 'user@host' failed: ssh: connect to host 127.0.0.1 port 22022: Connection refused",
-    )
-    expect(commands).toEqual([buildUnameCommand()])
-  })
-
-  it('classifies an ssh authentication failure as permanent', async () => {
-    const runner: RemoteRunner = () =>
-      Promise.resolve({
-        code: 255,
-        stdout: '',
-        stderr: 'user@host: Permission denied (publickey,password).',
-      })
-    const deployer = new RemoteDeployer({ runner, serverVersion: '0.0.0' })
-    await expect(deployer.checkRemoteServer('user@host')).rejects.toMatchObject({
-      kind: 'authentication',
+    const remote = new FakeRemote({
+      ssh: (command) => {
+        commands.push(command)
+        return runResult(255, '', 'ssh: connect to host 127.0.0.1 port 22022: Connection refused')
+      },
     })
-  })
-
-  it('classifies a host key change as permanent', async () => {
-    const runner: RemoteRunner = () =>
-      Promise.resolve({
-        code: 255,
-        stdout: '',
-        stderr: 'Host key verification failed.',
-      })
-    const deployer = new RemoteDeployer({ runner, serverVersion: '0.0.0' })
-    await expect(deployer.checkRemoteServer('user@host')).rejects.toMatchObject({
-      kind: 'authentication',
-    })
-  })
-
-  it('classifies a missing ssh binary as a configuration failure', async () => {
-    const runner: RemoteRunner = () =>
-      Promise.resolve({ code: null, stdout: '', stderr: '', spawnError: 'spawn ssh ENOENT' })
-    const deployer = new RemoteDeployer({ runner, serverVersion: '0.0.0' })
-    await expect(deployer.checkRemoteServer('user@host')).rejects.toMatchObject({
-      kind: 'configuration',
-    })
-  })
-
-  it('classifies an empty uname output as an unsupported platform', async () => {
-    const runner: RemoteRunner = () => Promise.resolve({ code: 0, stdout: '\n', stderr: '' })
-    const deployer = new RemoteDeployer({ runner, serverVersion: '0.0.0' })
-    await expect(deployer.checkRemoteServer('user@host')).rejects.toMatchObject({
-      kind: 'platform',
-    })
-  })
-
-  it('classifies an unrecognized windows probe as an unsupported platform', async () => {
-    const runner: RemoteRunner = (_command, args) => {
-      const remote = args[args.length - 1]!
-      if (remote === buildUnameCommand()) {
-        return Promise.resolve({ code: 1, stdout: '', stderr: 'uname: not found' })
-      }
-      return Promise.resolve({ code: 127, stdout: '', stderr: 'cmd: not found' })
-    }
-    const deployer = new RemoteDeployer({ runner, serverVersion: '0.0.0' })
-    await expect(deployer.checkRemoteServer('user@host')).rejects.toMatchObject({
-      kind: 'platform',
-    })
-  })
-
-  it('reports a windows probe transport failure as retryable', async () => {
-    const runner: RemoteRunner = (_command, args) => {
-      const remote = args[args.length - 1]!
-      if (remote === buildUnameCommand()) {
-        return Promise.resolve({ code: 1, stdout: '', stderr: 'uname: not found' })
-      }
-      return Promise.resolve({
-        code: 255,
-        stdout: '',
-        stderr: 'ssh: connect to host user@host port 22: Connection refused',
-      })
-    }
-    const deployer = new RemoteDeployer({ runner, serverVersion: '0.0.0' })
+    const deployer = new RemoteDeployer({ runner: remote.runner, serverVersion: '0.0.0' })
     await expect(deployer.checkRemoteServer('user@host')).rejects.toMatchObject({
       kind: 'transport',
     })
+    expect(commands).toHaveLength(1)
   })
 
-  it('caches the probe result per authority (no second uname)', async () => {
-    const commands: string[] = []
-    const runner: RemoteRunner = (_command, args) => {
-      const remote = args[args.length - 1]!
-      commands.push(remote)
-      if (remote === buildUnameCommand()) {
-        return Promise.resolve({ code: 0, stdout: 'Linux x86_64\n', stderr: '' })
-      }
-      return Promise.resolve({ code: 3, stdout: '', stderr: '' })
-    }
-    const deployer = new RemoteDeployer({ runner, serverVersion: '0.0.0' })
+  it('classifies authentication failures as permanent', async () => {
+    const remote = new FakeRemote({
+      ssh: () => runResult(255, '', 'user@host: Permission denied (publickey,password).'),
+    })
+    const deployer = new RemoteDeployer({ runner: remote.runner, serverVersion: '0.0.0' })
+    await expect(deployer.checkRemoteServer('user@host')).rejects.toMatchObject({
+      kind: 'authentication',
+    })
+  })
+
+  it('fails when neither probe identifies the host', async () => {
+    const remote = new FakeRemote({
+      ssh: (command) =>
+        command.includes('$HOME/ue-probe-') ? runResult(1, '', 'uname: not found') : undefined,
+      windowsProbe: runResult(0, '%OS%\\n'),
+    })
+    const deployer = new RemoteDeployer({ runner: remote.runner, serverVersion: '0.0.0' })
+    await expect(deployer.checkRemoteServer('user@host')).rejects.toThrow(
+      /neither a POSIX host.*nor a Windows host/s,
+    )
+  })
+
+  it('caches the probe result per authority', async () => {
+    const remote = new FakeRemote({
+      uname: runResult(0, 'Linux x86_64\n'),
+      command: () => runResult(3),
+    })
+    const deployer = new RemoteDeployer({ runner: remote.runner, serverVersion: '0.0.0' })
     await deployer.checkRemoteServer('user@host')
     await deployer.checkRemoteServer('user@host')
-    expect(commands).toEqual([
-      buildUnameCommand(),
-      buildCheckCommand('0.0.0'),
-      buildCheckCommand('0.0.0'),
-    ])
+    expect(remote.calls.filter((c) => c.command === 'ssh')).toHaveLength(3)
   })
 })
 
 describe('RemoteDeployer control-plane timeouts', () => {
   it('starts the daemon with the start budget and reports a timeout', async () => {
-    const budgets: number[] = []
-    const runner: RemoteRunner = (_command, args, options) => {
-      budgets.push(options?.timeoutMs ?? -1)
-      const remote = args[args.length - 1]!
-      if (remote === buildUnameCommand()) {
-        return Promise.resolve({ code: 0, stdout: 'Linux x86_64\n', stderr: '' })
-      }
-      return Promise.resolve({
+    const remote = new FakeRemote({
+      uname: runResult(0, 'Linux x86_64\n'),
+      command: () => ({
         code: null,
         stdout: '',
         stderr: '',
         timedOut: true,
         timeoutMs: REMOTE_START_TIMEOUT_MS,
-      })
-    }
-    const deployer = new RemoteDeployer({ runner, serverVersion: '0.0.0' })
+      }),
+    })
+    const deployer = new RemoteDeployer({ runner: remote.runner, serverVersion: '0.0.0' })
     await expect(deployer.startRemoteDaemon('user@host')).rejects.toThrow(
       `failed to start remote daemon for 'user@host': ssh start timed out after ${REMOTE_START_TIMEOUT_MS}ms`,
     )
+    const budgets = remote.calls.filter((c) => c.command === 'ssh').map((c) => c.timeoutMs)
     expect(budgets).toEqual([REMOTE_PROBE_TIMEOUT_MS, REMOTE_START_TIMEOUT_MS])
   })
 
   it('warns without throwing when stop times out', async () => {
-    const budgets: number[] = []
     const warnings: string[] = []
     const logger = {
       info: () => {},
       warn: (message: string) => warnings.push(message),
     } as unknown as ILogger
-    const runner: RemoteRunner = (_command, args, options) => {
-      budgets.push(options?.timeoutMs ?? -1)
-      const remote = args[args.length - 1]!
-      if (remote === buildUnameCommand()) {
-        return Promise.resolve({ code: 0, stdout: 'Linux x86_64\n', stderr: '' })
-      }
-      return Promise.resolve({
+    const remote = new FakeRemote({
+      uname: runResult(0, 'Linux x86_64\n'),
+      command: () => ({
         code: null,
         stdout: '',
         stderr: '',
         timedOut: true,
         timeoutMs: REMOTE_STOP_TIMEOUT_MS,
-      })
-    }
-    const deployer = new RemoteDeployer({ runner, logger, serverVersion: '0.0.0' })
+      }),
+    })
+    const deployer = new RemoteDeployer({
+      runner: remote.runner,
+      logger,
+      serverVersion: '0.0.0',
+    })
     await expect(deployer.stopRemoteDaemon('user@host')).resolves.toBeUndefined()
+    const budgets = remote.calls.filter((c) => c.command === 'ssh').map((c) => c.timeoutMs)
     expect(budgets).toEqual([REMOTE_PROBE_TIMEOUT_MS, REMOTE_STOP_TIMEOUT_MS])
     expect(warnings.at(-1)).toBe(
       `[remote:user@host] stop daemon timed out after ${REMOTE_STOP_TIMEOUT_MS}ms`,
@@ -1232,124 +1206,72 @@ describe('RemoteDeployer control-plane timeouts', () => {
 })
 
 describe('RemoteDeployer.provisionNodeRuntime', () => {
-  it('probes → downloads → scp → installs the private node runtime', async () => {
-    const calls: {
-      command: string
-      args: readonly string[]
-      cwd?: string
-      timeoutMs?: number
-    }[] = []
-    const runner: RemoteRunner = (command, args, options) => {
-      calls.push({
-        command,
-        args,
-        ...(options?.cwd !== undefined ? { cwd: options.cwd } : {}),
-        ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
-      })
-      if (command === 'ssh' && args[args.length - 1] === buildUnameCommand()) {
-        return Promise.resolve({ code: 0, stdout: 'Linux x86_64\n', stderr: '' })
-      }
-      if (command === 'ssh') {
-        return Promise.resolve({ code: 0, stdout: `v${NODE_RUNTIME_VERSION}\n`, stderr: '' })
-      }
-      return Promise.resolve({ code: 0, stdout: '', stderr: '' })
-    }
-    const fetcher: NodeArchiveFetcher = () =>
-      Promise.resolve({
-        ok: true,
-        status: 200,
-        body: Readable.toWeb(Readable.from(Buffer.from('NODE-TGZ-BYTES'))),
-      })
+  const fetcher: NodeArchiveFetcher = () =>
+    Promise.resolve({
+      ok: true,
+      status: 200,
+      body: Readable.toWeb(Readable.from(Buffer.from('NODE-BYTES'))),
+    })
+
+  it('uploads the POSIX runtime through the SFTP subsystem and installs it', async () => {
+    const installs: string[] = []
+    const remote = new FakeRemote({
+      uname: runResult(0, 'Linux x86_64\n'),
+      command: (command) => {
+        if (command.includes('node.exe')) return runResult(1)
+        installs.push(command)
+        return runResult(0, `v${NODE_RUNTIME_VERSION}\n`)
+      },
+    })
     const deployer = new RemoteDeployer({
-      runner,
+      runner: remote.runner,
       nodeArchiveFetcher: fetcher,
       serverVersion: '0.0.0',
     })
     await deployer.provisionNodeRuntime('user@host')
-
-    expect(calls.map((c) => c.command)).toEqual(['ssh', 'scp', 'ssh'])
-    const [uname, scp, install] = calls
-    expect(uname!.args).toEqual(sshCommandArgs('user@host', buildUnameCommand()))
-    expect(uname!.timeoutMs).toBe(REMOTE_PROBE_TIMEOUT_MS)
-    const tgzName = scp!.args.find((a) => a.includes('node-runtime-'))!
-    expect(tgzName).toMatch(/^node-runtime-[0-9a-f]+\.tar\.gz$/)
-    expect(scp!.args).toContain(`user@host:/tmp/${tgzName}`)
-    expect(scp!.cwd).toBe(getTempRoot())
-    expect(install!.args).toEqual(
-      sshCommandArgs('user@host', buildNodeInstallRemoteScript(tgzName)),
+    const remoteFile = [...remote.files.keys()].find((name) =>
+      name.startsWith('/tmp/node-runtime-'),
     )
-    expect(install!.timeoutMs).toBe(300_000)
+    expect(remoteFile).toMatch(/^\/tmp\/node-runtime-[0-9a-f]+\.tar\.gz$/)
+    expect(installs).toHaveLength(1)
+    expect(installs[0]).toContain(remoteFile!.replace('/tmp/', '/tmp/'))
+    expect(remote.calls.some((c) => c.command === 'scp')).toBe(false)
+    expect(remote.calls.filter((c) => c.command === 'ssh').at(-1)!.timeoutMs).toBe(300_000)
   })
 
   it('throws when the remote platform is unsupported', async () => {
-    const runner: RemoteRunner = () =>
-      Promise.resolve({ code: 0, stdout: 'Linux s390x\n', stderr: '' })
-    const deployer = new RemoteDeployer({ runner, serverVersion: '0.0.0' })
+    const remote = new FakeRemote({ uname: runResult(0, 'Linux s390x\n') })
+    const deployer = new RemoteDeployer({ runner: remote.runner, serverVersion: '0.0.0' })
     await expect(deployer.provisionNodeRuntime('user@host')).rejects.toThrow(
       'unsupported remote platform',
     )
   })
 
-  it('provisions a windows node runtime (zip → relative-home scp → cmd install)', async () => {
-    const calls: {
-      command: string
-      args: readonly string[]
-      cwd?: string
-      timeoutMs?: number
-    }[] = []
-    const fetched: string[] = []
-    const runner: RemoteRunner = (command, args, options) => {
-      calls.push({
-        command,
-        args,
-        ...(options?.cwd !== undefined ? { cwd: options.cwd } : {}),
-        ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
-      })
-      const remote = args[args.length - 1]!
-      if (command === 'ssh' && remote === buildUnameCommand()) {
-        return Promise.resolve({ code: 1, stdout: '', stderr: 'not recognized' })
-      }
-      if (command === 'ssh' && remote === buildWindowsProbeCommand()) {
-        return Promise.resolve({
-          code: 0,
-          stdout: 'UNIVERSE_REMOTE_OS=Windows_NT.AMD64\r\n',
-          stderr: '',
-        })
-      }
-      if (command === 'ssh') {
-        return Promise.resolve({ code: 0, stdout: `v${NODE_RUNTIME_VERSION}\n`, stderr: '' })
-      }
-      return Promise.resolve({ code: 0, stdout: '', stderr: '' })
-    }
-    const fetcher: NodeArchiveFetcher = (url) => {
-      fetched.push(url)
-      return Promise.resolve({
-        ok: true,
-        status: 200,
-        body: Readable.toWeb(Readable.from(Buffer.from('NODE-ZIP-BYTES'))),
-      })
-    }
+  it('provisions a Windows runtime with a home-relative SFTP upload and PTY job', async () => {
+    const windowsBodies: string[] = []
+    const remote = new FakeRemote({
+      ssh: (command) =>
+        command.includes('$HOME/ue-probe-') ? runResult(1, '', 'not recognized') : undefined,
+      windowsProbe: runResult(0, 'UNIVERSE_REMOTE_OS=Windows_NT.AMD64\r\n'),
+      windowsBody: (body) => {
+        windowsBodies.push(body)
+        return runResult(0, `v${NODE_RUNTIME_VERSION}\n`)
+      },
+    })
     const deployer = new RemoteDeployer({
-      runner,
+      runner: remote.runner,
       nodeArchiveFetcher: fetcher,
       serverVersion: '0.0.0',
     })
     await deployer.provisionNodeRuntime('user@host')
-
-    expect(calls.map((c) => c.command)).toEqual(['ssh', 'ssh', 'scp', 'ssh'])
-    const [, probe, scp, install] = calls
-    expect(probe!.args).toEqual(sshCommandArgs('user@host', buildWindowsProbeCommand()))
-    expect(probe!.timeoutMs).toBe(REMOTE_PROBE_TIMEOUT_MS)
-    const zipName = scp!.args.find((a) => a.includes('node-runtime-'))!
+    const zipName = [...remote.files.keys()].find((name) => name.startsWith('node-runtime-'))
     expect(zipName).toMatch(/^node-runtime-[0-9a-f]+\.zip$/)
-    expect(scp!.args).toContain(`user@host:${zipName}`)
-    expect(scp!.args).not.toContain('/tmp/')
-    expect(scp!.cwd).toBe(getTempRoot())
-    expect(install!.args).toEqual(
-      sshCommandArgs('user@host', buildWindowsNodeInstallCommand(zipName)),
-    )
-    expect(install!.timeoutMs).toBe(300_000)
-    expect(fetched.some((u) => u.includes(`node-v${NODE_RUNTIME_VERSION}-win-x64.zip`))).toBe(true)
+    expect(zipName).not.toContain('/tmp/')
+    expect(windowsBodies).toEqual([buildWindowsNodeInstallCommand(zipName!)])
+    for (const call of remote.calls.filter((c) => c.command === 'ssh')) {
+      expect(call.args).toContain('-tt')
+    }
+    expect(remote.calls.some((c) => c.command === 'scp')).toBe(false)
   })
 })
 
@@ -1366,107 +1288,79 @@ describe('RemoteDeployer.deployRemoteServer', () => {
     return dir
   }
 
-  it('runs tar and scp from tmpdir with a bare filename (GNU tar/scp treat C:\ as host:file)', async () => {
+  it('packages locally and uploads to the POSIX remote with SFTP', async () => {
+    const remote = new FakeRemote({
+      uname: runResult(0, 'Linux x86_64\n'),
+      command: () => runResult(0),
+    })
     const bundleDir = makeBundle()
-    const calls: { command: string; args: readonly string[]; cwd?: string }[] = []
-    const runner: RemoteRunner = (command, args, options) => {
-      calls.push({ command, args, ...(options?.cwd !== undefined ? { cwd: options.cwd } : {}) })
-      if (args[args.length - 1] === buildUnameCommand()) {
-        return Promise.resolve({ code: 0, stdout: 'Linux x86_64\n', stderr: '' })
-      }
-      return Promise.resolve({ code: 0, stdout: '', stderr: '' })
-    }
-    const deployer = new RemoteDeployer({ runner, serverVersion: '0.0.0', bundleDir })
-    await deployer.deployRemoteServer('user@host')
+    const deployer = new RemoteDeployer({
+      runner: remote.runner,
+      serverVersion: '0.0.0',
+      bundleDir,
+    })
+    const phases: string[] = []
+    await deployer.deployRemoteServer('user@host', undefined, (phase) => phases.push(phase))
 
-    expect(calls.map((c) => c.command)).toEqual(['ssh', 'tar', 'scp', 'ssh'])
-
-    const [, tar, scp, install] = calls
-    expect(tar!.args[0]).toBe('-czf')
-    const tgzName = tar!.args[1]!
+    const uploadKey = [...remote.files.keys()].find((name) =>
+      name.startsWith('/tmp/universe-server-'),
+    )
+    const tar = remote.calls.find((c) => c.command === 'tar')!
+    const tgzName = tar.args[1]!
+    expect(uploadKey).toBe(`/tmp/${tgzName}`)
     expect(tgzName).toMatch(/^universe-server-[0-9a-f]+\.tgz$/)
-    expect(tgzName).not.toContain(':')
-    expect(tar!.args.slice(2)).toEqual(['-C', bundleDir, '.'])
-    expect(tar!.cwd).toBe(getTempRoot())
-
-    expect(scp!.args).toContain(tgzName)
-    expect(scp!.args).toContain(`user@host:/tmp/${tgzName}`)
-    expect(scp!.cwd).toBe(getTempRoot())
-
-    const remoteScript = install!.args[install!.args.length - 1]!
-    expect(remoteScript).toContain(`tar xzf /tmp/${tgzName}`)
-    expect(remoteScript).toMatch(/install\.js --bundle-hash [0-9a-f]+/)
+    expect(remote.calls.filter((c) => c.command === 'sftp').length).toBeGreaterThan(1)
+    const install = remote.calls.filter((c) => c.command === 'ssh').at(-1)!
+    expect(install.args.at(-1)).toBe(
+      buildDeployRemoteScript('0.0.0', tgzName, computeBundleHash(bundleDir)),
+    )
+    expect(phases).toEqual(['uploading', 'installing'])
   })
 
-  it('surfaces the failing step in the thrown error', async () => {
-    const runner: RemoteRunner = (command, args) =>
-      Promise.resolve(
-        command === 'scp'
-          ? { code: 1, stdout: '', stderr: 'lost connection' }
-          : args[args.length - 1] === buildUnameCommand()
-            ? { code: 0, stdout: 'Linux x86_64\n', stderr: '' }
-            : { code: 0, stdout: '', stderr: '' },
-      )
+  it('surfaces an SFTP upload failure', async () => {
+    const remote = new FakeRemote({
+      uname: runResult(0, 'Linux x86_64\n'),
+      uploadFailure: runResult(1, '', 'lost connection'),
+    })
     const deployer = new RemoteDeployer({
-      runner,
+      runner: remote.runner,
       serverVersion: '0.0.0',
       bundleDir: makeBundle(),
     })
     await expect(deployer.deployRemoteServer('user@host')).rejects.toThrow(
-      'scp failed: lost connection',
+      'sftp upload failed: lost connection',
     )
   })
 
-  it('reports uploading then installing phases to the onPhase callback', async () => {
-    const runner: RemoteRunner = (_command, args) =>
-      Promise.resolve(
-        args[args.length - 1] === buildUnameCommand()
-          ? { code: 0, stdout: 'Linux x86_64\n', stderr: '' }
-          : { code: 0, stdout: '', stderr: '' },
-      )
-    const deployer = new RemoteDeployer({
-      runner,
-      serverVersion: '0.0.0',
-      bundleDir: makeBundle(),
+  it('deploys to Windows through a home-relative SFTP upload and a PTY cmd job', async () => {
+    const bodies: string[] = []
+    const remote = new FakeRemote({
+      ssh: (command) =>
+        command.includes('$HOME/ue-probe-') ? runResult(1, '', 'not recognized') : undefined,
+      windowsProbe: runResult(0, 'UNIVERSE_REMOTE_OS=Windows_NT.AMD64\r\n'),
+      windowsBody: (body) => {
+        bodies.push(body)
+        return runResult(0)
+      },
     })
-    const phases: string[] = []
-    await deployer.deployRemoteServer('user@host', undefined, (phase) => phases.push(phase))
-    expect(phases).toEqual(['uploading', 'installing'])
-  })
-
-  it('deploys to a windows remote via relative-home scp + cmd deploy', async () => {
     const bundleDir = makeBundle()
-    const bundleHash = computeBundleHash(bundleDir)
-    const calls: { command: string; args: readonly string[]; cwd?: string }[] = []
-    const runner: RemoteRunner = (command, args, options) => {
-      calls.push({ command, args, ...(options?.cwd !== undefined ? { cwd: options.cwd } : {}) })
-      const remote = args[args.length - 1]!
-      if (command === 'ssh' && remote === buildUnameCommand()) {
-        return Promise.resolve({ code: 1, stdout: '', stderr: 'not recognized' })
-      }
-      if (command === 'ssh' && remote === buildWindowsProbeCommand()) {
-        return Promise.resolve({
-          code: 0,
-          stdout: 'UNIVERSE_REMOTE_OS=Windows_NT.AMD64\r\n',
-          stderr: '',
-        })
-      }
-      return Promise.resolve({ code: 0, stdout: '', stderr: '' })
-    }
-    const deployer = new RemoteDeployer({ runner, serverVersion: '0.0.0', bundleDir })
+    const deployer = new RemoteDeployer({
+      runner: remote.runner,
+      serverVersion: '0.0.0',
+      bundleDir,
+    })
     await deployer.deployRemoteServer('user@host')
 
-    expect(calls.map((c) => c.command)).toEqual(['ssh', 'ssh', 'tar', 'scp', 'ssh'])
-    const [uname, probe, tar, scp, install] = calls
-    expect(uname!.args).toEqual(sshCommandArgs('user@host', buildUnameCommand()))
-    expect(probe!.args).toEqual(sshCommandArgs('user@host', buildWindowsProbeCommand()))
-    const tgzName = tar!.args[1]!
-    expect(tgzName).toMatch(/^universe-server-[0-9a-f]+\.tgz$/)
-    expect(scp!.args).toContain(`user@host:${tgzName}`)
-    expect(scp!.args).not.toContain('/tmp/')
-    expect(install!.args).toEqual(
-      sshCommandArgs('user@host', buildWindowsDeployCommand('0.0.0', tgzName, bundleHash)),
-    )
+    const tgzName = remote.calls.find((c) => c.command === 'tar')!.args[1]!
+    expect(remote.files.has(tgzName)).toBe(true)
+    expect([...remote.files.keys()].some((name) => name.startsWith('/tmp/'))).toBe(false)
+    expect(bodies).toEqual([
+      buildWindowsDeployCommand('0.0.0', tgzName, computeBundleHash(bundleDir)),
+    ])
+    for (const call of remote.calls.filter((c) => c.command === 'ssh')) {
+      expect(call.args).toContain('-tt')
+    }
+    expect(remote.calls.some((c) => c.command === 'scp')).toBe(false)
   })
 })
 

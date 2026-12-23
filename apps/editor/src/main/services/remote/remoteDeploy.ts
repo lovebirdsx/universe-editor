@@ -2,23 +2,23 @@
  *  Copyright (c) Universe Editor Authors. All rights reserved.
  *  SSH orchestration for the remote server daemon. Every local spawn uses an argv
  *  array + shell:false (never the cmd.exe wrapper): the remote command is passed to
- *  ssh/scp as a single argument and interpreted by the remote shell. The daemon
- *  lives at `~/.universe-editor-server/<version>/` on the remote host; `~` is
- *  expanded remotely. All functions log liberally — this chain is the lifeline for
+ *  ssh as a single argument and interpreted by the remote shell. The daemon lives
+ *  at `~/.universe-editor-server/<version>/` on the remote host; `~` is expanded
+ *  remotely. All functions log liberally — this chain is the lifeline for
  *  WSL/real-machine debugging.
  *
- *  Windows remotes: the sshd default shell may be cmd.exe or PowerShell 5.1, so
- *  every Windows command is a single `cmd /d /s /c "<body>"` string whose body
- *  contains no double quotes, no `$` and no backticks (PowerShell would expand
- *  the latter two inside its double quotes). git-bash/MSYS as DefaultShell is
- *  rejected at probe time: its runtime rewrites `/d /s /c` argv entries into
- *  drive paths when spawning cmd.exe (vscode remote-ssh shares this limit).
- *  Every body starts with `cd /d %USERPROFILE%` — the session cwd is NOT
- *  reliably the home directory (Win32-OpenSSH starts admin users in System32) —
- *  and all paths stay relative to it under `.universe-editor-server` (never `~`,
- *  which cmd/powershell leave literal; never absolute, which would need quotes
- *  when the profile path has spaces). scp targets use bare filenames:
- *  sftp-server starts in the profile dir independent of the shell rule above.
+ *  Windows remotes: plain exec creates a console that Windows Terminal takes over,
+ *  so probes and control commands run in a PTY with their output/exit status
+ *  returned through SFTP (see remoteTransport.ts). The default shell may be
+ *  cmd.exe or PowerShell 5.1, so a Windows command body still contains no double
+ *  quotes, no `$` and no backticks (PowerShell would expand the latter two inside
+ *  its double quotes) and starts with `cd /d %USERPROFILE%`. git-bash/MSYS as
+ *  DefaultShell is rejected at probe time: its runtime rewrites `/d /s /c` argv
+ *  entries into drive paths when spawning cmd.exe (vscode remote-ssh shares this
+ *  limit). All paths stay relative to the profile under `.universe-editor-server`
+ *  (never `~`, which cmd/powershell leave literal; never absolute, which would
+ *  need quotes when the profile path has spaces). SFTP targets are bare filenames:
+ *  the subsystem starts in the profile dir independent of the shell rule above.
  *
  *  Control-plane ssh calls (probe/check/start/stop) always carry an explicit
  *  timeoutMs: a hung ssh to an unresponsive tunnel backend must surface as a
@@ -55,6 +55,11 @@ import {
   describeRunFailure,
   type RemoteFailureKind,
 } from './remoteFailure.js'
+import {
+  RemoteCommandTransport,
+  type HiddenRunResult,
+  type ProbeFileNames,
+} from './remoteTransport.js'
 
 const DATA_DIR = '~/.universe-editor-server'
 const DEFAULT_SERVER_VERSION = '0.0.0'
@@ -76,7 +81,7 @@ export const REMOTE_PROBE_TIMEOUT_MS = 30_000
 export const REMOTE_CHECK_TIMEOUT_MS = 30_000
 export const REMOTE_START_TIMEOUT_MS = 60_000
 export const REMOTE_STOP_TIMEOUT_MS = 30_000
-// Data-plane fallback (tar/scp and scripted installs); control-plane calls must
+// Data-plane fallback (tar/sftp and scripted installs); control-plane calls must
 // pass their own bounded timeoutMs.
 const LONG_COMMAND_TIMEOUT_MS = 600_000
 
@@ -91,7 +96,7 @@ export interface ParsedAuthority {
 }
 
 export function validateAuthority(authority: string): void {
-  // A leading `-` would be parsed by ssh/scp as an option even in an argv array.
+  // A leading `-` would be parsed by ssh/sftp as an option even in an argv array.
   if (!AUTHORITY_PATTERN.test(authority) || authority.startsWith('-')) {
     throw new Error(
       `invalid remote authority '${authority}'; expected user@host[:port] or host[:port]`,
@@ -139,11 +144,23 @@ export function sshBaseArgs(authority: string): string[] {
   ]
 }
 
-export function sshCommandArgs(authority: string, remoteCommand: string): string[] {
-  return [...sshBaseArgs(authority), remoteCommand]
+export function sshCommandArgs(
+  authority: string,
+  remoteCommand: string,
+  options?: { readonly pty?: boolean },
+): string[] {
+  const base = sshBaseArgs(authority)
+  const destinationIndex = base.length - 1
+  const destinationHost = base[destinationIndex]
+  return [
+    ...base.slice(0, destinationIndex),
+    ...(options?.pty ? ['-tt'] : []),
+    destinationHost ?? authority,
+    remoteCommand,
+  ]
 }
 
-export function scpArgs(authority: string, source: string, remoteTarget: string): string[] {
+export function sftpArgs(authority: string, batchFile: string): string[] {
   const { port } = parseAuthority(authority)
   return [
     '-o',
@@ -153,8 +170,9 @@ export function scpArgs(authority: string, source: string, remoteTarget: string)
     '-o',
     SSH_CONNECT_TIMEOUT_OPTION,
     ...(port !== undefined ? ['-P', String(port)] : []),
-    source,
-    remoteTarget,
+    '-b',
+    batchFile,
+    destination(authority),
   ]
 }
 
@@ -248,21 +266,21 @@ function windowsPathPrelude(): string {
 }
 
 export function buildWindowsCheckCommand(version: string): string {
-  return `cmd /d /s /c "${windowsPathPrelude()}(where node >nul 2>&1||exit /b ${NODE_MISSING_EXIT_CODE})&node ${WINDOWS_DATA_DIR}\\${version}\\bootstrap.js check"`
+  return `${windowsPathPrelude()}(where node >nul 2>&1||exit /b ${NODE_MISSING_EXIT_CODE})&node ${WINDOWS_DATA_DIR}\\${version}\\bootstrap.js check`
 }
 
 export function buildWindowsStartCommand(version: string): string {
-  return `cmd /d /s /c "${windowsPathPrelude()}node ${WINDOWS_DATA_DIR}\\${version}\\bootstrap.js start"`
+  return `${windowsPathPrelude()}node ${WINDOWS_DATA_DIR}\\${version}\\bootstrap.js start`
 }
 
 export function buildWindowsStopCommand(version: string): string {
-  return `cmd /d /s /c "${windowsPathPrelude()}node ${WINDOWS_DATA_DIR}\\${version}\\bootstrap.js stop"`
+  return `${windowsPathPrelude()}node ${WINDOWS_DATA_DIR}\\${version}\\bootstrap.js stop`
 }
 
 export function buildWindowsNodeInstallCommand(zipName: string): string {
   const tmp = `${WINDOWS_NODE_DIR}.tmp`
   const tar = '%SystemRoot%\\System32\\tar.exe'
-  return `cmd /d /s /c "cd /d %USERPROFILE%&(rmdir /s /q ${tmp} 2>nul)&(mkdir ${tmp} 2>nul)&${tar} -xf ${zipName} --strip-components=1 -C ${tmp}&&(rmdir /s /q ${WINDOWS_NODE_DIR} 2>nul)&move /y ${tmp} ${WINDOWS_NODE_DIR} >nul&&del ${zipName}&&${WINDOWS_NODE_DIR}\\node.exe --version"`
+  return `cd /d %USERPROFILE%&(rmdir /s /q ${tmp} 2>nul)&(mkdir ${tmp} 2>nul)&${tar} -xf ${zipName} --strip-components=1 -C ${tmp}&&(rmdir /s /q ${WINDOWS_NODE_DIR} 2>nul)&move /y ${tmp} ${WINDOWS_NODE_DIR} >nul&&del ${zipName}&&${WINDOWS_NODE_DIR}\\node.exe --version`
 }
 
 export function buildWindowsDeployCommand(
@@ -272,7 +290,7 @@ export function buildWindowsDeployCommand(
 ): string {
   const dir = `${WINDOWS_DATA_DIR}\\${version}`
   const tar = '%SystemRoot%\\System32\\tar.exe'
-  return `cmd /d /s /c "cd /d %USERPROFILE%&(rmdir /s /q ${dir} 2>nul)&mkdir ${dir}&&${tar} -xzf ${tgzName} -C ${dir}&&del ${tgzName}&&set PATH=%PATH%;%USERPROFILE%\\${WINDOWS_NODE_DIR}&node ${dir}\\install.js --bundle-hash ${bundleHash}"`
+  return `cd /d %USERPROFILE%&(rmdir /s /q ${dir} 2>nul)&mkdir ${dir}&&${tar} -xzf ${tgzName} -C ${dir}&&del ${tgzName}&&set PATH=%PATH%;%USERPROFILE%\\${WINDOWS_NODE_DIR}&node ${dir}\\install.js --bundle-hash ${bundleHash}`
 }
 
 // ------------------------- node runtime provisioning -------------------------
@@ -285,13 +303,25 @@ export function buildUnameCommand(): string {
   return 'uname -sm; (ldd --version 2>&1 || true) | head -n 1'
 }
 
+export function buildPosixProbeCommand(files: ProbeFileNames): string {
+  const target = (name: string): string => `"$HOME/${name}"`
+  return (
+    `{ ${buildUnameCommand()}; } > ${target(files.out)} 2> ${target(files.err)}; ` +
+    `printf '%s\\n' "$?" > ${target(files.rc)}`
+  )
+}
+
 /**
  * `%OS%`/`%PROCESSOR_ARCHITECTURE%` expand under cmd.exe (and via cmd.exe when
  * PowerShell is the sshd shell) but stay literal under a POSIX shell — run after
  * a failed uname probe to tell a Windows remote apart from a broken POSIX shell.
+ * The redirection keeps the answer off the terminal stream.
  */
-export function buildWindowsProbeCommand(): string {
-  return 'cmd /d /s /c "echo UNIVERSE_REMOTE_OS=%OS%.%PROCESSOR_ARCHITECTURE%"'
+export function buildWindowsProbeCommand(files: ProbeFileNames): string {
+  return (
+    'cmd /d /s /c "cd /d %USERPROFILE%&' +
+    `echo UNIVERSE_REMOTE_OS=%OS%.%PROCESSOR_ARCHITECTURE%>${files.out} 2>${files.err}"`
+  )
 }
 
 /** Map `uname -sm` + the first `ldd --version` line to a Node.js dist filename. */
@@ -651,7 +681,7 @@ export const defaultRemoteRunner: RemoteRunner = (command, args, options) =>
       [...args],
       {
         shell: false,
-        // ssh/scp/tar are console programs and the Electron main process owns no
+        // ssh/sftp/tar are console programs and the Electron main process owns no
         // console to hand down: without this Windows flashes a window per call.
         windowsHide: true,
         // A Windows remote's cmd.exe writes its console OEM code page (GBK on
@@ -882,12 +912,38 @@ export class RemoteDeployer {
     }
   }
 
+  private _createTransport(authority: string): RemoteCommandTransport {
+    return new RemoteCommandTransport({
+      run: this._runner,
+      sshArgs: (command) => sshCommandArgs(authority, command, { pty: true }),
+      sftpArgs: (batchFile) => sftpArgs(authority, batchFile),
+    })
+  }
+
+  private async _runWindowsCommand(
+    authority: string,
+    body: string,
+    timeoutMs: number,
+  ): Promise<HiddenRunResult> {
+    return this._createTransport(authority).runWindowsCommand(body, timeoutMs)
+  }
+
+  private _runForPlatform(
+    authority: string,
+    windows: boolean,
+    command: string,
+    timeoutMs: number,
+  ): Promise<RemoteRunResult> {
+    return windows
+      ? this._runWindowsCommand(authority, command, timeoutMs)
+      : this._runner('ssh', sshCommandArgs(authority, command), { timeoutMs })
+  }
+
   private async _ensurePlatform(authority: string): Promise<ResolvedRemotePlatform> {
     const cached = this._platformCache.get(authority)
     if (cached) return cached
-    const unameResult = await this._runner('ssh', sshCommandArgs(authority, buildUnameCommand()), {
-      timeoutMs: REMOTE_PROBE_TIMEOUT_MS,
-    })
+    const transport = this._createTransport(authority)
+    const unameResult = await transport.runProbe(buildPosixProbeCommand, REMOTE_PROBE_TIMEOUT_MS)
     // A timeout says nothing about the remote shell: falling through to the
     // windows probe over the same silent transport would just burn another budget.
     if (unameResult.timedOut) {
@@ -934,9 +990,7 @@ export class RemoteDeployer {
       this._platformCache.set(authority, resolved)
       return resolved
     }
-    const probe = await this._runner('ssh', sshCommandArgs(authority, buildWindowsProbeCommand()), {
-      timeoutMs: REMOTE_PROBE_TIMEOUT_MS,
-    })
+    const probe = await transport.runProbe(buildWindowsProbeCommand, REMOTE_PROBE_TIMEOUT_MS)
     if (probe.timedOut) {
       throw new RemoteControlTimeoutError(
         `SSH connection to '${authority}' failed: windows platform probe timed out after ` +
@@ -975,13 +1029,11 @@ export class RemoteDeployer {
 
   async checkRemoteServer(authority: string): Promise<RemoteCheckResult> {
     const platform = await this._ensurePlatform(authority)
-    const command =
-      platform.platform === 'windows'
-        ? buildWindowsCheckCommand(this._serverVersion)
-        : buildCheckCommand(this._serverVersion)
-    const result = await this._runner('ssh', sshCommandArgs(authority, command), {
-      timeoutMs: REMOTE_CHECK_TIMEOUT_MS,
-    })
+    const windows = platform.platform === 'windows'
+    const command = windows
+      ? buildWindowsCheckCommand(this._serverVersion)
+      : buildCheckCommand(this._serverVersion)
+    const result = await this._runForPlatform(authority, windows, command, REMOTE_CHECK_TIMEOUT_MS)
     return classifyCheckResult(result, 'ssh')
   }
 
@@ -989,13 +1041,11 @@ export class RemoteDeployer {
     const platform = await this._ensurePlatform(authority)
     const startedAt = Date.now()
     this._logger.info(`[remote:${authority}] starting remote daemon`)
-    const command =
-      platform.platform === 'windows'
-        ? buildWindowsStartCommand(this._serverVersion)
-        : buildStartCommand(this._serverVersion)
-    const result = await this._runner('ssh', sshCommandArgs(authority, command), {
-      timeoutMs: REMOTE_START_TIMEOUT_MS,
-    })
+    const windows = platform.platform === 'windows'
+    const command = windows
+      ? buildWindowsStartCommand(this._serverVersion)
+      : buildStartCommand(this._serverVersion)
+    const result = await this._runForPlatform(authority, windows, command, REMOTE_START_TIMEOUT_MS)
     const info = parseDaemonInfoLine(result.stdout)
     if (!info) {
       const reason = result.timedOut
@@ -1013,13 +1063,11 @@ export class RemoteDeployer {
   async stopRemoteDaemon(authority: string): Promise<void> {
     const platform = await this._ensurePlatform(authority)
     this._logger.info(`[remote:${authority}] stopping remote daemon`)
-    const command =
-      platform.platform === 'windows'
-        ? buildWindowsStopCommand(this._serverVersion)
-        : buildStopCommand(this._serverVersion)
-    const result = await this._runner('ssh', sshCommandArgs(authority, command), {
-      timeoutMs: REMOTE_STOP_TIMEOUT_MS,
-    })
+    const windows = platform.platform === 'windows'
+    const command = windows
+      ? buildWindowsStopCommand(this._serverVersion)
+      : buildStopCommand(this._serverVersion)
+    const result = await this._runForPlatform(authority, windows, command, REMOTE_STOP_TIMEOUT_MS)
     if (result.code !== 0) {
       const reason = result.timedOut
         ? `stop daemon timed out after ${result.timeoutMs}ms`
@@ -1046,9 +1094,9 @@ export class RemoteDeployer {
     log.info(`[remote:${authority}] deploying bundle ${bundleDir} as v${this._serverVersion}`)
     try {
       onPhase?.('uploading')
-      // GNU tar/scp treat a `C:\...` path as host:file (remote shell syntax) and
-      // which binary PATH resolves to varies per machine — run from the temp root
-      // with a bare filename so the local path never contains a colon.
+      // GNU tar treats a `C:\...` path as host:file syntax and which binary PATH
+      // resolves to varies per machine — run from the temp root with a bare
+      // filename so the local path never contains a colon.
       const tarStarted = Date.now()
       const tarResult = await this._runner('tar', ['-czf', tmpName, '-C', bundleDir, '.'], {
         cwd: getTempRoot(),
@@ -1059,27 +1107,30 @@ export class RemoteDeployer {
         )
       }
       log.info(`[remote:${authority}] bundle packaged in ${Date.now() - tarStarted}ms`)
-      const scpStarted = Date.now()
-      const scpResult = await this._runner(
-        'scp',
-        scpArgs(authority, tmpName, `${destination(authority)}:${remoteTgz}`),
-        { cwd: getTempRoot() },
+      const uploadStarted = Date.now()
+      const uploadResult = await this._createTransport(authority).uploadFile(
+        localTgz,
+        remoteTgz,
+        LONG_COMMAND_TIMEOUT_MS,
       )
-      if (scpResult.code !== 0) {
+      if (uploadResult.code !== 0) {
         throw new Error(
-          `scp failed: ${scpResult.stderr.trim() || scpResult.spawnError || `exit ${scpResult.code}`}`,
+          `sftp upload failed: ${uploadResult.stderr.trim() || uploadResult.spawnError || `exit ${uploadResult.code}`}`,
         )
       }
-      log.info(`[remote:${authority}] bundle uploaded in ${Date.now() - scpStarted}ms`)
+      log.info(`[remote:${authority}] bundle uploaded in ${Date.now() - uploadStarted}ms`)
       onPhase?.('installing')
       const installStarted = Date.now()
-      const installCommand =
-        platform.platform === 'windows'
-          ? buildWindowsDeployCommand(this._serverVersion, tmpName, bundleHash)
-          : buildDeployRemoteScript(this._serverVersion, tmpName, bundleHash)
-      const installResult = await this._runner('ssh', sshCommandArgs(authority, installCommand), {
-        timeoutMs: 1_800_000,
-      })
+      const windows = platform.platform === 'windows'
+      const installCommand = windows
+        ? buildWindowsDeployCommand(this._serverVersion, tmpName, bundleHash)
+        : buildDeployRemoteScript(this._serverVersion, tmpName, bundleHash)
+      const installResult = await this._runForPlatform(
+        authority,
+        windows,
+        installCommand,
+        1_800_000,
+      )
       if (installResult.code !== 0) {
         throw new Error(
           `remote install failed: ${installResult.stderr.trim() || installResult.spawnError || `exit ${installResult.code}`}`,
@@ -1123,18 +1174,18 @@ export class RemoteDeployer {
     const remoteTgz = `/tmp/${tmpName}`
     try {
       await downloadNodeArchive(resolution.fileName, localTgz, log, this._nodeArchiveFetcher)
-      const scpStarted = Date.now()
-      const scpResult = await this._runner(
-        'scp',
-        scpArgs(authority, tmpName, `${destination(authority)}:${remoteTgz}`),
-        { cwd: getTempRoot() },
+      const uploadStarted = Date.now()
+      const uploadResult = await this._createTransport(authority).uploadFile(
+        localTgz,
+        remoteTgz,
+        LONG_COMMAND_TIMEOUT_MS,
       )
-      if (scpResult.code !== 0) {
+      if (uploadResult.code !== 0) {
         throw new Error(
-          `scp failed: ${scpResult.stderr.trim() || scpResult.spawnError || `exit ${scpResult.code}`}`,
+          `sftp upload failed: ${uploadResult.stderr.trim() || uploadResult.spawnError || `exit ${uploadResult.code}`}`,
         )
       }
-      log.info(`[remote:${authority}] node runtime uploaded in ${Date.now() - scpStarted}ms`)
+      log.info(`[remote:${authority}] node runtime uploaded in ${Date.now() - uploadStarted}ms`)
       const installStarted = Date.now()
       const installResult = await this._runner(
         'ssh',
@@ -1177,23 +1228,23 @@ export class RemoteDeployer {
     const localZip = join(getTempRoot(), tmpName)
     try {
       await downloadNodeArchive(resolution.fileName, localZip, log, this._nodeArchiveFetcher)
-      const scpStarted = Date.now()
-      const scpResult = await this._runner(
-        'scp',
-        scpArgs(authority, tmpName, `${destination(authority)}:${tmpName}`),
-        { cwd: getTempRoot() },
+      const uploadStarted = Date.now()
+      const uploadResult = await this._createTransport(authority).uploadFile(
+        localZip,
+        tmpName,
+        LONG_COMMAND_TIMEOUT_MS,
       )
-      if (scpResult.code !== 0) {
+      if (uploadResult.code !== 0) {
         throw new Error(
-          `scp failed: ${scpResult.stderr.trim() || scpResult.spawnError || `exit ${scpResult.code}`}`,
+          `sftp upload failed: ${uploadResult.stderr.trim() || uploadResult.spawnError || `exit ${uploadResult.code}`}`,
         )
       }
-      log.info(`[remote:${authority}] node runtime uploaded in ${Date.now() - scpStarted}ms`)
+      log.info(`[remote:${authority}] node runtime uploaded in ${Date.now() - uploadStarted}ms`)
       const installStarted = Date.now()
-      const installResult = await this._runner(
-        'ssh',
-        sshCommandArgs(authority, buildWindowsNodeInstallCommand(tmpName)),
-        { timeoutMs: 300_000 },
+      const installResult = await this._runWindowsCommand(
+        authority,
+        buildWindowsNodeInstallCommand(tmpName),
+        300_000,
       )
       if (installResult.code !== 0) {
         throw new Error(
