@@ -436,15 +436,25 @@ export function SettingsEditor({ input }: { input: IEditorInput }) {
         : undefined
       const otherOrigin =
         rawOther !== undefined && rawOther !== ConfigurationTarget.Default ? rawOther : undefined
+      const value = config.getValueForTarget(item.key, activeTarget)
+      const defaultValue = config.getValueForTarget(item.key, ConfigurationTarget.Default)
+      // Layers are ordered by ConfigurationTarget value; the layer below the
+      // viewed target is what a reset would fall through to.
+      const inheritedValue = config.getValueForTarget(
+        item.key,
+        (activeTarget - 1) as ConfigurationTarget,
+      )
+      const canResetToDefault = Object.is(inheritedValue, defaultValue)
       return (
         <SettingsRow
           key={flatItemKey(item)}
           configKey={item.key}
           schema={item.schema}
           groupTitle={groupTitles.get(item.groupId) ?? item.groupId}
-          value={config.getValueForTarget(item.key, activeTarget)}
-          defaultValue={config.getValueForTarget(item.key, ConfigurationTarget.Default)}
+          value={value}
+          defaultValue={defaultValue}
           origin={origin}
+          canResetToDefault={canResetToDefault}
           activeTarget={activeTarget}
           otherOrigin={otherOrigin}
           onUpdate={handleUpdate}

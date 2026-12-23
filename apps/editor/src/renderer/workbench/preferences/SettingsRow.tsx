@@ -33,6 +33,8 @@ export interface SettingsRowProps {
   readonly defaultValue: unknown
   /** Which layer owns the value in the viewed scope (undefined = default). */
   readonly origin: ConfigurationTarget | undefined
+  /** Whether deleting this layer's key would genuinely fall through to the default. */
+  readonly canResetToDefault: boolean
   /** The scope being viewed — the modified bar tracks ownership at this layer. */
   readonly activeTarget: ConfigurationTarget.User | ConfigurationTarget.Project
   /** Layer (≠ activeTarget) that also owns this key, for the override hint. */
@@ -57,6 +59,7 @@ export const SettingsRow = memo(function SettingsRow({
   value,
   defaultValue,
   origin,
+  canResetToDefault,
   activeTarget,
   otherOrigin,
   onUpdate,
@@ -98,6 +101,7 @@ export const SettingsRow = memo(function SettingsRow({
           schema={schema}
           value={displayValue}
           defaultValue={defaultValue}
+          canResetToDefault={canResetToDefault}
           onCommit={(v) => onUpdate(configKey, v)}
         />
       </div>

@@ -312,6 +312,45 @@ describe('SettingsEditor', () => {
     expect(container.querySelector('[data-testid="settings-count"]')?.textContent).toContain('1')
   })
 
+  it('writes the explicit default in Workspace when User overrides it', () => {
+    disposables.push(
+      ConfigurationRegistry.registerConfiguration({
+        id: 'workbench',
+        title: 'Workbench',
+        properties: {
+          'workbench.colorTheme': {
+            type: 'string',
+            default: 'Universe Dark',
+            enum: ['Universe Dark', 'Dark+'],
+          },
+        },
+      }),
+    )
+    const { container, config } = mount({ workspaceOpen: true })
+    act(() => {
+      config.update('workbench.colorTheme', 'Dark+', ConfigurationTarget.User)
+    })
+    fireEvent.click(container.querySelector('[data-testid="settings-scope-tab-workspace"]')!)
+
+    const trigger = () =>
+      container.querySelector(
+        '[data-key="workbench.colorTheme"] [data-testid="setting-control-workbench.colorTheme"] button',
+      )!
+    expect(trigger().textContent).toContain('Dark+')
+
+    fireEvent.click(trigger())
+    fireEvent.click(
+      Array.from(document.querySelectorAll('[role="option"]')).find(
+        (o) => o.textContent === 'Universe Dark (default)',
+      )!,
+    )
+
+    expect(config.getLayerSnapshot(ConfigurationTarget.Project)['workbench.colorTheme']).toBe(
+      'Universe Dark',
+    )
+    expect(trigger().textContent).toContain('Universe Dark')
+  })
+
   it('@modified shows only settings owned by the viewed layer', () => {
     registerSeedSchema()
     const { container, config } = mount()

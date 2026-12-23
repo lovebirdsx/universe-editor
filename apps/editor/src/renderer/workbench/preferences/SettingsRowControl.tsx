@@ -21,10 +21,23 @@ interface ControlProps {
    * product overrides.
    */
   defaultValue: unknown
+  /**
+   * Whether selecting the default may delete this layer's key: true only when
+   * the value inherited from lower layers is already the default. Otherwise a
+   * reset would leave a lower-scope override in effect, so the default must be
+   * written explicitly to override it.
+   */
+  canResetToDefault?: boolean
   onCommit: (value: unknown) => void
 }
 
-function EnumControl({ schema, value, defaultValue, onCommit }: ControlProps): JSX.Element {
+function EnumControl({
+  schema,
+  value,
+  defaultValue,
+  canResetToDefault = true,
+  onCommit,
+}: ControlProps): JSX.Element {
   const options = (schema.enum ?? []).map((opt) => {
     const str = String(opt)
     const label = schema.enumItemLabels?.[str] ?? str
@@ -39,22 +52,35 @@ function EnumControl({ schema, value, defaultValue, onCommit }: ControlProps): J
     <Select
       value={String(value ?? '')}
       options={options}
-      onChange={(v) => onCommit(v === String(defaultValue) ? undefined : v)}
+      onChange={(v) => onCommit(canResetToDefault && v === String(defaultValue) ? undefined : v)}
       aria-label={localize('settings.control.ariaLabel', 'Setting value')}
     />
   )
 }
 
-function BooleanControl({ value, defaultValue, onCommit }: ControlProps): JSX.Element {
+function BooleanControl({
+  value,
+  defaultValue,
+  canResetToDefault = true,
+  onCommit,
+}: ControlProps): JSX.Element {
   return (
     <Checkbox
       checked={Boolean(value)}
-      onChange={(checked) => onCommit(checked === defaultValue ? undefined : checked)}
+      onChange={(checked) =>
+        onCommit(canResetToDefault && checked === defaultValue ? undefined : checked)
+      }
     />
   )
 }
 
-function NumberControl({ value, schema, defaultValue, onCommit }: ControlProps): JSX.Element {
+function NumberControl({
+  value,
+  schema,
+  defaultValue,
+  canResetToDefault = true,
+  onCommit,
+}: ControlProps): JSX.Element {
   // Draft state so typing intermediates ('', '1.') never commit garbage; the
   // committed value flows back in as a normal render prop. An empty draft is
   // held until blur — committing the reset immediately would snap the field
@@ -75,16 +101,23 @@ function NumberControl({ value, schema, defaultValue, onCommit }: ControlProps):
         setDraft(raw)
         if (raw === '') return
         const n = Number(raw)
-        if (!Number.isNaN(n)) onCommit(n === defaultValue ? undefined : n)
+        if (!Number.isNaN(n)) {
+          onCommit(canResetToDefault && n === defaultValue ? undefined : n)
+        }
       }}
       onBlur={() => {
-        if (draft === '') onCommit(undefined)
+        if (draft === '') onCommit(canResetToDefault ? undefined : defaultValue)
       }}
     />
   )
 }
 
-function StringControl({ value, defaultValue, onCommit }: ControlProps): JSX.Element {
+function StringControl({
+  value,
+  defaultValue,
+  canResetToDefault = true,
+  onCommit,
+}: ControlProps): JSX.Element {
   const [draft, setDraft] = useState<string | undefined>(undefined)
   useEffect(() => {
     setDraft(undefined)
@@ -97,7 +130,7 @@ function StringControl({ value, defaultValue, onCommit }: ControlProps): JSX.Ele
       onChange={(e) => {
         const raw = e.target.value
         setDraft(raw)
-        onCommit(raw === String(defaultValue ?? '') ? undefined : raw)
+        onCommit(canResetToDefault && raw === String(defaultValue ?? '') ? undefined : raw)
       }}
     />
   )

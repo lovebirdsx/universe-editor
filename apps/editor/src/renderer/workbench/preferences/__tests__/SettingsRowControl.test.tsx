@@ -12,6 +12,7 @@ function mountControl(
   schema: Parameters<typeof SettingsRowControl>[0]['schema'],
   value: unknown,
   defaultValue: unknown = schema.default,
+  canResetToDefault = true,
 ) {
   const onCommit = vi.fn()
   const utils = render(
@@ -20,6 +21,7 @@ function mountControl(
       schema={schema}
       value={value}
       defaultValue={defaultValue}
+      canResetToDefault={canResetToDefault}
       onCommit={onCommit}
     />,
   )
@@ -73,6 +75,17 @@ describe('SettingsRowControl enum', () => {
       )!,
     )
     expect(onCommit).toHaveBeenLastCalledWith(undefined)
+  })
+
+  it('commits the explicit default instead of resetting when a lower scope overrides it', () => {
+    const { container, onCommit } = mountControl(schema, 'afterDelay', schema.default, false)
+    fireEvent.click(container.querySelector('button')!)
+    fireEvent.click(
+      Array.from(document.querySelectorAll('[role="option"]')).find(
+        (o) => o.textContent === 'off (default)',
+      )!,
+    )
+    expect(onCommit).toHaveBeenLastCalledWith('off')
   })
 })
 
@@ -184,6 +197,49 @@ describe('SettingsRowControl string', () => {
 // without touching schema.default. Reading schema.default here would both mislabel
 // the reset target and swallow "clear the field to disable" — the injected value
 // would silently come back.
+describe('SettingsRowControl with a lower-scope override', () => {
+  it('keeps an explicit boolean default instead of resetting', () => {
+    const onCommit = vi.fn()
+    const { container } = render(
+      <SettingsRowControl
+        configKey="test.key"
+        schema={{ type: 'boolean', default: true }}
+        value={false}
+        defaultValue={true}
+        canResetToDefault={false}
+        onCommit={onCommit}
+      />,
+    )
+    fireEvent.click(container.querySelector('input[type=checkbox]')!)
+    expect(onCommit).toHaveBeenLastCalledWith(true)
+  })
+
+  it('keeps an explicit numeric default instead of resetting', () => {
+    const schema = { type: 'number' as const, default: 14 }
+    const { container, onCommit } = mountControl(schema, 20, 14, false)
+    const input = container.querySelector('input[type=number]') as HTMLInputElement
+    fireEvent.change(input, { target: { value: '14' } })
+    expect(onCommit).toHaveBeenLastCalledWith(14)
+    fireEvent.change(input, { target: { value: '' } })
+    fireEvent.blur(input)
+    expect(onCommit).toHaveBeenLastCalledWith(14)
+  })
+
+  it('keeps an explicit string default, including an empty string over a default-less key', () => {
+    const withDefault = mountControl({ type: 'string', default: 'off' }, 'afterDelay', 'off', false)
+    fireEvent.change(withDefault.container.querySelector('input[type=text]')!, {
+      target: { value: 'off' },
+    })
+    expect(withDefault.onCommit).toHaveBeenLastCalledWith('off')
+
+    const withoutDefault = mountControl({ type: 'string' }, 'inherited', undefined, false)
+    fireEvent.change(withoutDefault.container.querySelector('input[type=text]')!, {
+      target: { value: '' },
+    })
+    expect(withoutDefault.onCommit).toHaveBeenLastCalledWith('')
+  })
+})
+
 describe('SettingsRowControl product-overridden default', () => {
   const schema = { type: 'string' as const, default: '' }
 
