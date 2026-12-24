@@ -20,18 +20,31 @@ const ICON_MIME_BY_EXT: Record<string, string> = {
 }
 
 /**
+ * Resolve `iconRelPath` against `location`. Returns `undefined` when the
+ * resolved path escapes `location`; callers must not read or stat it then.
+ */
+export function resolveExtensionIconFile(
+  location: string,
+  iconRelPath: string,
+): string | undefined {
+  const resolved = path.resolve(location, iconRelPath)
+  const root = path.resolve(location)
+  if (resolved !== root && !resolved.startsWith(root + path.sep)) return undefined
+  return resolved
+}
+
+/**
  * Read an extension's own icon (manifest `icon`, relative to `location`) as a
- * `data:` URL. Rejects path escapes (the resolved path must stay inside
- * `location`) and returns '' when the file is absent or unreadable.
+ * `data:` URL. Rejects path escapes and returns '' when the file is absent or
+ * unreadable.
  */
 export async function readExtensionIconDataUrl(
   location: string,
   iconRelPath: string,
 ): Promise<string> {
   try {
-    const resolved = path.resolve(location, iconRelPath)
-    const root = path.resolve(location)
-    if (resolved !== root && !resolved.startsWith(root + path.sep)) return ''
+    const resolved = resolveExtensionIconFile(location, iconRelPath)
+    if (resolved === undefined) return ''
     const bytes = await fs.readFile(resolved)
     const mime = ICON_MIME_BY_EXT[path.extname(resolved).toLowerCase()] ?? 'image/png'
     return `data:${mime};base64,${bytes.toString('base64')}`

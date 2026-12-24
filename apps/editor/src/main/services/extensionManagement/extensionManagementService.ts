@@ -35,11 +35,13 @@ import { pickCompatibleVersion, type IGalleryExtension } from '@universe-editor/
 import {
   installVsix,
   listInstalledExtensions,
+  manifestSourceFiles,
   readEnablement,
   readExtensionIconDataUrl,
   readInstalledRecords,
   readManifestJson,
   reconcileInstalledRecords,
+  resolveExtensionIconFile,
   sweepObsolete,
   uninstallExtension,
   writeEnablement,
@@ -64,6 +66,40 @@ import { BUILTIN_MARKETPLACE_SIGNING_KEYS } from './marketplaceSigningKeys.js'
 
 /** Chunk size for streaming a VSIX to the remote host (≤ 1 MiB tunnel attachment). */
 const REMOTE_UPLOAD_CHUNK_SIZE = 1024 * 1024
+
+/** Local icon plus the on-disk fingerprint it was read from (missing files included). */
+interface ILocalIconCacheEntry {
+  location: string
+  /** Absolute icon path, or '' when the manifest declares none (or an invalid one). */
+  iconFile: string
+  locale: string
+  stamp: string
+  dataUrl: string
+}
+
+interface ILocalIconResolution {
+  dataUrl: string
+  cache?: {
+    location: string
+    iconFile: string
+    stamp: string
+    iconPresent: boolean
+  }
+}
+
+/**
+ * `mtimeMs:size` fingerprint; `'missing'` for absent files, `undefined` when
+ * the state can't be determined (callers must not trust/store the cache then).
+ */
+async function statStamp(file: string): Promise<string | undefined> {
+  try {
+    const stat = await fs.stat(file)
+    return `${stat.mtimeMs}:${stat.size}`
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code
+    return code === 'ENOENT' || code === 'ENOTDIR' ? 'missing' : undefined
+  }
+}
 
 /** Resolves the user extensions directory. Injectable for tests. */
 export type UserExtensionsDirResolver = () => string
@@ -115,8 +151,8 @@ export class ExtensionManagementMainService
   /** Serializes install/uninstall so concurrent writes can't corrupt extensions.json. */
   private _queue: Promise<unknown> = Promise.resolve()
 
-  /** identifier → local icon data URL ('' when none); invalidated on install/uninstall. */
-  private readonly _localIconCache = new Map<string, string>()
+  /** identifier → local icon + disk stamp ('' when none); validated on each read. */
+  private readonly _localIconCache = new Map<string, ILocalIconCacheEntry>()
 
   /** >0 while a batched update is running; change events are coalesced until it returns to 0. */
   private _batchDepth = 0
@@ -157,7 +193,7 @@ export class ExtensionManagementMainService
     return run
   }
 
-  /** Icon cache is keyed by identifier but folders change on install; drop it + notify. */
+  /** Drop cached icons eagerly on managed changes; external edits self-invalidate via stamps. */
   private _notifyChanged(): void {
     this._localIconCache.clear()
     // Inside a batch the event is deferred so the whole batch restarts the host once.
@@ -558,23 +594,71 @@ export class ExtensionManagementMainService
     if (authority !== undefined) {
       return this._callRemote(authority, (s) => s.getIcon(identifier))
     }
+    const locale = getCurrentLocale()
     const cached = this._localIconCache.get(identifier)
-    if (cached !== undefined) return cached
-    const dataUrl = await this._readLocalIcon(identifier)
-    this._localIconCache.set(identifier, dataUrl)
-    return dataUrl
+    if (cached && cached.locale === locale) {
+      const current = await this._stampIconFiles(cached.location, cached.iconFile, locale)
+      if (current !== undefined && current.stamp === cached.stamp) return cached.dataUrl
+    }
+    const icon = await this._readLocalIcon(identifier, locale)
+    // A declared icon that exists but failed to read is transient — don't cache '' for it.
+    if (icon.cache && (icon.dataUrl !== '' || !icon.cache.iconPresent)) {
+      this._localIconCache.set(identifier, {
+        location: icon.cache.location,
+        iconFile: icon.cache.iconFile,
+        locale,
+        stamp: icon.cache.stamp,
+        dataUrl: icon.dataUrl,
+      })
+    } else {
+      this._localIconCache.delete(identifier)
+    }
+    return icon.dataUrl
   }
 
-  private async _readLocalIcon(identifier: string): Promise<string> {
+  private async _readLocalIcon(identifier: string, locale: string): Promise<ILocalIconResolution> {
     const all = [
       ...(await this.getInstalled()),
       ...(await this.listBuiltinExtensions()),
       ...(await this.listDevExtensions()),
     ]
     const local = all.find((e) => e.identifier === identifier)
-    const iconPath = local?.manifest.icon
-    if (!local || !iconPath) return ''
-    return readExtensionIconDataUrl(local.location, iconPath)
+    if (!local) return { dataUrl: '' }
+    const iconPath = local.manifest.icon
+    const iconFile =
+      iconPath !== undefined ? (resolveExtensionIconFile(local.location, iconPath) ?? '') : ''
+    // Stamp before reading so a rewrite mid-read can at worst force one extra refresh.
+    const current = await this._stampIconFiles(local.location, iconFile, locale)
+    const dataUrl =
+      iconPath !== undefined ? await readExtensionIconDataUrl(local.location, iconPath) : ''
+    return current !== undefined
+      ? { dataUrl, cache: { location: local.location, iconFile, ...current } }
+      : { dataUrl }
+  }
+
+  /**
+   * Fingerprint the manifest, its NLS bundles and the icon file. Absent files
+   * contribute `'missing'` so a later appearance changes the stamp.
+   */
+  private async _stampIconFiles(
+    location: string,
+    iconFile: string,
+    locale: string,
+  ): Promise<{ stamp: string; iconPresent: boolean } | undefined> {
+    const stamps: string[] = []
+    for (const file of manifestSourceFiles(location, locale)) {
+      const stamp = await statStamp(file)
+      if (stamp === undefined) return undefined
+      stamps.push(stamp)
+    }
+    let iconPresent = false
+    if (iconFile !== '') {
+      const iconStamp = await statStamp(iconFile)
+      if (iconStamp === undefined) return undefined
+      stamps.push(iconStamp)
+      iconPresent = iconStamp !== 'missing'
+    }
+    return { stamp: stamps.join('|'), iconPresent }
   }
 
   setEnablement(identifier: string, enabled: boolean, authority?: string): Promise<void> {

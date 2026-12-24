@@ -1,5 +1,5 @@
 import { describe, expect, it, beforeEach, afterEach } from 'vitest'
-import { writeFile, mkdir, stat, readFile, readdir } from 'node:fs/promises'
+import { writeFile, mkdir, stat, readFile, readdir, utimes } from 'node:fs/promises'
 import { generateKeyPairSync, sign } from 'node:crypto'
 import * as path from 'node:path'
 import AdmZip from 'adm-zip'
@@ -87,6 +87,10 @@ function versionOf(ext: Record<string, unknown>): IGalleryExtensionVersion[] {
     } as IGalleryExtensionVersion,
   ]
 }
+
+const ICON_A = Buffer.from('icon-a')
+const ICON_B = Buffer.from('icon-b')
+const iconDataUrl = (bytes: Buffer): string => `data:image/png;base64,${bytes.toString('base64')}`
 
 describe('ExtensionManagementMainService', () => {
   let root: string
@@ -739,6 +743,119 @@ describe('ExtensionManagementMainService — enablement, quarantine, updates', (
     )
     const url = await svc2.getLocalIcon('acme.iterating')
     expect(url.startsWith('data:image/png;base64,')).toBe(true)
+    svc2.dispose()
+  })
+
+  it('picks up an icon added to an installed extension outside the service', async () => {
+    const svc = new ExtensionManagementMainService(
+      () => extDir,
+      HOST_API,
+      undefined,
+      undefined,
+      () => path.join(root, 'nonexistent'),
+    )
+    const vsix = await makeVsix(root, 'no-icon.vsix', manifest())
+    await svc.installVSIX(vsix)
+    const installedDir = path.join(extDir, 'acme.sample-1.0.0')
+    expect(await svc.getLocalIcon('acme.sample')).toBe('')
+
+    await writeFile(
+      path.join(installedDir, 'package.json'),
+      JSON.stringify(manifest({ icon: 'icon.png' })),
+    )
+    await writeFile(path.join(installedDir, 'icon.png'), ICON_A)
+    expect(await svc.getLocalIcon('acme.sample')).toBe(iconDataUrl(ICON_A))
+    svc.dispose()
+  })
+
+  it('refreshes a cached icon when its file is replaced on disk', async () => {
+    const svc = new ExtensionManagementMainService(
+      () => extDir,
+      HOST_API,
+      undefined,
+      undefined,
+      () => path.join(root, 'nonexistent'),
+    )
+    const vsix = await makeVsix(root, 'icon.vsix', manifest({ icon: 'icon.png' }))
+    await svc.installVSIX(vsix)
+    const iconFile = path.join(extDir, 'acme.sample-1.0.0', 'icon.png')
+    const first = new Date(1_700_000_000_000)
+    const second = new Date(1_700_000_100_000)
+
+    await writeFile(iconFile, ICON_A)
+    await utimes(iconFile, first, first)
+    expect(await svc.getLocalIcon('acme.sample')).toBe(iconDataUrl(ICON_A))
+
+    await writeFile(iconFile, ICON_B)
+    await utimes(iconFile, second, second)
+    expect(await svc.getLocalIcon('acme.sample')).toBe(iconDataUrl(ICON_B))
+    svc.dispose()
+  })
+
+  it('picks up an icon file that appears after an empty cached result', async () => {
+    const svc = new ExtensionManagementMainService(
+      () => extDir,
+      HOST_API,
+      undefined,
+      undefined,
+      () => path.join(root, 'nonexistent'),
+    )
+    const vsix = await makeVsix(root, 'missing-icon.vsix', manifest({ icon: 'icon.png' }))
+    await svc.installVSIX(vsix)
+    const iconFile = path.join(extDir, 'acme.sample-1.0.0', 'icon.png')
+
+    expect(await svc.getLocalIcon('acme.sample')).toBe('')
+    await writeFile(iconFile, ICON_A)
+    expect(await svc.getLocalIcon('acme.sample')).toBe(iconDataUrl(ICON_A))
+    svc.dispose()
+  })
+
+  it('refreshes a cached icon when its NLS mapping changes', async () => {
+    const svc = new ExtensionManagementMainService(
+      () => extDir,
+      HOST_API,
+      undefined,
+      undefined,
+      () => path.join(root, 'nonexistent'),
+    )
+    const vsix = await makeVsix(root, 'nls.vsix', manifest({ icon: '%iconFile%' }))
+    await svc.installVSIX(vsix)
+    const installedDir = path.join(extDir, 'acme.sample-1.0.0')
+    await writeFile(path.join(installedDir, 'icon-a.png'), ICON_A)
+    await writeFile(path.join(installedDir, 'icon-b.png'), ICON_B)
+    const nlsFile = path.join(installedDir, 'package.nls.json')
+    const first = new Date(1_700_000_000_000)
+    const second = new Date(1_700_000_100_000)
+
+    await writeFile(nlsFile, JSON.stringify({ iconFile: 'icon-a.png' }))
+    await utimes(nlsFile, first, first)
+    expect(await svc.getLocalIcon('acme.sample')).toBe(iconDataUrl(ICON_A))
+
+    await writeFile(nlsFile, JSON.stringify({ iconFile: 'icon-b.png' }))
+    await utimes(nlsFile, second, second)
+    expect(await svc.getLocalIcon('acme.sample')).toBe(iconDataUrl(ICON_B))
+    svc.dispose()
+  })
+
+  it('does not cache a missing extension id', async () => {
+    const devRoot = path.join(root, 'late-dev')
+    const svc2 = new ExtensionManagementMainService(
+      () => extDir,
+      HOST_API,
+      undefined,
+      undefined,
+      () => path.join(root, 'nonexistent'),
+      () => [devRoot],
+    )
+
+    expect(await svc2.getLocalIcon('acme.late')).toBe('')
+    await mkdir(devRoot, { recursive: true })
+    await writeFile(
+      path.join(devRoot, 'package.json'),
+      JSON.stringify(manifest({ name: 'late', icon: 'icon.png' })),
+    )
+    await writeFile(path.join(devRoot, 'icon.png'), ICON_A)
+    expect(await svc2.getLocalIcon('acme.late')).toBe(iconDataUrl(ICON_A))
     svc2.dispose()
   })
 

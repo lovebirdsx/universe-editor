@@ -25,16 +25,31 @@ async function readNlsBundle(filePath: string): Promise<NlsBundle | undefined> {
   return undefined
 }
 
+/**
+ * Files read by {@link readManifestJson} for a locale: `package.json` plus the
+ * default and per-locale NLS bundles. Absent files stay in the list so callers
+ * can fingerprint the full dependency set.
+ */
+export function manifestSourceFiles(extensionPath: string, locale?: string): string[] {
+  const files = [
+    path.join(extensionPath, 'package.json'),
+    path.join(extensionPath, 'package.nls.json'),
+  ]
+  const normalized = locale?.toLowerCase()
+  if (normalized && normalized !== 'en' && normalized !== 'en-us') {
+    files.push(path.join(extensionPath, `package.nls.${normalized}.json`))
+  }
+  return files
+}
+
 /** Default bundle merged with the per-locale override (locale wins per key). */
 export async function loadNlsBundle(
   extensionPath: string,
   locale?: string,
 ): Promise<NlsBundle | undefined> {
-  const defaultBundle = await readNlsBundle(path.join(extensionPath, 'package.nls.json'))
-  const localeBundle =
-    locale && locale.toLowerCase() !== 'en' && locale.toLowerCase() !== 'en-us'
-      ? await readNlsBundle(path.join(extensionPath, `package.nls.${locale.toLowerCase()}.json`))
-      : undefined
+  const [, defaultNls, localeNls] = manifestSourceFiles(extensionPath, locale)
+  const defaultBundle = defaultNls ? await readNlsBundle(defaultNls) : undefined
+  const localeBundle = localeNls ? await readNlsBundle(localeNls) : undefined
   if (!defaultBundle && !localeBundle) return undefined
   return { ...defaultBundle, ...localeBundle }
 }
@@ -58,7 +73,8 @@ export function localizeManifest<T>(value: T, bundle: NlsBundle): T {
 
 /** Read `package.json` from an extension folder with `%key%` placeholders localized. */
 export async function readManifestJson(location: string, locale?: string): Promise<unknown> {
-  const raw: unknown = JSON.parse(await fs.readFile(path.join(location, 'package.json'), 'utf8'))
+  const [manifestFile] = manifestSourceFiles(location, locale)
+  const raw: unknown = JSON.parse(await fs.readFile(manifestFile!, 'utf8'))
   const bundle = await loadNlsBundle(location, locale)
   return bundle ? localizeManifest(raw, bundle) : raw
 }
