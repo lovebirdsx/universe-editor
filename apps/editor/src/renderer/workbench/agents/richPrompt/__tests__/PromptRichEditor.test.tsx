@@ -15,7 +15,7 @@ function services(): {
   contextKeys: IContextKeyService
 } {
   const config = {
-    get: (key: string) => (key === 'editor.fontSize' ? 13 : undefined),
+    get: () => undefined,
     onDidChangeConfiguration: () => ({ dispose: () => undefined }),
   } as unknown as IConfigurationService
   const contextKeys = {

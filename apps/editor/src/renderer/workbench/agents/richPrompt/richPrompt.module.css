@@ -12,6 +12,10 @@
 .richPromptEditor {
   width: 100%;
   overflow: hidden;
+  font-family: var(--agent-font-family, var(--font-ui));
+  font-size: var(--agent-font-size, 12px);
+  min-height: calc(1.5em * 3 + 8px);
+  max-height: calc(1.5em * 16 + 8px);
 }
 
 /* CM6 mounts its own base-theme style module after the app stylesheet, so every

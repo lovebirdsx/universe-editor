@@ -24,6 +24,10 @@ import { attachVim, type VimAttachment } from '../editor/vim/attachVim.js'
 import { syncEditorFocusContext } from '../../services/editor/editorFocus.js'
 import { PromptRefTracker } from '../../services/acp/promptRefTracker.js'
 import {
+  resolveAgentFontFamily,
+  resolveAgentFontSize,
+} from '../../services/configuration/fontDefaults.js'
+import {
   currentWorkbenchDocumentOrUndefined,
   isElementFocusedInActiveDocument,
 } from '../../services/windows/workbenchDocuments.js'
@@ -365,7 +369,20 @@ export function PromptMonacoEditor({
         m.Uri.parse(`inmemory://prompt/${nextPromptModelId++}`),
       )
       modelRef.current = model
-      const fontSize = configService.get<number>('editor.fontSize') ?? 13
+      const resolvePromptFont = (): { fontSize: number; fontFamily: string } => {
+        const container = containerRef.current
+        const inherited = container === null ? '' : getComputedStyle(container).fontFamily.trim()
+        return {
+          fontSize: resolveAgentFontSize(configService.get('acp.fontSize')),
+          fontFamily:
+            inherited ||
+            resolveAgentFontFamily(
+              configService.get('acp.fontFamily'),
+              configService.get('workbench.fontFamily'),
+            ),
+        }
+      }
+      const promptFont = resolvePromptFont()
       const ed = createWorkbenchEditor(
         m,
         containerRef.current,
@@ -373,7 +390,8 @@ export function PromptMonacoEditor({
           model,
           editContext: true,
           automaticLayout: true,
-          fontSize,
+          fontSize: promptFont.fontSize,
+          fontFamily: promptFont.fontFamily,
           lineNumbers: 'off',
           glyphMargin: false,
           folding: false,
@@ -503,17 +521,40 @@ export function PromptMonacoEditor({
       // Auto-grow: size the container to the content between a 3-line floor and
       // a 16-line ceiling (past which Monaco's own scrollbar takes over). Mirrors
       // the old textarea's field-sizing min/max.
-      const lineHeight = ed.getOption(m.editor.EditorOption.lineHeight)
-      const minH = lineHeight * 3 + 8
-      const maxH = lineHeight * 16 + 8
       const applyHeight = (): void => {
         const container = containerRef.current
         if (!container) return
+        const lineHeight = ed.getOption(m.editor.EditorOption.lineHeight)
+        const minH = lineHeight * 3 + 8
+        const maxH = lineHeight * 16 + 8
         const h = Math.min(maxH, Math.max(minH, ed.getContentHeight() + 8))
         container.style.height = `${h}px`
       }
       disposables.push(ed.onDidContentSizeChange(() => applyHeight()))
       applyHeight()
+
+      // Agent panel typography comes from `acp.fontFamily`/`acp.fontSize` (via
+      // `--agent-font-*`), not `editor.*`; re-resolve on change so the input
+      // stays in sync with the rest of the chat panel.
+      disposables.push(
+        configService.onDidChangeConfiguration((e) => {
+          if (
+            !e.affectsConfiguration('acp.fontSize') &&
+            !e.affectsConfiguration('acp.fontFamily') &&
+            !e.affectsConfiguration('workbench.fontFamily')
+          ) {
+            return
+          }
+          // Let AgentFontContribution update the CSS variables first, then read
+          // the resolved inherited stack.
+          queueMicrotask(() => {
+            if (disposed) return
+            const font = resolvePromptFont()
+            ed.updateOptions({ fontSize: font.fontSize, fontFamily: font.fontFamily })
+            applyHeight()
+          })
+        }),
+      )
 
       // ArrowUp on the first visual row opens prompt history. Registered as a
       // raw keydown listener (not addCommand) so it only fires from the top row
@@ -612,7 +653,7 @@ export function PromptMonacoEditor({
       }
       queueMicrotask(() => syncEditorFocusContext(contextKeyService))
     }
-    // Create once; theme/font live-updates handled by the effect below.
+    // Create once; font config changes are handled by the subscription above.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 

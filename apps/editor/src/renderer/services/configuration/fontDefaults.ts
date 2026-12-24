@@ -30,6 +30,17 @@ export function normalizeFontFamily(value: unknown, fallback: string): string {
   return trimmed.length > 0 ? trimmed : fallback
 }
 
+export function resolveAgentFontSize(value: unknown): number {
+  return typeof value === 'number' && value > 0 ? value : AGENT_FONT_SIZE_DEFAULT
+}
+
+export function resolveAgentFontFamily(agentFamily: unknown, workbenchFamily: unknown): string {
+  return normalizeFontFamily(
+    agentFamily,
+    normalizeFontFamily(workbenchFamily, WORKBENCH_FONT_FAMILY_DEFAULT),
+  )
+}
+
 export interface ILanguageFontOverride {
   fontFamily?: string
   fontSize?: number

@@ -127,12 +127,6 @@ export function PromptRichEditor({
   const vimRef = useRef(vim)
   vimRef.current = vim
 
-  const fontSize = configService.get<number>('editor.fontSize') ?? 13
-  const fontFamily = configService.get<string>('editor.fontFamily')
-  const lineHeight = Math.ceil(fontSize * 1.5)
-  const minHeight = lineHeight * 3 + 8
-  const maxHeight = lineHeight * 16 + 8
-
   const emitChange = (kind: PromptChangeKind, source: PromptChangeSource): void => {
     const view = viewRef.current
     if (view === null) return
@@ -378,8 +372,7 @@ export function PromptRichEditor({
     const applyHeight = (contentHeight: number): void => {
       const container = hostRef.current
       if (container === null) return
-      const height = Math.min(maxHeight, Math.max(minHeight, contentHeight + 8))
-      container.style.height = `${height}px`
+      container.style.height = `${contentHeight + 8}px`
     }
 
     // `view.setState` discards queued measure requests, so do not gate this on
@@ -580,7 +573,7 @@ export function PromptRichEditor({
         defaultMode:
           configService.get<string>('vim.prompt.defaultMode') === 'insert' ? 'insert' : 'normal',
         idleEscapeCommand: 'workbench.action.agent.focusTimeline',
-        getLineHeight: () => lineHeight,
+        getLineHeight: () => view.defaultLineHeight,
       })
     }
 
@@ -624,13 +617,10 @@ export function PromptRichEditor({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  const style = fontFamily === undefined ? { fontSize } : { fontSize, fontFamily }
-
   return (
     <div
       ref={hostRef}
       className={styles['richPromptEditor']}
-      style={style}
       data-testid="acp-rich-prompt-editor"
     />
   )

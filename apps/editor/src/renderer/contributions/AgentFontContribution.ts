@@ -4,8 +4,8 @@ import {
   type IWorkbenchContribution,
 } from '@universe-editor/platform'
 import {
-  AGENT_FONT_SIZE_DEFAULT,
   normalizeFontFamily,
+  resolveAgentFontSize,
 } from '../services/configuration/fontDefaults.js'
 
 const FONT_SIZE_KEY = 'acp.fontSize'
@@ -27,8 +27,7 @@ export class AgentFontContribution extends Disposable implements IWorkbenchContr
 
   private _apply(): void {
     const root = document.documentElement.style
-    const size = this._configuration.get<number>(FONT_SIZE_KEY)
-    const px = typeof size === 'number' && size > 0 ? size : AGENT_FONT_SIZE_DEFAULT
+    const px = resolveAgentFontSize(this._configuration.get(FONT_SIZE_KEY))
     root.setProperty('--agent-font-size', `${px}px`)
     root.setProperty(
       '--agent-font-family',
