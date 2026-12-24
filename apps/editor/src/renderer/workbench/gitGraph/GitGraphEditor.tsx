@@ -723,6 +723,10 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
   // revalidate already in flight when a reveal starts cannot resolve afterwards
   // and clobber the paged-in result (last dispatch wins).
   const fetchSeqRef = useRef(0)
+  // Spinner ownership is separate from fetchSeqRef: a silent revalidate bumps
+  // fetchSeqRef to own the result without adopting the spinner, so the
+  // superseded load/reveal must still be allowed to turn it off.
+  const loadingTokenRef = useRef(0)
   // Commit hash the reveal still needs to scroll to, once its row is in the DOM.
   const pendingScrollRef = useRef<string | null>(null)
   // A reveal requested while the full stream is running: the commit may not
@@ -857,6 +861,7 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
     invalidateReveal()
     let cancelled = false
     const seq = ++fetchSeqRef.current
+    const loadingToken = ++loadingTokenRef.current
     pendingScrollRef.current = null
     // setLoading(true) unmounts the list; keep the focus intent so the list
     // reclaims it when this load finishes.
@@ -883,7 +888,7 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
           setError(e instanceof Error ? e.message : String(e))
       })
       .finally(() => {
-        if (!cancelled && seq === fetchSeqRef.current) setLoading(false)
+        if (!cancelled && loadingToken === loadingTokenRef.current) setLoading(false)
       })
     return () => {
       cancelled = true
@@ -1012,6 +1017,7 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
       const hash = target.hash.toLowerCase()
       const seq = ++fetchSeqRef.current
       const revealToken = ++revealTokenRef.current
+      const loadingToken = ++loadingTokenRef.current
       navigatingRef.current = true
       pendingScrollRef.current = null
       void (async () => {
@@ -1125,7 +1131,7 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
           if (revealToken === revealTokenRef.current) {
             revealingRef.current = false
             navigatingRef.current = false
-            if (seq === fetchSeqRef.current) setLoading(false)
+            if (loadingToken === loadingTokenRef.current) setLoading(false)
           }
         }
       })()
@@ -1266,6 +1272,9 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
             }
           : r
       setResult(next)
+      // This revalidate owns the result now, so it also retires the spinner of
+      // the explicit load/reveal it superseded.
+      setLoading(false)
       setSelection((prev) => {
         const nextSelection = prev.filter(
           (h) => h === UNCOMMITTED_HASH || next.commits.some((c) => c.hash === h),
@@ -1485,6 +1494,7 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
       pinnedRepoRef.current = null
       invalidateReveal()
       fetchSeqRef.current++
+      loadingTokenRef.current++
       cancelLoadAllCommits()
       pendingStreamRevealRef.current = null
       pendingScrollRef.current = null

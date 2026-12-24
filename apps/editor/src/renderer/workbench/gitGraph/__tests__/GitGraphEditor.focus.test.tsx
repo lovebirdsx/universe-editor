@@ -303,4 +303,31 @@ describe('GitGraphEditor focus routing', () => {
 
     expect(document.activeElement).toBe(scrollBody(container))
   })
+
+  it('clears the loading spinner when a background revalidate supersedes the initial load', async () => {
+    const first = deferred<GitGraphLoadResult>()
+    const second = deferred<GitGraphLoadResult>()
+    let calls = 0
+    const { container } = renderEditor({
+      getCommits: () => (calls++ === 0 ? first.promise : second.promise),
+    })
+    await flush()
+
+    // The first page is still in flight. Toggling an option starts a silent
+    // revalidate that bumps the fetch sequence and owns the result from here on;
+    // the superseded load must still be able to retire the loading spinner.
+    const toggleRemotes = container.querySelector<HTMLButtonElement>('button[aria-pressed]')!
+    fireEvent.click(toggleRemotes)
+    await flush()
+
+    act(() => first.resolve(makeResult()))
+    await flush()
+    expect(container.textContent).not.toContain('Loading…')
+
+    act(() => second.resolve(makeResult()))
+    await flush()
+    expect(container.querySelector('[data-testid="gitGraph-commitCount"]')).not.toBeNull()
+    expect(container.textContent).not.toContain('Loading…')
+    expect(scrollBody(container)).not.toBeNull()
+  })
 })
