@@ -182,6 +182,34 @@ describe('LinkDetailsController', () => {
     expect(fixture.controller.getSnapshot()).toBeNull()
   })
 
+  it('ignores scrolls that cannot move the hovered link', () => {
+    vi.useFakeTimers()
+    fixture = setup()
+    const unrelated = document.createElement('div')
+    document.body.appendChild(unrelated)
+    hover(fixture.first)
+    vi.advanceTimersByTime(LINK_DETAILS_HOVER_DELAY_MS)
+
+    unrelated.dispatchEvent(new Event('scroll'))
+    expect(fixture.controller.getSnapshot()).not.toBeNull()
+
+    fixture.root.dispatchEvent(new Event('scroll'))
+    expect(fixture.controller.getSnapshot()).toBeNull()
+  })
+
+  it('keeps a pending hover when an unrelated element scrolls', () => {
+    vi.useFakeTimers()
+    fixture = setup()
+    const unrelated = document.createElement('div')
+    document.body.appendChild(unrelated)
+    hover(fixture.first)
+    vi.advanceTimersByTime(LINK_DETAILS_HOVER_DELAY_MS - 100)
+
+    unrelated.dispatchEvent(new Event('scroll'))
+    vi.advanceTimersByTime(100)
+    expect(fixture.controller.getSnapshot()).not.toBeNull()
+  })
+
   it('keeps only one card and switches after the next link dwells', () => {
     vi.useFakeTimers()
     fixture = setup()

@@ -265,8 +265,16 @@ export class LinkDetailsController {
     this.closeActive()
   }
 
-  private readonly onScroll = (): void => {
+  private readonly onScroll = (event: Event): void => {
     if (!this.state && !this.pending && !this.showTimer) return
+    const anchors = [this.state?.anchor, this.pending?.anchor, this.focusedAnchor]
+    if (
+      !anchors.some(
+        (anchor) => anchor !== undefined && scrollMovesAnchor(event.target, anchor, this.doc),
+      )
+    ) {
+      return
+    }
     if (this.pointerAnchor) this.suppressedAnchor = this.pointerAnchor
     if (this.focusedAnchor) this.suppressedAnchor = this.focusedAnchor
     this.closeActive()
@@ -536,4 +544,10 @@ function nodeContains(container: Node, node: EventTarget | null): boolean {
   if (!node || typeof node !== 'object') return false
   const candidate = node as Node
   return typeof candidate.nodeType === 'number' && container.contains(candidate)
+}
+
+function scrollMovesAnchor(target: EventTarget | null, anchor: Element, doc: Document): boolean {
+  if (target === doc || target === doc.documentElement || target === doc.body) return true
+  const element = elementFromTarget(target)
+  return element !== null && element.contains(anchor)
 }

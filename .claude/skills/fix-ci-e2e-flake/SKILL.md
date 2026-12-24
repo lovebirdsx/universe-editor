@@ -124,6 +124,7 @@ description: 诊断并修复 CI 偶发、本地稳过的 Playwright e2e 失败�
 - `Alt+1` 打开配置栏偶发 0 entries、popover 5s not found：session 乐观打开先于 `session/new` 配置包，prompt 可见 ≠ NavWidget entries 已渲染；等 `acp-config-model-trigger` attached → 案例 123
 - `waitForRestored()` 后立刻操作侧栏/非编辑器区焦点，`focusedPart` 收到 `editorArea` / `defocusEditor` 等 `editorFocus=false` 超时：bootstrap 一次性焦点恢复迟到抢焦；spec 加 `waitForBootstrapFocusSettled()` gate + diff list surface 按键前 poll 全部 context key 前提 → 案例 124
 - sharedApp 重置后立刻写配置、`getConfiguration`/context key 双双回退为 `false`（或 `vimSurface` 恒 `""`）：`resetWindow` 的 post-reload seed 是 external 文件事件，迟到 reload 覆盖测试写入；fixture 用 `__e2e.resetEpoch` sentinel 轮询等 external reload 落地 → 案例 125
+- `[data-link-details-card]` hover 卡片断言偶发无卡 / 旧卡滞留后消失：卡片靠单次 pointermove + 350ms dwell，并行 worker 冷启窗口抢焦点（window blur）或无关子树 scroll 取消后同锚不再重新 arm → 产品修 onScroll 只认会影响锚点的滚动；spec 用 `hoverLinkDetails`（bringToFront + 离开重进 + toPass，断言不变）+ `whenBootstrapFocusSettled` → 案例 126
 
 ## 关键参考路径
 - `apps/editor/e2e/specs/<领域>/` —— 按领域分目录的 e2e spec（文件名不带 `smoke.` 前缀，优先级靠 tag；共享 helper 在 `apps/editor/e2e/pages/`）；`@p0` 阻塞 CI，`@p1` 次级

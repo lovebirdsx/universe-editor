@@ -12,6 +12,7 @@ import { execFileSync } from 'node:child_process'
 import { seedBaselineUserData, mkTempDir } from '@universe-editor/e2e-harness'
 import { closeApp, launchCoreGitApp } from '../../fixtures/coreGitApp.js'
 import { evaluateWhenRestored } from '../../pages/WorkbenchPO.js'
+import { hoverLinkDetails } from '../../pages/linkDetails.js'
 import { test, expect } from '@playwright/test'
 
 const MISSING = 'deadbee'
@@ -59,6 +60,7 @@ async function launchRepo(repoDir: string) {
     Boolean((window as unknown as Record<string, unknown>)['__E2E__']),
   )
   await evaluateWhenRestored(page)
+  await page.evaluate(() => window.__E2E__!.whenBootstrapFocusSettled())
   await expect
     .poll(() => page.evaluate(() => window.__E2E__!.getScmSourceControlCount()), {
       timeout: 60_000,
@@ -92,13 +94,12 @@ test.describe('@p1 markdown commit hash navigation', () => {
       await openPreview(page, docPath)
 
       const link = page.locator('[data-testid="md-commit"]', { hasText: firstShort })
-      await link.hover()
-      const card = page.locator('[data-link-details-card]')
+      const card = await hoverLinkDetails(page, link, firstHash.slice(0, 7))
       await expect(card).toContainText('first', { timeout: 30_000 })
       await expect(card).toContainText(firstHash.slice(0, 7))
 
       const bad = page.locator('[data-testid="md-commit"]', { hasText: MISSING })
-      await bad.hover()
+      await hoverLinkDetails(page, bad, MISSING)
       await expect(card).toContainText('No commit found', { timeout: 30_000 })
       await bad.click()
       await expect

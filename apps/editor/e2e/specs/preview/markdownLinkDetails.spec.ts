@@ -10,6 +10,7 @@ import { join } from 'node:path'
 import type { Page } from '@playwright/test'
 import { test, expect, type SharedE2EFixtures } from '../../fixtures/sharedApp.js'
 import { mkTempDir } from '@universe-editor/e2e-harness'
+import { hoverLinkDetails } from '../../pages/linkDetails.js'
 
 const PREVIEW = '[data-testid="markdown-preview"]'
 const CARD = '[data-link-details-card]'
@@ -58,7 +59,7 @@ test.describe('@p1 markdown preview — link details card', () => {
   }) => {
     await openPreview(page, workbench)
     const link = page.locator(`${PREVIEW} a`, { hasText: 'site' })
-    await link.hover()
+    await hoverLinkDetails(page, link, 'example.com')
 
     const card = page.locator(CARD)
     await expect(card).toBeVisible()
@@ -81,7 +82,7 @@ test.describe('@p1 markdown preview — link details card', () => {
   }) => {
     await openPreview(page, workbench)
     const link = page.locator(`${PREVIEW} a`, { hasText: 'jump' })
-    await link.hover()
+    await hoverLinkDetails(page, link, 'section two')
     await expect(page.locator(CARD)).toContainText('section two')
 
     await link.click()
