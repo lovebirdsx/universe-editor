@@ -31,6 +31,14 @@ export interface GitGraphSettings {
   onlyFollowFirstParent: boolean
 }
 
+/** Selected branches restricting the graph's commit range. */
+export interface GitGraphBranchFilter {
+  /** Full refnames (`refs/heads/x`, `refs/remotes/origin/x`). */
+  refs: string[]
+  /** Also show each selected local branch's upstream. */
+  linkUpstream: boolean
+}
+
 /** Draggable widths (px) of the fixed-width columns. */
 export interface GitGraphColumnWidths {
   author: number
@@ -76,6 +84,8 @@ export interface GitGraphViewState {
   pendingReveal: ISettableObservable<GitGraphRevealTarget | null>
   /** When set, queries load this commit and its ancestors instead of all refs. */
   scopeCommit: string | null
+  /** When set, queries load only history reachable from these branches. */
+  branchFilter: GitGraphBranchFilter | null
   /** Last loaded commit list, or null if never loaded. */
   result: GitGraphLoadResult | null
   /** Selected commit hash(es): one shown in the Commit Changes view, two to compare. */
@@ -116,6 +126,7 @@ export const gitGraphViewState: GitGraphViewState = {
   revealCommit: null,
   pendingReveal: observableValue<GitGraphRevealTarget | null>('gitGraph.pendingReveal', null),
   scopeCommit: null,
+  branchFilter: null,
   result: null,
   selection: [],
   scrollTop: 0,
@@ -145,6 +156,7 @@ export const gitGraphViewState: GitGraphViewState = {
     this.revealCommit = null
     this.pendingReveal.set(null, undefined)
     this.scopeCommit = null
+    this.branchFilter = null
     this.result = null
     this.selection = []
     this.scrollTop = 0

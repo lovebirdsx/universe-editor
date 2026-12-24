@@ -43,6 +43,38 @@ describe('buildRefArgs / buildLogArgs', () => {
   it('rejects a malformed scope instead of falling back to all refs', () => {
     expect(() => buildLogArgs({ scopeCommit: '--all' })).toThrow('Invalid commit scope')
   })
+
+  it('uses the selected branch refs as the revision set, deduplicated', () => {
+    const args = buildLogArgs({
+      branchRefs: ['refs/heads/main', 'refs/remotes/origin/main', 'refs/heads/main'],
+      includeRemotes: true,
+    })
+    expect(args).toContain('refs/heads/main')
+    expect(args).toContain('refs/remotes/origin/main')
+    expect(args.filter((a) => a === 'refs/heads/main')).toHaveLength(1)
+    expect(args).not.toContain('--branches')
+    expect(args).not.toContain('HEAD')
+  })
+
+  it('treats explicit branch refs as authoritative even when remotes are hidden', () => {
+    const args = buildLogArgs({
+      branchRefs: ['refs/heads/main', 'refs/remotes/origin/main'],
+      includeRemotes: false,
+    })
+    expect(args).toContain('refs/heads/main')
+    expect(args).toContain('refs/remotes/origin/main')
+    expect(args).not.toContain('--remotes')
+    expect(args).not.toContain('HEAD')
+  })
+
+  it('rejects non-branch refs and a branch filter combined with a commit scope', () => {
+    expect(() => buildLogArgs({ branchRefs: ['--all'] })).toThrow('Invalid branch filter')
+    expect(() => buildLogArgs({ branchRefs: ['refs/tags/v1'] })).toThrow('Invalid branch filter')
+    const hash = 'f66a215921234567890abcdef1234567890abcde'
+    expect(() => buildLogArgs({ scopeCommit: hash, branchRefs: ['refs/heads/main'] })).toThrow(
+      'Invalid commit scope',
+    )
+  })
 })
 
 describe('CommitLogParser', () => {

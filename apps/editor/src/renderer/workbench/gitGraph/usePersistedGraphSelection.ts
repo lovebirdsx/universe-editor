@@ -37,6 +37,9 @@ export interface UsePersistedGraphSelectionOptions<T = string> {
   readonly pendingReveal: ISettableObservable<T | null>
   /** Wrap a bare row id for the view's reveal channel (defaults to the id itself). */
   readonly toReveal?: (hash: string) => T
+  /** Consulted before dispatching a stored selection; return false to skip the
+   *  restore (e.g. the commit is hidden by an active graph filter). */
+  readonly shouldRestore?: (hash: string) => boolean
   /** Synthetic row ids (uncommitted / pending nodes) that must not be persisted. */
   readonly excludedIds: readonly string[]
   /** First selectable row of the current list (synthetic rows already filtered
@@ -62,6 +65,7 @@ export function usePersistedGraphSelection<T = string>({
   result,
   pendingReveal,
   toReveal,
+  shouldRestore,
   excludedIds,
   defaultRowId,
   selectDefault,
@@ -79,15 +83,31 @@ export function usePersistedGraphSelection<T = string>({
     freshSession && persist ? 'pending' : 'none',
   )
 
+  const aliveRef = useRef(true)
+  useEffect(() => {
+    aliveRef.current = true
+    return () => {
+      aliveRef.current = false
+    }
+  }, [])
+  const readRef = useRef<{ key: string; started: boolean }>({ key: storageKey, started: false })
+
   useEffect(() => {
     if (!persist) return
-    let cancelled = false
-    void storage.get<Record<string, string>>(storageKey, StorageScope.WORKSPACE).then((stored) => {
-      if (!cancelled) setStoredMap(stored ?? {})
-    })
-    return () => {
-      cancelled = true
+    if (readRef.current.key !== storageKey) {
+      readRef.current = { key: storageKey, started: false }
     }
+    if (readRef.current.started) return
+    readRef.current.started = true
+    const key = storageKey
+    void storage
+      .get<Record<string, string>>(key, StorageScope.WORKSPACE)
+      .then((stored) => {
+        if (aliveRef.current && readRef.current.key === key) setStoredMap(stored ?? {})
+      })
+      .catch(() => {
+        if (aliveRef.current && readRef.current.key === key) setStoredMap({})
+      })
   }, [storage, storageKey, persist])
 
   // Restore attempt (fresh sessions only). The repo key can resolve after the
@@ -95,6 +115,13 @@ export function usePersistedGraphSelection<T = string>({
   // commits), so a miss only finalizes once the effective repo is known.
   useEffect(() => {
     if (restoreState !== 'pending') return
+    if (!persist) {
+      // Persistence was disabled while the restore was still waiting (e.g. a
+      // restored branch filter or scoped view). Finalize instead of leaving the
+      // reader pending forever, which would permanently disarm default select.
+      setRestoreState('none')
+      return
+    }
     if (storedMap === null || result === null) return
     // A selection already (e.g. the user clicked during the load) wins.
     if (selection.length > 0) {
@@ -106,9 +133,23 @@ export function usePersistedGraphSelection<T = string>({
       if (effectiveRepo !== null) setRestoreState('none')
       return
     }
+    if (shouldRestore && !shouldRestore(hash)) {
+      setRestoreState('none')
+      return
+    }
     setRestoreState('dispatched')
     pendingReveal.set(toReveal ? toReveal(hash) : (hash as T), undefined)
-  }, [restoreState, storedMap, result, effectiveRepo, selection, pendingReveal, toReveal])
+  }, [
+    restoreState,
+    storedMap,
+    result,
+    effectiveRepo,
+    selection,
+    pendingReveal,
+    toReveal,
+    shouldRestore,
+    persist,
+  ])
 
   // Any non-empty selection — user's, restored or defaulted — disarms the
   // default selection, so a later deliberate deselect is never re-selected.

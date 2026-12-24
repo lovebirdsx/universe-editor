@@ -55,6 +55,7 @@ export interface UseGitGraphCommitStreamOptions {
   order: GitGraphSettings['order']
   includeRemotes: boolean
   scopeCommit: string | null
+  branchRefs: readonly string[]
   result: GitGraphLoadResult | null
   setResult: Dispatch<SetStateAction<GitGraphLoadResult | null>>
   setSelection: Dispatch<SetStateAction<string[]>>
@@ -84,6 +85,7 @@ export function useGitGraphCommitStream({
   order,
   includeRemotes,
   scopeCommit,
+  branchRefs,
   result,
   setResult,
   setSelection,
@@ -94,8 +96,8 @@ export function useGitGraphCommitStream({
   const phaseRef = useRef(state.phase)
   phaseRef.current = state.phase
 
-  const optionsRef = useRef({ order, includeRemotes, scopeCommit })
-  optionsRef.current = { order, includeRemotes, scopeCommit }
+  const optionsRef = useRef({ order, includeRemotes, scopeCommit, branchRefs })
+  optionsRef.current = { order, includeRemotes, scopeCommit, branchRefs }
   const loggerRef = useRef(logger)
   loggerRef.current = logger
 
@@ -275,6 +277,7 @@ export function useGitGraphCommitStream({
       order: nextOrder,
       includeRemotes: nextRemotes,
       scopeCommit: nextScope,
+      branchRefs: nextBranchRefs,
     } = optionsRef.current
     setState({ phase: 'counting', loaded: 0, total: null, capped: false, error: null })
 
@@ -284,6 +287,9 @@ export function useGitGraphCommitStream({
           order: nextOrder,
           includeRemotes: nextRemotes,
           ...(nextScope !== null ? { scopeCommit: nextScope } : {}),
+          ...(nextScope === null && nextBranchRefs.length > 0
+            ? { branchRefs: [...nextBranchRefs] }
+            : {}),
         })
         if (!mountedRef.current || generation !== generationRef.current) return
         // 0 is also what the extension returns when the count fails; the button
@@ -332,6 +338,9 @@ export function useGitGraphCommitStream({
           order: nextOrder,
           includeRemotes: nextRemotes,
           ...(nextScope !== null ? { scopeCommit: nextScope } : {}),
+          ...(nextScope === null && nextBranchRefs.length > 0
+            ? { branchRefs: [...nextBranchRefs] }
+            : {}),
           // Always cap, not only when the preflight count exceeded it: a failed
           // count reports 0 and must not turn the safety limit off.
           maxCommits: LOAD_ALL_MAX_COMMITS,

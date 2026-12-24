@@ -30,13 +30,17 @@ import {
   Emitter,
   ICommandService,
   IDialogService,
+  IHostService,
   ILoggerService,
   INotificationService,
   IProgressService,
   IQuickInputService,
   IStorageService,
+  IUriIdentityService,
   IViewDescriptorService,
   IViewsService,
+  getPathComparisonKey,
+  normalizePlatform,
   observableValue,
   ProgressLocation,
   Severity,
@@ -47,6 +51,7 @@ import {
 } from '@universe-editor/platform'
 import {
   GitGraphCommands,
+  type GitGraphBranchDto,
   type GitGraphCommitDto,
   type GitGraphCommitDetailsDto,
   type GitGraphFileChangeDto,
@@ -74,6 +79,7 @@ import {
   useObservable,
   useCommandRegistered,
   useOptionalService,
+  useEventSubscription,
 } from '../useService.js'
 import { useEditorGroup } from '../editor/EditorGroupContext.js'
 import { IScmService } from '../../services/extensions/ScmService.js'
@@ -87,10 +93,21 @@ import {
 import {
   gitGraphViewState,
   GIT_GRAPH_PAGE_SIZE,
+  type GitGraphBranchFilter,
   type GitGraphLoadMode,
   type GitGraphRevealTarget,
   type GitGraphSettings,
 } from '../../services/gitGraph/gitGraphViewState.js'
+import {
+  branchDisplayName,
+  effectiveBranchRefs,
+  localFullName,
+  normalizeBranchFilter,
+  remoteFullName,
+  sameBranchFilter,
+} from '../../services/gitGraph/branchFilter.js'
+import { GitGraphBranchFilterPopover } from './GitGraphBranchFilterPopover.js'
+import { Filter } from 'lucide-react'
 import { scmViewState } from '../scm/scmViewState.js'
 import {
   FocusCommitChangesAction,
@@ -129,6 +146,8 @@ const UNCOMMITTED_HASH = '*'
 const PERSISTENCE_EXCLUDED_IDS = [UNCOMMITTED_HASH]
 /** Idle delay before an external git change triggers a background reload. */
 const AUTO_REFRESH_DEBOUNCE = 500
+/** Storage key: per-repository branch filter selection, keyed by path key. */
+const GIT_GRAPH_BRANCH_FILTERS_KEY = 'gitGraph.branchFilters'
 
 /** Minimum width (px) a draggable column can shrink to. */
 const MIN_COL_WIDTH = 60
@@ -243,6 +262,17 @@ function resolveEffectiveRepoRoot(
   if (repos.length === 0) return selectedRepo
   if (selectedRepo && repos.some((repo) => repo.root === selectedRepo)) return selectedRepo
   return repos[0]?.root ?? null
+}
+
+function asBranchFilterMap(value: unknown): Record<string, GitGraphBranchFilter> {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, GitGraphBranchFilter>)
+    : {}
+}
+
+interface BranchReloadResult {
+  loaded: boolean
+  filterChanged: boolean
 }
 
 /** A thin draggable divider on a column's left edge; reports the horizontal drag
@@ -511,6 +541,33 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
   const [scopeCommit, setScopeCommit] = useState<string | null>(() => gitGraphViewState.scopeCommit)
   const scopeCommitRef = useRef(scopeCommit)
   scopeCommitRef.current = scopeCommit
+  const uriIdentity = useOptionalService(IUriIdentityService)
+  const hostPlatform = useOptionalService(IHostService)?.platform
+  const [branchFilter, setBranchFilter] = useState<GitGraphBranchFilter | null>(
+    () => gitGraphViewState.branchFilter,
+  )
+  const branchFilterRef = useRef(branchFilter)
+  branchFilterRef.current = branchFilter
+  const [branches, setBranches] = useState<GitGraphBranchDto[]>([])
+  const branchesRef = useRef<GitGraphBranchDto[]>(branches)
+  branchesRef.current = branches
+  const branchesLoadedRef = useRef(false)
+  const branchFiltersMapRef = useRef<Record<string, GitGraphBranchFilter>>({})
+  const repoEpochRef = useRef(0)
+  const [showBranchFilter, setShowBranchFilter] = useState(false)
+  const [branchBootstrapReady, setBranchBootstrapReady] = useState(false)
+  const branchBootstrapReadyRef = useRef(false)
+  // Captured at mount: a fresh session restores the persisted filter once; a
+  // remount with cached graph data keeps the in-memory filter.
+  const restoreBranchFilterRef = useRef(gitGraphViewState.result === null)
+  const currentRepoRootRef = useRef<string | null>(null)
+  const repoKey = useCallback(
+    (root: string): string =>
+      uriIdentity
+        ? uriIdentity.getPathComparisonKey(root)
+        : getPathComparisonKey(root, normalizePlatform(hostPlatform)),
+    [hostPlatform, uriIdentity],
+  )
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(() => gitGraphViewState.result === null)
   const [menu, setMenu] = useState<GitGraphMenuState | null>(null)
@@ -539,25 +596,111 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
   )
   const [showSettings, setShowSettings] = useState(false)
   const [searchQuery, setSearchQuery] = useState(() => gitGraphViewState.searchQuery)
+  currentRepoRootRef.current = resolveEffectiveRepoRoot(repos, selectedRepo)
   // Filtering / layout / full-list re-render read the deferred value so typing in
   // the search box stays responsive — the heavy recompute runs at low priority.
   const deferredQuery = useDeferredValue(searchQuery)
 
   // The current getCommits options, kept in a ref so load/revalidate stay stable
   // callbacks while always reading the latest settings/limit.
+  const settingsRef = useRef(settings)
+  settingsRef.current = settings
   const limitRef = useRef(limit)
   limitRef.current = limit
-  const makeQuery = useCallback(
-    (scope: string | null): GitGraphLoadOptions => ({
+  const lastQueryKeyRef = useRef<string | null>(null)
+  const resetPagedLimit = useCallback(() => {
+    if (limitRef.current === GIT_GRAPH_PAGE_SIZE) return
+    limitRef.current = GIT_GRAPH_PAGE_SIZE
+    setLimit(GIT_GRAPH_PAGE_SIZE)
+    // The explicit reload that follows owns this option change; keep the options
+    // effect from firing a duplicate revalidate for the same query shape.
+    lastQueryKeyRef.current = `${settingsRef.current.order}|${settingsRef.current.includeRemotes}|${GIT_GRAPH_PAGE_SIZE}`
+  }, [])
+  const makeQuery = useCallback((scope: string | null): GitGraphLoadOptions => {
+    const current = settingsRef.current
+    const query: GitGraphLoadOptions = {
       maxCommits: limitRef.current,
-      order: settings.order,
-      includeRemotes: settings.includeRemotes,
-      ...(scope !== null ? { scopeCommit: scope } : {}),
-    }),
-    [settings.order, settings.includeRemotes],
-  )
+      order: current.order,
+      includeRemotes: current.includeRemotes,
+    }
+    if (scope !== null) {
+      query.scopeCommit = scope
+    } else {
+      const refs = effectiveBranchRefs(
+        branchFilterRef.current,
+        branchesLoadedRef.current ? branchesRef.current : null,
+        current.includeRemotes,
+      )
+      if (refs.length > 0) query.branchRefs = refs
+    }
+    return query
+  }, [])
   const queryRef = useRef<GitGraphLoadOptions>(makeQuery(scopeCommit))
   queryRef.current = makeQuery(scopeCommit)
+
+  // In-memory only: used when a reveal temporarily hides the active filter.
+  const applyBranchFilter = useCallback((next: GitGraphBranchFilter | null) => {
+    branchFilterRef.current = next
+    setBranchFilter(next)
+    gitGraphViewState.branchFilter = next
+  }, [])
+
+  const persistBranchFilterEntry = useCallback(
+    (key: string, filter: GitGraphBranchFilter | null) => {
+      const map = { ...branchFiltersMapRef.current }
+      if (filter === null) delete map[key]
+      else map[key] = filter
+      branchFiltersMapRef.current = map
+      const mergeGlobal = storage.mergeGlobal
+      if (mergeGlobal) {
+        void mergeGlobal
+          .call(storage, GIT_GRAPH_BRANCH_FILTERS_KEY, { [key]: filter })
+          .then((raw) => {
+            if (raw !== undefined) branchFiltersMapRef.current = asBranchFilterMap(raw)
+          })
+          .catch(() => undefined)
+      } else {
+        void storage.set(GIT_GRAPH_BRANCH_FILTERS_KEY, map, StorageScope.GLOBAL)
+      }
+    },
+    [storage],
+  )
+
+  const updateBranchFilter = useCallback(
+    (next: GitGraphBranchFilter | null, root: string | null = currentRepoRootRef.current) => {
+      const normalized = normalizeBranchFilter(
+        next,
+        branchesLoadedRef.current ? branchesRef.current : null,
+      )
+      applyBranchFilter(normalized)
+      if (root) {
+        const key = repoKey(root)
+        const prev = branchFiltersMapRef.current[key]
+        if (normalized === null) {
+          if (prev !== undefined) persistBranchFilterEntry(key, null)
+        } else if (!sameBranchFilter(prev ?? null, normalized)) {
+          persistBranchFilterEntry(key, normalized)
+        }
+      }
+      queryRef.current = makeQuery(scopeCommitRef.current)
+    },
+    [applyBranchFilter, makeQuery, persistBranchFilterEntry, repoKey],
+  )
+
+  useEventSubscription(
+    () =>
+      storage.onDidChangeValue?.((change) => {
+        if (change.scope !== StorageScope.GLOBAL) return
+        if (change.key !== GIT_GRAPH_BRANCH_FILTERS_KEY) return
+        void storage
+          .get<unknown>(GIT_GRAPH_BRANCH_FILTERS_KEY, StorageScope.GLOBAL)
+          .then((raw) => {
+            if (raw !== undefined) branchFiltersMapRef.current = asBranchFilterMap(raw)
+          })
+          .catch(() => undefined)
+      }),
+    [storage],
+  )
 
   const scrollRef = useRef<HTMLDivElement>(null)
   const searchInputRef = useRef<HTMLInputElement>(null)
@@ -594,6 +737,22 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
   const resultRef = useRef(result)
   resultRef.current = result
 
+  const revealTokenRef = useRef(0)
+  const invalidateReveal = useCallback(() => {
+    revealTokenRef.current += 1
+    revealingRef.current = false
+    navigatingRef.current = false
+  }, [])
+
+  const activeBranchRefs = useMemo(
+    () =>
+      effectiveBranchRefs(
+        branchFilter,
+        branchesLoadedRef.current ? branches : null,
+        settings.includeRemotes,
+      ),
+    [branchFilter, branches, settings.includeRemotes],
+  )
   // Destructured so the stable controller callbacks do not drag the whole
   // (per-render) controller object into effect dependency arrays.
   const {
@@ -606,6 +765,7 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
     order: settings.order,
     includeRemotes: settings.includeRemotes,
     scopeCommit,
+    branchRefs: activeBranchRefs,
     result,
     setResult,
     setSelection,
@@ -683,17 +843,18 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
     gitGraphViewState.scopeCommit = scopeCommit
   }, [scopeCommit])
 
-  const activateScope = useCallback((scope: string | null) => {
-    scopeCommitRef.current = scope
-    setScopeCommit(scope)
-    gitGraphViewState.scopeCommit = scope
-    const next = { ...queryRef.current }
-    if (scope === null) delete next.scopeCommit
-    else next.scopeCommit = scope
-    queryRef.current = next
-  }, [])
+  const activateScope = useCallback(
+    (scope: string | null) => {
+      scopeCommitRef.current = scope
+      setScopeCommit(scope)
+      gitGraphViewState.scopeCommit = scope
+      queryRef.current = makeQuery(scope)
+    },
+    [makeQuery],
+  )
 
   const load = useCallback(() => {
+    invalidateReveal()
     let cancelled = false
     const seq = ++fetchSeqRef.current
     pendingScrollRef.current = null
@@ -722,12 +883,12 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
           setError(e instanceof Error ? e.message : String(e))
       })
       .finally(() => {
-        if (!cancelled) setLoading(false)
+        if (!cancelled && seq === fetchSeqRef.current) setLoading(false)
       })
     return () => {
       cancelled = true
     }
-  }, [commands, retainBeforeReload])
+  }, [commands, retainBeforeReload, invalidateReveal])
 
   const scrollPendingReveal = useCallback(() => {
     const hash = pendingScrollRef.current
@@ -850,6 +1011,7 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
     (target: GitGraphRevealTarget) => {
       const hash = target.hash.toLowerCase()
       const seq = ++fetchSeqRef.current
+      const revealToken = ++revealTokenRef.current
       navigatingRef.current = true
       pendingScrollRef.current = null
       void (async () => {
@@ -857,6 +1019,22 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
         setLoading(true)
         setError(null)
         let previousScope = scopeCommitRef.current
+        const previousFilter = branchFilterRef.current
+        let filterCleared = false
+        let switchedRepo = false
+        let targetRepoRoot: string | null = null
+        const restoreAfterFailure = (): void => {
+          if (switchedRepo && targetRepoRoot !== null) {
+            const stored = normalizeBranchFilter(
+              branchFiltersMapRef.current[repoKey(targetRepoRoot)] ?? null,
+              branchesLoadedRef.current ? branchesRef.current : null,
+            )
+            applyBranchFilter(stored)
+          } else if (filterCleared) {
+            applyBranchFilter(previousFilter)
+          }
+          activateScope(previousScope)
+        }
         try {
           const currentRepo = resolveEffectiveRepoRoot(repos, selectedRepo)
           const repoRoot = target.repoRoot ?? currentRepo ?? (await discoverEffectiveRepoRoot())
@@ -873,15 +1051,39 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
             return
           }
 
+          // A branch filter would hide the target when it is outside the selected
+          // branches; a reveal hides the active filter in memory only (leaving the
+          // repository's saved selection intact) and scopes to the commit.
+          if (previousFilter !== null) {
+            applyBranchFilter(null)
+            filterCleared = true
+          }
+
           cancelLoadAllCommits()
           if (repoRoot !== null) {
             await commands.executeCommand(GitGraphCommands.setRepo, repoRoot)
             if (seq !== fetchSeqRef.current) return
             if (switchingRepo) {
+              switchedRepo = true
+              targetRepoRoot = repoRoot
               previousScope = null
+              repoEpochRef.current += 1
               pinnedRepoRef.current = { repo: repoRoot, scm: scmViewState.selectedRepo.get() }
               setSelectedRepo(repoRoot)
               gitGraphViewState.selectedRepo = repoRoot
+              currentRepoRootRef.current = repoRoot
+              branchesLoadedRef.current = false
+              branchesRef.current = []
+              setBranches([])
+              const branchList = await commands
+                .executeCommand<GitGraphBranchDto[]>(GitGraphCommands.listBranches)
+                .catch(() => null)
+              if (seq !== fetchSeqRef.current) return
+              if (Array.isArray(branchList)) {
+                branchesRef.current = branchList
+                branchesLoadedRef.current = true
+                setBranches(branchList)
+              }
             }
           }
 
@@ -896,7 +1098,7 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
           )
           if (seq !== fetchSeqRef.current) return
           if (!next?.commits.some((c) => c.hash === hash)) {
-            activateScope(previousScope)
+            restoreAfterFailure()
             setError(
               localize('gitGraph.commitUnavailable', 'Commit {hash} is unavailable.', {
                 hash: hash.slice(0, 7),
@@ -906,8 +1108,7 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
           }
           setResult(next)
           resultRef.current = next
-          setLimit(GIT_GRAPH_PAGE_SIZE)
-          limitRef.current = GIT_GRAPH_PAGE_SIZE
+          resetPagedLimit()
           setLoadMode('paged')
           loadModeRef.current = 'paged'
           setSearchQuery('')
@@ -917,26 +1118,29 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
           scrollPendingReveal()
         } catch (e) {
           if (seq === fetchSeqRef.current) {
-            activateScope(previousScope)
+            restoreAfterFailure()
             setError(e instanceof Error ? e.message : String(e))
           }
         } finally {
-          if (seq === fetchSeqRef.current) {
+          if (revealToken === revealTokenRef.current) {
             revealingRef.current = false
             navigatingRef.current = false
-            setLoading(false)
+            if (seq === fetchSeqRef.current) setLoading(false)
           }
         }
       })()
     },
     [
       activateScope,
+      applyBranchFilter,
       cancelLoadAllCommits,
       commands,
       discoverEffectiveRepoRoot,
       followCommitChanges,
       makeQuery,
+      repoKey,
       repos,
+      resetPagedLimit,
       scrollPendingReveal,
       selectedRepo,
     ],
@@ -982,10 +1186,30 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
   // the initial query.
   const pendingReveal = useObservable(gitGraphViewState.pendingReveal)
   useEffect(() => {
-    if (pendingReveal === null || !graphCommandsReady) return
+    if (pendingReveal === null || !graphCommandsReady || !branchBootstrapReady) return
     gitGraphViewState.pendingReveal.set(null, undefined)
     navigateToCommit(typeof pendingReveal === 'string' ? { hash: pendingReveal } : pendingReveal)
-  }, [pendingReveal, graphCommandsReady, navigateToCommit])
+  }, [pendingReveal, graphCommandsReady, branchBootstrapReady, navigateToCommit])
+
+  const reloadBranches = useCallback(async (): Promise<BranchReloadResult> => {
+    const epoch = repoEpochRef.current
+    const r = await commands
+      .executeCommand<GitGraphBranchDto[]>(GitGraphCommands.listBranches)
+      .catch(() => null)
+    if (epoch !== repoEpochRef.current) return { loaded: false, filterChanged: false }
+    if (!Array.isArray(r)) return { loaded: false, filterChanged: false }
+    branchesRef.current = r
+    branchesLoadedRef.current = true
+    setBranches(r)
+    const current = branchFilterRef.current
+    const normalized = normalizeBranchFilter(current, r)
+    if (!sameBranchFilter(current, normalized)) {
+      updateBranchFilter(normalized)
+      return { loaded: true, filterChanged: true }
+    }
+    queryRef.current = makeQuery(scopeCommitRef.current)
+    return { loaded: true, filterChanged: false }
+  }, [commands, makeQuery, updateBranchFilter])
 
   // Background reload: refresh data in place without the loading flicker, keeping
   // the current selection when its commit still exists. Used by auto-refresh and
@@ -1002,56 +1226,73 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
     // git-graph commands — querying here would warn "command not found" and drop
     // the refresh.
     if (!CommandsRegistry.getCommand(GitGraphCommands.getCommits)) return
+    // Auto-refresh can fire while bootstrap is still resolving the persisted
+    // filter; querying now would install an unfiltered result that races the
+    // restore. The initial-load effect runs once bootstrap is ready.
+    if (!branchBootstrapReadyRef.current) return
     const seq = ++fetchSeqRef.current
     // After a Load all, only the newest page is refetched and spliced onto the
     // already-loaded tail; re-running the full query would throw the history away.
     const shallow = loadModeRef.current !== 'paged'
-    const query = shallow
-      ? { ...queryRef.current, maxCommits: GIT_GRAPH_PAGE_SIZE }
-      : queryRef.current
-    void commands
-      .executeCommand<GitGraphLoadResult>(GitGraphCommands.getCommits, query)
-      .then((r) => {
-        if (!r || seq !== fetchSeqRef.current) return
-        setError(null)
-        const previous = resultRef.current
-        const next =
-          shallow && previous
-            ? {
-                ...r,
-                commits: mergeShallowRefresh(previous.commits, r.commits),
-                // The flag describes this first-page query, not the merged list:
-                // a finished Load all already holds the whole history.
-                moreAvailable: previous.moreAvailable,
-              }
-            : r
-        setResult(next)
-        setSelection((prev) => {
-          const nextSelection = prev.filter(
-            (h) => h === UNCOMMITTED_HASH || next.commits.some((c) => c.hash === h),
-          )
-          // Keep the previous array reference when unchanged so memoised rows
-          // don't re-render needlessly.
-          return nextSelection.length === prev.length &&
-            nextSelection.every((h, i) => h === prev[i])
-            ? prev
-            : nextSelection
-        })
+    void (async () => {
+      const reload = await reloadBranches()
+      if (seq !== fetchSeqRef.current) return
+      if (revealingRef.current || streamActiveRef.current) return
+      const useShallow = shallow && !reload.filterChanged
+      if (reload.filterChanged && shallow) {
+        // A pruned branch can remove commits from the already-loaded tail, so a
+        // shallow splice would leave stale commits from the deleted branch.
+        setLoadMode('paged')
+        loadModeRef.current = 'paged'
+        resetPagedLimit()
+      }
+      const query = shallow
+        ? { ...queryRef.current, maxCommits: GIT_GRAPH_PAGE_SIZE }
+        : queryRef.current
+      const r = await commands
+        .executeCommand<GitGraphLoadResult>(GitGraphCommands.getCommits, query)
+        .catch(() => null)
+      if (!r || seq !== fetchSeqRef.current) return
+      setError(null)
+      const previous = resultRef.current
+      const next =
+        useShallow && previous
+          ? {
+              ...r,
+              commits: mergeShallowRefresh(previous.commits, r.commits),
+              // The flag describes this first-page query, not the merged list:
+              // a finished Load all already holds the whole history.
+              moreAvailable: previous.moreAvailable,
+            }
+          : r
+      setResult(next)
+      setSelection((prev) => {
+        const nextSelection = prev.filter(
+          (h) => h === UNCOMMITTED_HASH || next.commits.some((c) => c.hash === h),
+        )
+        // Keep the previous array reference when unchanged so memoised rows
+        // don't re-render needlessly.
+        return nextSelection.length === prev.length && nextSelection.every((h, i) => h === prev[i])
+          ? prev
+          : nextSelection
       })
-      .catch(() => {
-        // A transient failure (e.g. host restarting) leaves the stale view in place.
-      })
-  }, [commands])
+    })()
+  }, [commands, reloadBranches, resetPagedLimit])
 
   // Toolbar ↺: paged mode keeps the original full reload (it resets paging);
   // full/partial mode refreshes only the first page and keeps the loaded tail.
   const refresh = useCallback(() => {
     // The stream owns the list and publishes its own progress; a paged fetch
     // landing after the terminal batch would permanently replace it with one page.
-    if (streamActiveRef.current) return
-    if (loadModeRef.current === 'paged') load()
-    else revalidate()
-  }, [load, revalidate])
+    if (streamActiveRef.current || !branchBootstrapReadyRef.current) return
+    if (loadModeRef.current === 'paged') {
+      void reloadBranches()
+        .catch(() => undefined)
+        .then(() => load())
+    } else {
+      revalidate()
+    }
+  }, [load, revalidate, reloadBranches])
 
   useEffect(() => {
     gitGraphViewState.refresh = refresh
@@ -1067,12 +1308,15 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
     if (loadModeRef.current === 'full') return
     // The stream takes over the list: drop any page fetch still in flight and
     // any pending scroll target from the paged list.
+    const wasRevealing = revealingRef.current
+    invalidateReveal()
+    if (wasRevealing) setLoading(false)
     fetchSeqRef.current++
     pendingScrollRef.current = null
     pendingStreamRevealRef.current = null
     setError(null)
     loadAllCommits()
-  }, [loadAllCommits])
+  }, [invalidateReveal, loadAllCommits])
 
   useEffect(() => {
     gitGraphViewState.loadAll = startLoadAll
@@ -1093,42 +1337,134 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
   // non-default repo was selected previously, re-assert it on the extension side
   // first (its active-repo state may have reset across an app restart).
   useEffect(() => {
-    if (!graphCommandsReady || navigatingRef.current) return
+    if (!graphCommandsReady || !branchBootstrapReady || navigatingRef.current) return
     if (gitGraphViewState.pendingReveal.get() !== null) return
     const start = (): (() => void) | undefined => {
       if (gitGraphViewState.result) {
         revalidate()
         return undefined
       }
-      return load()
+      if (branchesLoadedRef.current) return load()
+      void reloadBranches()
+        .catch(() => undefined)
+        .then(() => {
+          if (gitGraphViewState.result !== null || gitGraphViewState.pendingReveal.get() !== null) {
+            return
+          }
+          load()
+        })
+      return undefined
     }
     const initialRepo = gitGraphViewState.selectedRepo
     if (initialRepo) {
-      void commands.executeCommand(GitGraphCommands.setRepo, initialRepo).then(start)
+      void commands
+        .executeCommand(GitGraphCommands.setRepo, initialRepo)
+        .then(start, (e: unknown) => {
+          setError(e instanceof Error ? e.message : String(e))
+          setLoading(false)
+        })
       return
     }
     return start()
-  }, [commands, load, revalidate, graphCommandsReady])
+  }, [commands, load, revalidate, reloadBranches, graphCommandsReady, branchBootstrapReady])
 
-  // Discover the repositories the view can switch between (main repo + submodules).
+  // Bootstrap: discover repositories, fetch the branch list and restore the
+  // repository's persisted branch filter in one pass, before the first graph
+  // query so the restored filter applies without an unfiltered flash.
   useEffect(() => {
     if (!graphCommandsReady) return
-    void commands.executeCommand<GitGraphRepoDto[]>(GitGraphCommands.getRepos).then((r) => {
-      if (r) {
-        setRepos(r)
-        gitGraphViewState.repos = r
+    let cancelled = false
+    void (async () => {
+      // Re-assert a previously selected repository before asking for branches;
+      // the extension's active repo resets across restarts and listing the
+      // default repo would prune another repo's saved filter. Also await repo
+      // discovery before asking for branches: the extension registers `getRepos`
+      // before `listBranches`, and firing both at once can hit a registration
+      // gap right after a window reload.
+      const initialRepo = gitGraphViewState.selectedRepo
+      let repoSwitched = true
+      if (initialRepo) {
+        repoSwitched = await commands.executeCommand(GitGraphCommands.setRepo, initialRepo).then(
+          () => true,
+          () => false,
+        )
+        if (cancelled) return
       }
-    })
-  }, [commands, graphCommandsReady])
+      const repoList = await commands
+        .executeCommand<GitGraphRepoDto[]>(GitGraphCommands.getRepos)
+        .catch(() => null)
+      if (cancelled) return
+      const stored = await storage
+        .get<unknown>(GIT_GRAPH_BRANCH_FILTERS_KEY, StorageScope.GLOBAL)
+        .catch(() => undefined)
+      if (cancelled) return
+      const branchList = repoSwitched
+        ? await commands
+            .executeCommand<GitGraphBranchDto[]>(GitGraphCommands.listBranches)
+            .catch(() => null)
+        : null
+      if (cancelled) return
+      if (repoList) {
+        setRepos(repoList)
+        gitGraphViewState.repos = repoList
+      }
+      const knownBranches = Array.isArray(branchList) ? branchList : null
+      if (knownBranches) {
+        branchesRef.current = knownBranches
+        branchesLoadedRef.current = true
+        setBranches(knownBranches)
+      }
+      // Keep filter edits made before the read settled instead of clobbering
+      // them with the stale stored snapshot.
+      branchFiltersMapRef.current = {
+        ...asBranchFilterMap(stored),
+        ...branchFiltersMapRef.current,
+      }
+      const root = resolveEffectiveRepoRoot(repoList ?? [], gitGraphViewState.selectedRepo)
+      if (restoreBranchFilterRef.current) {
+        restoreBranchFilterRef.current = false
+        const key = root ? repoKey(root) : ''
+        const storedFilter = key ? (branchFiltersMapRef.current[key] ?? null) : null
+        const normalized = normalizeBranchFilter(storedFilter, knownBranches)
+        applyBranchFilter(normalized)
+        if (key && storedFilter && !sameBranchFilter(storedFilter, normalized)) {
+          persistBranchFilterEntry(key, normalized)
+        }
+      } else {
+        const normalized = normalizeBranchFilter(branchFilterRef.current, knownBranches)
+        if (!sameBranchFilter(branchFilterRef.current, normalized)) {
+          applyBranchFilter(normalized)
+        }
+      }
+      queryRef.current = makeQuery(scopeCommitRef.current)
+      currentRepoRootRef.current = root
+      branchBootstrapReadyRef.current = true
+      setBranchBootstrapReady(true)
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [
+    applyBranchFilter,
+    commands,
+    graphCommandsReady,
+    makeQuery,
+    persistBranchFilterEntry,
+    repoKey,
+    storage,
+  ])
 
   // Refetch when a query-affecting option changes (order / remotes / paging
   // limit). First-parent only affects layout, so it is deliberately excluded.
-  const firstQuery = useRef(true)
+  // Track the option tuple instead of a one-shot boolean: StrictMode runs this
+  // effect twice on mount with the same values, and a boolean flag would treat
+  // the second pass as an option change and fire a spurious revalidate.
   useEffect(() => {
-    if (firstQuery.current) {
-      firstQuery.current = false
-      return
-    }
+    const key = `${settings.order}|${settings.includeRemotes}|${limit}`
+    if (lastQueryKeyRef.current === key) return
+    const first = lastQueryKeyRef.current === null
+    lastQueryKeyRef.current = key
+    if (first) return
     // A new order / ref set invalidates the streamed list: stop the stream and
     // start over from the paged view instead of splicing two orderings together.
     // `streamActiveRef` is required because loadMode only leaves 'paged' when the
@@ -1137,6 +1473,7 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
       cancelLoadAllCommits()
       pendingStreamRevealRef.current = null
       setLoadMode('paged')
+      loadModeRef.current = 'paged'
       load()
       return
     }
@@ -1146,28 +1483,126 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
   const onSelectRepo = useCallback(
     (root: string) => {
       pinnedRepoRef.current = null
+      invalidateReveal()
+      fetchSeqRef.current++
       cancelLoadAllCommits()
       pendingStreamRevealRef.current = null
       pendingScrollRef.current = null
-      activateScope(null)
+      const epoch = ++repoEpochRef.current
+      scopeCommitRef.current = null
+      setScopeCommit(null)
+      gitGraphViewState.scopeCommit = null
       setLoadMode('paged')
+      loadModeRef.current = 'paged'
       setSelectedRepo(root)
+      currentRepoRootRef.current = root
+      branchesLoadedRef.current = false
+      branchesRef.current = []
+      setBranches([])
+      const storedFilter = branchFiltersMapRef.current[repoKey(root)] ?? null
+      applyBranchFilter(normalizeBranchFilter(storedFilter, null))
       void (async () => {
-        await commands.executeCommand(GitGraphCommands.setRepo, root)
+        const ok = await commands.executeCommand(GitGraphCommands.setRepo, root).then(
+          () => true,
+          (e: unknown) => {
+            if (epoch === repoEpochRef.current) {
+              setError(e instanceof Error ? e.message : String(e))
+            }
+            return false
+          },
+        )
+        if (!ok || epoch !== repoEpochRef.current) {
+          if (!ok && epoch === repoEpochRef.current) setLoading(false)
+          return
+        }
+        const branchList = await commands
+          .executeCommand<GitGraphBranchDto[]>(GitGraphCommands.listBranches)
+          .catch(() => null)
+        if (epoch !== repoEpochRef.current) return
+        const known = Array.isArray(branchList) ? branchList : null
+        if (known) {
+          branchesRef.current = known
+          branchesLoadedRef.current = true
+          setBranches(known)
+        }
+        updateBranchFilter(normalizeBranchFilter(storedFilter, known), root)
+        queryRef.current = makeQuery(null)
         load()
       })()
     },
-    [activateScope, commands, load, cancelLoadAllCommits],
+    [
+      applyBranchFilter,
+      cancelLoadAllCommits,
+      commands,
+      invalidateReveal,
+      load,
+      makeQuery,
+      repoKey,
+      updateBranchFilter,
+    ],
   )
 
   const showFullGraph = useCallback(() => {
     cancelLoadAllCommits()
     pendingStreamRevealRef.current = null
     pendingScrollRef.current = null
+    const root = currentRepoRootRef.current
+    const stored = root
+      ? normalizeBranchFilter(
+          branchFiltersMapRef.current[repoKey(root)] ?? null,
+          branchesLoadedRef.current ? branchesRef.current : null,
+        )
+      : null
+    applyBranchFilter(stored)
     activateScope(null)
     setLoadMode('paged')
+    loadModeRef.current = 'paged'
     load()
-  }, [activateScope, load, cancelLoadAllCommits])
+  }, [activateScope, applyBranchFilter, cancelLoadAllCommits, load, repoKey])
+
+  const changeBranchFilter = useCallback(
+    (next: GitGraphBranchFilter | null) => {
+      cancelLoadAllCommits()
+      pendingStreamRevealRef.current = null
+      pendingScrollRef.current = null
+      if (scopeCommitRef.current !== null) {
+        scopeCommitRef.current = null
+        setScopeCommit(null)
+        gitGraphViewState.scopeCommit = null
+      }
+      setLoadMode('paged')
+      loadModeRef.current = 'paged'
+      resetPagedLimit()
+      updateBranchFilter(next)
+      gitGraphViewState.scrollTop = 0
+      scrollRef.current?.scrollTo?.({ top: 0 })
+      load()
+    },
+    [cancelLoadAllCommits, load, resetPagedLimit, updateBranchFilter],
+  )
+
+  const branchFilterForSingle = useCallback((ref: string): GitGraphBranchFilter | null => {
+    return normalizeBranchFilter(
+      { refs: [ref], linkUpstream: branchFilterRef.current?.linkUpstream ?? true },
+      branchesLoadedRef.current ? branchesRef.current : null,
+    )
+  }, [])
+
+  const toggleBranchInFilter = useCallback(
+    (ref: string) => {
+      const current = branchFilterRef.current
+      const refs = new Set(current?.refs ?? [])
+      if (refs.has(ref)) refs.delete(ref)
+      else refs.add(ref)
+      changeBranchFilter(
+        normalizeBranchFilter(
+          { refs: [...refs], linkUpstream: current?.linkUpstream ?? true },
+          branchesLoadedRef.current ? branchesRef.current : null,
+        ),
+      )
+    },
+    [changeBranchFilter],
+  )
 
   // Mirror the SCM-selected repo into the graph. Compare against the live
   // `selectedRepo` (seeded from the surviving module store) rather than a ref —
@@ -1559,7 +1994,26 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
     (name: string, e: MouseEvent) => {
       e.preventDefault()
       e.stopPropagation()
+      const ref = localFullName(name)
+      const inFilter = branchFilterRef.current?.refs.includes(ref) === true
       const items: GitGraphMenuItem[] = [
+        {
+          kind: 'item',
+          id: 'filterOnlyBranch',
+          icon: 'filter',
+          label: localize('gitGraph.branchFilter.onlyThis', 'Filter graph to this branch'),
+          run: () => changeBranchFilter(branchFilterForSingle(ref)),
+        },
+        {
+          kind: 'item',
+          id: 'toggleBranchFilter',
+          icon: 'filter',
+          label: inFilter
+            ? localize('gitGraph.branchFilter.remove', 'Remove from branch filter')
+            : localize('gitGraph.branchFilter.add', 'Add to branch filter'),
+          run: () => toggleBranchInFilter(ref),
+        },
+        { kind: 'sep' },
         {
           kind: 'item',
           id: 'checkout',
@@ -1688,14 +2142,33 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
         contextTag: 'branch',
       })
     },
-    [dialog, runOp],
+    [branchFilterForSingle, changeBranchFilter, dialog, runOp, toggleBranchInFilter],
   )
 
   const openRemoteMenu = useCallback(
     (name: string, e: MouseEvent) => {
       e.preventDefault()
       e.stopPropagation()
+      const ref = remoteFullName(name)
+      const inFilter = branchFilterRef.current?.refs.includes(ref) === true
       const items: GitGraphMenuItem[] = [
+        {
+          kind: 'item',
+          id: 'filterOnlyBranch',
+          icon: 'filter',
+          label: localize('gitGraph.branchFilter.onlyThis', 'Filter graph to this branch'),
+          run: () => changeBranchFilter(branchFilterForSingle(ref)),
+        },
+        {
+          kind: 'item',
+          id: 'toggleBranchFilter',
+          icon: 'filter',
+          label: inFilter
+            ? localize('gitGraph.branchFilter.remove', 'Remove from branch filter')
+            : localize('gitGraph.branchFilter.add', 'Add to branch filter'),
+          run: () => toggleBranchInFilter(ref),
+        },
+        { kind: 'sep' },
         {
           kind: 'item',
           id: 'checkoutLocalBranch',
@@ -1783,7 +2256,7 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
         contextTag: 'remote',
       })
     },
-    [commands, dialog, runOp],
+    [branchFilterForSingle, changeBranchFilter, commands, dialog, runOp, toggleBranchInFilter],
   )
 
   const openTagMenu = useCallback(
@@ -2501,10 +2974,12 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
     result,
     pendingReveal: gitGraphViewState.pendingReveal,
     toReveal: (hash) => ({ hash }),
+    shouldRestore: (hash) =>
+      branchFilter === null || (result?.commits.some((commit) => commit.hash === hash) ?? false),
     excludedIds: PERSISTENCE_EXCLUDED_IDS,
     defaultRowId: rowKeys.find((k) => k !== UNCOMMITTED_HASH) ?? null,
     selectDefault: selectFromKeyboard,
-    persist: scopeCommit === null,
+    persist: scopeCommit === null && branchFilter === null,
   })
   useVimSurfaceKeymap(vimSurfaceKeyFor('list', 'git-graph'), GIT_GRAPH_SURFACE_KEYMAP)
   const onRowsKeyDown = useGraphKeyboardNav({
@@ -2628,6 +3103,12 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
         })
     : null
 
+  const branchFilterActive = branchFilter !== null && activeBranchRefs.length > 0
+  const branchFilterNames = activeBranchRefs.map((ref) => branchDisplayName(ref, branches))
+  const branchFilterSummary =
+    branchFilterNames.slice(0, 2).join(', ') +
+    (branchFilterNames.length > 2 ? ` +${branchFilterNames.length - 2}` : '')
+
   const renderCommitRow = (commit: GitGraphCommitDto, index: number, rowStyle?: CSSProperties) => (
     <CommitRow
       key={commit.hash}
@@ -2678,6 +3159,38 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
           </button>
         )}
         <span className={styles['toolbarSpacer']} />
+        <span className={styles['branchFilterAnchor']}>
+          <button
+            type="button"
+            className={`${styles['toolBtn']} ${styles['branchFilterBtn']} ${branchFilterActive ? styles['toolBtnActive'] : ''}`}
+            onClick={() => {
+              setShowSettings(false)
+              const next = !showBranchFilter
+              setShowBranchFilter(next)
+              if (next) void reloadBranches().catch(() => undefined)
+            }}
+            data-tooltip={localize('gitGraph.branchFilter.tooltip', 'Filter branches')}
+            aria-label={localize('gitGraph.branchFilter.tooltip', 'Filter branches')}
+            aria-expanded={showBranchFilter}
+            data-testid="gitGraph-branchFilter"
+          >
+            <Filter size={13} />
+            <span>{localize('gitGraph.branchFilter.button', 'Branches')}</span>
+            {branchFilterActive && (
+              <span className={styles['branchFilterCount']}>{activeBranchRefs.length}</span>
+            )}
+          </button>
+          {showBranchFilter && (
+            <GitGraphBranchFilterPopover
+              branches={branches}
+              filter={branchFilter}
+              headName={result?.headName ?? null}
+              includeRemotes={settings.includeRemotes}
+              onChange={changeBranchFilter}
+              onDismiss={() => setShowBranchFilter(false)}
+            />
+          )}
+        </span>
         <input
           ref={searchInputRef}
           className={styles['searchInput']}
@@ -2717,7 +3230,10 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
         <button
           type="button"
           className={styles['toolBtn']}
-          onClick={() => setShowSettings((s) => !s)}
+          onClick={() => {
+            setShowBranchFilter(false)
+            setShowSettings((s) => !s)
+          }}
           data-tooltip={localize('gitGraph.viewSettings', 'View settings')}
           aria-label={localize('gitGraph.viewSettings', 'View settings')}
         >
@@ -2777,6 +3293,31 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
         )}
       </div>
 
+      {branchFilterActive && (
+        <div className={styles['scopeBanner']} data-testid="gitGraph-branchFilterBanner">
+          <span>
+            {localize('gitGraph.branchFilter.banner', 'Branches: {names}', {
+              names: branchFilterSummary,
+            })}
+          </span>
+          <span className={styles['branchFilterBannerActions']}>
+            <button
+              type="button"
+              onClick={() => setShowBranchFilter(true)}
+              data-testid="gitGraph-branchFilter-edit"
+            >
+              {localize('gitGraph.branchFilter.edit', 'Edit')}
+            </button>
+            <button
+              type="button"
+              onClick={() => changeBranchFilter(null)}
+              data-testid="gitGraph-branchFilter-clearBanner"
+            >
+              {localize('gitGraph.branchFilter.clear', 'Clear')}
+            </button>
+          </span>
+        </div>
+      )}
       {scopeCommit !== null && (
         <div className={styles['scopeBanner']} data-testid="gitGraph-scopeBanner">
           <span>

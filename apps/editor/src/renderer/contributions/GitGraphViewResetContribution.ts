@@ -50,4 +50,5 @@ function resetGitGraphViewState(): void {
   gitGraphViewState.selectedRepo = null
   gitGraphViewState.pendingReveal.set(null, undefined)
   gitGraphViewState.scopeCommit = null
+  gitGraphViewState.branchFilter = null
 }

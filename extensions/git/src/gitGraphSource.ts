@@ -21,6 +21,7 @@ import {
   type GitGraphStashDto,
   type GitGraphWorktreeDto,
   type GitGraphRepoDto,
+  type GitGraphBranchDto,
   type GitGraphCommitDto,
   type GitGraphLoadOptions as GitGraphLoadOptionsDto,
   type GitGraphLoadResult as GitGraphLoadResultDto,
@@ -35,6 +36,7 @@ import {
   FIELD,
   buildLogArgs,
   buildQueryRevArgs,
+  isBranchRefName,
   mapLogRecord,
   type LogRefs,
 } from './gitLogStream.js'
@@ -48,6 +50,7 @@ export type GitGraphRemote = GitGraphRemoteDto
 export type GitGraphStash = GitGraphStashDto
 export type GitGraphWorktree = GitGraphWorktreeDto
 export type GitGraphRepo = GitGraphRepoDto
+export type GitGraphBranch = GitGraphBranchDto
 export type GitGraphCommit = GitGraphCommitDto
 
 /** The wire `GitGraphLoadOptions` plus a host-only field the extension threads
@@ -173,6 +176,7 @@ export async function getCommits(
     includeRemotes: opts.includeRemotes !== false,
     maxCount: max + 1,
     ...(opts.scopeCommit !== undefined ? { scopeCommit: opts.scopeCommit } : {}),
+    ...(opts.branchRefs !== undefined ? { branchRefs: opts.branchRefs } : {}),
   })
 
   const [res, meta] = await Promise.all([
@@ -230,13 +234,47 @@ export async function loadGraphMetadata(
   opts: GitGraphLoadOptions,
   log?: Log,
 ): Promise<GitGraphMetadata> {
+  const branchRefs = opts.branchRefs ?? []
   const [refs, uncommittedChanges, stashes, worktrees] = await Promise.all([
     getRefs(root, log),
     countUncommitted(root, log),
-    opts.scopeCommit === undefined ? getStashes(root, log) : Promise.resolve([]),
+    opts.scopeCommit === undefined && branchRefs.length === 0
+      ? getStashes(root, log)
+      : Promise.resolve([]),
     getWorktreesByHash(root, opts.workspaceRoot ?? root, log),
   ])
-  return { refs, uncommittedChanges, stashes, worktrees }
+  return {
+    refs: branchRefs.length > 0 ? filterRefsToBranches(refs, branchRefs) : refs,
+    uncommittedChanges,
+    stashes,
+    worktrees,
+  }
+}
+
+/** Hide refs that belong to branches outside the active branch filter. */
+function filterRefsToBranches(refs: Refs, branchRefs: readonly string[]): Refs {
+  const heads = new Set<string>()
+  const remotes = new Set<string>()
+  for (const ref of branchRefs) {
+    if (ref.startsWith('refs/heads/')) heads.add(ref.slice('refs/heads/'.length))
+    else if (ref.startsWith('refs/remotes/')) remotes.add(ref.slice('refs/remotes/'.length))
+  }
+  return {
+    head: refs.head,
+    headName: refs.headName,
+    tags: refs.tags,
+    heads: pruneMap(refs.heads, (name) => heads.has(name)),
+    remotes: pruneMap(refs.remotes, (remote) => remotes.has(remote.name)),
+  }
+}
+
+function pruneMap<K, V>(map: Map<K, V[]>, keep: (value: V) => boolean): Map<K, V[]> {
+  const out = new Map<K, V[]>()
+  for (const [key, values] of map) {
+    const kept = values.filter(keep)
+    if (kept.length > 0) out.set(key, kept)
+  }
+  return out
 }
 
 /** Total commits reachable from the graph's revset (`refs/stash` excluded). */
@@ -313,6 +351,57 @@ export async function getBranches(root: string, log?: Log): Promise<string[]> {
     .split('\n')
     .map((b) => b.trim())
     .filter(Boolean)
+}
+
+/** Local + remote branches with tip metadata, for the Git Graph branch filter. */
+export async function listBranches(root: string, log?: Log): Promise<GitGraphBranch[]> {
+  const res = await gitExec(
+    [
+      'for-each-ref',
+      `--format=%(refname)${FIELD}%(objectname)${FIELD}%(committerdate:unix)${FIELD}%(upstream)`,
+      'refs/heads',
+      'refs/remotes',
+    ],
+    root,
+    log,
+  )
+  // A failed enumeration is not "no branches": reporting [] would make the
+  // renderer treat every saved filter as stale and delete it.
+  if (res.exitCode !== 0) {
+    throw new Error(res.stderr.trim() || 'Failed to list branches')
+  }
+  const nameRes = await gitExec(['symbolic-ref', '--short', '-q', 'HEAD'], root, log)
+  const headName = nameRes.exitCode === 0 ? nameRes.stdout.trim() || null : null
+  const branches: GitGraphBranch[] = []
+  for (const line of res.stdout.split('\n')) {
+    if (!line) continue
+    const [refName, objectName, dateStr, upstreamRef] = line.split(FIELD)
+    if (!refName || !objectName) continue
+    let kind: 'local' | 'remote'
+    let name: string
+    if (refName.startsWith('refs/heads/')) {
+      kind = 'local'
+      name = refName.slice('refs/heads/'.length)
+    } else if (refName.startsWith('refs/remotes/')) {
+      kind = 'remote'
+      name = refName.slice('refs/remotes/'.length)
+      if (name.endsWith('/HEAD')) continue
+    } else {
+      continue
+    }
+    branches.push({
+      name,
+      fullName: refName,
+      kind,
+      tip: objectName,
+      committerDate: Number(dateStr) || 0,
+      upstream:
+        kind === 'local' && upstreamRef && isBranchRefName(upstreamRef) ? upstreamRef : null,
+      isHead: kind === 'local' && headName === name,
+    })
+  }
+  branches.sort((a, b) => b.committerDate - a.committerDate || a.name.localeCompare(b.name))
+  return branches
 }
 
 /** Count changed files in the working tree (one porcelain line per path). */

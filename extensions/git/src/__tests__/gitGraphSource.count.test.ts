@@ -45,6 +45,23 @@ describe('countCommits', () => {
     expect(revListArgs()).toEqual(['rev-list', '--count', '--branches', '--tags', 'HEAD'])
   })
 
+  it('counts only the selected branches when a branch filter is active', async () => {
+    execMock.mockImplementation((args: readonly string[]) =>
+      Promise.resolve(args[0] === 'rev-list' ? ok('7\n') : ok('')),
+    )
+    await expect(
+      countCommits('/repo', {
+        branchRefs: ['refs/heads/main', 'refs/remotes/origin/main'],
+      }),
+    ).resolves.toBe(7)
+    expect(revListArgs()).toEqual([
+      'rev-list',
+      '--count',
+      'refs/heads/main',
+      'refs/remotes/origin/main',
+    ])
+  })
+
   it('returns 0 for an unborn repository without walking history', async () => {
     execMock.mockImplementation((args: readonly string[]) =>
       Promise.resolve(args[0] === 'rev-parse' ? fail() : ok('99\n')),

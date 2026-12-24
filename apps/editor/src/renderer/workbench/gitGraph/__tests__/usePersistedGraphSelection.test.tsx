@@ -288,4 +288,33 @@ describe('usePersistedGraphSelection persist=false', () => {
     await flush()
     expect(set).not.toHaveBeenCalled()
   })
+
+  it('finalizes a pending restore when persistence turns off without leaving default selection stuck', async () => {
+    const { pendingReveal, selectDefault, update } = setup(
+      { [REPO]: 'hash1' },
+      { defaultRowId: 'first' },
+    )
+    update({ persist: false, defaultRowId: 'first' })
+    await flush()
+
+    update({
+      persist: false,
+      result: { commits: [] },
+      effectiveRepo: REPO,
+      defaultRowId: 'first',
+    })
+    await flush()
+    expect(selectDefault).toHaveBeenCalledWith('first')
+    expect(pendingReveal.get()).toBeNull()
+
+    // Re-enabling persistence must not resurrect the stale restore.
+    update({
+      persist: true,
+      result: { commits: [] },
+      effectiveRepo: REPO,
+      defaultRowId: 'first',
+    })
+    await flush()
+    expect(pendingReveal.get()).toBeNull()
+  })
 })

@@ -44,6 +44,7 @@ import {
   resolveCommit as resolveGitGraphCommit,
   getRepos as getGitGraphRepos,
   getBranches as getGitGraphBranches,
+  listBranches as listGitGraphBranches,
   compareCommits as compareGitGraphCommits,
   getFileDiffContent as getGitGraphFileDiffContent,
   buildCommitChangesPayload,
@@ -250,6 +251,7 @@ function registerGitGraphStubs(): Disposable[] {
     commands.registerCommand('git-graph.getCommits', () => null),
     commands.registerCommand('git-graph.resolveCommit', () => ({ status: 'missing' })),
     commands.registerCommand('git-graph.countCommits', () => 0),
+    commands.registerCommand('git-graph.listBranches', () => []),
     commands.registerCommand('git-graph.startCommitStream', () => false),
     commands.registerCommand('git-graph.cancelCommitStream', () => false),
     commands.registerCommand('git-graph.setRepo', () => undefined),
@@ -623,6 +625,7 @@ function registerGitCommands(
       return compareGitGraphCommits(graph.current, from, to, log)
     }),
     register('git-graph.getBranches', () => getGitGraphBranches(graph.current, log)),
+    register('git-graph.listBranches', () => listGitGraphBranches(graph.current, log)),
     register('git-graph.openWorkingTreeFile', (...args: unknown[]) => {
       const path = args[0] as string
       return mgr.resolveRepo({ rootUri: graph.current })?.openChange(join(graph.current, path))

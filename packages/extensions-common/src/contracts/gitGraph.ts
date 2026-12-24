@@ -84,6 +84,26 @@ export interface GitGraphCommitDto {
   worktrees: GitGraphWorktreeDto[]
 }
 
+/** A branch selectable in the Git Graph branch filter. */
+export interface GitGraphBranchDto {
+  /** Short name, e.g. `main` or `origin/main`. */
+  name: string
+  /** Full refname, e.g. `refs/heads/main` or `refs/remotes/origin/main`. */
+  fullName: string
+  kind: 'local' | 'remote'
+  /** Commit hash the branch points at. */
+  tip: string
+  /** Committer date of the tip commit, Unix seconds. */
+  committerDate: number
+  /**
+   * Full upstream refname (e.g. `refs/remotes/origin/main`, or `refs/heads/main`
+   * when tracking another local branch) for local branches, else null.
+   */
+  upstream: string | null
+  /** True when this local branch is checked out in HEAD. */
+  isHead: boolean
+}
+
 /** A git repository the Git Graph view can switch between (main repo + submodules). */
 export interface GitGraphRepoDto {
   /** Absolute path of the repository root. */
@@ -102,6 +122,12 @@ export interface GitGraphLoadOptions {
   includeRemotes?: boolean
   /** Full commit hash whose history replaces the normal ref/HEAD graph. */
   scopeCommit?: string
+  /**
+   * Full refnames (`refs/heads/x`, `refs/remotes/origin/x`) whose combined
+   * history replaces the normal ref/HEAD graph. Mutually exclusive with
+   * `scopeCommit`.
+   */
+  branchRefs?: string[]
 }
 
 /** Result of `git-graph.getCommits`. */
@@ -129,6 +155,8 @@ export interface GitGraphStreamOptions {
   maxCommits?: number
   /** Full commit hash whose history replaces the normal ref/HEAD graph. */
   scopeCommit?: string
+  /** Full refnames whose combined history replaces the normal ref/HEAD graph. */
+  branchRefs?: string[]
 }
 
 /** Metadata delivered with the first stream batch. */
@@ -229,6 +257,7 @@ export const GitGraphCommands = {
   resolveCommit: 'git-graph.resolveCommit',
   compareCommits: 'git-graph.compareCommits',
   getBranches: 'git-graph.getBranches',
+  listBranches: 'git-graph.listBranches',
   openFileDiff: 'git-graph.openFileDiff',
   openWorkingTreeFile: 'git-graph.openWorkingTreeFile',
   openWorktree: 'git-graph.openWorktree',

@@ -30,9 +30,16 @@ export interface LogArgsOptions {
   includeRemotes?: boolean
   maxCount?: number
   scopeCommit?: string
+  branchRefs?: string[]
 }
 
 const FULL_COMMIT_HASH = /^[0-9a-f]{40}$/i
+const BRANCH_REF = /^refs\/(?:heads|remotes)\/\S+$/
+
+/** True for a full local or remote-tracking branch refname. */
+export function isBranchRefName(ref: string): boolean {
+  return BRANCH_REF.test(ref)
+}
 
 export function orderFlag(order?: GitGraphStreamOptions['order']): string {
   switch (order) {
@@ -60,14 +67,37 @@ export function buildLogArgs(opts: LogArgsOptions): string[] {
   return args
 }
 
-/** Revision arguments for one graph query, optionally rooted at a commit. */
+/** Revision arguments for one graph query, optionally rooted at a commit or a branch set. */
 export function buildQueryRevArgs(opts: {
   includeRemotes?: boolean
   scopeCommit?: string | undefined
+  branchRefs?: string[] | undefined
 }): string[] {
-  if (opts.scopeCommit === undefined) return buildRefArgs(opts.includeRemotes !== false)
-  if (!FULL_COMMIT_HASH.test(opts.scopeCommit)) throw new Error('Invalid commit scope')
-  return [opts.scopeCommit.toLowerCase()]
+  const branchRefs = normalizeBranchRefs(opts.branchRefs)
+  if (opts.scopeCommit !== undefined) {
+    if (branchRefs.length > 0 || !FULL_COMMIT_HASH.test(opts.scopeCommit)) {
+      throw new Error('Invalid commit scope')
+    }
+    return [opts.scopeCommit.toLowerCase()]
+  }
+  // Explicit branch refs replace the normal ref graph. `includeRemotes` only
+  // governs the unfiltered `--remotes` expansion; callers building a filtered
+  // ref set decide which remote refs belong in it.
+  if (branchRefs.length > 0) return branchRefs
+  return buildRefArgs(opts.includeRemotes !== false)
+}
+
+function normalizeBranchRefs(refs: readonly string[] | undefined): string[] {
+  if (!refs || refs.length === 0) return []
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (const ref of refs) {
+    if (!isBranchRefName(ref)) throw new Error('Invalid branch filter')
+    if (seen.has(ref)) continue
+    seen.add(ref)
+    out.push(ref)
+  }
+  return out
 }
 
 /** Decode one NUL-delimited log record into the graph DTO. */

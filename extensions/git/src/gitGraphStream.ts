@@ -79,6 +79,7 @@ export async function startCommitStream(
     includeRemotes: opts.includeRemotes !== false,
     ...(opts.maxCommits !== undefined ? { maxCount: opts.maxCommits } : {}),
     ...(opts.scopeCommit !== undefined ? { scopeCommit: opts.scopeCommit } : {}),
+    ...(opts.branchRefs !== undefined ? { branchRefs: opts.branchRefs } : {}),
   })
   const { child, done } = gitSpawnStream(args, root, log)
   // A spawn failure rejects `done`; the handshake below is what reports it, and
