@@ -514,8 +514,8 @@
   border: 1px solid var(--vscode-workbench-border, #333);
   border-radius: 4px;
   overflow-x: auto;
-  font-family: var(--font-mono);
-  font-size: calc(var(--agent-font-size, 12px) * 0.917);
+  font-family: var(--md-code-font, var(--font-mono));
+  font-size: var(--md-code-font-size, calc(var(--agent-font-size, 12px) * 0.917));
   line-height: 1.4;
   white-space: pre;
 }

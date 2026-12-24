@@ -14,30 +14,47 @@
  *  BEFORE setting src, so the first asset requests aren't 403'd by the allow-list.
  *--------------------------------------------------------------------------------------------*/
 
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   dirname,
+  IConfigurationService,
   IFileWatcherService,
   IWorkspaceService,
   markAsSingleton,
   type IEditorInput,
 } from '@universe-editor/platform'
 import { toResourceUrl } from '../../../shared/appResourceUrl.js'
+import {
+  HTML_PREVIEW_FONT_MESSAGE,
+  toHtmlPreviewWrapperUrl,
+} from '../../../shared/htmlPreviewProtocol.js'
 import { IResourceAccessService } from '../../../shared/ipc/resourceAccessService.js'
 import { HtmlPreviewInput } from '../../services/editor/HtmlPreviewInput.js'
-import { useOptionalService } from '../useService.js'
+import {
+  buildHtmlPreviewFontCss,
+  readHtmlPreviewFontSettings,
+} from '../../services/editor/htmlPreviewFont.js'
+import { useOptionalService, useService } from '../useService.js'
 import styles from './HtmlPreviewEditor.module.css'
 
 export function HtmlPreviewEditor({ input }: { input: IEditorInput }) {
   const resourceAccess = useOptionalService(IResourceAccessService)
   const watcher = useOptionalService(IFileWatcherService)
   const workspaceFolder = useOptionalService(IWorkspaceService)?.current?.folder
+  const configService = useService(IConfigurationService)
 
   const sourceUri = (input as HtmlPreviewInput).sourceUri
   const iframeRef = useRef<HTMLIFrameElement | null>(null)
   // A cache-buster bumped on save / external change so the iframe reloads.
   const [reloadToken, setReloadToken] = useState(0)
   const [ready, setReady] = useState(false)
+  const [fontCss, setFontCss] = useState<string | undefined>(() =>
+    buildHtmlPreviewFontCss(readHtmlPreviewFontSettings(configService)),
+  )
+  const fontCssRef = useRef(fontCss)
+  fontCssRef.current = fontCss
+  const fontActive = fontCss !== undefined
+  const [src, setSrc] = useState<string | undefined>(undefined)
 
   // Grant the app protocol read access to the document's directory and the
   // workspace root, THEN mark ready so the iframe src is set (mirrors
@@ -76,8 +93,46 @@ export function HtmlPreviewEditor({ input }: { input: IEditorInput }) {
     return () => d.dispose()
   }, [watcher, sourceUri])
 
-  // 本机路径，不随远端工作区变化：iframe 经 universe-app 协议加载本机文件。
-  const src = ready ? withReloadToken(toResourceUrl(sourceUri.fsPath), reloadToken) : undefined
+  // Font settings live-update the wrapper document; a change between "no
+  // settings" (direct iframe) and "settings active" (wrapper) swaps the src.
+  useEffect(() => {
+    const d = markAsSingleton(
+      configService.onDidChangeConfiguration((e) => {
+        if (
+          e.affectsConfiguration('html.preview.fontFamily') ||
+          e.affectsConfiguration('html.preview.fontSize') ||
+          e.affectsConfiguration('html.preview.lineHeight')
+        ) {
+          setFontCss(buildHtmlPreviewFontCss(readHtmlPreviewFontSettings(configService)))
+        }
+      }),
+    )
+    return () => d.dispose()
+  }, [configService])
+
+  useEffect(() => {
+    if (!ready) {
+      setSrc(undefined)
+      return
+    }
+    // 本机路径，不随远端工作区变化：iframe 经 universe-app 协议加载本机文件。
+    const resource = withReloadToken(toResourceUrl(sourceUri.fsPath), reloadToken)
+    const css = fontCssRef.current
+    setSrc(css === undefined ? resource : toHtmlPreviewWrapperUrl(resource, css))
+    // Only rebuild the iframe on host/reload/mode changes; plain CSS edits are
+    // pushed into the wrapper via postMessage without reloading the page.
+  }, [ready, sourceUri, reloadToken, fontActive])
+
+  const postFontCss = useCallback(() => {
+    const win = iframeRef.current?.contentWindow
+    const css = fontCssRef.current
+    if (!win || css === undefined) return
+    win.postMessage({ [HTML_PREVIEW_FONT_MESSAGE]: true, css }, '*')
+  }, [])
+
+  useEffect(() => {
+    if (fontActive) postFontCss()
+  }, [fontCss, fontActive, postFontCss])
 
   return (
     <div
@@ -90,6 +145,7 @@ export function HtmlPreviewEditor({ input }: { input: IEditorInput }) {
           ref={iframeRef}
           className={styles['htmlPreviewFrame']}
           src={src}
+          onLoad={postFontCss}
           // allow-same-origin so the page's `universe-app://root` sub-resources
           // load; allow-scripts so the page's own JS runs (Live-Preview parity).
           sandbox="allow-scripts allow-same-origin"

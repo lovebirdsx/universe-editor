@@ -24,6 +24,10 @@ import { protocol } from 'electron'
 import { readFile, stat } from 'node:fs/promises'
 import { extname, join, normalize } from 'node:path'
 import { normalizePlatform, relativePathUnder } from '@universe-editor/platform'
+import {
+  HTML_PREVIEW_FONT_MESSAGE,
+  HTML_PREVIEW_WRAPPER_PATH,
+} from '../../shared/htmlPreviewProtocol.js'
 import { isPathAllowed } from './resourceRoots.js'
 
 const platform = normalizePlatform(process.platform)
@@ -67,6 +71,50 @@ const WEBVIEW_BLANK_DOCUMENT = `<!DOCTYPE html><html><head></head><body><script>
     document.write(d.html)
     document.close()
   })
+})();
+</script></body></html>`
+
+/**
+ * Wrapper document for the HTML preview. It nests the real page in an iframe so
+ * the page's relative URLs still resolve against its own `_resource_` URL, while
+ * this document (same origin as the page) can inject the preview font CSS.
+ * A parent postMessage updates the CSS without reloading the page; the inner
+ * frame's `load` handler re-applies it after in-page navigation.
+ */
+const HTML_PREVIEW_WRAPPER_DOCUMENT = `<!DOCTYPE html><html><head><meta charset="utf-8"><style>html,body{margin:0;height:100%}iframe{width:100%;height:100%;border:0;display:block}</style></head><body><script>
+(function () {
+  var params = new URLSearchParams(location.search)
+  var src = params.get('src')
+  if (!src) return
+  var fontCss = params.get('css') || ''
+  var frame = document.createElement('iframe')
+  frame.src = src
+  frame.setAttribute('sandbox', 'allow-scripts allow-same-origin')
+  function applyFont() {
+    var doc
+    try { doc = frame.contentDocument } catch (e) { return }
+    if (!doc || !doc.head) return
+    var el = doc.getElementById('__universe_html_preview_font_style__')
+    if (!fontCss) {
+      if (el) el.remove()
+      return
+    }
+    if (!el) {
+      el = doc.createElement('style')
+      el.id = '__universe_html_preview_font_style__'
+      doc.head.insertBefore(el, doc.head.firstChild)
+    }
+    el.textContent = fontCss
+  }
+  frame.addEventListener('load', applyFont)
+  window.addEventListener('message', function (e) {
+    if (e.source !== window.parent) return
+    var d = e.data
+    if (!d || d.${HTML_PREVIEW_FONT_MESSAGE} !== true || typeof d.css !== 'string') return
+    fontCss = d.css
+    applyFont()
+  })
+  document.body.appendChild(frame)
 })();
 </script></body></html>`
 
@@ -176,6 +224,15 @@ export function installAppProtocolHandler(packagedRendererDir: string): void {
     // handler. So local resources are addressed by a path prefix, not an
     // authority.
     if (url.hostname === 'root') {
+      if (
+        url.pathname === `/${HTML_PREVIEW_WRAPPER_PATH}` ||
+        url.pathname === `/${HTML_PREVIEW_WRAPPER_PATH}/`
+      ) {
+        return new Response(HTML_PREVIEW_WRAPPER_DOCUMENT, {
+          status: 200,
+          headers: { 'content-type': 'text/html' },
+        })
+      }
       if (url.pathname === `/${WEBVIEW_BLANK_PATH}`) {
         // Blank bootstrap document for webview iframes. Intentionally ships NO
         // Content-Security-Policy: the iframe's real HTML (handed in after this

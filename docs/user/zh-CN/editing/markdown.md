@@ -7,6 +7,7 @@
 - [什么是 Markdown](#什么是-markdown)
 - [打开预览](#打开预览)
 - [YAML frontmatter](#yaml-frontmatter)
+- [字体设置](#字体设置)
 - [数学公式（LaTeX）](#数学公式latex)
 - [Mermaid 图表](#mermaid-图表)
 - [格式命令](#格式命令)
@@ -62,6 +63,16 @@ date: 2026-07-09
 - **不误报链接错误**：frontmatter 里形如 `tags: [关卡]` 的方括号是 YAML 语法，不会被当成 Markdown 链接而报"链接找不到"的警告。
 
 是否在预览里渲染 frontmatter 表格由设置项 `markdown.preview.renderYamlFrontmatter` 控制，默认开启；设为 `false` 后预览会隐藏 frontmatter。
+
+## 字体设置
+
+Markdown 预览的正文排版可以单独调整，修改后已打开的预览会立即生效：
+
+- `markdown.preview.fontFamily`：正文字体族。留空时继承工作台界面字体（`workbench.fontFamily`）。
+- `markdown.preview.fontSize`：正文字号（像素），默认 `14`。
+- `markdown.preview.lineHeight`：行高（相对字号的倍数），默认 `1.6`。
+
+标题、列表、表格等元素会按正文字号等比例缩放。行内代码和代码块的字体跟随编辑器设置的 `editor.fontFamily`，其字号随正文字号缩放；聊天、文档中心等其它阅读界面不受这些设置影响。
 
 ## 数学公式（LaTeX）
 

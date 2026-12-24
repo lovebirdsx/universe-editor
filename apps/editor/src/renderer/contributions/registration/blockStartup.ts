@@ -33,6 +33,7 @@ import { JsonSchemaBridgeContribution } from '../JsonSchemaBridgeContribution.js
 import { JsonSchemaAssociationsContribution } from '../JsonSchemaAssociationsContribution.js'
 import { InlineCompletionConfigurationContribution } from '../InlineCompletionConfigurationContribution.js'
 import { MarkdownConfigurationContribution } from '../MarkdownConfigurationContribution.js'
+import { HtmlConfigurationContribution } from '../HtmlConfigurationContribution.js'
 import { ExtensionsConfigurationContribution } from '../ExtensionsConfigurationContribution.js'
 import { WindowZoomConfigurationContribution } from '../WindowZoomConfigurationContribution.js'
 import { EditorWindowConfigurationContribution } from '../EditorWindowConfigurationContribution.js'
@@ -293,6 +294,12 @@ ContributionsRegistry.registerContribution(
 ContributionsRegistry.registerContribution(
   'workbench.contrib.markdownConfiguration',
   MarkdownConfigurationContribution,
+  WorkbenchPhase.BlockStartup,
+)
+
+ContributionsRegistry.registerContribution(
+  'workbench.contrib.htmlConfiguration',
+  HtmlConfigurationContribution,
   WorkbenchPhase.BlockStartup,
 )
 

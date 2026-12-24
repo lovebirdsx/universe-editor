@@ -10,7 +10,7 @@
  *  source↔preview sync scroll.
  *--------------------------------------------------------------------------------------------*/
 
-import { useCallback, useContext, useEffect, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useRef, useState, type CSSProperties } from 'react'
 import {
   IConfigurationService,
   IEditorGroupsService,
@@ -36,6 +36,7 @@ import { useMarkdownReaderNav } from './useMarkdownReaderNav.js'
 import { useMarkdownPreviewScrollRestore } from './useMarkdownPreviewScrollRestore.js'
 import { MarkdownPreviewHelp } from './MarkdownPreviewHelp.js'
 import { MarkdownReaderOverlays } from './MarkdownReaderOverlays.js'
+import { useMarkdownPreviewFont } from './useMarkdownPreviewFont.js'
 import { useService } from '../useService.js'
 import styles from './MarkdownPreviewEditor.module.css'
 import './markdownFindHighlight.css'
@@ -60,6 +61,7 @@ export function MarkdownPreviewEditor({ input }: { input: IEditorInput }) {
     () => configService.get<boolean>('markdown.math.enabled') ?? true,
   )
   const rootRef = useRef<HTMLDivElement>(null)
+  const previewFont = useMarkdownPreviewFont()
   const activeGroup = groupsService.activeGroup
   const isActiveEditor = activeGroup === group && activeGroup.activeEditor === input
   // Two-way scroll sync only makes sense for preview-to-the-side, where the source
@@ -177,10 +179,18 @@ export function MarkdownPreviewEditor({ input }: { input: IEditorInput }) {
     }
   }, [fileService, heldSourceInput, sourceUri])
 
+  const previewFontStyle = {
+    '--md-preview-font-family': previewFont.fontFamily,
+    '--md-preview-font-size': `${previewFont.fontSize}px`,
+    '--md-preview-line-height': String(previewFont.lineHeight),
+    '--md-code-font': previewFont.codeFontFamily,
+  } as CSSProperties
+
   return (
     <div
       ref={rootRef}
       className={styles['previewRoot']}
+      style={previewFontStyle}
       data-testid="markdown-preview"
       tabIndex={0}
     >

@@ -12,12 +12,14 @@
   background: var(--vscode-editor-background, #1e1e1e);
   color: var(--vscode-editor-foreground, #d4d4d4);
   outline: none;
+  --md-code-font-size: 0.9em;
 }
 
 .previewBody {
   padding: 24px 32px;
-  font-size: 14px;
-  line-height: 1.6;
+  font-family: var(--md-preview-font-family, inherit);
+  font-size: var(--md-preview-font-size, 14px);
+  line-height: var(--md-preview-line-height, 1.6);
   gap: 8px;
 }
 

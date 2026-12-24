@@ -200,7 +200,7 @@
 }
 
 .inlineCode {
-  font-family: var(--md-inline-code-font);
+  font-family: var(--md-code-font, var(--md-inline-code-font));
   font-size: var(--md-inline-code-size);
   padding: var(--md-inline-code-padding);
   color: var(--md-inline-code-color);

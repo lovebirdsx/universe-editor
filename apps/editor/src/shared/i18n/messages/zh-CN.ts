@@ -1488,6 +1488,11 @@ export const ZH_CN_MESSAGES: MessageMap = {
   'settings.gear.reset': '重置设置',
   'settings.group.agents': 'Agents',
   'settings.group.ai': 'AI',
+  'settings.html': 'HTML',
+  'settings.html.preview.fontFamily': 'HTML 预览的字体族。留空则保持页面自身的字体。',
+  'settings.html.preview.fontSize': 'HTML 预览的字号（像素）。`0` 表示保持页面自身的字号。',
+  'settings.html.preview.lineHeight':
+    'HTML 预览的行高（相对字号的倍数）。`0` 表示保持页面自身的行高。',
   'settings.js/ts.tsserver.maxMemory':
     'TypeScript 服务器可用的最大内存（单位 MB）。在大型项目中若 TypeScript 语言服务因内存不足而崩溃（会弹出崩溃通知），可调大此值。服务器（重新）启动时生效。',
   'settings.js/ts.experimental.useTsgo':
@@ -1719,6 +1724,10 @@ export const ZH_CN_MESSAGES: MessageMap = {
     '对所有公式生效的自定义 KaTeX 宏，键为宏名（如 \\RR），值为宏定义（如 \\mathbb{R}）。',
   'settings.markdown.mermaid.maxHeight':
     '内联 Mermaid 图表的最大高度（如 "400px"、"40vh"）。留空表示不限制。作用于 Markdown 预览与 AI 聊天；展开的全屏视图不受影响。',
+  'settings.markdown.preview.fontFamily':
+    'Markdown 预览的字体族。留空则继承 `workbench.fontFamily`。',
+  'settings.markdown.preview.fontSize': 'Markdown 预览的字号（像素）。',
+  'settings.markdown.preview.lineHeight': 'Markdown 预览的行高（相对字号的倍数）。',
   'settings.markdown.preview.renderYamlFrontmatter':
     '在 markdown 预览中将 YAML frontmatter（文件顶部的 `---` 块）渲染为表格。关闭时 frontmatter 会被隐藏。',
   'settings.workbench.editor': '编辑器',
