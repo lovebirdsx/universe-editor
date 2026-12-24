@@ -754,7 +754,7 @@ node .claude/skills/swarm-triage/scripts/swarm.mjs approve <reviewId> --url <swa
 - 仓库里同一份文件还有 `tracker-implement`。**每台机器只确认自己要跑的那条**：CI bot 只确认 `ci-fix`，普通开发者的工作区会看到两条「待确认」，不确认就不会运行。`enabled: true` 是安全的——未确认的触发器根本不调度；机器上临时停用请用 **触发器: 暂停触发器…**（本机状态，不动仓库）。
 - 运行前要在本机完成**一次**确认：**触发器: 确认工作区触发器…**。对话框会因为它使用 `mode: bypassPermissions` 给出高权限警告；确认后即放行。配置的任何改动推送后，各机器都要重新确认。
 - 第一次成功取数只建基线：确认前已经存在的失败 run 不会被自动处理。**不要在验收时用「立即运行」代替真实事件**——它会先执行一次取数并让你选条目，选中的历史失败 run 会带上 `runId` 运行，但它验证不了「自动轮询发现新事件」这一段；完整链路仍应等自动 poll。
-- 疑似 flake 且第一次失败时，若最近 10 条已完成 run 中同类失败不足 3 次，skill 会先 `gh run rerun --failed`；同一失败签名达到 3 次及以上时不 rerun，直接自动修复（e2e 偶发走 `fix-ci-e2e-flake` 的鲁棒化流程），第二次仍失败也同样自动修复。
+- 疑似 flake 且第一次失败时，若最近 10 条已完成 run 中同类失败不足 2 次，skill 会先 `gh run rerun --failed`；同一失败签名达到 2 次及以上时不 rerun，直接自动修复（e2e 偶发走 `fix-ci-e2e-flake` 的鲁棒化流程），第二次仍失败也同样自动修复。
 - bot 自己的修复提交正文带 `Refs: ci#<runId>`；如果这类提交之后 CI 还失败，skill 会直接升级给人，不再重试。
 - push 前有范围闸门：文件数、增删行、禁改路径（含 `.universe-editor/triggers.json`）、每日提交配额（`Refs: ci#` 独立计数，建议 ≤3 条/24h）。
 - 必须使用**独立的 bot clone**，不要和普通开发工作区或其它自动化共用。配置变更走人工提交，bot 不得修改它。

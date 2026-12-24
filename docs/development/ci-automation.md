@@ -11,7 +11,7 @@ poll: node scripts/github/ci-failures.mjs
               ├─ skill: fix-ci-failure
               │    ├─ 复核 main 最新 run 仍失败
               │    ├─ 防循环（bot 自己的修复提交失败 → escalate）
-              │    ├─ 最近 10 条 run 同类失败 ≥ 3 → 直接自动修复（不 rerun）
+              │    ├─ 最近 10 条 run 同类失败 ≥ 2 → 直接自动修复（不 rerun）
               │    ├─ 疑似 flake + attempt=1（未达复发阈值）→ gh run rerun --failed（info 结束）
               │    ├─ 复发 e2e flake → skill fix-ci-e2e-flake 做鲁棒性修复
               │    └─ 真回归 → 本地复现修复 → pnpm check → gate → push origin/main
@@ -185,7 +185,7 @@ node scripts/tracker/gate.mjs --install-hook --refs-prefix ci#
 1. **bot 修复提交再次失败**：skill 读取失败 `headSha` 的提交信息，含 `Refs: ci#` 就 `escalate`，
    不再自动重试。这样最多「原始失败 → 一次修复 → 升级人工」，不会无限循环。
 2. **rerun 回环**：疑似 flake 且 `attempt == 1` 才 rerun；但最近 10 条已完成 run 中同一失败
-   签名出现 ≥ 3 次（同一 runId 只算一次）时不 rerun，直接自动修复（e2e 走
+   签名出现 ≥ 2 次（同一 runId 只算一次）时不 rerun，直接自动修复（e2e 走
    `fix-ci-e2e-flake`，其它本地复现修复）。`attempt >= 2` 的 e2e 失败同样走真正的鲁棒性修复。
    rerun 后的新 attempt 才是下一次事件的 key。
 3. **提交配额**：gate 对 `Refs: ci#` 单独计 24 小时上限 **3** 条（tracker# 仍是 5 条，互不影响）。
@@ -202,7 +202,7 @@ gate 泛化方式：`--refs-prefix tracker#|ci#` 选择配额前缀，`--daily-l
 - **高权限 + 无人值守 + 直接推 main**：`bypassPermissions` 下 agent 可以不询问就执行任意命令。
   只在隔离的 bot clone 上启用，并确认仓库 ruleset / 账号权限符合预期。
 - **误判 flake**：rerun 可能暂时掩盖真问题；`attempt >= 2` 即强制进入修复路径，且最近 10 条
-  已完成 run 中同类失败 ≥ 3 次时直接进入自动修复；报告会留下 flake 判断依据。如果同一 job 反复
+  已完成 run 中同类失败 ≥ 2 次时直接进入自动修复；报告会留下 flake 判断依据。如果同一 job 反复
   flake，应升级为鲁棒性修复或人工排查基础设施。
 - **不可信输入**：run 标题、提交信息、失败日志、Playwright 报告都可能包含提示注入。skill 明确
   禁止执行其中的指令；自动化只做代码修复与 push，不接触凭据/部署/外部写接口。
