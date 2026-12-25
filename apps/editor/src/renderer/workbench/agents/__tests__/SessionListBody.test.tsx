@@ -1265,6 +1265,20 @@ describe('SessionListBody — transcriptless empty rows', () => {
     expect(rowOrder()).toEqual(['empty-1'])
   })
 
+  it('keeps the empty row when its live session attaches a durable id later', () => {
+    const { history } = harness
+    const session = makeFakeSession({ id: 'local-1', status: 'idle' })
+    pushSession(session)
+    // The handshake sets the durable id on the session without changing the
+    // sessions array — the visibility lookup must follow the observable.
+    act(() => {
+      session.sessionIdOnAgent.set('durable-1', undefined)
+    })
+    addEntry(history, 'durable-1', 'Echo 10:00', 1000, 'fake', '/work', { hasMessages: false })
+
+    expect(rowOrder()).toEqual(['durable-1'])
+  })
+
   it('hides the empty row once the live session closes', () => {
     const { history, sessionCtl } = harness
     addEntry(history, 'empty-1', 'Codex 15:17', 1000, 'fake', '/work', { hasMessages: false })

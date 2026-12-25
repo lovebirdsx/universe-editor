@@ -229,6 +229,7 @@ const ECHO_CONFIG_OPTIONS = [
     options: [
       { value: 'plan', name: 'plan' },
       { value: 'bypass', name: 'bypassPermissions (auto-approve everything)' },
+      { value: 'bypassPermissions', name: 'bypassPermissions' },
     ],
   },
   {

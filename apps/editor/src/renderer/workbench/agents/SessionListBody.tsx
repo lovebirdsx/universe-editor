@@ -21,6 +21,7 @@ import {
 } from 'react'
 import {
   localize,
+  derived,
   IDialogService,
   IConfigurationService,
   IWorkspaceService,
@@ -672,16 +673,25 @@ export function SessionListBody({
 
   // Resident-live sessions by local and agent-issued id, so the visibility gate
   // below can tell a live empty session from a leftover dead row in one lookup.
-  const liveIds = useMemo(() => {
-    const ids = new Set<string>()
-    for (const s of sessions) {
-      if (!isResidentLive(s)) continue
-      ids.add(s.id)
-      const durable = s.sessionIdOnAgent.get()
-      if (durable !== undefined) ids.add(durable)
-    }
-    return ids
-  }, [sessions])
+  // Derived from the per-session observables: the sessions array stays the same
+  // reference when a session attaches and gains its agent id, so a render-only
+  // memo over it would miss the durable id.
+  const liveIds = useObservable(
+    useMemo(
+      () =>
+        derived((r) => {
+          const ids = new Set<string>()
+          for (const s of service.sessions.read(r)) {
+            if (!isResidentLive(s, r)) continue
+            ids.add(s.id)
+            const durable = s.sessionIdOnAgent.read(r)
+            if (durable !== undefined) ids.add(durable)
+          }
+          return ids
+        }),
+      [service],
+    ),
+  )
 
   // Apply the archived-visibility gate, the funnel-menu filters (agent +
   // status) and the chosen sort. Status is derived from the live session when
