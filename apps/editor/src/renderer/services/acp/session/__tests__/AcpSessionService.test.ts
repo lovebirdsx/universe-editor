@@ -5853,6 +5853,7 @@ describe('AcpSessionService — session MCP selection', () => {
     await s.whenConnected()
     const sid = s.sessionIdOnAgent.get()!
     history.setHistoryMcpServerNames(sid, ['fs'])
+    history.setHistoryHasMessages(sid)
     await svc.closeSession(sid)
 
     const resumed = await svc.resumeSession(sid)

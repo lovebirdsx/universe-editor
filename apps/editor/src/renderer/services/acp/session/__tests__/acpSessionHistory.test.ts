@@ -752,6 +752,83 @@ describe('AcpSessionHistoryService — persistence', () => {
     expect(svc.get('kept')).toBeDefined()
   })
 
+  it('prunes persisted transcriptless empty rows on load, keeping messaged and side-task rows', async () => {
+    storage.buckets.get(StorageScope.WORKSPACE)!.set('acp.sessionHistory', {
+      schemaVersion: 8,
+      entries: [
+        {
+          id: 'empty',
+          agentId: 'a',
+          sessionIdOnAgent: 'empty',
+          title: 'e',
+          createdAt: 1,
+          lastUsedAt: 4,
+          hasMessages: false,
+        },
+        {
+          id: 'messaged',
+          agentId: 'a',
+          sessionIdOnAgent: 'messaged',
+          title: 'm',
+          createdAt: 1,
+          lastUsedAt: 3,
+          hasMessages: true,
+        },
+        {
+          id: 'side',
+          agentId: 'a',
+          sessionIdOnAgent: 'side',
+          title: 's',
+          createdAt: 1,
+          lastUsedAt: 2,
+          hasMessages: false,
+          sideTaskOf: 'messaged',
+        },
+        {
+          id: 'legacy',
+          agentId: 'a',
+          sessionIdOnAgent: 'legacy',
+          title: 'l',
+          createdAt: 1,
+          lastUsedAt: 1,
+        },
+      ],
+      deleted: [],
+    })
+    await svc.initialize()
+    expect(svc.get('empty')).toBeUndefined()
+    expect(svc.get('messaged')).toBeDefined()
+    expect(svc.get('side')?.sideTaskOf).toBe('messaged')
+    expect(svc.get('legacy')).toBeDefined()
+  })
+
+  it('keeps an empty row added in memory before the persisted load completes', async () => {
+    storage.buckets.get(StorageScope.WORKSPACE)!.set('acp.sessionHistory', {
+      schemaVersion: 8,
+      entries: [
+        {
+          id: 'stale-empty',
+          agentId: 'a',
+          sessionIdOnAgent: 'stale-empty',
+          title: 'stale',
+          createdAt: 1,
+          lastUsedAt: 2,
+          hasMessages: false,
+        },
+      ],
+      deleted: [],
+    })
+    svc.add({
+      agentId: 'a',
+      sessionIdOnAgent: 'live-empty',
+      title: 'live',
+      hasMessages: false,
+    })
+    await svc.initialize()
+    expect(svc.get('stale-empty')).toBeUndefined()
+    expect(svc.get('live-empty')).toBeDefined()
+  })
+
   it('clear() forgets tombstones so a later sweep can re-import', async () => {
     await svc.initialize()
     svc.add({ agentId: 'a', sessionIdOnAgent: 'gone', title: 't', cwd: '/work' })

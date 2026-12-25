@@ -581,6 +581,10 @@ describe('ACP pooled resume — two sessions, one cwd (editor restart)', () => {
     const s2Id = s2.sessionIdOnAgent.get()!
     expect(s1.id).not.toBe(s2.id)
     expect(s1Id).not.toBe(s2Id)
+    // Mark both as messaged so their persisted rows survive the restart's
+    // empty-row pruning.
+    round1.history.setHistoryHasMessages(s1Id)
+    round1.history.setHistoryHasMessages(s2Id)
     // Both sessions share ONE pooled agent process.
     expect(round1.bridge.starts()).toBe(1)
     // Persist history writes (100ms debounce) then tear the editor down.

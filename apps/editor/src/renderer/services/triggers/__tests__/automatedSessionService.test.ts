@@ -137,7 +137,8 @@ function makeHarness(
     ...(options.promptError !== undefined ? { promptError: options.promptError } : {}),
   })
   const createSession = vi.fn(async () => fake.session)
-  const sessions = { createSession } as unknown as IAcpSessionService
+  const closeSession = vi.fn(async () => undefined)
+  const sessions = { createSession, closeSession } as unknown as IAcpSessionService
   const setAutomationResult = vi.fn(() => {
     if (options.historyError !== undefined) throw new Error(options.historyError)
   })
@@ -274,8 +275,9 @@ describe('AutomatedSessionService.startAutomatedSession', () => {
   it('closes the session and rejects when the agent applied a different mode', async () => {
     const fake = makeFakeSession('plan')
     const createSession = vi.fn(async () => fake.session)
+    const closeSession = vi.fn(async () => undefined)
     const service = new AutomatedSessionService(
-      { createSession } as unknown as IAcpSessionService,
+      { createSession, closeSession } as unknown as IAcpSessionService,
       fakeRegistry(),
       { setAutomationResult: vi.fn() } as unknown as IAcpSessionHistoryService,
       { readFileText: vi.fn() } as never,
@@ -285,7 +287,7 @@ describe('AutomatedSessionService.startAutomatedSession', () => {
     await expect(service.startAutomatedSession(request({ mode: 'default' }))).rejects.toThrow(
       /mode mismatch/,
     )
-    expect(fake.close).toHaveBeenCalled()
+    expect(closeSession).toHaveBeenCalledWith('local-1')
     expect(fake.prompts).toEqual([])
   })
 

@@ -552,8 +552,10 @@ export class AgentsSessionRestoreContribution extends Disposable implements IWor
 
 /**
  * Stops the live agent subprocess whenever the user closes an
- * AcpSessionEditorInput tab. The session history entry is preserved so a later
- * click in the session list can re-resume it.
+ * AcpSessionEditorInput tab. A non-empty session's history entry is preserved
+ * so a later click in the session list can re-resume it; an empty session
+ * (never messaged) has no agent-side transcript to resume, so `closeSession`
+ * drops its row too.
  *
  * One close path is filtered out so we don't kill a session the user still cares
  * about: the same `AcpSessionEditorInput` still open in another group (split

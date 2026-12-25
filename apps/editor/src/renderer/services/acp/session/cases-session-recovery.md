@@ -29,11 +29,21 @@
 
 三条审查踩坑（harness 开关 `freshSessionIdPerConnect` / `resumeSessionError` / `attachSessionErrorOnConnect` 就是为这三条造的）：
 
-1. **side task 是唯一 `hasMessages: false` 但 agent 侧有 transcript 的会话**——`forkSideTask` 在子会话发首条消息前就把父会话完整历史 fork 到 agent 侧了。所以判定必须带 `entry.sideTaskOf === undefined`，否则 rebuild 会静默丢掉 fork 基线，侧边追问失去讨论对象。该谓词是**三个决策的唯一真相**（`isTranscriptlessEmptyRow`），别再各自内联：① 重连分派 rebuild；② MCP 重载分派「关闭+替换」——`_reloadSessionForMcpChange` 曾漏掉 carve-out：空 side task 一改 MCP 就被换成新会话（新 durable id + 新行），丢 `sideTaskOf` / 只读 mode pin / `acp.sideTask.models` 模型 pin，并冒进会话列表；③ `_onResumeFailure` 的静默丢行策略——漏掉则重载失败会把 side task 从父会话「侧边任务」里无声抹掉（agent 权威的 `resourceNotFound` 仍照丢，不受 carve-out 影响）。**症状「side task 冒进会话列表」另有一个同症状不同根因**：history 行被 `MAX_ENTRIES` 淘汰后 sweep 重建出一条无标记的行 → 见 [cases-rewind-fork.md](cases-rewind-fork.md) 已修 bug #11（判据是「行还在不在本地」，与 `hasMessages` 无关）。
+1. **side task 是唯一 `hasMessages: false` 但 agent 侧有 transcript 的会话**——`forkSideTask` 在子会话发首条消息前就把父会话完整历史 fork 到 agent 侧了。所以判定必须带 `entry.sideTaskOf === undefined`，否则 rebuild 会静默丢掉 fork 基线，侧边追问失去讨论对象。该谓词是**多条决策的唯一真相**（`isTranscriptlessEmptyRow`，另见下节关闭/重载/列表三处），别再各自内联：① 重连分派 rebuild；② MCP 重载分派「关闭+替换」——`_reloadSessionForMcpChange` 曾漏掉 carve-out：空 side task 一改 MCP 就被换成新会话（新 durable id + 新行），丢 `sideTaskOf` / 只读 mode pin / `acp.sideTask.models` 模型 pin，并冒进会话列表；③ `_onResumeFailure` 的静默丢行策略——漏掉则重载失败会把 side task 从父会话「侧边任务」里无声抹掉（agent 权威的 `resourceNotFound` 仍照丢，不受 carve-out 影响）。**症状「side task 冒进会话列表」另有一个同症状不同根因**：history 行被 `MAX_ENTRIES` 淘汰后 sweep 重建出一条无标记的行 → 见 [cases-rewind-fork.md](cases-rewind-fork.md) 已修 bug #11（判据是「行还在不在本地」，与 `hasMessages` 无关）。
 2. **重试循环持有的 `sid` 必须随 rekey 一起更新**（`let sid`，rekey 后 `sid = rebuiltSessionId`），否则 attach 抛错后重试用死 id 查 history → `entry === undefined` → 退回 resume 死 id → budget 耗尽。
 3. **rekey 必须紧贴 `attachSession` 之前**，中间不能夹任何可能抛错的调用（`setConfigDesired` / `applyInitState` 都挪到 rekey 之前）——否则留下「行在新 id、session 在旧 id」的不一致窗口。
 
 测试全在 `AcpSession.recovery.integration.test.ts`。注意既有那几条「空会话 seal」用例在修复后语义会变，须补前置 `sendPrompt` 让它们继续守护 resume 路径。谓词本身在 `acpSessionHistory.test.ts` 有契约测试；MCP 重载的空 side task 回归在 `AcpSessionService.test.ts` 的 `session MCP selection`，resume 失败策略的两条在 `AcpSessionService.resume.test.ts` 的 failure paths。
+
+## 空会话行不保留（关闭 / 重载 / 列表三道闸）
+
+症状：新建会话未发消息（`hasMessages: false`）却留在 Sessions 列表，手动刷新或点开（resume 静默丢行）才消失。空会话在 agent 侧没有 transcript，resume 必然失败，任何一层都不该留下它：
+
+1. **关闭**：`closeSession` 对非 readOnly 且 durable id 对应 `isTranscriptlessEmptyRow` 的行做 `history.remove` + `messageAttachments.removeSession` + `_discardHandshakePins`（side task 由谓词排除；pending 尚无 durable id 不动）。`_reloadSessionForMcpChange` 的空会话分支不再显式 remove；`deleteSessionPlan` 随后 `deleteOnAgent` 因无行返回 `'unknown'` 不连 agent（空会话本无 transcript）。自动化会话 setup 失败也改走 `closeSession`（原先直接 `session.close()` 会留下 closed 实例与空行）。
+2. **重载**：`acpSessionHistory._mergeOnLoad` 丢弃 `loaded` 中的空行（`current` 内存行保留），覆盖重启/崩溃/工作区切回后的残留；恢复的空会话 tab 在 `AcpSessionResumer` 看到 `history.get(id) === undefined` 时静默关掉。
+3. **列表**：`SessionListBody` 的 `visible` 隐藏无 resident-live 会话（`getById` + `isResidentLive`）的 `isTranscriptlessEmptyRow` 行，作为兜底。live 空会话照常显示（用户正在里面输入）；`closeSession` 移除后同帧消失。
+
+测试注意：resume 测试里「createSession → closeSession → resumeSession」的夹具须先 `history.setHistoryHasMessages(id)`，否则空行在 close 时就被丢掉。
 
 ## 关窗/退出时停 agent 走 willShutdown join，不靠 beforeunload
 

@@ -1575,7 +1575,12 @@ export class AcpSessionHistoryService
     // persisted row with the same id.
     const seen = new Set(merged.map((e) => e.id))
     for (const e of loaded) {
-      if (!this._deleted.has(e.id) && !seen.has(e.id)) merged.push(e)
+      if (this._deleted.has(e.id) || seen.has(e.id)) continue
+      // A transcriptless empty row is never resumable — the agent persisted no
+      // session for it — so a reload (restart, crash, workspace swap) prunes it
+      // instead of leaving a dead row until a click discards it.
+      if (isTranscriptlessEmptyRow(e)) continue
+      merged.push(e)
     }
     merged.sort((a, b) => b.lastUsedAt - a.lastUsedAt)
     return this._evictOverflow(merged)

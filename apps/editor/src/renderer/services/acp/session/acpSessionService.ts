@@ -2444,6 +2444,21 @@ export class AcpSessionService
     const session = this._findSession(sessionId)
     if (!session) return
     const localId = session.id
+    // An empty session was never persisted agent-side, so there is nothing to
+    // resume: drop its history row with the session instead of leaving a dead
+    // row in the list. Side tasks are excluded by the predicate (their forked
+    // baseline IS an agent-side transcript) and read-only previews never own
+    // the row they display.
+    const durable = session.sessionIdOnAgent.get()
+    if (
+      durable !== undefined &&
+      !session.readOnly &&
+      isTranscriptlessEmptyRow(this._history.get(durable))
+    ) {
+      this._discardHandshakePins(durable)
+      this._history.remove(durable)
+      this._sessionFactory.messageAttachments.removeSession(durable)
+    }
     await session.close()
     this._sessionStore.remove(localId)
     this._mcpSelectionAtAttach.delete(localId)
@@ -3931,8 +3946,6 @@ export class AcpSessionService
         const pin = session.mcpServerSelection.get()
         const title = session.title
         await this.closeSession(sid)
-        this._history.remove(entry.id)
-        this._sessionFactory.messageAttachments.removeSession(entry.id)
         const fresh = await this.createSession(session.agentId, {
           title,
           ...(pin !== null ? { mcpServerNames: pin } : {}),

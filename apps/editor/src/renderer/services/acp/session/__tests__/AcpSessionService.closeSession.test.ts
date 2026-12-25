@@ -293,12 +293,13 @@ function makeAgentDefaults() {
 describe('AcpSessionService — onDidCloseSession', () => {
   let svc: AcpSessionService
   let client: FakeAcpClientService
+  let history: AcpSessionHistoryService
 
   beforeEach(() => {
     client = new FakeAcpClientService()
     const notification = new StubNotificationService()
     const telemetry = new NoopTelemetryService()
-    const history = makeHistory()
+    history = makeHistory()
     const agentDefaults = makeAgentDefaults()
     svc = new AcpSessionService(
       client,
@@ -376,5 +377,44 @@ describe('AcpSessionService — onDidCloseSession', () => {
     await svc.closeSession(b.id)
 
     expect(fired).toEqual([a.id, b.id])
+  })
+
+  it('drops the history row of an empty (never-messaged) session', async () => {
+    const session = await svc.createSession()
+    await session.whenConnected()
+    const durable = session.sessionIdOnAgent.get()!
+    expect(history.get(durable)?.hasMessages).toBe(false)
+
+    await svc.closeSession(session.id)
+
+    expect(history.get(durable)).toBeUndefined()
+  })
+
+  it('keeps the history row of a session that has messages', async () => {
+    const session = await svc.createSession()
+    await session.whenConnected()
+    const durable = session.sessionIdOnAgent.get()!
+    history.setHistoryHasMessages(durable)
+
+    await svc.closeSession(session.id)
+
+    expect(history.get(durable)).toBeDefined()
+  })
+
+  it('keeps the empty history row of a side task (it has an agent-side transcript)', async () => {
+    const session = await svc.createSession()
+    await session.whenConnected()
+    const durable = session.sessionIdOnAgent.get()!
+    history.add({
+      agentId: 'fake',
+      sessionIdOnAgent: durable,
+      title: 'side',
+      hasMessages: false,
+      sideTaskOf: 'agent-parent',
+    })
+
+    await svc.closeSession(session.id)
+
+    expect(history.get(durable)?.sideTaskOf).toBe('agent-parent')
   })
 })

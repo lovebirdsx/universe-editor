@@ -77,6 +77,7 @@ import {
   IAcpSessionHistoryService,
   isDescendantOrEqual,
   isForeignWorkspaceSession,
+  isTranscriptlessEmptyRow,
   sideTaskChildCounts,
   type AcpSessionHistoryEntry,
   type SessionHistoryScope,
@@ -669,6 +670,19 @@ export function SessionListBody({
 
   const filtered = useMemo(() => filterSessions(scoped, query), [scoped, query])
 
+  // Resident-live sessions by local and agent-issued id, so the visibility gate
+  // below can tell a live empty session from a leftover dead row in one lookup.
+  const liveIds = useMemo(() => {
+    const ids = new Set<string>()
+    for (const s of sessions) {
+      if (!isResidentLive(s)) continue
+      ids.add(s.id)
+      const durable = s.sessionIdOnAgent.get()
+      if (durable !== undefined) ids.add(durable)
+    }
+    return ids
+  }, [sessions])
+
   // Apply the archived-visibility gate, the funnel-menu filters (agent +
   // status) and the chosen sort. Status is derived from the live session when
   // one exists; a non-live history row has no live status and counts as
@@ -684,6 +698,11 @@ export function SessionListBody({
       // through the parent chat's side-tasks popover — never listed here, not
       // even under the Archived toggle.
       if (entry.sideTaskOf !== undefined) return false
+      // A transcriptless empty row with no resident-live session behind it is
+      // only a leftover from a close/restart (closeSession and load prune them;
+      // this is the last line of defense) — never list it. The live empty
+      // session's row stays visible while the user is composing in it.
+      if (isTranscriptlessEmptyRow(entry) && !liveIds.has(entry.id)) return false
       if (excludedAgents.has(entry.agentId)) return false
       if (sourceFilter === 'manual' && entry.automation !== undefined) return false
       if (sourceFilter === 'trigger' && entry.automation === undefined) return false
@@ -717,6 +736,7 @@ export function SessionListBody({
     sortMode,
     query,
     service,
+    liveIds,
     pendingIds,
   ])
 

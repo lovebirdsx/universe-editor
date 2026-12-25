@@ -340,7 +340,10 @@ function addEntry(
   agentId = 'fake',
   cwd: string | undefined = '/work',
   extra: Partial<
-    Pick<AcpSessionHistoryEntry, 'sideTaskOf' | 'sideTaskQuote' | 'authority' | 'automation'>
+    Pick<
+      AcpSessionHistoryEntry,
+      'sideTaskOf' | 'sideTaskQuote' | 'authority' | 'automation' | 'hasMessages'
+    >
   > = {},
 ): AcpSessionHistoryEntry {
   let entry!: AcpSessionHistoryEntry
@@ -1226,6 +1229,53 @@ describe('SessionListBody — optimistic pending rows', () => {
       filterService.toggleStatus('in_progress')
     })
     expect(rowOrder()).toEqual(['agent-bg'])
+  })
+})
+
+describe('SessionListBody — transcriptless empty rows', () => {
+  let harness: Harness
+  beforeEach(async () => {
+    harness = await makeHarness()
+  })
+  afterEach(() => {
+    harness.dispose()
+  })
+
+  function pushSession(session: IAcpSession) {
+    const { sessionCtl } = harness
+    act(() => {
+      sessionCtl.liveById.set(session.id, session)
+      sessionCtl.sessions.set([...sessionCtl.sessions.get(), session], undefined)
+    })
+  }
+
+  it('hides a leftover empty row that has no live session behind it', () => {
+    const { history } = harness
+    addEntry(history, 'empty-1', 'Codex 15:17', 1000, 'fake', '/work', { hasMessages: false })
+    addEntry(history, 'used-1', 'real session', 900)
+
+    expect(rowOrder()).toEqual(['used-1'])
+  })
+
+  it('keeps the empty row while its live session is resident', () => {
+    const { history } = harness
+    addEntry(history, 'empty-1', 'Codex 15:17', 1000, 'fake', '/work', { hasMessages: false })
+    pushSession(makeFakeSession({ id: 'empty-1', status: 'idle', sessionIdOnAgent: 'empty-1' }))
+
+    expect(rowOrder()).toEqual(['empty-1'])
+  })
+
+  it('hides the empty row once the live session closes', () => {
+    const { history, sessionCtl } = harness
+    addEntry(history, 'empty-1', 'Codex 15:17', 1000, 'fake', '/work', { hasMessages: false })
+    pushSession(makeFakeSession({ id: 'empty-1', status: 'idle', sessionIdOnAgent: 'empty-1' }))
+    expect(rowOrder()).toEqual(['empty-1'])
+
+    act(() => {
+      sessionCtl.liveById.delete('empty-1')
+      sessionCtl.sessions.set([], undefined)
+    })
+    expect(rowOrder()).toEqual([])
   })
 })
 

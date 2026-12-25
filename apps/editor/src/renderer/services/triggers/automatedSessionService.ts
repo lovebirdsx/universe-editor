@@ -184,7 +184,7 @@ export class AutomatedSessionService extends Disposable implements IAutomatedSes
       }
     } catch (err) {
       this._logger.warn(`automated session setup failed: ${(err as Error).message}`)
-      await session.close().catch(() => undefined)
+      await this._sessions.closeSession(session.id).catch(() => undefined)
       throw err
     }
 
@@ -193,7 +193,7 @@ export class AutomatedSessionService extends Disposable implements IAutomatedSes
     const durableSessionId = session.sessionIdOnAgent.get()
     if (durableSessionId === undefined) {
       this._logger.warn('automated session setup failed: missing durable session id')
-      await session.close().catch(() => undefined)
+      await this._sessions.closeSession(session.id).catch(() => undefined)
       throw new Error('Automated session did not report a durable session id')
     }
 

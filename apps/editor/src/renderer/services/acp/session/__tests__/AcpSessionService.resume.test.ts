@@ -550,6 +550,7 @@ describe('AcpSessionService — historyId routing (editor restart)', () => {
     const original = await svc.createSession()
     await original.whenConnected()
     const sessionId = original.sessionIdOnAgent.get()!
+    built.history.setHistoryHasMessages(sessionId)
     await svc.closeSession(original.id)
     const resumed = await svc.resumeSession(sessionId)
     expect(resumed.id).toBe(sessionId)
@@ -580,6 +581,7 @@ describe('AcpSessionService — historyId routing (editor restart)', () => {
       ...automation,
       runDir: '/userData/triggers/runs/run-1',
     })
+    built.history.setHistoryHasMessages(sessionId)
     await svc.closeSession(original.id)
     const resumed = await svc.resumeSession(sessionId)
     expect(resumed.automation).toEqual({
@@ -615,6 +617,7 @@ describe('AcpSessionService — historyId routing (editor restart)', () => {
     })
     await original.whenConnected()
     const sessionId = original.sessionIdOnAgent.get()!
+    built.history.setHistoryHasMessages(sessionId)
     await svc.closeSession(original.id)
 
     const resumed = await svc.resumeSession(sessionId)
@@ -632,6 +635,7 @@ describe('AcpSessionService — historyId routing (editor restart)', () => {
     const original = await svc.createSession('fake')
     await original.whenConnected()
     const sessionId = original.sessionIdOnAgent.get()!
+    built.history.setHistoryHasMessages(sessionId)
     await svc.closeSession(original.id)
 
     await svc.resumeSession(sessionId)
@@ -666,6 +670,7 @@ describe('AcpSessionService — historyId routing (editor restart)', () => {
     const sessionId = original.sessionIdOnAgent.get()!
     // createSession recorded cwd = /repo/main (matches the open folder).
     expect(built.history.get(sessionId)?.cwd).toBe('/repo/main')
+    built.history.setHistoryHasMessages(sessionId)
     await svc.closeSession(original.id)
     const resumed = await svc.resumeSession(sessionId)
     expect(resumed.id).toBe(sessionId)
@@ -828,6 +833,7 @@ describe('AcpSessionService.resumeSession — happy path', () => {
     const original = await svc.createSession()
     await original.whenConnected()
     const historyId = built.history.list()[0]!.id
+    built.history.setHistoryHasMessages(historyId)
     await svc.closeSession(original.id)
     expect(svc.sessions.get()).toHaveLength(0)
 
@@ -848,6 +854,7 @@ describe('AcpSessionService.resumeSession — happy path', () => {
     const original = await svc.createSession()
     await original.whenConnected()
     const historyId = built.history.list()[0]!.id
+    built.history.setHistoryHasMessages(historyId)
     await svc.closeSession(original.id)
     const resumed = await svc.resumeSession(historyId)
     expect(resumed.configOptions.get()).toEqual([])
@@ -913,6 +920,7 @@ describe('AcpSessionService.resumeSession — happy path', () => {
       size: 100_000,
       cost: { amount: 0.5, currency: 'USD' },
     })
+    built.history.setHistoryHasMessages(historyId)
     await svc.closeSession(original.id)
 
     const resumed = await svc.resumeSession(historyId)
@@ -940,6 +948,7 @@ describe('AcpSessionService.resumeSession — happy path', () => {
     await original.whenConnected()
     const historyId = built.history.list()[0]!.id
     built.history.setHistoryUsage(historyId, { used: 1, size: 100_000 })
+    built.history.setHistoryHasMessages(historyId)
     await svc.closeSession(original.id)
 
     const resumed = await svc.resumeSession(historyId)
@@ -960,6 +969,7 @@ describe('AcpSessionService.resumeSession — happy path', () => {
       { content: 'step one', status: 'completed' },
       { content: 'step two', status: 'in_progress', priority: 'high' },
     ])
+    built.history.setHistoryHasMessages(historyId)
     await svc.closeSession(original.id)
 
     const resumed = await svc.resumeSession(historyId)
@@ -990,6 +1000,7 @@ describe('AcpSessionService.resumeSession — happy path', () => {
     await original.whenConnected()
     const historyId = built.history.list()[0]!.id
     built.history.setHistoryPlan(historyId, [{ content: 'seeded', status: 'pending' }])
+    built.history.setHistoryHasMessages(historyId)
     await svc.closeSession(original.id)
 
     const resumed = await svc.resumeSession(historyId)
@@ -1005,6 +1016,7 @@ describe('AcpSessionService.resumeSession — happy path', () => {
     const original = await svc.createSession()
     await original.whenConnected()
     const historyId = built.history.list()[0]!.id
+    built.history.setHistoryHasMessages(historyId)
     await svc.closeSession(original.id)
 
     const resumed = await svc.resumeSession(historyId)
@@ -1124,6 +1136,7 @@ describe('AcpSessionService.resumeSession — happy path', () => {
     const original = await svc.createSession()
     await original.whenConnected()
     const historyId = built.history.list()[0]!.id
+    built.history.setHistoryHasMessages(historyId)
     await svc.closeSession(original.id)
     const resumed = await svc.resumeSession(historyId)
     const msgs = resumed.messages.get()
@@ -1155,6 +1168,7 @@ describe('AcpSessionService.resumeSession — happy path', () => {
     // A freshly-created session never enters the replay state.
     expect(original.isReplayingHistory.get()).toBe(false)
     const historyId = built.history.list()[0]!.id
+    built.history.setHistoryHasMessages(historyId)
     await svc.closeSession(original.id)
 
     const resumed = await svc.resumeSession(historyId)
@@ -1201,6 +1215,7 @@ describe('AcpSessionService.resumeSession — happy path', () => {
     await original.whenConnected()
     const historyId = built.history.list()[0]!.id
     built.history.addRetractedMessageId(historyId, 'retracted-1')
+    built.history.setHistoryHasMessages(historyId)
     await svc.closeSession(original.id)
 
     const resumed = await svc.resumeSession(historyId)
@@ -1239,6 +1254,7 @@ describe('AcpSessionService.resumeSession — replay serialization', () => {
       const session = await built.svc.createSession()
       await session.whenConnected()
       ids.push(session.sessionIdOnAgent.get()!)
+      built.history.setHistoryHasMessages(session.sessionIdOnAgent.get()!)
       await built.svc.closeSession(session.id)
     }
     return ids
@@ -1483,11 +1499,16 @@ describe('AcpSessionService.resumeSession — failure paths', () => {
     const built = buildService({ loadSessionResult: {} })
     svc = built.svc
     await built.history.initialize()
-    const original = await svc.createSession()
-    await original.whenConnected()
-    const historyId = built.history.list()[0]!.id
-    // NOTE: deliberately NOT calling setHistoryHasMessages — the session is empty.
-    await svc.closeSession(original.id)
+    // Seed the transcriptless row directly: closeSession now drops an empty
+    // row, but the row still reaches resume if it is added after load (and the
+    // failure policy below must stay defensive).
+    built.history.add({
+      agentId: 'fake',
+      sessionIdOnAgent: 'agent-empty',
+      title: 'Agent',
+      hasMessages: false,
+    })
+    const historyId = 'agent-empty'
     expect(built.history.get(historyId)).toBeDefined()
 
     // Simulate the post-restart agent that no longer knows this session.
@@ -1640,6 +1661,9 @@ describe('AcpSessionService.resumeSession — editor-restart race', () => {
     const original = await round1.svc.createSession()
     await original.whenConnected()
     const sessionId = original.sessionIdOnAgent.get()!
+    // A transcriptless empty row is pruned on load; mark it as messaged so the
+    // persisted row survives the restart this test simulates.
+    round1.history.setHistoryHasMessages(sessionId)
     await flushHistoryWrite()
     round1.svc.dispose()
 
@@ -2114,6 +2138,7 @@ describe('AcpSessionService.resumeSession — configOption push-back', () => {
     const historyId = built.history.list()[0]!.id
     // Cache the per-session preference directly on the history entry.
     built.history.setHistoryConfigOption(historyId, 'model', 'opus')
+    built.history.setHistoryHasMessages(historyId)
     await svc.closeSession(original.id)
 
     const resumed = await svc.resumeSession(historyId)
@@ -2160,6 +2185,7 @@ describe('AcpSessionService.resumeSession — configOption push-back', () => {
     // 'haiku' for THIS session doesn't want the global default to override.
     built.agentDefaults.setDefault('fake', 'model', 'opus')
     built.history.setHistoryConfigOption(historyId, 'model', 'haiku')
+    built.history.setHistoryHasMessages(historyId)
     await svc.closeSession(original.id)
 
     await svc.resumeSession(historyId)
@@ -2196,6 +2222,7 @@ describe('AcpSessionService.resumeSession — configOption push-back', () => {
     const historyId = built.history.list()[0]!.id
     // No per-session override — only the global default.
     built.agentDefaults.setDefault('fake', 'model', 'opus')
+    built.history.setHistoryHasMessages(historyId)
     await svc.closeSession(original.id)
 
     await svc.resumeSession(historyId)
@@ -2227,6 +2254,7 @@ describe('AcpSessionService.resumeSession — configOption push-back', () => {
     await original.whenConnected()
     const historyId = built.history.list()[0]!.id
     built.history.setHistoryConfigOption(historyId, 'model', 'opus')
+    built.history.setHistoryHasMessages(historyId)
     await svc.closeSession(original.id)
 
     await svc.resumeSession(historyId)
@@ -2272,6 +2300,7 @@ describe('AcpSessionService.resumeSession — configOption push-back', () => {
       'bypassPermissions',
       'Bypass permissions',
     )
+    built.history.setHistoryHasMessages(historyId)
     await svc.closeSession(original.id)
 
     await svc.resumeSession(historyId)
@@ -2323,6 +2352,7 @@ describe('AcpSessionService.resumeSession — configOption push-back', () => {
       },
     })
     expect(built.history.get(historyId)?.configOptions).toEqual({ mode: 'bypassPermissions' })
+    built.history.setHistoryHasMessages(historyId)
     await svc.closeSession(original.id)
 
     await svc.resumeSession(historyId)
@@ -2349,6 +2379,7 @@ describe('AcpSessionService.resumeSession — configOption push-back', () => {
     // The context-lane spelling must survive verbatim — dropping "[1m]" is the
     // bug this meta exists to prevent (resume would clamp the window to 200k).
     built.history.setHistoryConfigOption(historyId, 'model', 'claude-fable-5[1m]')
+    built.history.setHistoryHasMessages(historyId)
     await svc.closeSession(original.id)
 
     await svc.resumeSession(historyId)
@@ -2373,6 +2404,7 @@ describe('AcpSessionService.resumeSession — configOption push-back', () => {
     const original = await svc.createSession()
     await original.whenConnected()
     const historyId = built.history.list()[0]!.id
+    built.history.setHistoryHasMessages(historyId)
     await svc.closeSession(original.id)
 
     await svc.resumeSession(historyId)
