@@ -108,6 +108,21 @@ export interface SourceControlInputBox {
   readonly onDidChange: Event<string>
 }
 
+/**
+ * The commit a source control's changes are compared against when the provider
+ * is in read-only baseline mode (e.g. reviewing what changed since a chosen git
+ * commit instead of HEAD). Undefined means the provider compares against HEAD /
+ * index.
+ */
+export interface SourceControlBaseline {
+  /** Full commit hash. */
+  readonly hash: string
+  /** Abbreviated hash for compact labels. */
+  readonly shortHash: string
+  /** Commit subject (first line). */
+  readonly subject: string
+}
+
 export interface SourceControl {
   readonly id: string
   readonly label: string
@@ -123,6 +138,20 @@ export interface SourceControl {
    * status.
    */
   headRevision: string | undefined
+  /**
+   * Active baseline commit when the provider's resource groups describe changes
+   * relative to a historical commit rather than HEAD. Setting or clearing it
+   * lets the renderer switch its dirty-diff baseline and SCM read-only banner.
+   *
+   * Contract for providers that support baseline mode (e.g. git):
+   * - While a baseline is set, report the baseline-relative rows in a resource
+   *   group with id `baseline` (other groups may stay registered but are hidden
+   *   by the view) and stop offering write actions on the input box.
+   * - Expose `${id}.getBaselineContent` alongside `${id}.getHeadContent`, and
+   *   register `${id}.pickBaseline` / `${id}.clearBaseline` for the view's
+   *   banner buttons and title actions.
+   */
+  baseline: SourceControlBaseline | undefined
   /** Primary action wired to the commit button / accept gesture. */
   acceptInputCommand: Command | undefined
   /**

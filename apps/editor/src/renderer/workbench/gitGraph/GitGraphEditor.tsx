@@ -326,6 +326,7 @@ interface RefEntry {
 
 function CommitRefs({
   commit,
+  isBaseline,
   headName,
   onBranchMenu,
   onRemoteMenu,
@@ -334,6 +335,7 @@ function CommitRefs({
   onOverflowMenu,
 }: {
   commit: GitGraphCommitDto
+  isBaseline: boolean
   headName: string | null
   onBranchMenu: (name: string, e: MouseEvent) => void
   onRemoteMenu: (name: string, e: MouseEvent) => void
@@ -413,6 +415,18 @@ function CommitRefs({
   return (
     <span className={styles['refs']} data-testid="gitGraph-refs">
       {commit.stash && <span className={styles['badgeStash']}>{commit.stash.selector}</span>}
+      {isBaseline && (
+        <span
+          className={`${styles['badge']} ${styles['badgeBaseline']}`}
+          data-testid="gitGraph-baseline-badge"
+          data-tooltip={localize(
+            'gitGraph.baselineBadgeTooltip',
+            'Changes are compared against this commit',
+          )}
+        >
+          {localize('gitGraph.baselineBadge', 'Baseline')}
+        </span>
+      )}
       {visible.map((entry) => (
         <span
           key={entry.key}
@@ -443,6 +457,7 @@ function CommitRefs({
  *  so they never invalidate this memo. */
 const CommitRow = memo(function CommitRow({
   commit,
+  isBaseline,
   selected,
   headName,
   fullMessage,
@@ -459,6 +474,7 @@ const CommitRow = memo(function CommitRow({
   onMessageHover,
 }: {
   commit: GitGraphCommitDto
+  isBaseline: boolean
   selected: boolean
   headName: string | null
   /** Lazily fetched full commit message; falls back to the subject. */
@@ -493,6 +509,7 @@ const CommitRow = memo(function CommitRow({
       <span className={styles['description']}>
         <CommitRefs
           commit={commit}
+          isBaseline={isBaseline}
           headName={headName}
           onBranchMenu={onBranchMenu}
           onRemoteMenu={onRemoteMenu}
@@ -779,6 +796,8 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
   const streamActive = streamState.phase === 'streaming' || streamState.phase === 'counting'
   const streamActiveRef = useRef(streamActive)
   streamActiveRef.current = streamActive
+  /** Refresh requested while the Load all stream owns the list; replayed once it settles. */
+  const pendingRefreshRef = useRef<'revalidate' | 'refresh' | null>(null)
   // Windowed rendering is decided after filtering; the reveal path (defined
   // before that) reads these refs at call time so its identity stays stable.
   const virtualizeRef = useRef(false)
@@ -1226,7 +1245,10 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
     if (revealingRef.current) return
     // The Load all stream owns the list while it runs; a fetch landing now would
     // replace the partial stream with a 500-commit page.
-    if (streamActiveRef.current) return
+    if (streamActiveRef.current) {
+      pendingRefreshRef.current = pendingRefreshRef.current ?? 'revalidate'
+      return
+    }
     // The auto-refresh subscription (useGitGraphAutoRefresh) reacts to the SCM
     // provider appearing, which the git extension does BEFORE registering the
     // git-graph commands — querying here would warn "command not found" and drop
@@ -1243,7 +1265,11 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
     void (async () => {
       const reload = await reloadBranches()
       if (seq !== fetchSeqRef.current) return
-      if (revealingRef.current || streamActiveRef.current) return
+      if (revealingRef.current) return
+      if (streamActiveRef.current) {
+        pendingRefreshRef.current = pendingRefreshRef.current ?? 'revalidate'
+        return
+      }
       const useShallow = shallow && !reload.filterChanged
       if (reload.filterChanged && shallow) {
         // A pruned branch can remove commits from the already-loaded tail, so a
@@ -1293,7 +1319,11 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
   const refresh = useCallback(() => {
     // The stream owns the list and publishes its own progress; a paged fetch
     // landing after the terminal batch would permanently replace it with one page.
-    if (streamActiveRef.current || !branchBootstrapReadyRef.current) return
+    if (streamActiveRef.current) {
+      pendingRefreshRef.current = 'refresh'
+      return
+    }
+    if (!branchBootstrapReadyRef.current) return
     if (loadModeRef.current === 'paged') {
       void reloadBranches()
         .catch(() => undefined)
@@ -1302,6 +1332,15 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
       revalidate()
     }
   }, [load, revalidate, reloadBranches])
+
+  useEffect(() => {
+    if (streamActive) return
+    const pending = pendingRefreshRef.current
+    if (pending === null) return
+    pendingRefreshRef.current = null
+    if (pending === 'refresh') refresh()
+    else revalidate()
+  }, [streamActive, refresh, revalidate])
 
   useEffect(() => {
     gitGraphViewState.refresh = refresh
@@ -1323,6 +1362,7 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
     fetchSeqRef.current++
     pendingScrollRef.current = null
     pendingStreamRevealRef.current = null
+    pendingRefreshRef.current = null
     setError(null)
     loadAllCommits()
   }, [invalidateReveal, loadAllCommits])
@@ -1979,6 +2019,23 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
         { kind: 'sep' },
         {
           kind: 'item',
+          id: 'toggleBaseline',
+          icon: 'compare-changes',
+          label:
+            result?.baseline?.hash === hash
+              ? localize('gitGraph.clearBaseline', 'Clear Baseline')
+              : localize('gitGraph.setBaseline', 'Set as Baseline Commit'),
+          run: () => {
+            const rootUri = currentRepoRootRef.current
+            if (result?.baseline?.hash === hash) {
+              runOp('git.clearBaseline', rootUri !== null ? { rootUri } : {})
+            } else {
+              runOp('git.setBaselineCommit', rootUri !== null ? { rootUri, hash } : { hash })
+            }
+          },
+        },
+        {
+          kind: 'item',
           id: 'sendToAgentChat',
           icon: 'sparkle',
           label: localize('gitGraph.sendToAgentChat', 'Send to Agent Chat'),
@@ -1997,7 +2054,7 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
         contextTag: 'commit',
       })
     },
-    [commands, dialog, runOp, openCherryPickToBranch, fullMessages],
+    [commands, dialog, runOp, openCherryPickToBranch, fullMessages, result?.baseline?.hash],
   )
 
   const openBranchMenu = useCallback(
@@ -2768,15 +2825,21 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
   const displayCommits = useMemo<GitGraphCommitDto[]>(() => {
     if (!result) return []
     if (result.uncommittedChanges > 0 && result.head) {
+      const baseline = result.baseline
       const node: GitGraphCommitDto = {
         hash: UNCOMMITTED_HASH,
         parents: [result.head],
         author: '',
         email: '',
         date: 0,
-        message: localize('gitGraph.uncommittedCount', 'Uncommitted Changes ({count})', {
-          count: result.uncommittedChanges,
-        }),
+        message: baseline
+          ? localize('gitGraph.baselineChanges', 'Changes vs {ref} ({count})', {
+              ref: baseline.shortHash,
+              count: result.uncommittedChanges,
+            })
+          : localize('gitGraph.uncommittedCount', 'Uncommitted Changes ({count})', {
+              count: result.uncommittedChanges,
+            }),
         heads: [],
         tags: [],
         remotes: [],
@@ -3123,6 +3186,7 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
     <CommitRow
       key={commit.hash}
       commit={commit}
+      isBaseline={commit.hash === (result?.baseline?.hash ?? null)}
       selected={selected.has(commit.hash)}
       headName={result?.headName ?? null}
       fullMessage={fullMessages.get(commit.hash)}

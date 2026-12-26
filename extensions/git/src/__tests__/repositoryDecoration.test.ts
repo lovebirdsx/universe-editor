@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { join } from 'node:path'
-import { stagedStates, workingStates } from '../repositoryDecoration.js'
+import { baselineStates, stagedStates, workingStates } from '../repositoryDecoration.js'
 import type { GitFileStatus } from '../statusParser.js'
 
 const tracked = (over: Partial<GitFileStatus>): GitFileStatus => ({
@@ -60,5 +60,35 @@ describe('repositoryDecoration', () => {
     expect(states[1]?.command?.arguments).toEqual([
       { resourceUri: join('/repo', 'new.ts'), groupId: 'index', origPath: 'old.ts' },
     ])
+  })
+
+  it('builds baseline rows from name-status, renames, unmerged and untracked entries', () => {
+    const files = [
+      tracked({ path: 'conflict.ts', index: 'U', workingTree: 'U', kind: 'unmerged' }),
+      { path: 'new.ts', index: '?', workingTree: '?', kind: 'untracked' } as GitFileStatus,
+    ]
+    const nameStatus = 'M\0a.ts\0R100\0old.ts\0renamed.ts\0D\0gone.ts\0M\0conflict.ts\0'
+    const result = baselineStates('/repo', files, nameStatus, true)
+
+    expect(result.states.map((s) => [s.resourceUri, s.contextValue])).toEqual([
+      [join('/repo', 'a.ts'), 'M'],
+      [join('/repo', 'renamed.ts'), 'R'],
+      [join('/repo', 'gone.ts'), 'D'],
+      [join('/repo', 'conflict.ts'), 'U'],
+      [join('/repo', 'new.ts'), '?'],
+    ])
+    expect(result.renamedOrigByPath.get('renamed.ts')).toBe('old.ts')
+    expect(result.states[1]?.command?.arguments).toEqual([
+      { resourceUri: join('/repo', 'renamed.ts'), groupId: 'baseline', origPath: 'old.ts' },
+    ])
+    // Unmerged entries route to the merge editor when it is enabled.
+    expect(result.states[3]?.command?.command).toBe('git.openMergeEditor')
+  })
+
+  it('does not duplicate a path listed by both the diff and status, and tolerates empty name-status', () => {
+    const files = [tracked({ path: 'a.ts', index: 'M', workingTree: 'M' })]
+    const result = baselineStates('/repo', files, 'M\0a.ts\0', true)
+    expect(result.states.map((s) => s.resourceUri)).toEqual([join('/repo', 'a.ts')])
+    expect(baselineStates('/repo', [], '', true).states).toEqual([])
   })
 })

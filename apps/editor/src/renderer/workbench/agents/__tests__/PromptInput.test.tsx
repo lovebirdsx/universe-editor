@@ -2192,6 +2192,7 @@ describe('PromptInput — # commit picker flow', () => {
           headName: null,
           moreAvailable: false,
           uncommittedChanges: 0,
+          baseline: null,
         }) satisfies GitGraphLoadResult,
     })
   }

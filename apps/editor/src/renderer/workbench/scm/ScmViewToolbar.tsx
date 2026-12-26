@@ -6,9 +6,21 @@
  *  time); the navigation icons and `…` overflow always target the selected repo.
  *--------------------------------------------------------------------------------------------*/
 
-import { useCallback, useMemo, useState, type MouseEvent as ReactMouseEvent } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+} from 'react'
 import { ChevronDown } from 'lucide-react'
-import { ICommandService, MenuId, localize } from '@universe-editor/platform'
+import {
+  ICommandService,
+  MenuId,
+  autorun,
+  localize,
+  markAsSingleton,
+} from '@universe-editor/platform'
 import { useObservable, useService } from '../useService.js'
 import { resolveIcon } from '../icons/icon-map.js'
 import { IScmService } from '../../services/extensions/ScmService.js'
@@ -43,18 +55,41 @@ export function ScmViewToolbar() {
   const selected = sourceControls.find((sc) => sc.rootUri === selectedRootUri) ?? sourceControls[0]
   const multi = sourceControls.length > 1
 
+  // Re-render when the selected repo's baseline toggles so the scoped title
+  // actions (`gitHasBaseline`) appear/disappear without a menu revision bump.
+  const baselineObs = selected?.baseline
+  const [, setBaselineTick] = useState(0)
+  useEffect(() => {
+    if (!baselineObs) return
+    let first = true
+    const d = markAsSingleton(
+      autorun((r) => {
+        baselineObs.read(r)
+        if (first) {
+          first = false
+          return
+        }
+        setBaselineTick((v) => v + 1)
+      }),
+    )
+    return () => d.dispose()
+  }, [baselineObs])
+  const gitHasBaseline = selected?.baseline.get() !== undefined
+
   /** Commands currently in flight (keyed by repo); driving the disabled +
    * spinner state of the title buttons until the command settles. */
   const [pending, setPending] = useState<ReadonlySet<string>>(() => new Set())
 
   const navActions = useMemo(
     () =>
-      selected ? menuActions(MenuId.ScmTitle, { scmProvider: selected.id }, 'navigation') : [],
+      selected
+        ? menuActions(MenuId.ScmTitle, { scmProvider: selected.id, gitHasBaseline }, 'navigation')
+        : [],
     // All git repos share the id `git`; rootUri is what distinguishes the selected
     // one, so the menus (and the runCommand closure they capture) must recompute on
     // rootUri change, not id.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [selected?.rootUri, revision],
+    [selected?.rootUri, gitHasBaseline, revision],
   )
 
   const runCommand = useCallback(
@@ -106,8 +141,10 @@ export function ScmViewToolbar() {
       },
     ]
     if (selected) {
-      const scRows = menuToRows(MenuId.ScmTitle, { scmProvider: selected.id }, (cmd) =>
-        runCommand(cmd),
+      const scRows = menuToRows(
+        MenuId.ScmTitle,
+        { scmProvider: selected.id, gitHasBaseline },
+        (cmd) => runCommand(cmd),
       )
       if (scRows.length > 0) {
         rows.push({ kind: 'separator', id: 'sep-provider' })
@@ -116,7 +153,7 @@ export function ScmViewToolbar() {
     }
     return rows
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selected?.rootUri, selected?.id, viewMode, revision, runCommand])
+  }, [selected?.rootUri, selected?.id, gitHasBaseline, viewMode, revision, runCommand])
 
   const repoRows = useMemo<OverflowRow[]>(
     () =>

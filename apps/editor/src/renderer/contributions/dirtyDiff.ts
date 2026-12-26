@@ -231,6 +231,8 @@ export interface ScmFileDecorationState {
 export interface ScmProviderHeadState {
   readonly providerId: string
   readonly headRevision: string | undefined
+  /** Active baseline commit hash, or undefined when comparing against HEAD. */
+  readonly baselineHash?: string | undefined
 }
 
 /** The SCM state the invalidation decision reads. */
@@ -280,10 +282,13 @@ export function computeScmHeadCacheInvalidation(
   for (const handle of handles) {
     const prevHead = prev.heads.get(handle)
     const nextHead = next.heads.get(handle)
-    if (prevHead?.headRevision !== nextHead?.headRevision) {
+    if (
+      prevHead?.headRevision !== nextHead?.headRevision ||
+      prevHead?.baselineHash !== nextHead?.baselineHash
+    ) {
       const providerId = nextHead?.providerId ?? prevHead?.providerId
       if (providerId) providerIds.add(providerId)
-    } else if (nextHead?.headRevision === undefined) {
+    } else if (nextHead?.headRevision === undefined && nextHead?.baselineHash === undefined) {
       needsFileFallback = true
     }
   }

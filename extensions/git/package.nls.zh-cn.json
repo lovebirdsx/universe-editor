@@ -47,6 +47,8 @@
   "git.command.deleteTag.title": "删除标签…",
   "git.command.submoduleUpdateInit.title": "更新子模块",
   "git.command.submoduleSync.title": "同步子模块 URL",
+  "git.command.pickBaseline.title": "设置基线提交…",
+  "git.command.clearBaseline.title": "清除基线",
   "git.command.timeline.openDiff.title": "打开比较",
   "git.command.timeline.copyCommitId.title": "复制提交 ID",
   "git.command.timeline.copyCommitMessage.title": "复制提交消息",

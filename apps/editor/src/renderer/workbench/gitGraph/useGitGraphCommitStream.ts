@@ -120,6 +120,7 @@ export function useGitGraphCommitStream({
     head: result?.head ?? null,
     headName: result?.headName ?? null,
     uncommittedChanges: result?.uncommittedChanges ?? 0,
+    baseline: result?.baseline ?? null,
   })
   // Re-sync when the component replaces the result outside the stream
   // (initial load, shallow revalidate). During the stream the flush updates
@@ -131,6 +132,7 @@ export function useGitGraphCommitStream({
         head: result.head,
         headName: result.headName,
         uncommittedChanges: result.uncommittedChanges,
+        baseline: result.baseline,
       }
     }
   }, [result])
@@ -169,12 +171,16 @@ export function useGitGraphCommitStream({
       return
     }
 
-    if (buffered.meta) {
-      // Metadata can fail while git log still streams; the extension then sends
-      // an empty fallback. Keep the paged result's HEAD rather than blanking it.
+    if (buffered.meta && buffered.meta.metadataLoaded) {
+      // Metadata can fail while git log still streams; ignore its fallback so
+      // the paged result's HEAD / baseline / counts stay intact.
       const meta = buffered.meta
-      const empty = meta.head === null && meta.headName === null && meta.uncommittedChanges === 0
-      if (!empty || metaRef.current.head === null) metaRef.current = meta
+      metaRef.current = {
+        head: meta.head,
+        headName: meta.headName,
+        uncommittedChanges: meta.uncommittedChanges,
+        baseline: meta.baseline,
+      }
     }
     if (buffered.commits.length > 0) {
       streamStateRef.current = appendStreamedBatch(
@@ -201,6 +207,7 @@ export function useGitGraphCommitStream({
       head: metaRef.current.head,
       headName: metaRef.current.headName,
       uncommittedChanges: metaRef.current.uncommittedChanges,
+      baseline: metaRef.current.baseline,
       moreAvailable,
     })
 

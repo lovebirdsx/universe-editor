@@ -209,6 +209,34 @@ describe('computeScmHeadCacheInvalidation', () => {
     expect(decision).toEqual({ full: false, providerIds: new Set(['git']), paths: new Set() })
   })
 
+  it('invalidates the provider when its baseline hash is set, switched or cleared', () => {
+    const withBaseline = (b: string | undefined) =>
+      new Map<number, ScmProviderHeadState>([
+        [1, { providerId: 'git', headRevision: 'C2', baselineHash: b }],
+      ])
+    const pick = (prev: string | undefined, next: string | undefined) =>
+      computeScmHeadCacheInvalidation(
+        snap(files({ F: 'M' }), withBaseline(prev)),
+        snap(files({ F: 'M' }), withBaseline(next)),
+      ).providerIds
+    expect(pick(undefined, 'B1')).toEqual(new Set(['git']))
+    expect(pick('B1', 'B2')).toEqual(new Set(['git']))
+    expect(pick('B1', undefined)).toEqual(new Set(['git']))
+    expect(pick('B1', 'B1')).toEqual(new Set())
+  })
+
+  it('does not fall back to the file heuristic while a baseline is active', () => {
+    const baselineHeads = new Map<number, ScmProviderHeadState>([
+      [1, { providerId: 'git', headRevision: undefined, baselineHash: 'B1' }],
+    ])
+    expect(
+      computeScmHeadCacheInvalidation(
+        snap(files({ F: 'M' }), baselineHeads),
+        snap(files({ F: 'M', G: 'M' }), baselineHeads),
+      ),
+    ).toEqual({ full: false, providerIds: new Set(), paths: new Set() })
+  })
+
   // Fallback: a provider that never reports a HEAD revision leaves nothing to
   // compare, so the old file-status heuristic applies (conservatively).
   it('falls back to the file heuristic when the provider reports no HEAD', () => {

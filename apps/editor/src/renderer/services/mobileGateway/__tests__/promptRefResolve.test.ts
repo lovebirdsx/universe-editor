@@ -79,6 +79,7 @@ function withCommits(commands: FakeCommandService, commits: GitGraphCommitDto[])
       headName: 'main',
       moreAvailable: false,
       uncommittedChanges: 0,
+      baseline: null,
     }
     return result
   })

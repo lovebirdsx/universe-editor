@@ -4,6 +4,7 @@
  * orchestration. No I/O here — everything is data or a pure function.
  */
 import type { Command } from '@universe-editor/extension-api'
+import type { GitBaselineStore } from './baselineStore.js'
 import { localize } from './nls.js'
 
 export interface RefreshOptions {
@@ -35,6 +36,8 @@ export interface RepositoryOptions {
    * is caught and logged rather than surfaced as an operation failure.
    */
   readonly onSubmodulesUpdated?: () => void
+  /** Persists this repo's baseline commit across reloads (workspaceState). */
+  readonly baselineStore?: GitBaselineStore
 }
 
 /** Branch / sync state the shared status-bar controller renders. */

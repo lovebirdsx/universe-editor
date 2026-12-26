@@ -50,7 +50,11 @@ import { IDirtyDiffNavigationService } from '../services/scm/DirtyDiffNavigation
 import { IScmDecorationsService, scmPathKey } from '../services/scm/ScmDecorationsService.js'
 import { scmHostPath } from '../services/scm/scmHostPath.js'
 import { currentRemoteAuthority } from '../services/remote/windowRemoteAuthority.js'
-import { IScmService, resolveScmProviderId } from '../services/extensions/ScmService.js'
+import {
+  IScmService,
+  resolveScmProviderId,
+  resolveScmSourceControl,
+} from '../services/extensions/ScmService.js'
 import { scmViewState } from '../workbench/scm/scmViewState.js'
 import { MonacoLoader, type monaco } from '../workbench/editor/monaco/MonacoLoader.js'
 import { recordPerfPhase } from '../services/performance/perfPhases.js'
@@ -99,6 +103,14 @@ interface HeadContent {
   readonly text: string
   /** Pre-split diff shape, computed once per cache entry — the per-refresh hot path must not re-split a huge HEAD. */
   readonly lines: readonly string[]
+}
+
+/** In-flight HEAD fetch, tagged with the cache epoch and command mode so a
+ *  baseline switch never reuses a fetch started under the previous mode. */
+interface InflightHead {
+  readonly epoch: number
+  readonly mode: string
+  promise: Promise<HeadContent | null>
 }
 
 /** Cache key for HEAD content: provider-slotted so a mid-flight fetch from the
@@ -170,7 +182,13 @@ export class DirtyDiffContribution
     MAX_HEAD_CACHE_ENTRIES,
     MAX_HEAD_CACHE_BYTES,
   )
-  private readonly _inflight = new Map<string, Promise<HeadContent | null>>()
+  private readonly _inflight = new Map<string, InflightHead>()
+  /** Bumped on every cache invalidation so an in-flight fetch started before
+   *  it resolves without writing its stale content back into the cache. */
+  private _headCacheEpoch = 0
+  /** Monotonic refresh token: a refresh superseded by a newer one (or by an
+   *  invalidation) must not render its stale diff. */
+  private _refreshSeq = 0
   /** Last SCM snapshot (files + per-provider HEAD revisions), for HEAD-cache invalidation. */
   private _prevScmSnapshot: ScmHeadSnapshot | undefined
 
@@ -233,7 +251,11 @@ export class DirtyDiffContribution
         const snapshot = scmDecorationsService.decorations.read(r)
         const heads = new Map<number, ScmProviderHeadState>()
         for (const sc of this._scm.sourceControls.read(r)) {
-          heads.set(sc.handle, { providerId: sc.id, headRevision: sc.headRevision.read(r) })
+          heads.set(sc.handle, {
+            providerId: sc.id,
+            headRevision: sc.headRevision.read(r),
+            baselineHash: sc.baseline.read(r)?.hash,
+          })
         }
         const prev = this._prevScmSnapshot
         this._prevScmSnapshot = { files: snapshot.files, heads }
@@ -339,6 +361,7 @@ export class DirtyDiffContribution
           onRevert: (region) => this._revert(region),
           onStage: (region) => void this._stage(region),
           onOpenChanges: () => void this._openChanges(),
+          canRevert: () => this._activeBaselineHash() === undefined,
           canStage: () => this._activeProviderSupportsStage(),
         }),
       )
@@ -383,8 +406,12 @@ export class DirtyDiffContribution
       return
     }
 
+    const refreshSeq = ++this._refreshSeq
+    const epoch = this._headCacheEpoch
     const head = await this._getHead(path)
     if (
+      refreshSeq !== this._refreshSeq ||
+      epoch !== this._headCacheEpoch ||
       this._activeEditor !== editor ||
       this._activeResource !== resource ||
       this._activePath !== path
@@ -440,20 +467,47 @@ export class DirtyDiffContribution
     )
   }
 
+  /** Active baseline commit hash of the source control owning `path`, if any. */
+  private _baselineHashFor(path: string): string | undefined {
+    return resolveScmSourceControl(
+      this._scm.sourceControls.get(),
+      path,
+      scmViewState.selectedRepo.get(),
+    )?.baseline.get()?.hash
+  }
+
+  private _activeBaselineHash(): string | undefined {
+    const path = this._activePath
+    return path ? this._baselineHashFor(path) : undefined
+  }
+
   /** Drop the HEAD-cache slots for the given `scmPathKey`s (across all providers). */
   private _invalidateHeadCache(paths: ReadonlySet<string>): void {
     if (paths.size === 0) return
-    for (const key of this._headCache.keys()) {
+    this._headCacheEpoch++
+    for (const key of [...this._headCache.keys()]) {
       const nl = key.indexOf('\n')
-      if (nl !== -1 && paths.has(scmPathKey(key.slice(nl + 1)))) this._headCache.delete(key)
+      if (nl !== -1 && paths.has(scmPathKey(key.slice(nl + 1)))) {
+        this._headCache.delete(key)
+      }
+    }
+    for (const key of [...this._inflight.keys()]) {
+      const nl = key.indexOf('\n')
+      if (nl !== -1 && paths.has(scmPathKey(key.slice(nl + 1)))) {
+        this._inflight.delete(key)
+      }
     }
   }
 
   /** Drop every HEAD-cache slot whose provider matches `providerId` (key prefix). */
   private _invalidateProviderHeadCache(providerId: string): void {
+    this._headCacheEpoch++
     const prefix = `${providerId}\n`
-    for (const key of this._headCache.keys()) {
+    for (const key of [...this._headCache.keys()]) {
       if (key.startsWith(prefix)) this._headCache.delete(key)
+    }
+    for (const key of [...this._inflight.keys()]) {
+      if (key.startsWith(prefix)) this._inflight.delete(key)
     }
   }
 
@@ -461,6 +515,8 @@ export class DirtyDiffContribution
     if (decision.full) {
       this._logger.debug('scm changed → full HEAD-cache invalidation')
       this._headCache.clear()
+      this._headCacheEpoch++
+      this._inflight.clear()
       if (this._activePath) this._triggerRefresh()
       return
     }
@@ -485,8 +541,6 @@ export class DirtyDiffContribution
     const providerId = this._resolveProviderId(path)
     const key = headCacheKey(providerId, path)
     if (this._headCache.has(key)) return Promise.resolve(this._headCache.get(key) ?? null)
-    const existing = this._inflight.get(key)
-    if (existing) return existing
 
     if (!providerId) {
       // No SCM provider owns this path — no baseline, no dirty-diff.
@@ -494,27 +548,34 @@ export class DirtyDiffContribution
       return Promise.resolve(null)
     }
 
-    const p = this._commandService
-      .executeCommand<string | null>(dirtyDiffCommandId(providerId, 'getHeadContent'), path)
+    // In baseline mode diff against the chosen commit; otherwise HEAD. Kept as a
+    // separate provider capability so Session Changes' HEAD lookups are untouched.
+    const baseline = this._baselineHashFor(path)
+    const capability = baseline !== undefined ? 'getBaselineContent' : 'getHeadContent'
+    const mode = baseline !== undefined ? `baseline:${baseline}` : 'head'
+    const epoch = this._headCacheEpoch
+    const existing = this._inflight.get(key)
+    if (existing && existing.epoch === epoch && existing.mode === mode) return existing.promise
+
+    const entry: InflightHead = { epoch, mode, promise: Promise.resolve(null) }
+    const promise = this._commandService
+      .executeCommand<string | null>(dirtyDiffCommandId(providerId, capability), path)
       .then((r) => {
-        this._inflight.delete(key)
+        if (this._inflight.get(key) === entry) this._inflight.delete(key)
         // `undefined` = command not registered yet (extension host activating);
         // don't cache so a later edit retries. `null` = no HEAD revision; cache it.
         if (r === undefined) return null
-        if (r === null) {
-          this._headCache.set(key, null)
-          return null
-        }
-        const head: HeadContent = { text: r, lines: toDiffLines(r) }
-        this._headCache.set(key, head)
+        const head: HeadContent | null = r === null ? null : { text: r, lines: toDiffLines(r) }
+        if (epoch === this._headCacheEpoch) this._headCache.set(key, head)
         return head
       })
       .catch(() => {
-        this._inflight.delete(key)
+        if (this._inflight.get(key) === entry) this._inflight.delete(key)
         return null
       })
-    this._inflight.set(key, p)
-    return p
+    entry.promise = promise
+    this._inflight.set(key, entry)
+    return promise
   }
 
   /**
@@ -658,6 +719,7 @@ export class DirtyDiffContribution
 
   /** Restore a region's current lines to their HEAD content — undoable model edit. */
   private _revert(region: DirtyDiffRegion): void {
+    if (this._activeBaselineHash() !== undefined) return
     const editor = this._activeEditor
     const model = editor?.getModel()
     if (!editor || !model) return
@@ -712,6 +774,7 @@ export class DirtyDiffContribution
   }
 
   private async _stage(region: DirtyDiffRegion): Promise<void> {
+    if (this._activeBaselineHash() !== undefined) return
     const path = this._activePath
     if (!path) return
     const providerId = this._resolveProviderId(path)
@@ -742,6 +805,7 @@ export class DirtyDiffContribution
    *  Providers without a staging area (Perforce) don't register the command, so
    *  the Stage action is hidden. */
   private _activeProviderSupportsStage(): boolean {
+    if (this._activeBaselineHash() !== undefined) return false
     const path = this._activePath
     if (!path) return false
     const providerId = this._resolveProviderId(path)

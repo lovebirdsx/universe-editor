@@ -37,6 +37,13 @@ export interface ISourceControlResourceStateDto {
   noHostFile?: boolean
 }
 
+/** Serialized `SourceControlBaseline` — see `@universe-editor/extension-api`. */
+export interface ISourceControlBaselineDto {
+  hash: string
+  shortHash: string
+  subject: string
+}
+
 /** Mutable provider-level features pushed on change. */
 export interface ISourceControlFeaturesDto {
   count?: number
@@ -50,7 +57,12 @@ export interface ISourceControlFeaturesDto {
    * Always sent (even `null`) so a transition back to "no HEAD" clears it.
    */
   headRevision?: string | null
-  acceptInputCommand?: ICommandDto
+  /**
+   * Active baseline commit, or `null` when the provider compares against HEAD.
+   * Always sent (even `null`) so clearing a baseline reaches the renderer.
+   */
+  baseline?: ISourceControlBaselineDto | null
+  acceptInputCommand?: ICommandDto | null
   /** Commit-bar actions (primary first); drives the split commit button. */
   acceptInputActions?: ICommandDto[]
 }

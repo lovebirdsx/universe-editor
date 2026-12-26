@@ -47,6 +47,8 @@
   "git.command.deleteTag.title": "Delete Tag...",
   "git.command.submoduleUpdateInit.title": "Update Submodules",
   "git.command.submoduleSync.title": "Sync Submodule URLs",
+  "git.command.pickBaseline.title": "Set Baseline Commit...",
+  "git.command.clearBaseline.title": "Clear Baseline",
   "git.command.timeline.openDiff.title": "Open Comparison",
   "git.command.timeline.copyCommitId.title": "Copy Commit ID",
   "git.command.timeline.copyCommitMessage.title": "Copy Commit Message",

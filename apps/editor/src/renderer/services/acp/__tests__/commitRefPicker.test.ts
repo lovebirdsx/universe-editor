@@ -122,6 +122,7 @@ describe('CommitRefPicker', () => {
           headName: null,
           moreAvailable: false,
           uncommittedChanges: 0,
+          baseline: null,
         }) as GitGraphLoadResult,
     )
     const quickInput = new FakeQuickInputService()
@@ -157,6 +158,7 @@ describe('CommitRefPicker', () => {
           headName: null,
           moreAvailable: false,
           uncommittedChanges: 0,
+          baseline: null,
         }) as GitGraphLoadResult,
     )
     const quickInput = new FakeQuickInputService()
@@ -297,6 +299,7 @@ describe('CommitRefPicker', () => {
           headName: null,
           moreAvailable: false,
           uncommittedChanges: 0,
+          baseline: null,
         }) as GitGraphLoadResult,
     )
     const quickInput = new FakeQuickInputService()

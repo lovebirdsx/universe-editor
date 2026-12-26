@@ -52,7 +52,18 @@ import {
   type ChangeEntry,
   type CommitGenContext,
 } from './commitContext.js'
-import { stagedStates, workingStates } from './repositoryDecoration.js'
+import {
+  baselineStates,
+  stagedStates,
+  workingStates,
+  type BaselineDiffStates,
+} from './repositoryDecoration.js'
+import {
+  probeGitCommit,
+  resolveGitCommitInfo,
+  type GitBaselineInfo,
+  type GitBaselineStore,
+} from './baselineStore.js'
 import { debounce, throttle, timeout } from './async.js'
 import { RepositoryWatcher } from './repositoryWatcher.js'
 import { RepositoryWorktrees } from './repositoryWorktrees.js'
@@ -124,6 +135,15 @@ export class Repository {
   private readonly _sc: SourceControl
   private readonly _staged: SourceControlResourceGroup
   private readonly _working: SourceControlResourceGroup
+  private readonly _baselineGroup: SourceControlResourceGroup
+  private readonly _baselineStore: GitBaselineStore | undefined
+  private _baselineInfo: GitBaselineInfo | undefined
+  /** Hash restored from workspaceState, resolved and validated on next refresh. */
+  private _baselinePendingHash: string | undefined
+  /** Bumped by every baseline mutation so an in-flight refresh or lookup from
+   *  an older intent cannot overwrite the newer baseline state. */
+  private _baselineEpoch = 0
+  private _baselineRenamedOrigByPath = new Map<string, string>()
   private readonly _watcher: RepositoryWatcher
   private readonly _worktrees: RepositoryWorktrees
   private readonly _changeListeners = new Set<() => void>()
@@ -181,6 +201,8 @@ export class Repository {
     opts: RepositoryOptions = {},
   ) {
     this._onSubmodulesUpdated = opts.onSubmodulesUpdated
+    this._baselineStore = opts.baselineStore
+    this._baselinePendingHash = opts.baselineStore?.get(root)
     this._disposedPromise = new Promise<void>((resolve) => (this._resolveDisposed = resolve))
     this._gitDirsProbe = detectGitDirs(root, this._log)
     this._sc = scm.createSourceControl('git', opts.label ?? 'Git', root)
@@ -199,6 +221,11 @@ export class Repository {
       'workingTree',
       localize('git.group.changes', 'Changes'),
     )
+    this._baselineGroup = this._sc.createResourceGroup(
+      'baseline',
+      localize('git.group.baseline', 'Changes vs {0}', { 0: '' }),
+    )
+    this._baselineGroup.hideWhenEmpty = true
 
     this._worktrees = new RepositoryWorktrees({
       root,
@@ -286,12 +313,13 @@ export class Repository {
   }
 
   private async _doRefresh(): Promise<void> {
+    const refreshEpoch = this._baselineEpoch
     const res = await gitExec(
       ['status', '--porcelain=v2', '--branch', '-z', '-uall'],
       this.root,
       this._log,
     )
-    if (this._disposed) return
+    if (this._disposed || refreshEpoch !== this._baselineEpoch) return
     if (res.exitCode !== 0) {
       this._log?.(`[git] status failed: ${res.stderr.trim()}`)
       return
@@ -307,31 +335,128 @@ export class Repository {
     // scm.mergeEditor lives in the provider-neutral scm.* namespace (the core
     // registers it; extensions only read it).
     const mergeEditor = await workspace.getConfiguration('scm').get('mergeEditor', true)
+
+    // A baseline restored from workspaceState is resolved/validated on the first
+    // refresh: the commit may have been pruned (rebase/GC) since it was saved.
+    if (this._baselinePendingHash !== undefined) {
+      const pending = this._baselinePendingHash
+      const resolved = await resolveGitCommitInfo(this.root, pending, this._log)
+      if (this._disposed || refreshEpoch !== this._baselineEpoch) return
+      if (resolved) {
+        this._baselinePendingHash = undefined
+        this._applyBaselineInfo(resolved, false)
+      } else {
+        const probe = await probeGitCommit(this.root, pending, this._log)
+        if (this._disposed || refreshEpoch !== this._baselineEpoch) return
+        if (probe === 'present') {
+          this._log?.(`[git] stored baseline ${pending} failed to load; retrying later`)
+          return
+        }
+        if (probe === 'error') {
+          this._log?.(`[git] stored baseline ${pending} lookup failed; retrying later`)
+          return
+        }
+        this._log?.(`[git] stored baseline ${pending} is gone; clearing`)
+        this._baselinePendingHash = undefined
+        this._applyBaselineInfo(undefined, true)
+        this._notifyBaselineMissing(pending.slice(0, 7))
+      }
+    }
+
+    let baseline = this._baselineInfo
+    let baselineDiff: BaselineDiffStates | undefined
+    if (baseline) {
+      const diff = await gitExec(
+        ['diff', '--name-status', '--find-renames', '-z', baseline.hash, '--'],
+        this.root,
+        this._log,
+      )
+      if (this._disposed || refreshEpoch !== this._baselineEpoch) return
+      if (diff.exitCode === 0) {
+        baselineDiff = baselineStates(this.root, files, diff.stdout, mergeEditor)
+      } else {
+        this._log?.(`[git] baseline diff failed: ${diff.stderr.trim()}`)
+        const probe = await probeGitCommit(this.root, baseline.hash, this._log)
+        if (this._disposed || refreshEpoch !== this._baselineEpoch) return
+        if (probe !== 'missing') {
+          // Transient failure: keep the baseline and its last good rows; the
+          // next refresh retries instead of silently dropping the user's pick.
+          this._log?.('[git] baseline diff failed transiently; keeping baseline')
+          return
+        }
+        this._applyBaselineInfo(undefined, true)
+        this._notifyBaselineMissing(baseline.shortHash)
+        baseline = undefined
+      }
+    }
+
     const staged = stagedStates(this.root, files, mergeEditor)
     const working = workingStates(this.root, files, mergeEditor)
-    this._staged.resourceStates = staged
-    this._working.resourceStates = working
     this._stagedCount = staged.length
     this._workingCount = working.length
-    this._sc.count = staged.length + working.length
     const hasChanges = staged.length + working.length > 0
     const gitDirs = await this._gitDirsProbe
+    if (this._disposed || refreshEpoch !== this._baselineEpoch) return
     if (gitDirs !== undefined) this._watcher.setGitDirs(gitDirs)
     const isLinkedWorktree = gitDirs?.isLinkedWorktree ?? false
     this._watcher.setUpstream(status.upstream)
-    this._sc.acceptInputCommand = gitPrimaryInputCommand({
-      hasChanges,
-      branch: status.branch,
-      upstream: status.upstream,
-      headRevision: status.headRevision,
-      ahead: status.ahead,
-      behind: status.behind,
-      isLinkedWorktree,
-    })
-    // With changes, offer the full commit split-button (commit / amend / push /
-    // sync). With none, the single primary (push/pull/sync) button suffices, so
-    // clear the actions to collapse the dropdown.
-    this._sc.acceptInputActions = hasChanges ? gitCommitActions() : undefined
+
+    if (baseline && baselineDiff) {
+      this._staged.resourceStates = []
+      this._working.resourceStates = []
+      if (this._working.hideWhenEmpty !== true) this._working.hideWhenEmpty = true
+      const label = localize('git.group.baseline', 'Changes vs {0}', { 0: baseline.shortHash })
+      if (this._baselineGroup.label !== label) this._baselineGroup.label = label
+      const tooltip = `${baseline.shortHash} ${baseline.subject}`
+      if (this._baselineGroup.tooltip !== tooltip) this._baselineGroup.tooltip = tooltip
+      this._baselineGroup.resourceStates = baselineDiff.states
+      this._baselineRenamedOrigByPath = baselineDiff.renamedOrigByPath
+      // Publish only now: the renderer invalidates its dirty-diff cache and may
+      // call getBaselineContent as soon as it sees the new hash, so the rename
+      // map for that hash must already be installed.
+      this._publishBaseline(baseline)
+      this._sc.count = baselineDiff.states.length
+      // Baseline mode is read-only display: the commit box stays inert until the
+      // baseline is cleared and the normal HEAD/index groups return.
+      this._sc.acceptInputCommand = undefined
+      this._sc.acceptInputActions = undefined
+      const placeholder = localize(
+        'git.input.baselinePlaceholder',
+        'Comparing against {0} — clear the baseline to stage or commit',
+        { 0: baseline.shortHash },
+      )
+      if (this._sc.inputBox.placeholder !== placeholder) {
+        this._sc.inputBox.placeholder = placeholder
+      }
+    } else {
+      this._staged.resourceStates = staged
+      this._working.resourceStates = working
+      if (this._working.hideWhenEmpty === true) this._working.hideWhenEmpty = false
+      if (this._baselineGroup.resourceStates.length > 0) {
+        this._baselineGroup.resourceStates = []
+        this._baselineRenamedOrigByPath = new Map()
+      }
+      if (this._sc.baseline !== undefined) this._sc.baseline = undefined
+      this._sc.count = staged.length + working.length
+      this._sc.acceptInputCommand = gitPrimaryInputCommand({
+        hasChanges,
+        branch: status.branch,
+        upstream: status.upstream,
+        headRevision: status.headRevision,
+        ahead: status.ahead,
+        behind: status.behind,
+        isLinkedWorktree,
+      })
+      // With changes, offer the full commit split-button (commit / amend / push /
+      // sync). With none, the single primary (push/pull/sync) button suffices, so
+      // clear the actions to collapse the dropdown.
+      this._sc.acceptInputActions = hasChanges ? gitCommitActions() : undefined
+      const placeholder = localize('git.input.placeholder', 'Message (Ctrl+Enter to commit)')
+      if (this._sc.inputBox.placeholder !== placeholder) {
+        this._sc.inputBox.placeholder = placeholder
+      }
+    }
+
     this._branch = status.branch
     this._ahead = status.ahead
     this._behind = status.behind
@@ -345,6 +470,107 @@ export class Repository {
     )
     this._sc.headRevision = status.headRevision
     this._emitChange()
+  }
+
+  private _applyBaselineInfo(info: GitBaselineInfo | undefined, persist: boolean): void {
+    if (this._baselineInfo?.hash !== info?.hash) this._baselineRenamedOrigByPath = new Map()
+    this._baselineInfo = info
+    if (persist) this._baselineStore?.set(this.root, info)
+    // Clearing takes effect immediately (no rename map to wait for); a newly
+    // chosen baseline is published by `_doRefresh` once its rows are ready.
+    if (info === undefined && this._sc.baseline !== undefined) this._sc.baseline = undefined
+  }
+
+  private _publishBaseline(info: GitBaselineInfo): void {
+    if (this._sc.baseline?.hash !== info.hash) this._sc.baseline = info
+  }
+
+  private _notifyBaselineMissing(ref: string): void {
+    void window.showWarningMessage(
+      localize(
+        'git.baseline.missing',
+        'Baseline commit {0} is no longer available; comparing against HEAD again.',
+        { 0: ref },
+      ),
+    )
+  }
+
+  get baseline(): GitBaselineInfo | undefined {
+    return this._baselineInfo
+  }
+
+  /** True when a baseline is active or still waiting to be restored/validated. */
+  get hasBaseline(): boolean {
+    return this._baselineInfo !== undefined || this._baselinePendingHash !== undefined
+  }
+
+  /** Apply a hash restored from workspaceState (resolved on the next refresh). */
+  restoreBaseline(hash: string): void {
+    if (hash) this._baselinePendingHash = hash
+  }
+
+  /** Set the read-only comparison baseline. Returns false when the ref is unknown. */
+  async setBaseline(ref: string): Promise<boolean> {
+    const epoch = this._baselineEpoch
+    const resolved = await resolveGitCommitInfo(this.root, ref, this._log)
+    if (this._disposed || epoch !== this._baselineEpoch) return false
+    if (!resolved) {
+      const probe = await probeGitCommit(this.root, ref, this._log)
+      if (this._disposed || epoch !== this._baselineEpoch) return false
+      if (probe === 'missing') {
+        void window.showErrorMessage(
+          localize('git.baseline.invalid', 'Cannot use "{0}" as the baseline: commit not found.', {
+            0: ref,
+          }),
+        )
+      } else {
+        this._log?.(`[git] baseline lookup failed for ${ref}`)
+        void window.showErrorMessage(
+          localize('git.baseline.lookupFailed', 'Cannot look up "{0}" as the baseline.', {
+            0: ref,
+          }),
+        )
+      }
+      return false
+    }
+    this._baselineEpoch++
+    this._baselinePendingHash = undefined
+    this._applyBaselineInfo(resolved, true)
+    await this.refresh()
+    return true
+  }
+
+  async clearBaseline(): Promise<void> {
+    if (!this.hasBaseline) return
+    this._baselineEpoch++
+    this._baselinePendingHash = undefined
+    this._applyBaselineInfo(undefined, true)
+    await this.refresh()
+  }
+
+  /** Pick a recent commit via QuickPick and use it as the baseline. */
+  async pickBaseline(): Promise<void> {
+    const res = await gitExec(['log', '-n', '200', '--format=%H\x1f%h\x1f%s'], this.root, this._log)
+    const items = res.stdout
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => {
+        const [hash = '', shortHash = '', ...subjectParts] = line.split('\x1f')
+        return { label: subjectParts.join('\x1f') || shortHash, description: shortHash, hash }
+      })
+      .filter((item) => item.description !== '' && item.hash !== '')
+    if (items.length === 0) {
+      void window.showInformationMessage(
+        localize('git.baseline.noCommits', 'No commits available.'),
+      )
+      return
+    }
+    const picked = await window.showQuickPick(items, {
+      title: localize('git.pick.baselineTitle', 'Set baseline commit'),
+      placeHolder: localize('git.pick.baselineCommit', 'Select a commit to compare against'),
+    })
+    if (!picked?.hash) return
+    await this.setBaseline(picked.hash)
   }
 
   /** Show a spinner on the sync item for the duration of an operation. */
@@ -1059,7 +1285,31 @@ export class Repository {
     return head.exitCode === 0 ? head.stdout : null
   }
 
+  /** The file's content at the active baseline commit, or null when absent. */
+  async getBaselineContent(absPath: string): Promise<string | null> {
+    const baseline = this._baselineInfo
+    if (!baseline) return null
+    const rel = relative(this.root, absPath).replace(/\\/g, '/')
+    const orig = this._baselineRenamedOrigByPath.get(rel) ?? rel
+    const res = await gitExec(['show', `${baseline.hash}:${orig}`], this.root, this._log)
+    return res.exitCode === 0 ? res.stdout : null
+  }
+
+  /**
+   * Whether a change operation compares against the baseline commit. Explicit
+   * `index` / `workingTree` groups keep their HEAD/index semantics (write
+   * operations); an omitted group means the unified Open Changes flow.
+   */
+  private _usesBaseline(scmGroupId?: string): boolean {
+    if (!this._baselineInfo) return false
+    return scmGroupId === 'baseline' || (scmGroupId !== 'index' && scmGroupId !== 'workingTree')
+  }
+
   private _baselineSpec(rel: string, scmGroupId?: string): string {
+    if (this._usesBaseline(scmGroupId) && this._baselineInfo) {
+      const orig = this._baselineRenamedOrigByPath.get(rel) ?? rel
+      return `${this._baselineInfo.hash}:${orig}`
+    }
     return scmGroupId === 'workingTree' && this._stagedPaths.has(rel)
       ? `:0:${rel}`
       : `${this._sc.headRevision || 'HEAD'}:${this._renamedOrigByPath.get(rel) ?? rel}`
@@ -1133,7 +1383,8 @@ export class Repository {
       )
       return
     }
-    const staged = scmGroupId === 'index'
+    const usesBaseline = this._usesBaseline(scmGroupId)
+    const staged = !usesBaseline && scmGroupId === 'index'
     const head = await gitExec(['show', this._baselineSpec(rel, scmGroupId)], this.root, this._log)
     let modified: string | undefined
     if (staged) {
@@ -1153,8 +1404,9 @@ export class Repository {
       return
     }
     const original = head.exitCode === 0 ? head.stdout : ''
+    const title = this._changeTitle(absPath, staged, usesBaseline)
     await commands.executeCommand('_workbench.openDiff', {
-      title: `${basename(absPath)} (${staged ? 'Staged' : 'Working Tree'})`,
+      title,
       originalUri: pathToFileURL(absPath).href,
       original,
       modified: modified ?? '',
@@ -1165,6 +1417,18 @@ export class Repository {
       ...(editorGroupId !== undefined ? { groupId: editorGroupId } : {}),
       ...(openTarget ? { openTarget } : {}),
     })
+  }
+
+  /** Tab title for a change diff: which comparison the right side is against. */
+  private _changeTitle(absPath: string, staged: boolean, usesBaseline: boolean): string {
+    const side = usesBaseline
+      ? localize('git.diff.baselineSide', 'Relative to {0}', {
+          0: this._baselineInfo?.shortHash ?? 'baseline',
+        })
+      : staged
+        ? 'Staged'
+        : 'Working Tree'
+    return `${basename(absPath)} (${side})`
   }
 
   /** Open the real working-tree file (new/untracked changes have no diff side). */
@@ -1199,7 +1463,8 @@ export class Repository {
     editorGroupId?: number,
     scmGroupId?: string,
   ): Promise<void> {
-    const staged = scmGroupId === 'index'
+    const usesBaseline = this._usesBaseline(scmGroupId)
+    const staged = !usesBaseline && scmGroupId === 'index'
     const head = await gitExecBinary(
       ['show', this._baselineSpec(rel, scmGroupId)],
       this.root,
@@ -1225,7 +1490,7 @@ export class Repository {
     const original = head.exitCode === 0 ? head.stdout : Buffer.alloc(0)
     await commands.executeCommand('_workbench.openWebviewDiff', {
       viewType: 'universe.excel',
-      title: `${basename(absPath)} (${staged ? 'Staged' : 'Working Tree'})`,
+      title: this._changeTitle(absPath, staged, usesBaseline),
       leftUri: pathToFileURL(absPath).href,
       rightUri: pathToFileURL(absPath).href,
       leftBase64: original.toString('base64'),

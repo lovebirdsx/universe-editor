@@ -153,6 +153,7 @@ export function useGitGraphAutoRefresh(
       autorun((r) => {
         for (const sc of scm.sourceControls.read(r)) {
           sc.count.read(r)
+          sc.baseline.read(r)
           for (const group of sc.groups.read(r)) group.resources.read(r)
         }
         if (first) {

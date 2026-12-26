@@ -53,6 +53,7 @@ function makeResult(): GitGraphLoadResult {
     headName: 'main',
     moreAvailable: false,
     uncommittedChanges: 0,
+    baseline: null,
   }
 }
 

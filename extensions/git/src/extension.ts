@@ -21,9 +21,13 @@ import {
   type Disposable,
   type ExtensionContext,
 } from '@universe-editor/extension-api'
-import type { ScmChangeContentRequest } from '@universe-editor/extensions-common'
+import type {
+  GitGraphBaselineDto,
+  ScmChangeContentRequest,
+} from '@universe-editor/extensions-common'
 import { basename, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { GitBaselineStore } from './baselineStore.js'
 import { RepositoryManager } from './repositoryManager.js'
 import { GitStatusBarController } from './gitStatusBar.js'
 import { commitAmendSmart, commitSmart } from './commitOperations.js'
@@ -305,7 +309,11 @@ function setupRepositories(
   const statusBarRoot = found.mainRoot ?? pickStatusBarRoot(found.repos)
 
   // Surface every discovered (initialized) repo as its own SCM provider.
-  const mgr = new RepositoryManager(statusBarRoot, log)
+  const mgr = new RepositoryManager(
+    statusBarRoot,
+    log,
+    new GitBaselineStore(context.workspaceState),
+  )
   context.subscriptions.push(mgr)
 
   // One shared status-bar pair renders whichever repo is active.
@@ -362,6 +370,14 @@ function registerGitCommands(
     registry.set(id, handler)
     return commands.registerCommand(id, handler)
   }
+  const repoArg = (arg: unknown): { rootUri?: string } => {
+    if (typeof arg === 'string') return { rootUri: arg }
+    const a = arg as { rootUri?: string; root?: string } | undefined
+    const rootUri = a?.rootUri ?? a?.root
+    return rootUri !== undefined ? { rootUri } : {}
+  }
+  const baselineFor = (repoRoot: string): GitGraphBaselineDto | null =>
+    mgr.resolveRepo({ rootUri: repoRoot })?.baseline ?? null
   // Mirrors `GitGraphWorkbenchCommands.commitBatch`; kept local so this
   // esbuild-bundled extension doesn't import the shared package at runtime.
   const commitBatchCommand = '_workbench.gitGraph.commitBatch'
@@ -589,7 +605,11 @@ function registerGitCommands(
     }),
     register('git-graph.getCommits', (...args: unknown[]) => {
       const opts = (args[0] ?? {}) as GitGraphLoadOptions
-      return getGitGraphCommits(graph.current, { ...opts, workspaceRoot: root }, log)
+      return getGitGraphCommits(
+        graph.current,
+        { ...opts, workspaceRoot: root, baseline: baselineFor(graph.current) },
+        log,
+      )
     }),
     register('git-graph.countCommits', (...args: unknown[]) => {
       const opts = (args[0] ?? {}) as GitGraphLoadOptions
@@ -599,7 +619,7 @@ function registerGitCommands(
       const opts = (args[0] ?? {}) as StartCommitStreamOptions
       return startCommitStream(
         graph.current,
-        { ...opts, workspaceRoot: root },
+        { ...opts, workspaceRoot: root, baseline: baselineFor(graph.current) },
         async (batch) => {
           const result = await commands.executeCommand(commitBatchCommand, batch)
           return result === true
@@ -897,6 +917,36 @@ function registerGitCommands(
       return repo.getHeadContent(path)
     }),
 
+    register('git.getBaselineContent', (...args: unknown[]) => {
+      const path = args[0] as string
+      const repo = mgr.resolveRepo({ resourceUri: path })
+      if (!repo || !path) return null
+      return repo.getBaselineContent(path)
+    }),
+
+    register('git.setBaselineCommit', (...args: unknown[]) => {
+      const arg = args[0] as { rootUri?: string; root?: string; hash?: string } | string | undefined
+      const hash = typeof arg === 'string' ? arg : arg?.hash
+      if (!hash) return false
+      return (
+        mgr.resolveRepo(typeof arg === 'string' ? {} : repoArg(arg))?.setBaseline(hash) ?? false
+      )
+    }),
+    register('git.clearBaseline', (...args: unknown[]) => {
+      const repo = mgr.resolveRepo(repoArg(args[0]))
+      if (!repo) return
+      if (!repo.hasBaseline) {
+        void window.showInformationMessage(
+          localize('git.baseline.none', 'No baseline commit is set.'),
+        )
+        return
+      }
+      return repo.clearBaseline()
+    }),
+    register('git.pickBaseline', (...args: unknown[]) =>
+      mgr.resolveRepo(repoArg(args[0]))?.pickBaseline(),
+    ),
+
     register('git.getChangeContent', (...args: unknown[]) => {
       const req = args[0] as ScmChangeContentRequest | undefined
       if (!req?.resourceUri) return null
@@ -1054,6 +1104,7 @@ export async function activate(context: ExtensionContext): Promise<void> {
   } else {
     stubs = [
       commands.registerCommand('git.getHeadContent', () => null),
+      commands.registerCommand('git.getBaselineContent', () => null),
       commands.registerCommand('git.getChangeContent', () => null),
       commands.registerCommand('git.checkIgnore', () => []),
       ...registerGitGraphStubs(),

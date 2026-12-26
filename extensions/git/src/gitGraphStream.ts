@@ -6,6 +6,7 @@
  * repository would buffer the entire log in the extension host.
  */
 import type {
+  GitGraphBaselineDto,
   GitGraphCommitBatchDto,
   GitGraphCommitDto,
   GitGraphStreamMetaDto,
@@ -57,6 +58,8 @@ export function cancelAllCommitStreams(): void {
 export interface StartCommitStreamOptions extends GitGraphStreamOptions {
   /** Absolute path of the open workspace folder, used to mark the current worktree. */
   workspaceRoot?: string
+  /** Active baseline commit of the repo; host-only, injected by the extension. */
+  baseline?: GitGraphBaselineDto | null
 }
 
 /**
@@ -152,6 +155,8 @@ export async function startCommitStream(
       head: null,
       headName: null,
       uncommittedChanges: 0,
+      baseline: opts.baseline ?? null,
+      metadataLoaded: false,
     }
 
     const flush = async (terminal?: TerminalBatch): Promise<boolean> => {
@@ -201,6 +206,8 @@ export async function startCommitStream(
             head: meta.refs.head,
             headName: meta.refs.headName,
             uncommittedChanges: meta.uncommittedChanges,
+            baseline: meta.baseline ?? null,
+            metadataLoaded: true,
           }
         })()
         return metaReady

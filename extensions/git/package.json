@@ -307,6 +307,18 @@
         "icon": "git-submodule"
       },
       {
+        "command": "git.pickBaseline",
+        "title": "%git.command.pickBaseline.title%",
+        "category": "Git",
+        "icon": "compare-changes"
+      },
+      {
+        "command": "git.clearBaseline",
+        "title": "%git.command.clearBaseline.title%",
+        "category": "Git",
+        "icon": "discard"
+      },
+      {
         "command": "git.timeline.openDiff",
         "title": "%git.command.timeline.openDiff.title%",
         "category": "Git"
@@ -477,13 +489,25 @@
           "icon": "refresh"
         },
         {
-          "submenu": "git.commitMenu",
+          "command": "git.pickBaseline",
           "when": "scmProvider == git",
+          "group": "navigation@3",
+          "icon": "compare-changes"
+        },
+        {
+          "command": "git.clearBaseline",
+          "when": "scmProvider == git && gitHasBaseline",
+          "group": "navigation@4",
+          "icon": "discard"
+        },
+        {
+          "submenu": "git.commitMenu",
+          "when": "scmProvider == git && !gitHasBaseline",
           "group": "1_commit@1"
         },
         {
           "submenu": "git.changesMenu",
-          "when": "scmProvider == git",
+          "when": "scmProvider == git && !gitHasBaseline",
           "group": "2_changes@1"
         },
         {
@@ -541,31 +565,31 @@
       "git.commitMenu": [
         {
           "command": "git.commit",
-          "when": "scmProvider == git",
+          "when": "scmProvider == git && !gitHasBaseline",
           "group": "1@1",
           "icon": "git-commit"
         },
         {
           "command": "git.commitAmend",
-          "when": "scmProvider == git",
+          "when": "scmProvider == git && !gitHasBaseline",
           "group": "1@2",
           "icon": "git-commit"
         },
         {
           "command": "git.commitAndPush",
-          "when": "scmProvider == git",
+          "when": "scmProvider == git && !gitHasBaseline",
           "group": "1@3",
           "icon": "push"
         },
         {
           "command": "git.commitAndSync",
-          "when": "scmProvider == git",
+          "when": "scmProvider == git && !gitHasBaseline",
           "group": "1@4",
           "icon": "sync"
         },
         {
           "command": "git.undoLastCommit",
-          "when": "scmProvider == git",
+          "when": "scmProvider == git && !gitHasBaseline",
           "group": "2@1",
           "icon": "discard"
         }
@@ -573,19 +597,19 @@
       "git.changesMenu": [
         {
           "command": "git.stageAll",
-          "when": "scmProvider == git",
+          "when": "scmProvider == git && !gitHasBaseline",
           "group": "1@1",
           "icon": "stage-all"
         },
         {
           "command": "git.unstageAll",
-          "when": "scmProvider == git",
+          "when": "scmProvider == git && !gitHasBaseline",
           "group": "1@2",
           "icon": "unstage-all"
         },
         {
           "command": "git.discardAll",
-          "when": "scmProvider == git",
+          "when": "scmProvider == git && !gitHasBaseline",
           "group": "1@3",
           "icon": "discard-all"
         }
@@ -1089,6 +1113,14 @@
         },
         {
           "command": "git.submoduleSync",
+          "when": "gitHasRepository"
+        },
+        {
+          "command": "git.pickBaseline",
+          "when": "gitHasRepository"
+        },
+        {
+          "command": "git.clearBaseline",
           "when": "gitHasRepository"
         },
         {

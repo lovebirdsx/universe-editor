@@ -95,6 +95,7 @@ function makeResult(withUncommitted = false): GitGraphLoadResult {
     headName: 'main',
     moreAvailable: false,
     uncommittedChanges: withUncommitted ? 2 : 0,
+    baseline: null,
   }
 }
 

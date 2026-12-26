@@ -96,6 +96,7 @@ function metadataValue(stashes: GitGraphCommitDto[] = []) {
       remotes: new Map(),
     },
     uncommittedChanges: 0,
+    baseline: null,
     stashes,
     worktrees: null,
   }
@@ -158,10 +159,28 @@ describe('gitGraphStream', () => {
     expect(batches).toHaveLength(1)
     const batch = batches[0]!
     expect(batch).toMatchObject({ streamId: 's1', seq: 0, logCount: 2, done: true })
-    expect(batch.meta).toEqual({ head: 'aaa', headName: 'main', uncommittedChanges: 0 })
+    expect(batch.meta).toEqual({
+      head: 'aaa',
+      headName: 'main',
+      uncommittedChanges: 0,
+      baseline: null,
+      metadataLoaded: true,
+    })
     expect(batch.commits.map((c) => c.hash)).toEqual(['bbb', 'aaa'])
     expect(batch.commits[0]!.heads).toEqual([])
     expect(batch.commits[1]!.heads).toEqual(['main'])
+  })
+
+  it('marks the meta as not loaded when the metadata lookup fails', async () => {
+    metadataMock.mockImplementation(() => Promise.reject(new Error('git failed')))
+    const { batches } = await collect('s1b', [record('aaa', 'first', 100)])
+    expect(batches[0]!.meta).toEqual({
+      head: null,
+      headName: null,
+      uncommittedChanges: 0,
+      baseline: null,
+      metadataLoaded: false,
+    })
   })
 
   it('inserts stashes by date, mirroring mergeByDateDesc', async () => {

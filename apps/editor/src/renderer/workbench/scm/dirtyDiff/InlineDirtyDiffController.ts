@@ -39,8 +39,11 @@ export interface InlineDirtyDiffCallbacks {
   readonly onStage: (region: DirtyDiffRegion) => void
   /** Open the full working-tree diff for the file in a new editor tab. */
   readonly onOpenChanges: () => void
+  /** Whether the owning SCM provider supports reverting a hunk (false in
+   *  baseline mode where writes stay on HEAD). Hidden when false. */
+  readonly canRevert?: () => boolean
   /** Whether the owning SCM provider supports staging a hunk (git yes, Perforce
-   *  no). When false the Stage action is hidden. Re-read on each peek render. */
+   *  no, baseline mode no). When false the Stage action is hidden. Re-read on each peek render. */
   readonly canStage?: () => boolean
 }
 
@@ -411,9 +414,11 @@ export class InlineDirtyDiffController extends Disposable {
       )
       addAction('arrow-down', localize('dirtyDiff.peek.next', 'Next Change'), () => this.next())
     }
-    addAction('discard', localize('dirtyDiff.peek.revert', 'Revert Change'), () =>
-      this._callbacks.onRevert(region),
-    )
+    if (this._callbacks.canRevert?.() ?? true) {
+      addAction('discard', localize('dirtyDiff.peek.revert', 'Revert Change'), () =>
+        this._callbacks.onRevert(region),
+      )
+    }
     if (this._callbacks.canStage?.() ?? true) {
       addAction('add', localize('dirtyDiff.peek.stage', 'Stage Change'), () =>
         this._callbacks.onStage(region),

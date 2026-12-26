@@ -9,6 +9,7 @@
  * (a submodule root is a sub-path of the main root, so longest wins).
  */
 import type { Disposable } from '@universe-editor/extension-api'
+import type { GitBaselineStore } from './baselineStore.js'
 import { Repository } from './repository.js'
 import { isSubPath, norm } from './pathUtil.js'
 
@@ -31,6 +32,7 @@ export class RepositoryManager {
   constructor(
     mainRoot: string,
     private readonly _log?: (msg: string) => void,
+    private readonly _baselineStore?: GitBaselineStore,
   ) {
     this._mainRoot = mainRoot
     this._activeRoot = mainRoot
@@ -91,6 +93,7 @@ export class RepositoryManager {
     if (existing) return existing
     const repo = new Repository(root, this._log, {
       ...(opts.label !== undefined ? { label: opts.label } : {}),
+      ...(this._baselineStore !== undefined ? { baselineStore: this._baselineStore } : {}),
       onSubmodulesUpdated: () => {
         for (const sub of this.submodulesOf(root)) {
           void sub

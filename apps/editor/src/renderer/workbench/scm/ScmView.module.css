@@ -57,6 +57,61 @@
   align-items: center;
 }
 
+.baselineBanner {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 6px 8px;
+  border: 1px solid var(--vscode-workbench-accent, #1b81a8);
+  border-radius: 2px;
+  background: var(--vscode-editorInfo-background, rgba(27, 129, 168, 0.12));
+  color: var(--vscode-foreground, #c8c8c8);
+  font-size: 12px;
+}
+
+.baselineBannerText {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.baselineBannerTitle {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.baselineBannerHint {
+  color: var(--vscode-descriptionForeground, #8a8a92);
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+.baselineBannerActions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+.baselineBannerButton {
+  padding: 2px 6px;
+  border: 1px solid var(--vscode-button-secondaryBorder, transparent);
+  border-radius: 2px;
+  background: var(--vscode-button-secondaryBackground, rgba(255, 255, 255, 0.08));
+  color: var(--vscode-button-secondaryForeground, var(--vscode-foreground, #c8c8c8));
+  cursor: pointer;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.baselineBannerButton:hover {
+  background: var(--vscode-button-secondaryHoverBackground, rgba(255, 255, 255, 0.14));
+}
+
 .commitInputWrapper {
   position: relative;
   display: flex;

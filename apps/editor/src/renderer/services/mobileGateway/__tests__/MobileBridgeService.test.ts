@@ -1778,6 +1778,7 @@ describe('MobileBridgeService commands', () => {
             headName: 'main',
             moreAvailable: false,
             uncommittedChanges: 0,
+            baseline: null,
           }
         : undefined) as never)
 

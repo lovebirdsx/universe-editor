@@ -209,6 +209,34 @@ describe('host SCM bridge', () => {
     const cleared = scm.updateSourceControl.mock.calls.at(-1)![1]
     expect(cleared.acceptInputActions).toEqual([])
   })
+
+  it('sends a cleared acceptInputCommand as null', () => {
+    const scm = recordingScm()
+    const service = new ExtensionService([], noopCommands, noopWindow, scm, noopTimeline)
+    const sc = service.createSourceControl('git', 'Git')
+
+    sc.acceptInputCommand = { command: 'git.commit', title: 'Commit' }
+    expect(scm.updateSourceControl.mock.calls.at(-1)![1].acceptInputCommand).toMatchObject({
+      command: 'git.commit',
+      title: 'Commit',
+    })
+
+    sc.acceptInputCommand = undefined
+    expect(scm.updateSourceControl.mock.calls.at(-1)![1].acceptInputCommand).toBeNull()
+  })
+
+  it('pushes baseline and clears it with an explicit null', () => {
+    const scm = recordingScm()
+    const service = new ExtensionService([], noopCommands, noopWindow, scm, noopTimeline)
+    const sc = service.createSourceControl('git', 'Git', '/repo')
+    const baseline = { hash: 'a'.repeat(40), shortHash: 'aaaaaaa', subject: 'first' }
+
+    sc.baseline = baseline
+    expect(scm.updateSourceControl.mock.calls.at(-1)![1].baseline).toEqual(baseline)
+
+    sc.baseline = undefined
+    expect(scm.updateSourceControl.mock.calls.at(-1)![1].baseline).toBeNull()
+  })
 })
 
 describe('supplementary decorations', () => {

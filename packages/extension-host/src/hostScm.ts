@@ -10,6 +10,7 @@ import { Emitter, type Event } from '@universe-editor/platform'
 import type {
   Command,
   SourceControl,
+  SourceControlBaseline,
   SourceControlInputBox,
   SourceControlResourceGroup,
   SourceControlResourceGroupOptions,
@@ -177,6 +178,7 @@ export class HostSourceControl implements SourceControl {
   private _count: number | undefined
   private _commitTemplate: string | undefined
   private _headRevision: string | undefined
+  private _baseline: SourceControlBaseline | undefined
   private _acceptInputCommand: Command | undefined
   private _acceptInputActions: Command[] | undefined
   private readonly _groups = new Set<HostResourceGroup>()
@@ -216,6 +218,14 @@ export class HostSourceControl implements SourceControl {
   }
   set headRevision(value: string | undefined) {
     this._headRevision = value
+    this._updateFeatures()
+  }
+
+  get baseline(): SourceControlBaseline | undefined {
+    return this._baseline
+  }
+  set baseline(value: SourceControlBaseline | undefined) {
+    this._baseline = value
     this._updateFeatures()
   }
 
@@ -274,9 +284,20 @@ export class HostSourceControl implements SourceControl {
       // renderer's stale HEAD, so a provider that stops reporting (or empties)
       // would otherwise leave the renderer believing the old HEAD still stands.
       headRevision: this._headRevision ?? null,
-      ...(this._acceptInputCommand !== undefined
-        ? { acceptInputCommand: toCommandDto(this._acceptInputCommand, SCM_COMMAND_WIRE_FIELDS) }
-        : {}),
+      // Always send (null when cleared) so toggling baseline mode reaches the
+      // renderer's SCM banner and dirty-diff cache invalidation.
+      baseline: this._baseline
+        ? {
+            hash: this._baseline.hash,
+            shortHash: this._baseline.shortHash,
+            subject: this._baseline.subject,
+          }
+        : null,
+      // Always send (null when cleared) so baseline mode can hide the commit
+      // button: an omitted key leaves the renderer's stale command standing.
+      acceptInputCommand: this._acceptInputCommand
+        ? toCommandDto(this._acceptInputCommand, SCM_COMMAND_WIRE_FIELDS)
+        : null,
       // Always send the actions (empty array when cleared): an omitted key can't
       // clear the renderer's stale split-button set, so a commit that flips this
       // back to "no actions" would otherwise leave the button showing Commit

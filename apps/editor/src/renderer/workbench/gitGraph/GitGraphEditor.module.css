@@ -732,6 +732,17 @@
   color: var(--vscode-button-foreground);
 }
 
+.badgeBaseline {
+  display: inline-block;
+  margin-right: 4px;
+  padding: 0 6px;
+  border-radius: 8px;
+  font-size: 11px;
+  line-height: 16px;
+  background: var(--vscode-badge-progressBackground, #4fa6e2);
+  color: var(--vscode-button-foreground, #fff);
+}
+
 .badgeStash {
   display: inline-block;
   margin-right: 4px;

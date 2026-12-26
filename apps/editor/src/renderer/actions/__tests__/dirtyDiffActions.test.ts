@@ -36,7 +36,9 @@ import {
 } from '../../services/extensions/ScmService.js'
 
 const GET_HEAD = dirtyDiffCommandId('git', 'getHeadContent')
+const GET_BASELINE = dirtyDiffCommandId('git', 'getBaselineContent')
 const OPEN_CHANGE = dirtyDiffCommandId('git', 'openChange')
+const BASELINE = { hash: 'b'.repeat(40), shortHash: 'bbbbbbb', subject: 'first commit' }
 
 const scmDecorations = (hasChanges: boolean): IScmDecorationsServiceType => ({
   _serviceBrand: undefined,
@@ -55,10 +57,21 @@ const scmService = (): IScmServiceType =>
   ({
     _serviceBrand: undefined,
     sourceControls: {
-      get: () => [{ id: 'git', rootUri: 'D:/repo' }],
-      read: () => [{ id: 'git', rootUri: 'D:/repo' }],
+      get: () => [{ id: 'git', rootUri: 'D:/repo', baseline: { get: () => undefined } }],
+      read: () => [{ id: 'git', rootUri: 'D:/repo', baseline: { get: () => undefined } }],
     },
   }) as never
+
+/** Same provider, but with an active baseline commit (per source-control model). */
+const scmServiceWithBaseline = (
+  baseline: typeof BASELINE | undefined = BASELINE,
+): IScmServiceType => {
+  const sc = { id: 'git', rootUri: 'D:/repo', baseline: { get: () => baseline } }
+  return {
+    _serviceBrand: undefined,
+    sourceControls: { get: () => [sc], read: () => [sc] },
+  } as never
+}
 
 /** Workspace stub; a `remote-ssh` folder makes the window a remote one. */
 const workspaceOf = (folder: URI): IWorkspaceServiceType =>
@@ -244,12 +257,12 @@ describe('OpenChangesAction', () => {
       _serviceBrand: undefined,
       sourceControls: {
         get: () => [
-          { id: 'perforce', rootUri: 'D:/repo' },
-          { id: 'git', rootUri: 'D:/repo/git' },
+          { id: 'perforce', rootUri: 'D:/repo', baseline: { get: () => undefined } },
+          { id: 'git', rootUri: 'D:/repo/git', baseline: { get: () => undefined } },
         ],
         read: () => [
-          { id: 'perforce', rootUri: 'D:/repo' },
-          { id: 'git', rootUri: 'D:/repo/git' },
+          { id: 'perforce', rootUri: 'D:/repo', baseline: { get: () => undefined } },
+          { id: 'git', rootUri: 'D:/repo/git', baseline: { get: () => undefined } },
         ],
       },
     } as never
@@ -386,6 +399,76 @@ describe('OpenChangesAction', () => {
       original: 'head content\n',
       modified: 'unsaved buffer\n',
       originalUri: resource.toString(),
+    })
+  })
+
+  it('opens a buffer-aware diff against the baseline commit when one is active', async () => {
+    const groups = new EditorGroupsService()
+    const resource = URI.file('D:/repo/file.ts')
+    const input = new FileEditorInput(resource, {} as never)
+    groups.activeGroup.openEditor(input)
+    FileEditorRegistry.register(
+      input,
+      { getModel: () => ({ getValue: () => 'current buffer\n' }) } as never,
+      groups.activeGroup.id,
+    )
+
+    let payload: Record<string, unknown> | undefined
+    const commandService: ICommandServiceType = {
+      _serviceBrand: undefined,
+      executeCommand: vi.fn(async (id: string, ...args: unknown[]) => {
+        if (id === GET_BASELINE) return 'baseline content\n'
+        if (id === '_workbench.openDiff') {
+          payload = args[0] as Record<string, unknown>
+          return undefined
+        }
+        return undefined
+      }) as ICommandServiceType['executeCommand'],
+    }
+
+    await runActionWithServices(
+      new ServiceCollection(
+        [IEditorGroupsService, groups],
+        [ICommandService, commandService],
+        [IScmDecorationsService, scmDecorations(true)],
+        [IScmService, scmServiceWithBaseline()],
+        [IWorkspaceService, localWorkspace()],
+      ),
+    )
+
+    expect(commandService.executeCommand).toHaveBeenCalledWith(GET_BASELINE, resource.fsPath)
+    expect(commandService.executeCommand).not.toHaveBeenCalledWith(GET_HEAD, resource.fsPath)
+    expect(payload).toMatchObject({
+      title: 'file.ts (Relative to bbbbbbb)',
+      original: 'baseline content\n',
+      modified: 'current buffer\n',
+    })
+  })
+
+  it('delegates to the provider when the baseline content is missing for a changed file', async () => {
+    const groups = new EditorGroupsService()
+    const resource = URI.file('D:/repo/added.ts')
+    const input = new FileEditorInput(resource, {} as never)
+    groups.activeGroup.openEditor(input)
+
+    const commandService: ICommandServiceType = {
+      _serviceBrand: undefined,
+      executeCommand: vi.fn(async () => null) as ICommandServiceType['executeCommand'],
+    }
+
+    await runActionWithServices(
+      new ServiceCollection(
+        [IEditorGroupsService, groups],
+        [ICommandService, commandService],
+        [IScmDecorationsService, scmDecorations(true)],
+        [IScmService, scmServiceWithBaseline()],
+        [IWorkspaceService, localWorkspace()],
+      ),
+    )
+
+    expect(commandService.executeCommand).toHaveBeenCalledWith(GET_BASELINE, resource.fsPath)
+    expect(commandService.executeCommand).toHaveBeenCalledWith(OPEN_CHANGE, resource.fsPath, {
+      groupId: groups.activeGroup.id,
     })
   })
 

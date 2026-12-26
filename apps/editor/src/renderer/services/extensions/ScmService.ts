@@ -21,6 +21,7 @@ import type {
   ICommandDto,
   IExtHostScm,
   IMainThreadScm,
+  ISourceControlBaselineDto,
   ISourceControlFeaturesDto,
   ISourceControlGroupFeaturesDto,
   ISourceControlResourceStateDto,
@@ -60,6 +61,8 @@ export interface IScmSourceControlModel {
   readonly count: IObservable<number | undefined>
   /** HEAD commit the provider reports, or undefined when it reports none. */
   readonly headRevision: IObservable<string | undefined>
+  /** Active baseline commit, or undefined when comparing against HEAD. */
+  readonly baseline: IObservable<ISourceControlBaselineDto | undefined>
   readonly acceptCommand: IObservable<ICommandDto | undefined>
   readonly acceptActions: IObservable<readonly ICommandDto[] | undefined>
   readonly groups: IObservable<readonly IScmGroupModel[]>
@@ -139,6 +142,36 @@ export function resolveScmProviderId(
     }
   }
   return selectedId ?? bestId
+}
+
+/**
+ * The source control model that will answer the provider's content commands for
+ * `fsPath`. The provider id follows {@link resolveScmProviderId} (selected repo
+ * wins across providers); within that provider the host routes a path to the
+ * repo with the longest containing root, so mirror that same longest-prefix
+ * choice here. Needed when per-repo state (e.g. a baseline commit) differs
+ * between source controls that share a provider id (`git` main + submodules).
+ */
+export function resolveScmSourceControl(
+  sourceControls: readonly IScmSourceControlModel[],
+  fsPath: string,
+  selectedRootUri?: string,
+): IScmSourceControlModel | undefined {
+  const providerId = resolveScmProviderId(sourceControls, fsPath, selectedRootUri)
+  if (!providerId) return undefined
+  const target = scmProviderPathKey(fsPath)
+  let best: IScmSourceControlModel | undefined
+  let bestLen = -1
+  for (const sc of sourceControls) {
+    if (sc.id !== providerId || sc.rootUri === undefined) continue
+    const root = scmProviderPathKey(sc.rootUri)
+    if (target !== root && !target.startsWith(`${root}/`)) continue
+    if (root.length > bestLen) {
+      best = sc
+      bestLen = root.length
+    }
+  }
+  return best
 }
 
 /**
@@ -247,6 +280,10 @@ class ScmSourceControlModel implements IScmSourceControlModel {
   readonly inputPlaceholder = observableValue<string>('scmInputPlaceholder', '')
   readonly count = observableValue<number | undefined>('scmCount', undefined)
   readonly headRevision = observableValue<string | undefined>('scmHeadRevision', undefined)
+  readonly baseline = observableValue<ISourceControlBaselineDto | undefined>(
+    'scmBaseline',
+    undefined,
+  )
   readonly acceptCommand = observableValue<ICommandDto | undefined>('scmAcceptCommand', undefined)
   readonly acceptActions = observableValue<readonly ICommandDto[] | undefined>(
     'scmAcceptActions',
@@ -322,8 +359,11 @@ export class ScmService extends Disposable implements IScmService, IMainThreadSc
       if (features.headRevision !== undefined) {
         model.headRevision.set(features.headRevision ?? undefined, undefined)
       }
+      if (features.baseline !== undefined) {
+        model.baseline.set(features.baseline ?? undefined, undefined)
+      }
       if (features.acceptInputCommand !== undefined) {
-        model.acceptCommand.set(features.acceptInputCommand, undefined)
+        model.acceptCommand.set(features.acceptInputCommand ?? undefined, undefined)
       }
       if (features.acceptInputActions !== undefined) {
         model.acceptActions.set(features.acceptInputActions, undefined)

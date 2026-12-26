@@ -130,6 +130,13 @@ export interface GitGraphLoadOptions {
   branchRefs?: string[]
 }
 
+/** Commit the SCM/Graph compare against when baseline mode is active. */
+export interface GitGraphBaselineDto {
+  hash: string
+  shortHash: string
+  subject: string
+}
+
 /** Result of `git-graph.getCommits`. */
 export interface GitGraphLoadResult {
   commits: GitGraphCommitDto[]
@@ -139,8 +146,10 @@ export interface GitGraphLoadResult {
   headName: string | null
   /** True when more commits exist beyond `maxCommits`. */
   moreAvailable: boolean
-  /** Number of changed files in the working tree (staged + unstaged + untracked). */
+  /** Number of changed files relative to HEAD (or the active baseline commit). */
   uncommittedChanges: number
+  /** Active baseline commit, or null when changes are relative to HEAD. */
+  baseline: GitGraphBaselineDto | null
 }
 
 /** Options for `git-graph.startCommitStream`. */
@@ -164,6 +173,9 @@ export interface GitGraphStreamMetaDto {
   head: string | null
   headName: string | null
   uncommittedChanges: number
+  baseline: GitGraphBaselineDto | null
+  /** False when the metadata lookup failed (the remaining fields are fallbacks). */
+  metadataLoaded: boolean
 }
 
 /** One batch pushed from the git extension to the renderer. */

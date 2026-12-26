@@ -18,6 +18,9 @@ const DEBOUNCE = 500
 function makeScm() {
   const resources = observableValue('test.resources', [])
   const count = observableValue<number | undefined>('test.count', undefined)
+  const baseline = observableValue<
+    { hash: string; shortHash: string; subject: string } | undefined
+  >('test.baseline', undefined)
   const group = {
     handle: 0,
     id: 'changes',
@@ -34,6 +37,7 @@ function makeScm() {
     inputValue: observableValue('test.input', ''),
     inputPlaceholder: observableValue('test.placeholder', ''),
     count,
+    baseline,
     acceptCommand: observableValue('test.accept', undefined),
     acceptActions: observableValue('test.acceptActions', undefined),
     groups: observableValue('test.groups', [group]),
@@ -45,7 +49,7 @@ function makeScm() {
     setExtHost: vi.fn(),
     resetSourceControls: vi.fn(),
   } as unknown as IScmService
-  return { scm, count }
+  return { scm, count, baseline }
 }
 
 describe('useGitGraphAutoRefresh', () => {
@@ -124,5 +128,18 @@ describe('useGitGraphAutoRefresh', () => {
       vi.advanceTimersByTime(DEBOUNCE * 10)
     })
     expect(revalidate).not.toHaveBeenCalled()
+  })
+
+  it('revalidates when the baseline changes without touching file counts', () => {
+    const { scm, baseline } = makeScm()
+    const revalidate = vi.fn()
+    renderHook(() => useGitGraphAutoRefresh(scm, true, revalidate, DEBOUNCE))
+    act(() => {
+      baseline.set({ hash: 'a'.repeat(40), shortHash: 'aaaaaaa', subject: 'first' }, undefined)
+    })
+    act(() => {
+      vi.advanceTimersByTime(DEBOUNCE)
+    })
+    expect(revalidate).toHaveBeenCalledTimes(1)
   })
 })

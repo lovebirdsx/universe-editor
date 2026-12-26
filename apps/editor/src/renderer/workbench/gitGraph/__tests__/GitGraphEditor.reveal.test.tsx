@@ -59,6 +59,7 @@ function resultWith(commits: GitGraphCommitDto[], moreAvailable = false): GitGra
     headName: 'main',
     moreAvailable,
     uncommittedChanges: 0,
+    baseline: null,
   }
 }
 

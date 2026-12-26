@@ -2006,6 +2006,10 @@ export const ZH_CN_MESSAGES: MessageMap = {
   'scm.blame.openInGraph': '在图谱中显示',
   'scm.blame.openInGraphTooltip': '在图谱中显示',
   'scm.blame.statusBarTooltip': '追溯（Blame）',
+  'scm.baseline.clear': '清除',
+  'scm.baseline.label': '基线：{ref} {subject}',
+  'scm.baseline.readonlyHint': '只读对比模式。清除基线后可暂存或提交。',
+  'scm.baseline.switch': '切换',
   'dirtyDiff.peek.close': '关闭',
   'dirtyDiff.peek.next': '下一处更改',
   'dirtyDiff.peek.openChanges': '打开更改',
@@ -2016,6 +2020,9 @@ export const ZH_CN_MESSAGES: MessageMap = {
   'dirtyDiff.peek.titleOne': '1 处更改',
 
   // --- Git graph ---
+  'gitGraph.baselineBadge': '基线',
+  'gitGraph.baselineBadgeTooltip': '当前更改相对此提交对比',
+  'gitGraph.baselineChanges': '相对 {ref} 的更改（{count}）',
   'gitGraph.branchFilter.add': '添加到分支筛选',
   'gitGraph.branchFilter.banner': '分支：{names}',
   'gitGraph.branchFilter.button': '分支',
@@ -2043,6 +2050,7 @@ export const ZH_CN_MESSAGES: MessageMap = {
   'gitGraph.checkoutCommit.confirm': '检出提交 {hash}？',
   'gitGraph.checkoutCommit.detail': '这会让 HEAD 进入分离状态。',
   'gitGraph.checkoutLocalBranch': '检出为本地分支…',
+  'gitGraph.clearBaseline': '清除基线',
   'gitGraph.cherryPick': '拣选…',
   'gitGraph.cherryPickToBranch': '拣选到分支…',
   'gitGraph.cherryPickToBranch.title': '将 {hash} 拣选到分支',
@@ -2190,6 +2198,7 @@ export const ZH_CN_MESSAGES: MessageMap = {
   'gitGraph.resetToRemote.confirm': '将"{name}"重置到"{remote}"？',
   'gitGraph.resetToRemote.detail': '不在远程上的本地提交将被丢弃。',
   'gitGraph.sendToAgentChat': '发送到 Agent 聊天',
+  'gitGraph.setBaseline': '设为基线提交',
 
   // --- Perforce Graph ---
   'perforceGraph.title': 'Perforce Graph',
@@ -2488,6 +2497,7 @@ export const ZH_CN_MESSAGES: MessageMap = {
   'mergeEditor.loading': '正在加载编辑器…',
   'mergeEditor.result': '结果',
   'mergeEditor.unresolved': '{count} 处冲突待解决',
+  'diff.baselineTitle': '{label}（相对 {ref}）',
   'diff.workingTreeTitle': '{label}（工作区）',
 
   // --- Terminal ---

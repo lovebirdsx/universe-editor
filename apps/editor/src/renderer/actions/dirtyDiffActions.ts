@@ -31,7 +31,11 @@ import { IScmDecorationsService } from '../services/scm/ScmDecorationsService.js
 import { resolveOpenChangesTarget } from '../services/scm/openChanges.js'
 import { scmHostPath } from '../services/scm/scmHostPath.js'
 import { currentRemoteAuthority } from '../services/remote/windowRemoteAuthority.js'
-import { IScmService, resolveScmProviderId } from '../services/extensions/ScmService.js'
+import {
+  IScmService,
+  resolveScmProviderId,
+  resolveScmSourceControl,
+} from '../services/extensions/ScmService.js'
 import { scmViewState } from '../workbench/scm/scmViewState.js'
 import { DirtyDiffPeekRegistry } from '../workbench/scm/dirtyDiff/DirtyDiffPeekRegistry.js'
 import { resolveTargetEditor } from './editorActionHelpers.js'
@@ -177,11 +181,16 @@ export class OpenChangesAction extends Action2 {
     // The baseline fetch runs on the SCM host, so an off-host resource (a local
     // file in a remote window) has no baseline here — a bare fsPath would route
     // the client's path to the remote provider and diff an unrelated file.
+    const sourceControls = scm.sourceControls.get()
+    const selectedRepo = scmViewState.selectedRepo.get()
     const hostPath = scmHostPath(target, remoteAuthority)
     const providerId = hostPath
-      ? resolveScmProviderId(scm.sourceControls.get(), hostPath, scmViewState.selectedRepo.get())
+      ? resolveScmProviderId(sourceControls, hostPath, selectedRepo)
       : undefined
     if (!providerId || !hostPath) return
+    const baseline = hostPath
+      ? resolveScmSourceControl(sourceControls, hostPath, selectedRepo)?.baseline.get()
+      : undefined
 
     const openTarget = invocationOpenTarget()
     const passThrough = {
@@ -212,7 +221,7 @@ export class OpenChangesAction extends Action2 {
 
     const hasScmChanges = scmDecorations.hasChanges(active.resource)
     const head = await commandService.executeCommand<string | null>(
-      dirtyDiffCommandId(providerId, 'getHeadContent'),
+      dirtyDiffCommandId(providerId, baseline ? 'getBaselineContent' : 'getHeadContent'),
       hostPath,
     )
     // A baseline in hand is the only case the buffer-aware path handles correctly.
@@ -230,7 +239,12 @@ export class OpenChangesAction extends Action2 {
     const modified = model?.getValue() ?? active.backupContent
 
     await commandService.executeCommand('_workbench.openDiff', {
-      title: localize('diff.workingTreeTitle', '{label} (Working Tree)', { label: active.label }),
+      title: baseline
+        ? localize('diff.baselineTitle', '{label} (Relative to {ref})', {
+            label: active.label,
+            ref: baseline.shortHash,
+          })
+        : localize('diff.workingTreeTitle', '{label} (Working Tree)', { label: active.label }),
       originalUri: active.resource.toString(),
       original: head,
       modified,

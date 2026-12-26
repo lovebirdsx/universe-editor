@@ -22,6 +22,7 @@ import {
   type GitGraphWorktreeDto,
   type GitGraphRepoDto,
   type GitGraphBranchDto,
+  type GitGraphBaselineDto,
   type GitGraphCommitDto,
   type GitGraphLoadOptions as GitGraphLoadOptionsDto,
   type GitGraphLoadResult as GitGraphLoadResultDto,
@@ -58,6 +59,8 @@ export type GitGraphCommit = GitGraphCommitDto
 export type GitGraphLoadOptions = GitGraphLoadOptionsDto & {
   /** Absolute path of the open workspace folder, used to mark the current worktree. */
   workspaceRoot?: string
+  /** Active baseline commit of the repo; host-only, injected by the extension. */
+  baseline?: GitGraphBaselineDto | null
 }
 
 export type GitGraphLoadResult = GitGraphLoadResultDto
@@ -184,6 +187,7 @@ export async function getCommits(
     loadGraphMetadata(root, opts, log),
   ])
   const { refs, uncommittedChanges, stashes, worktrees } = meta
+  const baseline = meta.baseline
 
   if (res.exitCode !== 0) {
     // Unborn repo (no commits yet) or other failure — surface an empty graph.
@@ -193,6 +197,7 @@ export async function getCommits(
       headName: refs.headName,
       moreAvailable: false,
       uncommittedChanges,
+      baseline,
     }
   }
 
@@ -213,7 +218,14 @@ export async function getCommits(
     }
   }
 
-  return { commits, head: refs.head, headName: refs.headName, moreAvailable, uncommittedChanges }
+  return {
+    commits,
+    head: refs.head,
+    headName: refs.headName,
+    moreAvailable,
+    uncommittedChanges,
+    baseline,
+  }
 }
 
 /** Everything a commit page needs besides the log itself. */
@@ -222,6 +234,7 @@ export interface GitGraphMetadata {
   uncommittedChanges: number
   stashes: GitGraphCommit[]
   worktrees: Map<string, GitGraphWorktree[]> | null
+  baseline: GitGraphBaselineDto | null
 }
 
 /**
@@ -235,9 +248,10 @@ export async function loadGraphMetadata(
   log?: Log,
 ): Promise<GitGraphMetadata> {
   const branchRefs = opts.branchRefs ?? []
+  const baseline = opts.baseline ?? null
   const [refs, uncommittedChanges, stashes, worktrees] = await Promise.all([
     getRefs(root, log),
-    countUncommitted(root, log),
+    countUncommitted(root, log, baseline?.hash),
     opts.scopeCommit === undefined && branchRefs.length === 0
       ? getStashes(root, log)
       : Promise.resolve([]),
@@ -248,6 +262,7 @@ export async function loadGraphMetadata(
     uncommittedChanges,
     stashes,
     worktrees,
+    baseline,
   }
 }
 
@@ -404,11 +419,51 @@ export async function listBranches(root: string, log?: Log): Promise<GitGraphBra
   return branches
 }
 
-/** Count changed files in the working tree (one porcelain line per path). */
-export async function countUncommitted(root: string, log: Log): Promise<number> {
-  const res = await gitExec(['status', '--porcelain'], root, log)
-  if (res.exitCode !== 0) return 0
-  return res.stdout.split('\n').filter((l) => l.length > 0).length
+/**
+ * Count changed files in the working tree (one porcelain line per path), or
+ * relative to `baselineHash` when baseline mode is active (tracked diff entries
+ * plus untracked files).
+ */
+export async function countUncommitted(
+  root: string,
+  log: Log,
+  baselineHash?: string,
+): Promise<number> {
+  if (!baselineHash) {
+    const res = await gitExec(['status', '--porcelain'], root, log)
+    if (res.exitCode !== 0) return 0
+    return res.stdout.split('\n').filter((l) => l.length > 0).length
+  }
+  const [diff, untracked] = await Promise.all([
+    gitExec(['diff', '--name-status', '--find-renames', '-z', baselineHash, '--'], root, log),
+    gitExec(['ls-files', '--others', '--exclude-standard', '-z'], root, log),
+  ])
+  if (diff.exitCode !== 0) return 0
+  const seen = new Set<string>()
+  const tokens = diff.stdout.split('\0')
+  for (let i = 0; i < tokens.length; ) {
+    const token = tokens[i]
+    if (!token) {
+      i++
+      continue
+    }
+    const letter = token.charAt(0)
+    if (letter === 'R' || letter === 'C') {
+      const path = tokens[i + 2]
+      if (path) seen.add(path)
+      i += 3
+    } else {
+      const path = tokens[i + 1]
+      if (path) seen.add(path)
+      i += 2
+    }
+  }
+  if (untracked.exitCode === 0) {
+    for (const path of untracked.stdout.split('\0')) {
+      if (path) seen.add(path)
+    }
+  }
+  return seen.size
 }
 
 /** Stash entries as graph nodes, connected to the commit they were created on. */

@@ -18,6 +18,9 @@ const fold = (p: string): string => (process.platform === 'win32' ? p.toLowerCas
 /** True when both paths name the same directory. Inputs need not be normalized. */
 export const samePath = (a: string, b: string): boolean => fold(norm(a)) === fold(norm(b))
 
+/** Stable map key for a repository root, matching {@link samePath}. */
+export const pathKey = (p: string): string => fold(norm(p))
+
 /** True when `child` lies strictly inside `parent`. Inputs need not be normalized. */
 export const isSubPath = (parent: string, child: string): boolean =>
   fold(norm(child)).startsWith(`${fold(norm(parent))}/`)

@@ -921,6 +921,7 @@ function ScmProviderView({ model, revision }: { model: IScmSourceControlModel; r
   const acceptCommand = useObservable(model.acceptCommand)
   const acceptActions = useObservable(model.acceptActions)
   const groups = useObservable(model.groups)
+  const baseline = useObservable(model.baseline)
   const viewMode = useObservable(scmViewState.viewMode)
 
   const [commitMenu, setCommitMenu] = useState<{ x: number; y: number } | null>(null)
@@ -1017,13 +1018,22 @@ function ScmProviderView({ model, revision }: { model: IScmSourceControlModel; r
     return () => d.dispose()
   }, [groups])
 
+  const hasBaseline = baseline !== undefined
   // Build the snapshot during render so the tree has content on first paint;
   // invalidate the model's visible cache after the snapshot reference changes.
+  // In baseline mode only the `baseline` group renders; if a provider announces
+  // a baseline before its group arrives, show whatever groups exist rather than
+  // an empty sidebar. Outside baseline mode the baseline group stays hidden.
+  const hasBaselineGroup = hasBaseline && groups.some((g) => g.id === 'baseline')
+  const visibleGroups = useMemo(
+    () => groups.filter((g) => (hasBaselineGroup ? g.id === 'baseline' : g.id !== 'baseline')),
+    [groups, hasBaselineGroup],
+  )
   const snapshot = useMemo(
-    () => buildSnapshot(groups, model.rootUri, viewMode),
+    () => buildSnapshot(visibleGroups, model.rootUri, viewMode),
     // dataRevision is the recompute signal when resources mutate inside groups.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [groups, dataRevision, viewMode, model.rootUri],
+    [visibleGroups, dataRevision, viewMode, model.rootUri],
   )
   snapshotRef.current = snapshot
   // Staging/unstaging can arrive as two snapshots — first the row leaves its
@@ -1093,7 +1103,7 @@ function ScmProviderView({ model, revision }: { model: IScmSourceControlModel; r
     useCallback(() => {
       const request = scmViewState.getRevealRequest()
       if (request !== null && request.tick > getHandledScmRevealTick()) {
-        if (request.focusInput === true) return inputRef.current
+        if (request.focusInput === true) return inputRef.current ?? treeRef.current
         if (
           request.fsPath !== null &&
           findFileNode(snapshotRef.current, request.fsPath) !== undefined
@@ -1101,7 +1111,9 @@ function ScmProviderView({ model, revision }: { model: IScmSourceControlModel; r
           return treeRef.current
         }
       }
-      return getScmFocusRegion(repoKey) === 'tree' ? treeRef.current : inputRef.current
+      return getScmFocusRegion(repoKey) === 'tree'
+        ? treeRef.current
+        : (inputRef.current ?? treeRef.current)
     }, [repoKey]),
   )
 
@@ -1373,81 +1385,128 @@ function ScmProviderView({ model, revision }: { model: IScmSourceControlModel; r
     [storage, commitActions],
   )
 
+  const runBaselineCommand = (command: string): void => {
+    void commandService
+      .executeCommand(command, { rootUri: model.rootUri, sourceControlId: model.id })
+      .catch(() => undefined)
+  }
+
   return (
     <section className={styles['provider']}>
-      <div
-        className={`${styles['commitInputWrapper']} ${isGenerating ? styles['generating'] : ''}`}
-      >
-        <textarea
-          ref={inputRef}
-          className={styles['commitInput']}
-          value={inputValue}
-          placeholder={placeholder}
-          rows={1}
-          spellCheck={false}
-          onChange={(e) => scm.changeInputBoxValue(model.handle, e.target.value)}
-          onFocus={() => rememberScmFocusRegion(repoKey, 'input')}
-          onKeyDown={(e) => {
-            if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && acceptCommand) {
-              e.preventDefault()
-              if (primaryCommitAction && !primaryCommitAction.disabled && !isCommitting) {
-                runCommand(primaryCommitAction.command)
-              }
-            }
-            if (e.key === 'Tab' && !e.shiftKey) {
-              e.preventDefault()
-              // onTreeFocus seeds the cursor (remembered file / first file row).
-              treeRef.current?.focus({ preventScroll: true })
-            }
-          }}
-        />
-        {inputBoxActions.length > 0 && (
-          <span className={styles['inputBoxActions']}>
-            {inputBoxActions.map((a) => (
-              <ActionButton
-                key={a.id}
-                action={a}
-                onRun={(e) => {
-                  e.preventDefault()
-                  setIsGenerating(true)
-                  void commandService
-                    .executeCommand(a.command, {
-                      rootUri: model.rootUri,
-                      sourceControlId: model.id,
-                    })
-                    .finally(() => {
-                      setIsGenerating(false)
-                    })
-                }}
-              />
-            ))}
-          </span>
-        )}
-      </div>
-      {primaryCommitAction && (
-        <div className={styles['commitBar']}>
-          <button
-            type="button"
-            className={`${styles['commitButton']} ${
-              showCommitMenuButton ? '' : styles['commitButtonOnly']
-            } ${isCommitting ? styles['committing'] : ''}`}
-            disabled={primaryCommitAction.disabled || isCommitting}
-            onClick={() => runCommand(primaryCommitAction.command)}
-          >
-            <span className={styles['commitButtonLabel']}>{primaryCommitAction.label}</span>
-          </button>
-          {showCommitMenuButton && (
-            <button
-              type="button"
-              className={styles['commitDropdown']}
-              data-tooltip={localize('scm.commitActions', 'Commit actions...')}
-              disabled={isCommitting}
-              onClick={openCommitMenu}
-            >
-              <ChevronDown size={12} strokeWidth={1.75} aria-hidden="true" />
-            </button>
-          )}
+      {baseline ? (
+        <div className={styles['baselineBanner']} data-testid="scm-baseline-banner">
+          <div className={styles['baselineBannerText']}>
+            <div className={styles['baselineBannerTitle']} title={baseline.subject}>
+              {localize('scm.baseline.label', 'Baseline: {ref} {subject}', {
+                ref: baseline.shortHash,
+                subject: baseline.subject,
+              })}
+            </div>
+            <div className={styles['baselineBannerHint']}>
+              {localize(
+                'scm.baseline.readonlyHint',
+                'Read-only comparison. Clear the baseline to stage or commit.',
+              )}
+            </div>
+          </div>
+          <div className={styles['baselineBannerActions']}>
+            {CommandsRegistry.getCommand(`${model.id}.pickBaseline`) !== undefined && (
+              <button
+                type="button"
+                className={styles['baselineBannerButton']}
+                onClick={() => runBaselineCommand(`${model.id}.pickBaseline`)}
+              >
+                {localize('scm.baseline.switch', 'Switch')}
+              </button>
+            )}
+            {CommandsRegistry.getCommand(`${model.id}.clearBaseline`) !== undefined && (
+              <button
+                type="button"
+                className={styles['baselineBannerButton']}
+                onClick={() => runBaselineCommand(`${model.id}.clearBaseline`)}
+              >
+                {localize('scm.baseline.clear', 'Clear')}
+              </button>
+            )}
+          </div>
         </div>
+      ) : (
+        <>
+          <div
+            className={`${styles['commitInputWrapper']} ${isGenerating ? styles['generating'] : ''}`}
+          >
+            <textarea
+              ref={inputRef}
+              className={styles['commitInput']}
+              value={inputValue}
+              placeholder={placeholder}
+              rows={1}
+              spellCheck={false}
+              onChange={(e) => scm.changeInputBoxValue(model.handle, e.target.value)}
+              onFocus={() => rememberScmFocusRegion(repoKey, 'input')}
+              onKeyDown={(e) => {
+                if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && acceptCommand) {
+                  e.preventDefault()
+                  if (primaryCommitAction && !primaryCommitAction.disabled && !isCommitting) {
+                    runCommand(primaryCommitAction.command)
+                  }
+                }
+                if (e.key === 'Tab' && !e.shiftKey) {
+                  e.preventDefault()
+                  // onTreeFocus seeds the cursor (remembered file / first file row).
+                  treeRef.current?.focus({ preventScroll: true })
+                }
+              }}
+            />
+            {inputBoxActions.length > 0 && (
+              <span className={styles['inputBoxActions']}>
+                {inputBoxActions.map((a) => (
+                  <ActionButton
+                    key={a.id}
+                    action={a}
+                    onRun={(e) => {
+                      e.preventDefault()
+                      setIsGenerating(true)
+                      void commandService
+                        .executeCommand(a.command, {
+                          rootUri: model.rootUri,
+                          sourceControlId: model.id,
+                        })
+                        .finally(() => {
+                          setIsGenerating(false)
+                        })
+                    }}
+                  />
+                ))}
+              </span>
+            )}
+          </div>
+          {primaryCommitAction && (
+            <div className={styles['commitBar']}>
+              <button
+                type="button"
+                className={`${styles['commitButton']} ${
+                  showCommitMenuButton ? '' : styles['commitButtonOnly']
+                } ${isCommitting ? styles['committing'] : ''}`}
+                disabled={primaryCommitAction.disabled || isCommitting}
+                onClick={() => runCommand(primaryCommitAction.command)}
+              >
+                <span className={styles['commitButtonLabel']}>{primaryCommitAction.label}</span>
+              </button>
+              {showCommitMenuButton && (
+                <button
+                  type="button"
+                  className={styles['commitDropdown']}
+                  data-tooltip={localize('scm.commitActions', 'Commit actions...')}
+                  disabled={isCommitting}
+                  onClick={openCommitMenu}
+                >
+                  <ChevronDown size={12} strokeWidth={1.75} aria-hidden="true" />
+                </button>
+              )}
+            </div>
+          )}
+        </>
       )}
 
       <Tree<ScmNode>

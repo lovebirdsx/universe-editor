@@ -11,6 +11,7 @@ import {
   Repository,
 } from '../repository.js'
 import { getTempRoot, mkTempDir } from '@universe-editor/temp-root'
+import { GitBaselineStore } from '../baselineStore.js'
 
 interface FakeCommand {
   readonly command: string
@@ -18,18 +19,24 @@ interface FakeCommand {
   readonly disabled?: boolean
 }
 
+interface FakeGroup {
+  id: string
+  label: string
+  tooltip?: string
+  hideWhenEmpty: boolean | undefined
+  resourceStates: unknown[]
+  dispose(): void
+}
+
 interface FakeSourceControl {
   acceptInputCommand: FakeCommand | undefined
-  createResourceGroup(
-    id: string,
-    label: string,
-  ): {
-    id: string
-    label: string
-    hideWhenEmpty: boolean | undefined
-    resourceStates: unknown[]
-    dispose(): void
-  }
+  acceptInputActions?: FakeCommand[] | undefined
+  baseline?: { hash: string; shortHash: string; subject: string } | undefined
+  inputBox: { value: string; placeholder: string }
+  count?: number | undefined
+  groups: FakeGroup[]
+  createResourceGroup(id: string, label: string): FakeGroup
+  dispose(): void
 }
 
 const extensionApiMock = vi.hoisted(() => {
@@ -61,19 +68,23 @@ vi.mock('@universe-editor/extension-api', () => ({
   },
   scm: {
     createSourceControl: vi.fn(() => {
-      const sc = {
+      const sc: FakeSourceControl = {
         acceptInputCommand: undefined,
+        acceptInputActions: undefined,
+        baseline: undefined,
         inputBox: { value: '', placeholder: '' },
         count: undefined,
-        commitTemplate: undefined,
+        groups: [],
         createResourceGroup(id: string, label: string) {
-          return {
+          const group: FakeGroup = {
             id,
             label,
             hideWhenEmpty: undefined,
             resourceStates: [],
             dispose() {},
           }
+          sc.groups.push(group)
+          return group
         },
         dispose() {},
       }
@@ -902,6 +913,181 @@ describe('Repository.openChange', () => {
         baseline: v1,
         current: staged,
       })
+    } finally {
+      repo.dispose()
+    }
+  })
+})
+
+describe('Repository baseline', () => {
+  function makeBaselineStore(): {
+    store: GitBaselineStore
+    data: Record<string, unknown>
+  } {
+    const data: Record<string, unknown> = {}
+    const state = {
+      get: (key: string) => data[key],
+      update: (key: string, value: unknown) => {
+        data[key] = value
+        return Promise.resolve()
+      },
+    } as never
+    return { store: new GitBaselineStore(state), data }
+  }
+
+  async function initTwoCommitRepo(): Promise<{
+    root: string
+    first: string
+    shortFirst: string
+    head: string
+  }> {
+    const root = mkTempDir('ue-git-baseline-')
+    tmpRoots.push(root)
+    await git(['init'], root)
+    await commitFile(root, 'v1\n', 'first commit')
+    await commitFile(root, 'v2\n', 'second commit')
+    const first = (await git(['rev-parse', 'HEAD~1'], root)).trim()
+    const shortFirst = (await git(['rev-parse', '--short', 'HEAD~1'], root)).trim()
+    const head = (await git(['rev-parse', 'HEAD'], root)).trim()
+    return { root, first, shortFirst, head }
+  }
+
+  const lastSc = (): FakeSourceControl => extensionApiMock.sourceControls.at(-1)!
+  const groupOf = (sc: FakeSourceControl, id: string): FakeGroup =>
+    sc.groups.find((g) => g.id === id)!
+
+  it('sets, persists and clears a baseline while keeping HEAD semantics for write helpers', async () => {
+    const { root, first, shortFirst, head } = await initTwoCommitRepo()
+    const { store } = makeBaselineStore()
+    const repo = new Repository(root, undefined, { baselineStore: store })
+    try {
+      await repo.refresh()
+      await writeFile(join(root, 'untracked.txt'), 'new\n')
+      await expect(repo.setBaseline('does-not-exist')).resolves.toBe(false)
+      expect(repo.baseline).toBeUndefined()
+
+      await expect(repo.setBaseline(first)).resolves.toBe(true)
+      expect(repo.baseline).toMatchObject({
+        hash: first,
+        shortHash: shortFirst,
+        subject: 'first commit',
+      })
+      expect(store.get(root)).toBe(first)
+
+      const file = join(root, 'file.txt')
+      await expect(repo.getBaselineContent(file)).resolves.toBe('v1\n')
+      // HEAD lookups keep their original meaning (Session Changes depends on it).
+      await expect(repo.getHeadContent(file)).resolves.toBe('v2\n')
+
+      const sc = lastSc()
+      expect(sc.baseline).toEqual({
+        hash: first,
+        shortHash: shortFirst,
+        subject: 'first commit',
+      })
+      expect(sc.count).toBe(2)
+      expect(sc.acceptInputCommand).toBeUndefined()
+      expect(sc.acceptInputActions).toBeUndefined()
+      expect(groupOf(sc, 'workingTree').resourceStates).toEqual([])
+      expect(groupOf(sc, 'workingTree').hideWhenEmpty).toBe(true)
+      expect(groupOf(sc, 'baseline').label).toContain(shortFirst)
+      expect(groupOf(sc, 'baseline').hideWhenEmpty).toBe(true)
+      expect(
+        (
+          groupOf(sc, 'baseline').resourceStates as Array<{
+            resourceUri: string
+            contextValue: string
+          }>
+        )
+          .map((s) => [s.resourceUri, s.contextValue])
+          .sort(),
+      ).toEqual(
+        [
+          [file, 'M'],
+          [join(root, 'untracked.txt'), '?'],
+        ].sort(),
+      )
+
+      await expect(
+        repo.getChangeContent({ groupId: 'baseline', resourceUri: file }),
+      ).resolves.toMatchObject({ kind: 'text', baseline: 'v1\n', current: 'v2\n' })
+      // Explicit working-tree group still compares HEAD ↔ working tree.
+      await expect(
+        repo.getChangeContent({ groupId: 'workingTree', resourceUri: file }),
+      ).resolves.toMatchObject({ kind: 'text', baseline: 'v2\n', current: 'v2\n' })
+
+      await repo.openChange(file)
+      expect(extensionApiMock.executeCommand).toHaveBeenLastCalledWith(
+        '_workbench.openDiff',
+        expect.objectContaining({
+          title: expect.stringContaining(`Relative to ${shortFirst}`),
+          original: 'v1\n',
+          modified: 'v2\n',
+        }),
+      )
+
+      await repo.clearBaseline()
+      expect(repo.baseline).toBeUndefined()
+      expect(store.get(root)).toBeUndefined()
+      expect(lastSc().baseline).toBeUndefined()
+      expect(groupOf(lastSc(), 'baseline').resourceStates).toEqual([])
+      expect(groupOf(lastSc(), 'workingTree').hideWhenEmpty).toBe(false)
+      expect(lastSc().acceptInputCommand).toBeDefined()
+      // Sanity: HEAD did not move while switching baselines.
+      expect((await git(['rev-parse', 'HEAD'], root)).trim()).toBe(head)
+    } finally {
+      repo.dispose()
+    }
+  })
+
+  it('restores a persisted baseline on the first refresh', async () => {
+    const { root, first } = await initTwoCommitRepo()
+    const { store } = makeBaselineStore()
+    store.set(root, { hash: first, shortHash: 'short', subject: 'first commit' })
+
+    const repo = new Repository(root, undefined, { baselineStore: store })
+    try {
+      await repo.refresh()
+      expect(repo.baseline?.hash).toBe(first)
+      expect(lastSc().baseline?.hash).toBe(first)
+    } finally {
+      repo.dispose()
+    }
+  })
+
+  it('clears a persisted baseline before its first refresh resolves it', async () => {
+    const { root, first } = await initTwoCommitRepo()
+    const { store } = makeBaselineStore()
+    store.set(root, { hash: first, shortHash: 'short', subject: 'first commit' })
+
+    const repo = new Repository(root, undefined, { baselineStore: store })
+    try {
+      expect(repo.hasBaseline).toBe(true)
+      await repo.clearBaseline()
+      expect(repo.hasBaseline).toBe(false)
+      expect(store.get(root)).toBeUndefined()
+
+      await repo.refresh()
+      expect(repo.baseline).toBeUndefined()
+      expect(lastSc().baseline).toBeUndefined()
+    } finally {
+      repo.dispose()
+    }
+  })
+
+  it('clears a persisted baseline whose commit is gone and notifies once', async () => {
+    const { root } = await initTwoCommitRepo()
+    const { store } = makeBaselineStore()
+    const stale = 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef'
+    store.set(root, { hash: stale, shortHash: 'deadbee', subject: 'gone' })
+
+    const repo = new Repository(root, undefined, { baselineStore: store })
+    try {
+      await repo.refresh()
+      expect(repo.baseline).toBeUndefined()
+      expect(store.get(root)).toBeUndefined()
+      expect(extensionApiMock.showWarningMessage).toHaveBeenCalledTimes(1)
+      expect(String(extensionApiMock.showWarningMessage.mock.calls[0]?.[0])).toContain('deadbee')
     } finally {
       repo.dispose()
     }

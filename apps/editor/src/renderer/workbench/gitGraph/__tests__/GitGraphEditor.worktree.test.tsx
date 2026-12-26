@@ -83,6 +83,7 @@ function makeResult(worktrees: GitGraphWorktreeDto[]): GitGraphLoadResult {
     headName: 'main',
     moreAvailable: false,
     uncommittedChanges: 0,
+    baseline: null,
   }
 }
 
@@ -1051,6 +1052,7 @@ describe('GitGraphEditor ref overflow folding', () => {
       headName: 'main',
       moreAvailable: false,
       uncommittedChanges: 0,
+      baseline: null,
     }
   }
 

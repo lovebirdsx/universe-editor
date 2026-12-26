@@ -5,7 +5,7 @@ const { execMock } = vi.hoisted(() => ({ execMock: vi.fn() }))
 
 vi.mock('../gitService.js', () => ({ gitExec: execMock }))
 
-import { countCommits } from '../gitGraphSource.js'
+import { countCommits, countUncommitted } from '../gitGraphSource.js'
 
 const ok = (stdout: string): GitExecResult => ({ stdout, stderr: '', exitCode: 0 })
 const fail = (): GitExecResult => ({ stdout: '', stderr: 'error', exitCode: 128 })
@@ -77,5 +77,58 @@ describe('countCommits', () => {
       return Promise.resolve(ok(''))
     })
     await expect(countCommits('/repo', {})).resolves.toBe(0)
+  })
+})
+
+describe('countUncommitted', () => {
+  beforeEach(() => execMock.mockReset())
+  afterEach(() => vi.restoreAllMocks())
+
+  it('counts porcelain status lines relative to HEAD without a baseline', async () => {
+    execMock.mockImplementation((args: readonly string[]) =>
+      Promise.resolve(args[0] === 'status' ? ok(' M a.ts\n?? b.ts\n') : ok('')),
+    )
+    await expect(countUncommitted('/repo', undefined)).resolves.toBe(2)
+  })
+
+  it('counts diff entries plus untracked files relative to a baseline commit', async () => {
+    execMock.mockImplementation((args: readonly string[]) => {
+      if (args[0] === 'diff') {
+        return Promise.resolve(ok('M\0a.ts\0R100\0old.ts\0new.ts\0'))
+      }
+      if (args[0] === 'ls-files') return Promise.resolve(ok('u1.ts\0u2.ts\0'))
+      return Promise.resolve(ok(''))
+    })
+
+    await expect(countUncommitted('/repo', undefined, 'basehash')).resolves.toBe(4)
+    expect(execMock.mock.calls.find((c) => c[0]?.[0] === 'diff')?.[0]).toEqual([
+      'diff',
+      '--name-status',
+      '--find-renames',
+      '-z',
+      'basehash',
+      '--',
+    ])
+  })
+
+  it('returns 0 when the baseline diff fails', async () => {
+    execMock.mockImplementation((args: readonly string[]) =>
+      Promise.resolve(args[0] === 'diff' ? fail() : ok('u1.ts\0')),
+    )
+    await expect(countUncommitted('/repo', undefined, 'missing')).resolves.toBe(0)
+  })
+
+  it('deduplicates paths listed more than once across diff and untracked output', async () => {
+    execMock.mockImplementation((args: readonly string[]) => {
+      if (args[0] === 'diff') {
+        return Promise.resolve(
+          ok('M\0a.ts\0M\0a.ts\0R100\0old.ts\0new.ts\0R100\0old2.ts\0new.ts\0'),
+        )
+      }
+      if (args[0] === 'ls-files') return Promise.resolve(ok('a.ts\0u1.ts\0u1.ts\0'))
+      return Promise.resolve(ok(''))
+    })
+
+    await expect(countUncommitted('/repo', undefined, 'basehash')).resolves.toBe(3)
   })
 })

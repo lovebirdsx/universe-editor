@@ -61,6 +61,7 @@ function resultWith(commits: GitGraphCommitDto[], moreAvailable: boolean): GitGr
     headName: 'main',
     moreAvailable,
     uncommittedChanges: 0,
+    baseline: null,
   }
 }
 
@@ -305,7 +306,7 @@ describe('GitGraphEditor load all', () => {
     expect(getByTestId('gitGraph-loadAll')).toBeTruthy()
   })
 
-  it('ignores refresh while the stream owns the list', async () => {
+  it('defers refresh requested while the stream owns the list until it settles', async () => {
     const { executeCommand } = renderEditor({
       getCommits: () => resultWith([C1, C2, C3], true),
     })
@@ -317,12 +318,17 @@ describe('GitGraphEditor load all', () => {
     const getCommitsCount = (): number =>
       executeCommand.mock.calls.filter((c) => c[0] === GitGraphCommands.getCommits).length
     const before = getCommitsCount()
+    const streamId = streamIdOf(executeCommand)
 
     await act(async () => {
       gitGraphViewState.refresh?.()
     })
     await flush()
     expect(getCommitsCount()).toBe(before)
+
+    await feed(batch(streamId, [C1, C2], { done: true }))
+    await flush()
+    expect(getCommitsCount()).toBe(before + 1)
   })
 
   it('switches a fully loaded graph to a scoped history for an unlisted commit', async () => {
@@ -362,7 +368,13 @@ describe('GitGraphEditor load all', () => {
     await flush()
     await feed({
       ...batch(streamIdOf(executeCommand), [C1]),
-      meta: { head: null, headName: null, uncommittedChanges: 0 },
+      meta: {
+        head: null,
+        headName: null,
+        uncommittedChanges: 0,
+        baseline: null,
+        metadataLoaded: false,
+      },
     })
     expect(gitGraphViewState.result?.head).toBe(C1.hash)
     expect(gitGraphViewState.result?.headName).toBe('main')

@@ -103,6 +103,13 @@ export function mergeChangeContentSides(
 export const DirtyDiffCapabilities = {
   getHeadContent: 'getHeadContent',
   /**
+   * Read the file's content at the provider's active baseline commit. Args:
+   * `(fsPath)`; returns the text, or `null` when the file does not exist at the
+   * baseline (e.g. a newly added file). Kept separate from `getHeadContent` so
+   * other consumers of HEAD content (Session Changes) are unaffected.
+   */
+  getBaselineContent: 'getBaselineContent',
+  /**
    * Stage a single change hunk. Args: `(fsPath, startLine, endLine)` — the 1-based
    * current-document line range of the dirty-diff region to stage. Returns whether
    * anything was staged. Providers without a staging area (e.g. Perforce) simply

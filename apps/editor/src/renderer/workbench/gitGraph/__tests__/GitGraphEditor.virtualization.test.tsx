@@ -74,6 +74,7 @@ function renderEditor(commits: GitGraphCommitDto[]) {
           headName: 'main',
           moreAvailable: false,
           uncommittedChanges: 0,
+          baseline: null,
         }
       case GitGraphCommands.getRepos:
         return [{ root: '/repo', name: 'repo' } as GitGraphRepoDto]

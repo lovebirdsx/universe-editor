@@ -60,6 +60,7 @@ function loadResult(commits: GitGraphCommitDto[]): GitGraphLoadResult {
     headName: 'main',
     moreAvailable: false,
     uncommittedChanges: 0,
+    baseline: null,
   }
 }
 

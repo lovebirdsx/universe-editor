@@ -11,6 +11,7 @@ import {
   resolveScmProviderId,
   resolveScmProviderIds,
   resolveScmProviderIdWhere,
+  resolveScmSourceControl,
   type IScmGroupModel,
   type IScmSourceControlModel,
 } from '../ScmService.js'
@@ -119,6 +120,31 @@ describe('ScmService', () => {
 
     await scm.$unregisterSourceControl(0)
     expect(scm.sourceControls.get()).toHaveLength(0)
+  })
+
+  it('mirrors baseline updates and clears them on null', async () => {
+    const { scm } = make()
+    await scm.$registerSourceControl(0, 'git', 'Git', '/repo')
+    const baseline = { hash: 'a'.repeat(40), shortHash: 'aaaaaaa', subject: 'first' }
+
+    await scm.$updateSourceControl(0, { baseline })
+    expect(scm.sourceControls.get()[0]!.baseline.get()).toEqual(baseline)
+
+    await scm.$updateSourceControl(0, { baseline: null })
+    expect(scm.sourceControls.get()[0]!.baseline.get()).toBeUndefined()
+  })
+
+  it('clears the acceptInputCommand when the host sends null', async () => {
+    const { scm } = make()
+    await scm.$registerSourceControl(0, 'git', 'Git', '/repo')
+
+    await scm.$updateSourceControl(0, {
+      acceptInputCommand: { command: 'git.commit', title: 'Commit' },
+    })
+    expect(scm.sourceControls.get()[0]!.acceptCommand.get()?.command).toBe('git.commit')
+
+    await scm.$updateSourceControl(0, { acceptInputCommand: null })
+    expect(scm.sourceControls.get()[0]!.acceptCommand.get()).toBeUndefined()
   })
 })
 
@@ -283,5 +309,32 @@ describe('resolveScmProviderId(s)', () => {
     expect(
       resolveScmProviderIdWhere(controls, '/depot/client/app/main.ts', undefined, capable),
     ).toBeUndefined()
+  })
+})
+
+describe('resolveScmSourceControl', () => {
+  const model = (id: string, rootUri: string): IScmSourceControlModel =>
+    ({ id, rootUri }) as unknown as IScmSourceControlModel
+
+  it('picks the longest containing root within the owning provider (main repo + submodule)', () => {
+    const main = model('git', '/repo')
+    const sub = model('git', '/repo/sub')
+    // `git` answers content commands through the repo with the longest root.
+    expect(resolveScmSourceControl([main, sub], '/repo/sub/a.ts')).toBe(sub)
+    expect(resolveScmSourceControl([main, sub], '/repo/a.ts')).toBe(main)
+    expect(resolveScmSourceControl([main, sub], '/elsewhere/a.ts')).toBeUndefined()
+  })
+
+  it('keeps the provider arbitration (selected repo wins across providers)', () => {
+    const p4 = model('perforce', '/depot/client')
+    const git = model('git', '/depot/client/app')
+    expect(resolveScmSourceControl([p4, git], '/depot/client/app/main.ts', '/depot/client')).toBe(
+      p4,
+    )
+    expect(
+      resolveScmSourceControl([p4, git], '/depot/client/app/main.ts', '/depot/client/app'),
+    ).toBe(git)
+    // Selecting an unrelated repo leaves the longest-prefix provider in charge.
+    expect(resolveScmSourceControl([p4, git], '/depot/client/app/main.ts', '/other/repo')).toBe(git)
   })
 })
