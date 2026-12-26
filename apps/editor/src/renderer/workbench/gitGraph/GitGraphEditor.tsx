@@ -2020,7 +2020,7 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
         {
           kind: 'item',
           id: 'toggleBaseline',
-          icon: 'compare-changes',
+          icon: result?.baseline?.hash === hash ? 'discard' : 'target',
           label:
             result?.baseline?.hash === hash
               ? localize('gitGraph.clearBaseline', 'Clear Baseline')

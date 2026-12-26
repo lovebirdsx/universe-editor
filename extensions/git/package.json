@@ -310,7 +310,7 @@
         "command": "git.pickBaseline",
         "title": "%git.command.pickBaseline.title%",
         "category": "Git",
-        "icon": "compare-changes"
+        "icon": "target"
       },
       {
         "command": "git.clearBaseline",
@@ -492,7 +492,7 @@
           "command": "git.pickBaseline",
           "when": "scmProvider == git",
           "group": "navigation@3",
-          "icon": "compare-changes"
+          "icon": "target"
         },
         {
           "command": "git.clearBaseline",
