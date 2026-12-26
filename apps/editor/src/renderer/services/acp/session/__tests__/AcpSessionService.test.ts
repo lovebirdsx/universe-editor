@@ -738,6 +738,61 @@ describe('AcpSessionService', () => {
     folderSvc.dispose()
   })
 
+  it('createSession with rememberCwd: false leaves the remembered cwd untouched', async () => {
+    const lastSessionCwd = stubLastSessionCwdServiceForTest()
+    lastSessionCwd.remember('/ws/sub', undefined)
+    const folderSvc = new AcpSessionService(
+      client,
+      new FakeAgentRegistry(),
+      new FolderWorkspaceService('/ws'),
+      config,
+      notifications,
+      new NoopTelemetryService(),
+      permission,
+      new StubLoggerService(),
+      makeHistory(),
+      new FakeStorage(),
+      makeAgentDefaults(),
+      new StubConfigOptionsCache(),
+      FAKE_URI_IDENTITY,
+      new AcpAuthGuidanceService(notifications, { executeCommand: async () => undefined } as never),
+      stubAcpCodexAutoReviewGuard(),
+      new AcpSessionFactory(
+        new NoopTelemetryService(),
+        makeHistory(),
+        makeAgentDefaults(),
+        new StubSessionChangeTracker(),
+        new StubSessionTitleService(),
+        makeCompactionStats(),
+      ),
+      new StubFileService(),
+      new StubExtensionMcpServersService(),
+      new StubMcpServerEnablementService(),
+      new StubAgentMcpConfigService(),
+      stubWindowsService(),
+      stubEnvSnapshotService(),
+      stubAcpModelCandidateService(),
+      stubSubProjectService(),
+      lastSessionCwd,
+      stubClaudeConfigService(),
+    )
+
+    // Automated-style create: its explicit cwd must not overwrite the memory.
+    const automated = await folderSvc.createSession(undefined, {
+      cwd: '/ws/trigger',
+      rememberCwd: false,
+    })
+    await automated.whenConnected()
+    expect(client.connected[0]!.agent.newSessionCalls[0]!.cwd).toBe('/ws/trigger')
+    expect(lastSessionCwd.lastCwd()).toEqual({ cwd: '/ws/sub' })
+
+    // A plain create still defaults to the remembered directory.
+    const plain = await folderSvc.createSession()
+    await plain.whenConnected()
+    expect(client.connected[1]!.agent.newSessionCalls[0]!.cwd).toBe('/ws/sub')
+    folderSvc.dispose()
+  })
+
   it('createSession ignores a remembered cwd outside the workspace (foreign)', async () => {
     const lastSessionCwd = stubLastSessionCwdServiceForTest()
     lastSessionCwd.remember('/elsewhere/src', undefined)

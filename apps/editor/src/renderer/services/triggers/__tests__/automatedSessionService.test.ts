@@ -220,6 +220,7 @@ describe('AutomatedSessionService.startAutomatedSession', () => {
         }),
         additionalDirectories: [request().runDir],
         activate: false,
+        rememberCwd: false,
       }),
     )
   })

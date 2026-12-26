@@ -159,6 +159,9 @@ export class AutomatedSessionService extends Disposable implements IAutomatedSes
       // workspace while a remote workspace's trigger is dispatching here.
       ...(request.authority !== undefined ? { authority: request.authority } : {}),
       activate: false,
+      // Run cwd comes from the trigger definition; it must not become the
+      // default directory for the user's next manual new session.
+      rememberCwd: false,
       // Not `internal`: an automated session is persisted and listed so the
       // user can inspect what the trigger did.
       title: `${request.origin.triggerName} · ${request.origin.eventKey}`,

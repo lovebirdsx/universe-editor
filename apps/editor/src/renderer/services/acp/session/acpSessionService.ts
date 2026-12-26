@@ -228,6 +228,13 @@ export interface IAcpCreateSessionOptions {
    */
   readonly authority?: string
   /**
+   * Whether creating this session updates the persisted "last session cwd"
+   * memory used as the default for future plain new-session actions. Defaults
+   * to true; automated trigger runs pass false so their configured cwd never
+   * hijacks the user's next manual new session.
+   */
+  readonly rememberCwd?: boolean
+  /**
    * Title override (defaults to `agentName HH:MM`). Used by the empty-session
    * MCP reload so the replacement session keeps the old title seamlessly; a
    * caller-protected (manual) title must additionally be re-locked via
@@ -1132,7 +1139,7 @@ export class AcpSessionService
     const cwd = options?.cwd ?? this._rememberedCwd() ?? this._currentCwd() ?? this._homeCwd()
     const authority = options?.authority ?? this._currentAuthority()
     const internal = options?.internal === true
-    if (cwd !== undefined && !internal) {
+    if (cwd !== undefined && !internal && options?.rememberCwd !== false) {
       this._lastSessionCwd.remember(cwd, authority)
     }
     const now = new Date()
