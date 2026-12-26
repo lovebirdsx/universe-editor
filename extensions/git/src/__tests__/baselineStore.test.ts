@@ -32,24 +32,46 @@ const result = (exitCode: number, stdout = '', stderr = ''): GitExecResult => ({
   exitCode,
 })
 
+/** Run a body as if on the given platform; `process.platform` is read at call time. */
+function onPlatform(platform: NodeJS.Platform, body: () => void): void {
+  const spy = vi.spyOn(process, 'platform', 'get').mockReturnValue(platform)
+  try {
+    body()
+  } finally {
+    spy.mockRestore()
+  }
+}
+
 describe('GitBaselineStore', () => {
   it('persists per-root hashes and normalizes path keys on read/write/delete', () => {
-    const { state, data } = fakeMemento()
-    const store = new GitBaselineStore(state)
-    const baseline = { hash: 'a'.repeat(40), shortHash: 'aaaaaaa', subject: 'first' }
+    onPlatform('win32', () => {
+      const { state, data } = fakeMemento()
+      const store = new GitBaselineStore(state)
+      const baseline = { hash: 'a'.repeat(40), shortHash: 'aaaaaaa', subject: 'first' }
 
-    store.set('X:/Repo/', baseline)
-    store.set('X:\\repo\\sub\\', { ...baseline, hash: 'b'.repeat(40) })
-    expect(store.get('X:/repo')).toEqual('a'.repeat(40))
-    expect(store.get('X:/repo/sub/')).toEqual('b'.repeat(40))
-    expect(data['git.baselines']).toEqual({
-      [pathKey('X:/repo')]: 'a'.repeat(40),
-      [pathKey('X:/repo/sub')]: 'b'.repeat(40),
+      store.set('X:/Repo/', baseline)
+      store.set('X:\\repo\\sub\\', { ...baseline, hash: 'b'.repeat(40) })
+      expect(store.get('X:/repo')).toEqual('a'.repeat(40))
+      expect(store.get('X:/repo/sub/')).toEqual('b'.repeat(40))
+      expect(data['git.baselines']).toEqual({
+        [pathKey('X:/repo')]: 'a'.repeat(40),
+        [pathKey('X:/repo/sub')]: 'b'.repeat(40),
+      })
+
+      store.set('X:/repo', undefined)
+      expect(store.get('X:/repo/')).toBeUndefined()
+      expect(store.get('X:/repo/sub')).toBe('b'.repeat(40))
     })
+  })
 
-    store.set('X:/repo', undefined)
-    expect(store.get('X:/repo/')).toBeUndefined()
-    expect(store.get('X:/repo/sub')).toBe('b'.repeat(40))
+  it('keeps path keys case-sensitive off Windows', () => {
+    onPlatform('linux', () => {
+      const { state } = fakeMemento()
+      const store = new GitBaselineStore(state)
+      store.set('/Repo/', { hash: 'a'.repeat(40), shortHash: 'aaaaaaa', subject: 'first' })
+      expect(store.get('/Repo')).toEqual('a'.repeat(40))
+      expect(store.get('/repo')).toBeUndefined()
+    })
   })
 
   it('ignores malformed stored entries', () => {
