@@ -59,7 +59,11 @@ import {
   type CtrlNavigationDirection,
 } from '@universe-editor/workbench-ui'
 import { IVimModeService } from '../services/vim/vimModeService.js'
-import { MonacoLoader, type MonacoListService } from '../workbench/editor/monaco/MonacoLoader.js'
+import {
+  MonacoLoader,
+  type MonacoListService,
+  type MonacoListWidget,
+} from '../workbench/editor/monaco/MonacoLoader.js'
 import { installPerWorkbenchDocument } from '../services/windows/workbenchDocumentEvents.js'
 import {
   createPeekTreeVimRegistration,
@@ -102,6 +106,25 @@ export class PeekNavigationContribution extends Disposable implements IWorkbench
     if (!this._vimModeService.getEnabled()) return false
     if (!this._vimModeService.isSurfaceEnabled('list')) return false
     return getActiveVimSurface(doc)?.surfaceKey === PEEK_TREE_SURFACE_KEY
+  }
+
+  private _mirrorFocusToSelection(list: MonacoListWidget, event: KeyboardEvent): void {
+    const focus = list.getFocus()
+    if (focus.length === 0) return
+    // Passing the keyboard event keeps preserveFocus (focus stays on the tree).
+    list.setSelection(focus, event)
+    const first = focus[0]
+    if (first !== undefined) list.reveal(first)
+  }
+
+  private _armFocusSync(list: MonacoListWidget, event: KeyboardEvent): void {
+    this._pendingFocusMirror?.dispose()
+    const sub = list.onDidChangeFocus(() => {
+      sub.dispose()
+      if (this._pendingFocusMirror === sub) this._pendingFocusMirror = undefined
+      this._mirrorFocusToSelection(list, event)
+    })
+    this._pendingFocusMirror = sub
   }
 
   constructor(@IVimModeService vimModeService: IVimModeService) {
@@ -213,14 +236,7 @@ export class PeekNavigationContribution extends Disposable implements IWorkbench
         // one-shot focus-change listener so we mirror focus → selection at the
         // exact moment the move lands (not a keystroke early). A rapid second
         // press before the first move fires supersedes the still-pending one.
-        this._pendingFocusMirror?.dispose()
-        const sub = list.onDidChangeFocus(() => {
-          sub.dispose()
-          if (this._pendingFocusMirror === sub) this._pendingFocusMirror = undefined
-          // Passing the keyboard event keeps preserveFocus (focus stays on the tree).
-          list.setSelection(list.getFocus(), e)
-        })
-        this._pendingFocusMirror = sub
+        this._armFocusSync(list, e)
       }
     }
     this._register(
@@ -234,6 +250,7 @@ export class PeekNavigationContribution extends Disposable implements IWorkbench
             doc,
             getListService: () => this._listService,
             getExecuteCommand: () => this._executeCommand,
+            armFocusSync: (list, event) => this._armFocusSync(list, event),
           }),
           doc,
         )

@@ -858,7 +858,7 @@ describe('VimDispatcher', () => {
       expect(dispatcher.handleKeyDown(doc, press(' '))).toBe(true)
       expect(beforeCommand).not.toHaveBeenCalled()
       expect(dispatcher.handleKeyDown(doc, press('e'))).toBe(true)
-      expect(beforeCommand).toHaveBeenCalledWith('workbench.view.explorer')
+      expect(beforeCommand).toHaveBeenCalledWith('workbench.view.explorer', expect.anything())
       expect(commands).toHaveBeenCalledWith('workbench.view.explorer', { count: 1 })
       const beforeOrder = beforeCommand.mock.invocationCallOrder[0] ?? Infinity
       const execOrder = commands.mock.invocationCallOrder[0] ?? -Infinity
@@ -895,7 +895,7 @@ describe('VimDispatcher', () => {
       expect(dispatcher.handleKeyDown(doc, press('z'))).toBe(true)
       expect(beforeCommand).not.toHaveBeenCalled()
       vi.advanceTimersByTime(50)
-      expect(beforeCommand).toHaveBeenCalledWith('z.command')
+      expect(beforeCommand).toHaveBeenCalledWith('z.command', undefined)
       expect(commands).toHaveBeenCalledWith('z.command', { count: 1 })
     })
   })

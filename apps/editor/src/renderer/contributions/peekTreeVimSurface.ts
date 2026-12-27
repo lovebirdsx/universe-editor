@@ -10,7 +10,9 @@
  *  Focus and selection stay separate inside Monaco's tree. The references
  *  navigator previews on *selection* while keyboard navigation moves *focus*,
  *  so every focus-changing action mirrors the new focus onto the selection with
- *  a keyboard event (which keeps focus on the tree).
+ *  the key stroke that drove it (which keeps focus on the tree). The dispatcher
+ *  hands that real event to `beforeCommand`; a pending sequence that resolves on
+ *  timeout has none, so the action falls back to a constructed event.
  *--------------------------------------------------------------------------------------------*/
 
 import {
@@ -37,13 +39,18 @@ export interface PeekTreeVimHost {
   readonly doc: Document
   getListService(): MonacoListService | undefined
   getExecuteCommand(): PeekTreeExecuteCommand | undefined
+  /** Mirror a focus change that lands after the action returns (async trees). */
+  armFocusSync(list: MonacoListWidget, event: KeyboardEvent): void
 }
 
 interface PeekTreeTarget {
   readonly list: MonacoListWidget
   readonly tree: MonacoTreeInternals
   readonly root: HTMLElement
-  readonly event: KeyboardEvent
+  /** Modifier-free event for Monaco's own focus navigation. */
+  readonly navigationEvent: KeyboardEvent
+  /** The key stroke that drove the action, used to select for preview. */
+  readonly selectionEvent: KeyboardEvent
 }
 
 /** The focused reference tree in `doc`, or undefined when focus belongs elsewhere. */
@@ -71,15 +78,26 @@ export function resolvePeekTree(
 
 function createKeyboardEvent(doc: Document): KeyboardEvent {
   const view = doc.defaultView
-  if (view !== null) return new view.KeyboardEvent('keydown', { key: 'j' })
-  return new KeyboardEvent('keydown', { key: 'j' })
+  // `view` matters in auxiliary windows: Monaco recognises keyboard events by
+  // their own realm's constructor, which it derives from the event's window.
+  const init: KeyboardEventInit = { key: 'j', code: 'KeyJ', view }
+  if (view !== null) return new view.KeyboardEvent('keydown', init)
+  return new KeyboardEvent('keydown', init)
 }
 
-function resolveTarget(host: PeekTreeVimHost): PeekTreeTarget | undefined {
+function resolveTarget(
+  host: PeekTreeVimHost,
+  selectionEvent: KeyboardEvent | undefined,
+): PeekTreeTarget | undefined {
   const list = host.getListService()?.lastFocusedList
   const resolved = resolvePeekTree(host.doc, list)
   if (resolved === undefined) return undefined
-  return { ...resolved, event: createKeyboardEvent(host.doc) }
+  const navigationEvent = createKeyboardEvent(host.doc)
+  return {
+    ...resolved,
+    navigationEvent,
+    selectionEvent: selectionEvent ?? navigationEvent,
+  }
 }
 
 function revealAndSelect(list: MonacoListWidget, event: KeyboardEvent): void {
@@ -91,34 +109,33 @@ function revealAndSelect(list: MonacoListWidget, event: KeyboardEvent): void {
   if (first !== undefined) list.reveal(first)
 }
 
-function applyFocusMove(
-  target: PeekTreeTarget,
-  move: () => void,
-  options: { readonly forceMirror?: boolean } = {},
-): void {
+function applyFocusMove(host: PeekTreeVimHost, target: PeekTreeTarget, move: () => void): void {
   const before = target.list.getFocus()[0]
   move()
-  if (!options.forceMirror && target.list.getFocus()[0] === before) return
-  revealAndSelect(target.list, target.event)
+  if (target.list.getFocus()[0] !== before) {
+    revealAndSelect(target.list, target.selectionEvent)
+    return
+  }
+  host.armFocusSync(target.list, target.selectionEvent)
 }
 
 function focusNthFromTop(target: PeekTreeTarget, index: number): void {
   const tree = target.tree
   if (tree.focusFirst === undefined) return
-  tree.focusFirst(target.event)
+  tree.focusFirst(target.navigationEvent)
   for (let step = 1; step < index; step++) {
     const before = target.list.getFocus()[0]
-    tree.focusNext(1, false, target.event)
+    tree.focusNext(1, false, target.navigationEvent)
     if (target.list.getFocus()[0] === before) break
   }
 }
 
 function goToTop(target: PeekTreeTarget): void {
-  target.tree.focusFirst?.(target.event)
+  target.tree.focusFirst?.(target.navigationEvent)
 }
 
 function goToBottom(target: PeekTreeTarget): void {
-  target.tree.focusLast?.(target.event)
+  target.tree.focusLast?.(target.navigationEvent)
 }
 
 function toggleFocusedNode(target: PeekTreeTarget): void {
@@ -140,8 +157,8 @@ function expandFocusedNode(target: PeekTreeTarget): void {
   void list.expand?.(element)
 }
 
-function collapseFocusedNode(target: PeekTreeTarget): void {
-  applyFocusMove(target, () => target.tree.onLeftArrow?.(target.event))
+function collapseFocusedNode(host: PeekTreeVimHost, target: PeekTreeTarget): void {
+  applyFocusMove(host, target, () => target.tree.onLeftArrow?.(target.navigationEvent))
 }
 
 function activateFocusedNode(
@@ -159,7 +176,7 @@ function activateFocusedNode(
   }
   if (preview) {
     // Selecting the already-focused reference refreshes the preview; focus stays.
-    revealAndSelect(list, target.event)
+    revealAndSelect(list, target.selectionEvent)
     return
   }
   const exec = host.getExecuteCommand()
@@ -168,48 +185,58 @@ function activateFocusedNode(
 }
 
 function createActions(host: PeekTreeVimHost): IVimSurfaceActions {
+  let commandEvent: KeyboardEvent | undefined
+  const takeTarget = (): PeekTreeTarget | undefined => {
+    const event = commandEvent
+    commandEvent = undefined
+    return resolveTarget(host, event)
+  }
+
   return {
+    beforeCommand: (_command, event) => {
+      commandEvent = event
+    },
     move: (direction, count) => {
-      const target = resolveTarget(host)
+      const target = takeTarget()
       if (target === undefined) return
       const steps = Math.max(1, count)
       if (direction === 'up' || direction === 'down') {
-        applyFocusMove(target, () => {
-          if (direction === 'down') target.tree.focusNext(steps, false, target.event)
-          else target.tree.focusPrevious(steps, false, target.event)
+        applyFocusMove(host, target, () => {
+          if (direction === 'down') target.tree.focusNext(steps, false, target.navigationEvent)
+          else target.tree.focusPrevious(steps, false, target.navigationEvent)
         })
         return
       }
-      applyFocusMove(target, () => {
-        if (direction === 'left') target.tree.onLeftArrow?.(target.event)
-        else target.tree.onRightArrow?.(target.event)
+      applyFocusMove(host, target, () => {
+        if (direction === 'left') target.tree.onLeftArrow?.(target.navigationEvent)
+        else target.tree.onRightArrow?.(target.navigationEvent)
       })
     },
     first: (count) => {
-      const target = resolveTarget(host)
+      const target = takeTarget()
       if (target === undefined) return
-      applyFocusMove(target, () =>
+      applyFocusMove(host, target, () =>
         count >= 1 ? focusNthFromTop(target, Math.floor(count)) : goToTop(target),
       )
     },
     last: (count) => {
-      const target = resolveTarget(host)
+      const target = takeTarget()
       if (target === undefined) return
-      applyFocusMove(target, () =>
+      applyFocusMove(host, target, () =>
         count >= 1 ? focusNthFromTop(target, Math.floor(count)) : goToBottom(target),
       )
     },
     page: (direction, count) => {
-      const target = resolveTarget(host)
+      const target = takeTarget()
       if (target === undefined) return
       const steps = LIST_PAGE_STEP * Math.max(1, count)
-      applyFocusMove(target, () => {
-        if (direction === 'down') target.tree.focusNext(steps, false, target.event)
-        else target.tree.focusPrevious(steps, false, target.event)
+      applyFocusMove(host, target, () => {
+        if (direction === 'down') target.tree.focusNext(steps, false, target.navigationEvent)
+        else target.tree.focusPrevious(steps, false, target.navigationEvent)
       })
     },
     scrollViewport: (direction, count) => {
-      const target = resolveTarget(host)
+      const target = takeTarget()
       if (target === undefined) return
       const root = target.list.getHTMLElement()
       const scroller =
@@ -218,23 +245,23 @@ function createActions(host: PeekTreeVimHost): IVimSurfaceActions {
       scrollViewportByRows(scroller, measureRowHeight(row), direction, count)
     },
     expand: () => {
-      const target = resolveTarget(host)
+      const target = takeTarget()
       if (target !== undefined) expandFocusedNode(target)
     },
     collapse: () => {
-      const target = resolveTarget(host)
-      if (target !== undefined) collapseFocusedNode(target)
+      const target = takeTarget()
+      if (target !== undefined) collapseFocusedNode(host, target)
     },
     toggle: () => {
-      const target = resolveTarget(host)
+      const target = takeTarget()
       if (target !== undefined) toggleFocusedNode(target)
     },
     activate: (_count, preview) => {
-      const target = resolveTarget(host)
+      const target = takeTarget()
       if (target !== undefined) activateFocusedNode(target, host, preview)
     },
     escape: () => {
-      const target = resolveTarget(host)
+      const target = takeTarget()
       if (target === undefined) return false
       const exec = host.getExecuteCommand()
       if (exec === undefined) return false

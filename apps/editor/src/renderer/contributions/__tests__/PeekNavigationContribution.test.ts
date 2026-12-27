@@ -7,9 +7,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   __resetKeybindingChordStateForTests,
+  getActiveVimSurface,
   setKeybindingChordPending,
 } from '@universe-editor/workbench-ui'
 import { PeekNavigationContribution } from '../PeekNavigationContribution.js'
+import { PEEK_TREE_SURFACE_KEY } from '../peekTreeVimSurface.js'
 import type { IVimModeService } from '../../services/vim/vimModeService.js'
 
 const h = vi.hoisted(() => ({
@@ -417,6 +419,24 @@ describe('PeekNavigationContribution bare navigation', () => {
 
     expect(list.tree.focusNext).not.toHaveBeenCalled()
     expect(event.defaultPrevented).toBe(false)
+  })
+
+  it('mirrors an asynchronous Vim focus move with the triggering key event', async () => {
+    const items = [{ id: 'a' }, { id: 'b' }]
+    const { list, setFocus } = makeFakeList(focusedTreeHost(), items)
+    await createContribution(list)
+    h.vim.enabled = true
+    const active = getActiveVimSurface(document)
+    expect(active?.surfaceKey).toBe(PEEK_TREE_SURFACE_KEY)
+    const event = new KeyboardEvent('keydown', { key: 'j', bubbles: true })
+    list.tree.focusNext.mockImplementationOnce(() => {})
+    active?.surface.actions.beforeCommand?.('list.focusDown', event)
+
+    active?.surface.actions.move?.('down', 1)
+
+    expect(list.setSelection).not.toHaveBeenCalled()
+    setFocus([items[1]])
+    expect(list.setSelection).toHaveBeenCalledWith([items[1]], event)
   })
 
   it('keeps the bare navigation fallback when the lists surface is disabled', async () => {

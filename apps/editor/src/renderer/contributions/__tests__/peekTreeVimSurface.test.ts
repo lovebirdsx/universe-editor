@@ -59,10 +59,12 @@ function makeHarness(items: readonly FakeItem[]) {
     expand: vi.fn(),
   }
   const exec = vi.fn(async () => undefined)
+  const armFocusSync = vi.fn()
   const registration = createPeekTreeVimRegistration({
     doc: document,
     getListService: () => ({ lastFocusedList: list }) as unknown as MonacoListService,
     getExecuteCommand: () => exec as unknown as PeekTreeExecuteCommand,
+    armFocusSync,
   })
   return {
     root,
@@ -70,6 +72,7 @@ function makeHarness(items: readonly FakeItem[]) {
     list,
     tree,
     exec,
+    armFocusSync,
     registration,
     actions: registration.actions,
     setFocus(index: number) {
@@ -110,6 +113,31 @@ describe('peek tree Vim surface', () => {
     expect(h.tree.focusNext).toHaveBeenCalledWith(2, false, expect.any(KeyboardEvent))
     expect(h.list.setSelection).toHaveBeenCalledWith([items[2]], expect.any(KeyboardEvent))
     expect(h.list.reveal).toHaveBeenCalledWith(items[2])
+  })
+
+  it('selects with the triggering key stroke so Monaco treats it as keyboard navigation', () => {
+    const items = [{ id: 'a' }, { id: 'b' }]
+    const h = makeHarness(items)
+    const event = new KeyboardEvent('keydown', { key: 'j', bubbles: true })
+
+    h.actions.beforeCommand?.('list.focusDown', event)
+    h.actions.move?.('down', 1)
+
+    expect(h.list.setSelection).toHaveBeenCalledWith([items[1]], event)
+    expect(h.armFocusSync).not.toHaveBeenCalled()
+  })
+
+  it('waits for the focus change when the tree lands it asynchronously', () => {
+    const items = [{ id: 'a' }, { id: 'b' }]
+    const h = makeHarness(items)
+    const event = new KeyboardEvent('keydown', { key: 'j', bubbles: true })
+    h.tree.focusNext.mockImplementation(() => {})
+
+    h.actions.beforeCommand?.('list.focusDown', event)
+    h.actions.move?.('down', 1)
+
+    expect(h.list.setSelection).not.toHaveBeenCalled()
+    expect(h.armFocusSync).toHaveBeenCalledWith(h.list, event)
   })
 
   it('uses monaco tree navigation for left/right', () => {

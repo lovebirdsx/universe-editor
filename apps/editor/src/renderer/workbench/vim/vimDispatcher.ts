@@ -398,7 +398,8 @@ export class VimDispatcher {
     if (kind === 'editor' || kind === 'terminal') {
       // The leader and an in-flight sequence belong to the shared engine on both
       // editors and the terminal; every other Normal-mode stroke is their Vim core.
-      if (this.dispatchEditorSequence(doc, active, token, surfaceKey, trace, debug)) return true
+      if (this.dispatchEditorSequence(doc, active, token, surfaceKey, trace, event, debug))
+        return true
       const handled = this.editorStroke(active, event)
       // The core owns `g`/`z`/operators/text objects: refresh or drop its overlay.
       this.scheduleEditorWhichKey(doc, active, trace, debug)
@@ -411,7 +412,7 @@ export class VimDispatcher {
         this._options.contextKeyService,
       ),
     )
-    return this.feedSequence(doc, active, token, surfaceKey, trace, debug, (typed) =>
+    return this.feedSequence(doc, active, token, surfaceKey, trace, event, debug, (typed) =>
       this.handleUnmapped(kind, token, event, typed, trace, debug),
     )
   }
@@ -429,6 +430,7 @@ export class VimDispatcher {
     token: string,
     surfaceKey: string,
     trace: VimTrace,
+    event: KeyboardEvent,
     debug: IKeyboardDebugService | undefined,
   ): boolean {
     const vim = this._options.vimModeService
@@ -451,7 +453,7 @@ export class VimDispatcher {
     active.sequence.setEntries(entries)
     if (coreCount > 0) for (const digit of String(coreCount)) active.sequence.feed(digit)
     // An unmatched token is the controller's: it was never ours to swallow.
-    return this.feedSequence(doc, active, token, surfaceKey, trace, debug, () => false, true)
+    return this.feedSequence(doc, active, token, surfaceKey, trace, event, debug, () => false, true)
   }
 
   /**
@@ -466,6 +468,7 @@ export class VimDispatcher {
     token: string,
     surfaceKey: string,
     trace: VimTrace,
+    event: KeyboardEvent,
     debug: IKeyboardDebugService | undefined,
     onUnmatched: (typed: readonly string[]) => boolean,
     editor = false,
@@ -514,7 +517,7 @@ export class VimDispatcher {
         case 'execute':
           this.clearPending(surfaceKey)
           this.clearFeedback()
-          this.runMatches(active.surface, step.matches, step.count, trace, debug)
+          this.runMatches(active.surface, step.matches, step.count, trace, event, debug)
           if (step.replay !== true) return true
           if (editor && token !== vim.getLeader()) return false
           typed = [token]
@@ -576,7 +579,7 @@ export class VimDispatcher {
       const step = active.sequence.flush()
       this.clearFeedback()
       if (step.kind === 'execute') {
-        this.runMatches(active.surface, step.matches, step.count, trace, undefined)
+        this.runMatches(active.surface, step.matches, step.count, trace, undefined, undefined)
       }
     }, timeoutMs)
     this._pending.set(surfaceKey, { timer })
@@ -594,6 +597,7 @@ export class VimDispatcher {
     matches: readonly IVimKeymapEntry[],
     count: number,
     trace: VimTrace,
+    event: KeyboardEvent | undefined,
     debug: IKeyboardDebugService | undefined,
   ): void {
     const context = this._options.contextKeyService
@@ -613,7 +617,7 @@ export class VimDispatcher {
     if (debug?.enabled) debug.append(formatVimExecute(trace, entry.command, count))
     // Modal surfaces (the expanded Mermaid viewer) close themselves synchronously
     // before the command runs, so a focus trap cannot reclaim the target focus.
-    surface.actions.beforeCommand?.(entry.command)
+    surface.actions.beforeCommand?.(entry.command, event)
     void this._options.commandService
       .executeCommand(entry.command, mergeCommandArgs(entry.args, count))
       .catch((error: unknown) => {

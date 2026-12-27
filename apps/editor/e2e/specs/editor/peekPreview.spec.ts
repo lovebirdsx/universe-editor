@@ -231,15 +231,39 @@ test.describe('@p1 references peek preview', () => {
     await page.keyboard.press('j')
     await expect
       .poll(
-        () =>
-          page.evaluate(async () => (await window.__E2E__!.getReferencePeekState())?.focusedLine),
+        async () => {
+          const state = await page.evaluate(() => window.__E2E__!.getReferencePeekState())
+          return (
+            typeof state?.focusedLine === 'number' &&
+            state.focusedLine !== beforeVim &&
+            state.previewLine === state.focusedLine &&
+            state.previewUri === state.focusedUri
+          )
+        },
         { timeout: 10000 },
       )
-      .not.toBe(beforeVim)
+      .toBe(true)
 
     const withVim = await page.evaluate(() => window.__E2E__!.getReferencePeekState())
+    expect(withVim?.focusedLine).not.toBe(beforeVim)
     expect(withVim?.previewLine).toBe(withVim?.focusedLine)
     expect(withVim?.previewUri).toBe(withVim?.focusedUri)
+
+    await page.keyboard.press('k')
+    await expect
+      .poll(
+        async () => {
+          const state = await page.evaluate(() => window.__E2E__!.getReferencePeekState())
+          if (state === undefined) return false
+          return (
+            state.focusedLine === beforeVim &&
+            state.previewLine === state.focusedLine &&
+            state.previewUri === state.focusedUri
+          )
+        },
+        { timeout: 10000 },
+      )
+      .toBe(true)
 
     // List-surface motions (not the bare hjkl bridge): G/gg and a count. Group
     // headers have a uri but no line; a leaf must keep the preview in sync.

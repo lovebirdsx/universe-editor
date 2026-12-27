@@ -187,9 +187,10 @@ export interface IVimSurfaceActions {
    * Called synchronously after a keymap entry matches (and its `when` holds) but
    * before the dispatcher executes its command. A modal surface that renders in
    * a body portal (the expanded Mermaid viewer) closes itself here so a focus
-   * command is not trapped by its focus scope.
+   * command is not trapped by its focus scope. `event` is the key stroke that
+   * triggered the command, absent when a pending sequence resolves on timeout.
    */
-  readonly beforeCommand?: (command: string) => void
+  readonly beforeCommand?: (command: string, event?: KeyboardEvent) => void
 }
 
 export interface IVimSurfaceRegistration {
