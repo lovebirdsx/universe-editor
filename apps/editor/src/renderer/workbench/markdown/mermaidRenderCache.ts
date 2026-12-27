@@ -44,7 +44,7 @@ export const MERMAID_RENDER_POOL_LIMITS: MermaidRenderPoolLimits = {
 
 // Bump when the prepared source or Mermaid render options change in a way that
 // can produce different SVG for the same source and theme.
-const RENDER_FORMAT_VERSION = 1
+const RENDER_FORMAT_VERSION = 2
 
 export function mermaidRenderKey(source: string, theme: MermaidTheme): string {
   return `${RENDER_FORMAT_VERSION}\0${theme}\0${source}`

@@ -37,8 +37,10 @@ interface WholeLabelRange {
 }
 
 const DIGRAPH_HEADER = /^(?:flowchart|graph)\b/i
+// Mirrors the flowchart lexer's case-sensitive keyword forms so node ids such as
+// `STYLE[...]` / `TITLE[...]` are not mistaken for statements.
 const NON_LABEL_STATEMENT =
-  /^(?:click|href|style|class|classDef|linkStyle|accTitle|accDescr|title)\b/i
+  /^(?:(?:style|classDef|class|linkStyle)\b|click\s|href\s|accTitle\s*:|accDescr\s*[:{])/
 const HTML_LABELS_DISABLED = /\bhtmlLabels\b\s*["']?\s*:\s*false\b/i
 
 export function prepareMermaidSource(code: string): string {

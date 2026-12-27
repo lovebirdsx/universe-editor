@@ -110,10 +110,41 @@ describe('prepareMermaidSource', () => {
       'flowchart TD',
       '  click A "`Foo`"',
       '  classDef foo fill:#fff',
+      '  style A fill:#fff',
+      '  linkStyle default stroke:#374151',
+      '  accTitle: 说明 `Foo` 与 `Bar`',
+      '  accDescr: 说明 `Foo` 与 `Bar`',
       '  A["描述 `Foo` 和 `Bar`"]',
     ].join('\n')
     expect(prepareMermaidSource(code)).toBe(
       code.replace('A["描述 `Foo` 和 `Bar`"]', 'A["描述 <span>Foo</span> 和 <span>Bar</span>"]'),
+    )
+  })
+
+  it('rewrites node ids that start with statement keywords', () => {
+    const code = [
+      'flowchart TB',
+      '  STYLE["`applyDisabledEffect`<br/>线 `foo`"]:::accent',
+      '  TITLE["`statusProvider.openSurface`<br/>标题"]:::context',
+      '  CLASS["`Foo` 和 `Bar`"]',
+      '  title["`Foo` 和 `Bar`"]',
+      '  click["`Foo` 和 `Bar`"]',
+      '  href["`Foo` 和 `Bar`"]',
+      '  accTitle["`Foo` 和 `Bar`"]',
+      '  accDescr["`Foo` 和 `Bar`"]',
+    ].join('\n')
+    expect(prepareMermaidSource(code)).toBe(
+      [
+        'flowchart TB',
+        '  STYLE["<span>applyDisabledEffect</span><br/>线 <span>foo</span>"]:::accent',
+        '  TITLE["<span>statusProvider.openSurface</span><br/>标题"]:::context',
+        '  CLASS["<span>Foo</span> 和 <span>Bar</span>"]',
+        '  title["<span>Foo</span> 和 <span>Bar</span>"]',
+        '  click["<span>Foo</span> 和 <span>Bar</span>"]',
+        '  href["<span>Foo</span> 和 <span>Bar</span>"]',
+        '  accTitle["<span>Foo</span> 和 <span>Bar</span>"]',
+        '  accDescr["<span>Foo</span> 和 <span>Bar</span>"]',
+      ].join('\n'),
     )
   })
 
