@@ -157,6 +157,7 @@ import {
 import { ContentExpansionProvider, type ContentExpansionStore } from './chatContentExpansion.js'
 import { estimateWrappedLinesUpTo } from './contentOverflow.js'
 import { shouldAdjustTimelineScrollOnSizeChange } from './timelineVirtualScroll.js'
+import { isVerticalScrollWheel } from './timelineViewportFollow.js'
 import {
   CHAT_VIRTUALIZATION_CONTENT_BUDGET,
   estimateTimelineContentVolume,
@@ -854,6 +855,17 @@ function ChatScroll({
 
   const saved = AcpChatViewStateCache.load(viewKey)
   const stickRef = useRef(saved?.stuck ?? true)
+  // A wheel-up sets this before the browser applies the scroll, so the 32px
+  // re-arm threshold in handleScroll cannot keep following during smooth scroll.
+  const upwardIntentRef = useRef(false)
+  const lastScrollTopRef = useRef<number | null>(null)
+  const bottomRafRef = useRef<OwnerFrame | undefined>(undefined)
+  const cancelBottomPin = useCallback(() => {
+    if (bottomRafRef.current !== undefined) {
+      cancelOwnerFrame(bottomRafRef.current)
+      bottomRafRef.current = undefined
+    }
+  }, [])
   // True while we are re-applying a restored scrollTop as content settles, so
   // the programmatic scrolls it triggers don't get mistaken for the user
   // scrolling (which would corrupt `stuck` / overwrite the saved position).
@@ -1444,8 +1456,16 @@ function ChatScroll({
     if (restoringRef.current) return
     const el = containerRef.current
     if (!el) return
-    const distance = el.scrollHeight - el.clientHeight - el.scrollTop
-    stickRef.current = distance <= STICK_THRESHOLD_PX
+    const scrollTop = el.scrollTop
+    const previousTop = lastScrollTopRef.current
+    lastScrollTopRef.current = scrollTop
+    if (upwardIntentRef.current && previousTop !== null && scrollTop > previousTop + 0.5) {
+      upwardIntentRef.current = false
+    }
+    const distance = el.scrollHeight - el.clientHeight - scrollTop
+    const stick = !upwardIntentRef.current && distance <= STICK_THRESHOLD_PX
+    stickRef.current = stick
+    if (!stick) cancelBottomPin()
     persist()
     // Let the Outline view retrack the active slot as the viewport moves.
     activeSlotRef.current?.fire()
@@ -1454,6 +1474,28 @@ function ChatScroll({
     cardVim.syncViewport()
     follow.handleScroll()
   }
+
+  // A wheel-up is the user explicitly leaving the bottom: detach before the
+  // browser applies the scroll and cancel any pending bottom-pin frame, so a
+  // streaming chunk landing around the same frame cannot snap the view back.
+  useEffect(() => {
+    const el = containerRef.current
+    if (!el) return
+    const onWheel = (event: WheelEvent): void => {
+      if (!isVerticalScrollWheel(event)) return
+      if (event.deltaY > 0) {
+        upwardIntentRef.current = false
+        return
+      }
+      if (el.scrollHeight <= el.clientHeight) return
+      upwardIntentRef.current = true
+      if (!stickRef.current) return
+      stickRef.current = false
+      cancelBottomPin()
+    }
+    el.addEventListener('wheel', onWheel, { passive: true })
+    return () => el.removeEventListener('wheel', onWheel)
+  }, [cancelBottomPin])
 
   const handleClick = (e: ReactMouseEvent) => {
     const key = slotKeyFromEvent(e.target)
@@ -1522,7 +1564,6 @@ function ChatScroll({
   // Re-pin across frames until scrollHeight stops growing. Always assigning
   // scrollTop = scrollHeight (never scrollToIndex) keeps the motion monotonic —
   // it only ever moves toward the bottom, so it never overshoots and flickers.
-  const bottomRafRef = useRef<OwnerFrame | undefined>(undefined)
   // The stop() of whichever hand-driven scroll loop currently owns scrollTop
   // (bottom-pin on remount / anchor restore / outline jump). They all fight the
   // estimate→measured shift by setting scrollTop each frame, so only one may run
@@ -1532,12 +1573,12 @@ function ChatScroll({
     (origin: 'auto' | 'user' = 'auto') => {
       const el = containerRef.current
       if (!el) return
-      if (bottomRafRef.current !== undefined) cancelOwnerFrame(bottomRafRef.current)
+      cancelBottomPin()
       let tries = 0
       let lastHeight = -1
       const step = (): void => {
         bottomRafRef.current = undefined
-        if (!el.isConnected) return
+        if (!el.isConnected || !stickRef.current) return
         const before = el.scrollTop
         el.scrollTop = el.scrollHeight
         if (el.scrollTop !== before) {
@@ -1551,19 +1592,16 @@ function ChatScroll({
       }
       step()
     },
-    [follow],
+    [cancelBottomPin, follow],
   )
 
   // Stop any in-flight auto-pin / convergence scroll as soon as hint mode opens,
   // before the next frame can move scrollTop and dismiss the labels.
   useLayoutEffect(() => {
     if (!linkHints.active) return
-    if (bottomRafRef.current !== undefined) {
-      cancelOwnerFrame(bottomRafRef.current)
-      bottomRafRef.current = undefined
-    }
+    cancelBottomPin()
     activeScrollStopRef.current?.()
-  }, [linkHints.active])
+  }, [cancelBottomPin, linkHints.active])
 
   // A narrower column reflows every wrapped line, so the content grows without
   // any new content arriving. Chasing the bottom here would yank the reader —
@@ -1572,19 +1610,14 @@ function ChatScroll({
   // later growth callback pins either. The next real user scroll to the bottom
   // re-arms it through handleScroll.
   const dropStickForLayoutReflow = useCallback(() => {
-    // scrollToBottomStable's own RAF loop does not check `stick`; cancel it or
-    // it keeps pinning through the reflow.
-    if (bottomRafRef.current !== undefined) {
-      cancelOwnerFrame(bottomRafRef.current)
-      bottomRafRef.current = undefined
-    }
+    cancelBottomPin()
     if (pinningRef.current) activeScrollStopRef.current?.()
     if (restoringRef.current || !stickRef.current) return
     stickRef.current = false
     // The unmount flush falls back to the saved `stuck` when the node is already
     // detached, so a tab switch right after the reflow would restore bottom-pinned.
     persist()
-  }, [persist])
+  }, [cancelBottomPin, persist])
 
   // Drive scrollTop by hand across a short RAF window, re-running `applyOnce` every
   // frame until it converges or the user scrolls. This is the shared engine behind
@@ -1822,10 +1855,10 @@ function ChatScroll({
   // because ChatBody keys ChatScroll by it.
   useEffect(() => {
     return () => {
-      if (bottomRafRef.current !== undefined) cancelOwnerFrame(bottomRafRef.current)
+      cancelBottomPin()
       persist()
     }
-  }, [persist])
+  }, [cancelBottomPin, persist])
 
   // Re-pin on slot count AND on the tail's content size so streaming chunks
   // that grow within an existing slot (i.e. text appended to the last agent
@@ -2324,6 +2357,7 @@ function ChatScroll({
         return
       }
       if (topLevel && direction === 'last') {
+        upwardIntentRef.current = false
         selectFocus(next.key, 'explicit')
         focusTimeline()
         scrollToBottomStable()
@@ -2418,7 +2452,10 @@ function ChatScroll({
       if (!el) return
       // Explicit scroll command: the user's target wins over an in-flight restore.
       activeScrollStopRef.current?.()
+      cancelBottomPin()
       if (target === 'bottom') {
+        upwardIntentRef.current = false
+        stickRef.current = true
         scrollToBottomStable('user')
         return
       }
@@ -2444,7 +2481,10 @@ function ChatScroll({
       }
       // A command that could not move the viewport (already at the edge) must
       // not count as a manual scroll and unlock an explicit selection.
-      if (el.scrollTop !== before) follow.noteUserScrollCommand()
+      if (el.scrollTop !== before) {
+        upwardIntentRef.current = target === 'up' || target === 'top' || target === 'pageUp'
+        follow.noteUserScrollCommand()
+      }
     }
     handle.toggleCollapse = () => {
       const key = focusedKeyRef.current
@@ -2582,6 +2622,7 @@ function ChatScroll({
     follow,
     persist,
     scrollToBottomStable,
+    cancelBottomPin,
     selectFocus,
     session,
   ])

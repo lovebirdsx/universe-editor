@@ -21,11 +21,13 @@
 
 ## 长 timeline 从底向上滚动抖动
 
-有两条独立成因，都会让 `scrollTop` 在某个落点上下高频振荡、直到手动拖进度条才停。
+有三条独立成因：前两条让 `scrollTop` 在某个落点上下高频振荡、直到手动拖进度条才停；第三条是流式刷新时的位置重置。
 
 **(a) 补偿策略太宽**：`ChatBody` 的动态虚拟行从 `estimateRow` 切到真实高度时，TanStack Virtual 默认以 `item.start < scrollOffset` 判断是否补偿，会把顶部半可见行也按完整高度差反向修正 `scrollTop`，与用户向上滚动互相拉扯。修法：`shouldAdjustScrollPositionOnItemSizeChange` 必须只在整行位于视口上方（`item.end <= scrollOffset`）时返回 true（见 `timelineVirtualScroll.ts`）；虚拟模式同时设 `overflow-anchor: none` 避免 Chromium 原生锚定重复补偿；restore / bottom-pin 收敛窗口可临时设 `() => false`，结束后必须恢复自定义策略，不能恢复为 `undefined`（否则退回 TanStack 默认规则）。
 
 **(b) 行高每次挂载不稳定（真根因，即使全表高度已重算过仍复发）**：`item.end <= offset` 只是必要条件不是充分条件——若视口上方某行每次重挂载测出的高度都不同，补偿会重挂载它、它又闪回旧高度，形成自持振荡。两个已修案例：① `TerminalOutput`（execute 卡片）首帧按全高挂载、随后 async 夹到 240px；② `UserMessageItem`（>160px 长用户消息）曾完全无 seed（`useState(false)` + `useEffect` 迟夹高），且首版估算按字符数算列宽、对 CJK 低估一半行数（中文≈2 列宽）——长中文会话 outline 跳转后向上轻滚即必现「上下闪动 + 持续上漂」。修法在高度源头，基建收敛在 `contentOverflow.ts`：CJK 宽度感知的纯函数估算同步 seed `overflows`（首帧即最终夹后高度）+ 按 contentKey 的**测量缓存**（remount 直接用上次实测，估算边缘偏差只翻转一次即被钉住），两叶子共用（见 `ToolCallOutput.tsx` / `UserMessageItem.tsx`）。**任何叶子组件在挂载后异步改变自身高度都可能复现此环**，新增此类组件时首帧高度必须可由数据同步推定（估算 + 测量缓存双保险）。回归测试：`timelineVirtualScroll.test.ts`（预测逻辑）+ `contentOverflow.test.ts`（CJK 估算/缓存）+ e2e `agents/agentsScrollJitter.spec.ts` 两用例（真 `page.mouse.wheel` 打点 `window.__TIMELINE_SIZE_CORRECTIONS_TOTAL__` 证明静止时无自持补偿环——注意合成 `el.scrollTop=x`+dispatch scroll 会重置 `scrollAdjustments` 掩盖该环，必须用真滚轮）。
+
+**(c) 流式刷新时上滚被拉回底部（`onlyMessage` 最易复现）**：`onlyMessage` 下流式 thought/tool 被隐藏，底部 `TimelineHiddenActivity` 每个 16ms 事务更新都会命中 re-pin effect。两个缺口叠加：① `scrollToBottomStable` 的 rAF 重钉链不检查 `stick`，`handleScroll` 也不取消 pending 帧——用户上滚后下一帧仍写回底部，程序化 scroll 事件又按 32px 阈值把 `stick` 重置为真；② 平滑滚动早期帧或小幅滚轮（distance ≤ 32px）仍判贴底。修法以**用户上滚意图优先**：容器 passive `wheel` 监听在浏览器应用滚动前同步清 `stick` 并取消 `bottomRafRef`（复用 `cancelBottomPin`）；`upwardIntentRef` 在 `handleScroll` 中压过 32px 阈值，直到向下滚回 / 显式贴底命令才清除；`step()` 帧首防御检查 `stickRef`；内容不可滚动（`scrollHeight <= clientHeight`）时忽略滚轮避免短会话误解绑。守护：`ChatBody.test.tsx`「upward wheel detaches bottom follow while the hidden tail streams」四用例 + e2e `agents/agentsOnlyMessageScroll.spec.ts` 的 `@regression`（真实 `page.mouse.wheel` 后继续采样流式窗口，断言底部距离始终 > 5px）。
 
 ## 聊天内链接提示（`F`）在侧组打开链接后视口被顶走
 

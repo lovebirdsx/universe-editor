@@ -5186,3 +5186,153 @@ describe('ChatBody — selected card follows the viewport while scrolling', () =
     expect(slotEl(right.container, 'm:c').className).toContain(focusedClass)
   })
 })
+
+// Regression: in onlyMessage (the shipped default) the streaming thought sits
+// at the tail but is filtered out, so every chunk refreshes the bottom
+// `TimelineHiddenActivity` row and re-runs the bottom-pin effect. Wheeling up
+// used to be undone either by an already-scheduled scrollToBottomStable frame
+// or by the 32px stick threshold keeping the follow armed on a slight scroll.
+describe('ChatBody — upward wheel detaches bottom follow while the hidden tail streams', () => {
+  let pendingFrames: Map<number, FrameRequestCallback>
+  let nextFrameId: number
+
+  function makeThought(text: string): AcpMessage {
+    return {
+      id: 'm:t',
+      role: 'thought',
+      text,
+      blocks: [{ type: 'text', text }],
+      streaming: true,
+    }
+  }
+
+  function setup(id: string, scrollTop = 1700) {
+    const initial: readonly TimelineItem[] = [
+      {
+        kind: 'message',
+        id: 'm:u',
+        message: {
+          id: 'm:u',
+          role: 'user',
+          text: 'hello',
+          blocks: [{ type: 'text', text: 'hello' }],
+          streaming: false,
+        },
+      },
+      { kind: 'message', id: 'm:a', message: makeMessage('m:a', 'reply') },
+      { kind: 'message', id: 'm:t', message: makeThought('pondering') },
+    ]
+    const session = makeSession(id, initial, { status: 'running' })
+    session.setCollapseMode('onlyMessage')
+    const { container } = renderChat(session)
+    const scroll = scrollEl(container)
+    Object.defineProperty(scroll, 'clientHeight', { value: 300, configurable: true })
+    Object.defineProperty(scroll, 'scrollHeight', { value: 2000, configurable: true })
+    scroll.scrollTop = scrollTop
+    const setThought = (text: string): void => {
+      const timeline = session.timeline as ISettableObservable<readonly TimelineItem[]>
+      act(() => {
+        timeline.set(
+          [...initial.slice(0, 2), { kind: 'message', id: 'm:t', message: makeThought(text) }],
+          undefined,
+        )
+      })
+    }
+    return { container, scroll, setThought }
+  }
+
+  function flushPendingFrames(): void {
+    const batch = [...pendingFrames.values()]
+    pendingFrames.clear()
+    if (batch.length === 0) return
+    act(() => {
+      for (const callback of batch) callback(0)
+    })
+  }
+
+  beforeEach(() => {
+    pendingFrames = new Map()
+    nextFrameId = 1
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => {
+      const id = nextFrameId++
+      pendingFrames.set(id, callback)
+      return id
+    })
+    vi.spyOn(window, 'cancelAnimationFrame').mockImplementation((id) => {
+      pendingFrames.delete(id)
+    })
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('cancels an already-scheduled bottom-pin frame when the user wheels up', () => {
+    const { scroll, setThought } = setup('s-only-stream-race')
+
+    // A streaming chunk re-arms the bottom-pin effect and schedules its next frame.
+    setThought('pondering longer')
+    expect(scroll.scrollTop).toBe(2000)
+    expect(pendingFrames.size).toBeGreaterThan(0)
+
+    act(() => {
+      fireEvent.wheel(scroll, { deltaX: 0, deltaY: -120 })
+      scroll.scrollTop = 1200
+      fireEvent.scroll(scroll)
+    })
+    flushPendingFrames()
+
+    expect(scroll.scrollTop).toBe(1200)
+    expect(AcpChatViewStateCache.load('s-only-stream-race')?.stuck).toBe(false)
+  })
+
+  it('does not reset a slight upward wheel inside the stick threshold on the next chunk', () => {
+    const { scroll, setThought } = setup('s-only-stream-slight')
+
+    // 12px up: still within STICK_THRESHOLD_PX (32), but the user has moved away.
+    act(() => {
+      fireEvent.wheel(scroll, { deltaX: 0, deltaY: -12 })
+      scroll.scrollTop = 1688
+      fireEvent.scroll(scroll)
+    })
+    expect(AcpChatViewStateCache.load('s-only-stream-slight')?.stuck).toBe(false)
+
+    setThought('pondering even longer')
+    flushPendingFrames()
+
+    expect(scroll.scrollTop).toBe(1688)
+  })
+
+  it('re-arms bottom follow after wheeling back down to the bottom', () => {
+    const { scroll, setThought } = setup('s-only-stream-rearm')
+
+    act(() => {
+      fireEvent.wheel(scroll, { deltaX: 0, deltaY: -12 })
+      scroll.scrollTop = 1688
+      fireEvent.scroll(scroll)
+    })
+    setThought('pondering even longer')
+
+    act(() => {
+      fireEvent.wheel(scroll, { deltaX: 0, deltaY: 120 })
+      scroll.scrollTop = 1700
+      fireEvent.scroll(scroll)
+    })
+    expect(AcpChatViewStateCache.load('s-only-stream-rearm')?.stuck).toBe(true)
+
+    setThought('pondering yet again')
+    expect(scroll.scrollTop).toBe(2000)
+  })
+
+  it('keeps following when the content is not scrollable yet', () => {
+    const { scroll, setThought } = setup('s-only-stream-short', 0)
+    Object.defineProperty(scroll, 'scrollHeight', { value: 200, configurable: true })
+
+    act(() => {
+      fireEvent.wheel(scroll, { deltaX: 0, deltaY: -12 })
+    })
+    setThought('pondering after growing')
+
+    expect(scroll.scrollTop).toBe(200)
+  })
+})
