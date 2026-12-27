@@ -25,6 +25,7 @@ import type {
 } from '../../services/explorer/ExplorerTreeService.js'
 import { FileIcon } from '../files/fileIconTheme.js'
 import { ResourcePreviewButton } from '../files/ResourcePreviewButton.js'
+import { resolvePointerOpenTarget, type OpenModifiers } from '../../services/editor/openTarget.js'
 import styles from './ExplorerView.module.css'
 
 const SYMLINK_LABEL = localize('explorer.symbolicLink', 'Symbolic Link')
@@ -43,7 +44,10 @@ interface Props {
   /** Topmost dir of the compact chain — drag source when set. */
   readonly compactRoot?: URI
   readonly tree: ExplorerTreeService
-  readonly onOpenFile: (resource: URI, options?: { preview?: boolean }) => void
+  readonly onOpenFile: (
+    resource: URI,
+    options?: { preview?: boolean; modifiers?: OpenModifiers },
+  ) => void
   readonly onContextMenu: (
     e: ReactMouseEvent,
     target: { resource: URI; isDirectory: boolean } | null,
@@ -124,6 +128,10 @@ function ExplorerTreeNodeImpl({
   const dropDirRef = useRef<URI>(resource)
 
   const onClick = (e: ReactMouseEvent) => {
+    if (!isDirectory && resolvePointerOpenTarget(e)) {
+      onOpenFile(resource, { preview: false, modifiers: { altKey: true } })
+      return
+    }
     if (e.shiftKey) {
       tree.extendSelectionTo(resource)
       return
@@ -141,7 +149,7 @@ function ExplorerTreeNodeImpl({
   }
 
   const onDoubleClick = (e: ReactMouseEvent) => {
-    if (e.shiftKey || e.ctrlKey || e.metaKey) return
+    if (e.altKey || e.shiftKey || e.ctrlKey || e.metaKey) return
     if (!isDirectory) onOpenFile(resource, { preview: false })
   }
 

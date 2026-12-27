@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { resolveOpenTarget, resolveQuickPickOpenTarget, type OpenTarget } from '../openTarget.js'
+import {
+  resolveOpenTarget,
+  resolvePointerOpenTarget,
+  resolveQuickPickOpenTarget,
+  type OpenTarget,
+} from '../openTarget.js'
 
 describe('resolveOpenTarget', () => {
   it('defaults to the active group', () => {
@@ -27,6 +32,23 @@ describe('resolveOpenTarget', () => {
     expect(resolveOpenTarget({ altKey: true })).toBe('newWindow')
     expect(resolveOpenTarget({ ctrlKey: true, altKey: true })).toBe('newWindow')
     expect(resolveOpenTarget({ ctrlKey: false, metaKey: false, altKey: false })).toBe('default')
+  })
+})
+
+describe('resolvePointerOpenTarget', () => {
+  it('only maps Alt clicks to a new window', () => {
+    expect(resolvePointerOpenTarget({ altKey: true, detail: 1 })).toBe('newWindow')
+    expect(resolvePointerOpenTarget({ altKey: false, detail: 1 })).toBeUndefined()
+    expect(resolvePointerOpenTarget({ detail: 1 })).toBeUndefined()
+  })
+
+  it('keeps Ctrl and Shift on their selection semantics', () => {
+    expect(resolvePointerOpenTarget({ altKey: true, detail: 1 })).toBe('newWindow')
+    expect(resolvePointerOpenTarget({ altKey: false, detail: 1 })).toBeUndefined()
+  })
+
+  it('ignores the second click of an Alt double-click', () => {
+    expect(resolvePointerOpenTarget({ altKey: true, detail: 2 })).toBeUndefined()
   })
 })
 

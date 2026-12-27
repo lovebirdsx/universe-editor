@@ -25,6 +25,19 @@ export interface OpenModifiers {
   readonly altKey?: boolean
 }
 
+export interface PointerOpenGesture {
+  readonly altKey?: boolean
+  /** MouseEvent.detail: subsequent clicks of a double-click must not open again. */
+  readonly detail?: number
+}
+
+/** Row clicks reserve Ctrl for multi-select, so only Alt targets another window. */
+export function resolvePointerOpenTarget(gesture: PointerOpenGesture): TargetedOpen | undefined {
+  if (gesture.altKey !== true) return undefined
+  if (gesture.detail !== undefined && gesture.detail > 1) return undefined
+  return 'newWindow'
+}
+
 export function resolveOpenTarget(mods: OpenModifiers | undefined): OpenTarget {
   const alt = mods?.alt === true || mods?.altKey === true
   if (alt) return 'newWindow'

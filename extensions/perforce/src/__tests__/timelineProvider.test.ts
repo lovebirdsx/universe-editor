@@ -314,7 +314,29 @@ describe('perforce.timeline.openDiff', () => {
     expect(client.printRevision).toHaveBeenCalledWith(null)
   })
 
-  it('diffs the pending entry against the have revision, live on the right', async () => {
+  it('forwards a pinned auxiliary-window target', async () => {
+    const client = fakeClient()
+    const handlers = new Map<string, (arg: unknown, options?: unknown) => unknown>()
+    mocks.registerCommand.mockImplementation(
+      (id: string, handler: (arg: unknown, options?: unknown) => unknown) => {
+        handlers.set(id, handler)
+        return { dispose: () => undefined }
+      },
+    )
+    createPerforceTimelineCommands(fakeManager(client))
+
+    await handlers.get('perforce.timeline.openDiff')?.(
+      { uri: FILE, depotFile: DEPOT, rev: '3', action: 'edit', change: '103' },
+      { openTarget: 'newWindow', pinned: true },
+    )
+
+    expect(mocks.executeCommand).toHaveBeenCalledWith(
+      '_workbench.openDiff',
+      expect.objectContaining({ openTarget: 'newWindow', pinned: true }),
+    )
+  })
+
+  it('diffs a pending entry against the have revision, live on the right', async () => {
     const client = fakeClient()
     mocks.readFile.mockResolvedValue('working tree content')
     const handlers = registeredHandlers()

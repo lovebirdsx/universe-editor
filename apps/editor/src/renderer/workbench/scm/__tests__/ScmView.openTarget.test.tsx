@@ -131,6 +131,51 @@ describe('ScmView — targeted opens', () => {
     )
   })
 
+  it('Alt+click opens the row through the provider command in a new window', async () => {
+    const executeCommand = vi.fn().mockResolvedValue(undefined)
+    const scm = setup(executeCommand)
+    await seedFile(scm)
+    await screen.findByText('a.txt')
+
+    fireEvent.click(rowFor('a.txt'), { altKey: true, detail: 1 })
+
+    expect(executeCommand).toHaveBeenCalledTimes(1)
+    expect(executeCommand).toHaveBeenCalledWith(
+      'git.openChange',
+      { resourceUri: FILE },
+      { pinned: true, openTarget: 'newWindow' },
+    )
+  })
+
+  it('Alt+click keeps Ctrl/Shift selection untouched', async () => {
+    const executeCommand = vi.fn().mockResolvedValue(undefined)
+    const scm = setup(executeCommand)
+    await seedFile(scm)
+    await screen.findByText('a.txt')
+
+    fireEvent.click(rowFor('a.txt'), { altKey: true, ctrlKey: true, detail: 1 })
+
+    expect(executeCommand).toHaveBeenCalledTimes(1)
+    expect(executeCommand).toHaveBeenCalledWith(
+      'git.openChange',
+      { resourceUri: FILE },
+      { pinned: true, openTarget: 'newWindow' },
+    )
+  })
+
+  it('does not fall through to the regular dblclick after an Alt click', async () => {
+    const executeCommand = vi.fn().mockResolvedValue(undefined)
+    const scm = setup(executeCommand)
+    await seedFile(scm)
+    await screen.findByText('a.txt')
+    const row = rowFor('a.txt')
+
+    fireEvent.click(row, { altKey: true, detail: 1 })
+    fireEvent.doubleClick(row, { altKey: true, detail: 2 })
+
+    expect(executeCommand).toHaveBeenCalledTimes(1)
+  })
+
   it('plain Enter keeps the original argument list', async () => {
     const executeCommand = await focusRow()
 

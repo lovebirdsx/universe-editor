@@ -169,6 +169,23 @@ describe('CommitChangesView', () => {
     expect(executeCommand).toHaveBeenCalledWith('git-graph.openFileDiff', { path: 'src/a.ts' })
   })
 
+  it('Alt+clicking a file row opens the diff in a new window', () => {
+    renderView()
+    act(() => {
+      commitChangesViewState.show(payload())
+    })
+
+    const row = document.querySelector('[data-row-key="file:src/a.ts"]')
+    fireEvent.click(row!, { altKey: true, detail: 1 })
+
+    expect(executeCommand).toHaveBeenCalledTimes(1)
+    expect(executeCommand).toHaveBeenCalledWith(
+      'git-graph.openFileDiff',
+      { path: 'src/a.ts' },
+      { pinned: true, openTarget: 'newWindow' },
+    )
+  })
+
   it('clicking a folder row collapses and re-expands its children', () => {
     renderView()
     act(() => {

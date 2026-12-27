@@ -90,6 +90,37 @@ describe('SearchResultsTree', () => {
     expect(options).toEqual({ preview: true, target: 'default', preserveFocus: false })
   })
 
+  it('Alt+clicking a match opens it in a new window', () => {
+    const onActivate = vi.fn()
+    const results: IFileMatch[] = [makeMatch('/ws/a.ts', 4, 'foo bar')]
+    render(<SearchResultsTree results={results} onActivateMatch={onActivate} />)
+    fireEvent.click(screen.getByText(/foo/), { altKey: true, detail: 1 })
+    expect(onActivate).toHaveBeenCalledTimes(1)
+    const [, , , options] = onActivate.mock.calls[0]!
+    expect(options).toEqual({
+      preview: false,
+      target: 'newWindow',
+      preserveFocus: false,
+    })
+  })
+
+  it('Alt+clicking a file row opens its first match in a new window', () => {
+    const onActivate = vi.fn()
+    const results: IFileMatch[] = [makeMatch('/ws/a.ts', 4, 'foo bar')]
+    render(<SearchResultsTree results={results} onActivateMatch={onActivate} />)
+    fireEvent.click(screen.getByText('a.ts'), { altKey: true, detail: 1 })
+    expect(onActivate).toHaveBeenCalledTimes(1)
+    const [resource, match, idx, options] = onActivate.mock.calls[0]!
+    expect(resource).toBeInstanceOf(URI)
+    expect(match.lineNumber).toBe(4)
+    expect(idx).toBe(0)
+    expect(options).toEqual({
+      preview: false,
+      target: 'newWindow',
+      preserveFocus: false,
+    })
+  })
+
   it('clicking the file toggle button collapses the group', () => {
     const results: IFileMatch[] = [makeMatch('/ws/a.ts', 1, 'foo')]
     render(<SearchResultsTree results={results} onActivateMatch={() => {}} />)

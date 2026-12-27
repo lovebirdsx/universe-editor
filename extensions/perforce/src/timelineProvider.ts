@@ -256,8 +256,11 @@ export function createPerforceTimelineCommands(
       'perforce.timeline.openDiff',
       async (arg: unknown, options?: unknown) => {
         const { uri, depotFile, rev, action, change, haveRev, pending } = (arg ?? {}) as OpenDiffArg
-        const openTarget = (options as { openTarget?: 'side' | 'newWindow' } | undefined)
-          ?.openTarget
+        const openOptions = options as
+          | { openTarget?: 'side' | 'newWindow'; pinned?: boolean }
+          | undefined
+        const openTarget = openOptions?.openTarget
+        const pinned = openOptions?.pinned === true
         if (!uri || !depotFile) return
         const client = mgr.resolveContaining(uri)
         if (!client) return
@@ -294,7 +297,7 @@ export function createPerforceTimelineCommands(
           originalUri: fileUrl,
           original,
           modified,
-          pinned: false,
+          pinned,
           preserveFocus: false,
           openableUri: fileUrl,
           // The pending entry's right side is the working tree — it tracks live

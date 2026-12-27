@@ -49,6 +49,7 @@ import { mergeTimelineItems } from '../../services/timeline/timelineMerge.js'
 import {
   invocationOpenTarget,
   resolveOpenTarget,
+  resolvePointerOpenTarget,
   type OpenTarget,
 } from '../../services/editor/openTarget.js'
 import { FileIcon } from '../files/fileIconTheme.js'
@@ -285,7 +286,10 @@ export function TimelineView() {
       // Extension commands read a trailing options object; providers that don't
       // open an editor simply ignore it.
       if (target !== 'default') {
-        void commandService.executeCommand(command.command, ...args, { openTarget: target })
+        void commandService.executeCommand(command.command, ...args, {
+          pinned: true,
+          openTarget: target,
+        })
         return
       }
       void commandService.executeCommand(command.command, ...args)
@@ -411,6 +415,11 @@ export function TimelineView() {
                 }
                 data-tooltip={item.tooltip}
                 onClick={(e) => {
+                  const target = resolvePointerOpenTarget(e)
+                  if (target) {
+                    runItem(item, target)
+                    return
+                  }
                   ctx.onClickRow(e)
                   runItem(item)
                 }}

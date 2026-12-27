@@ -2,7 +2,7 @@
  *  Tests for ExplorerView — preview semantics on single vs double click (主题 11 WP2).
  *--------------------------------------------------------------------------------------------*/
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import {
   Emitter,
@@ -150,7 +150,7 @@ function makeNoopWatcher(): IFileWatcherServiceType {
   } as unknown as IFileWatcherServiceType
 }
 
-function renderView(folder: URI, fs: IFileServiceType) {
+function renderView(folder: URI, fs: IFileServiceType, auxiliary?: Record<string, unknown>) {
   const services = new ServiceCollection()
   const ws = new FakeWorkspace(folder)
   const editor = new FakeEditor()
@@ -182,6 +182,7 @@ function renderView(folder: URI, fs: IFileServiceType) {
     _serviceBrand: undefined,
     activeGroup: editorGroup,
     openTargetGroup: editorGroup,
+    groups: [editorGroup],
     getGroups: () => [editorGroup],
     activateGroup: (g: unknown) => g,
   } as unknown as IEditorGroupsServiceType)
@@ -190,7 +191,7 @@ function renderView(folder: URI, fs: IFileServiceType) {
   services.set(IInstantiationService, inst)
   const editorResolver = inst.createInstance(EditorResolverService)
   services.set(IEditorResolverService, editorResolver)
-  services.set(IAuxiliaryEditorWindowService, {} as never)
+  services.set(IAuxiliaryEditorWindowService, (auxiliary ?? {}) as never)
   const tree = inst.createInstance(ExplorerTreeService)
   services.set(IExplorerTreeService, tree)
   const result = render(
@@ -214,6 +215,29 @@ describe('ExplorerView — preview', () => {
     await waitFor(() => expect(editor.opened).toHaveLength(1))
     expect(editor.opened[0]?.options?.pinned).toBe(false)
     expect(editor.opened[0]?.options?.preserveFocus).toBe(true)
+  })
+
+  it('Alt+click opens the file in an auxiliary window without opening it in the main group', async () => {
+    const root = URI.file('/ws')
+    const fs = makeFs({
+      [root.toString()]: [{ name: 'notes.txt', isFile: true, isDirectory: false }],
+    })
+    const group = {}
+    const openEditorInNewWindow = vi.fn(async (input: unknown, _options?: unknown) => ({
+      ok: true,
+      editor: input,
+      group,
+      window: { part: { activeGroup: group } },
+    }))
+    const { editor } = renderView(root, fs, { openEditorInNewWindow })
+    fireEvent.click(await screen.findByText('notes.txt'), { altKey: true, detail: 1 })
+    await waitFor(() => expect(openEditorInNewWindow).toHaveBeenCalledTimes(1))
+    expect(openEditorInNewWindow.mock.calls[0]?.[1]).toMatchObject({
+      mode: 'open',
+      pinned: true,
+      reuseExisting: true,
+    })
+    expect(editor.opened).toHaveLength(0)
   })
 
   it('double-click opens with pinned:true and hands focus to the editor', async () => {

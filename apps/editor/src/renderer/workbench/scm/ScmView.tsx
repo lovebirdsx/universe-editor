@@ -63,7 +63,12 @@ import { FileIcon } from '../files/fileIconTheme.js'
 import { resolveIcon } from '../icons/icon-map.js'
 import { readDroppedResources } from '../../services/dnd/resourceDropTransfer.js'
 import { isPreviewableResource } from '../../services/resourcePreview/resourcePreviewSupport.js'
-import { invocationOpenTarget, resolveOpenTarget } from '../../services/editor/openTarget.js'
+import {
+  invocationOpenTarget,
+  resolveOpenTarget,
+  resolvePointerOpenTarget,
+  type TargetedOpen,
+} from '../../services/editor/openTarget.js'
 import { scmHostPath } from '../../services/scm/scmHostPath.js'
 import {
   SCM_TARGETED_OPEN_COMMANDS,
@@ -421,6 +426,27 @@ function rowClick(
   onPlain()
 }
 
+interface ScmRowOpenOptions {
+  readonly pinned?: boolean
+  readonly preserveFocus?: boolean
+  readonly openTarget?: TargetedOpen
+}
+
+/** Opening a resource row always uses the provider's own unsplit command arguments. */
+function openScmResource(
+  commandService: ICommandService,
+  resource: ISourceControlResourceStateDto,
+  options?: ScmRowOpenOptions,
+): void {
+  if (!resource.command) return
+  const args = scmRowCommandArgs(resource)
+  if (options === undefined) {
+    void commandService.executeCommand(resource.command.command, ...args)
+    return
+  }
+  void commandService.executeCommand(resource.command.command, ...args, options)
+}
+
 function rowClassName(base: string, isSelected: boolean, isFocused: boolean): string {
   return [base, isSelected && styles['selected'], isFocused && styles['focused']]
     .filter(Boolean)
@@ -533,14 +559,10 @@ const ScmFileRow = memo(function ScmFileRow({
     })
   }
   const openChange = (): void => {
-    if (resource.command)
-      void commandService.executeCommand(resource.command.command, ...scmRowCommandArgs(resource))
+    openScmResource(commandService, resource)
   }
   const openChangePinned = (): void => {
-    if (resource.command)
-      void commandService.executeCommand(resource.command.command, ...scmRowCommandArgs(resource), {
-        pinned: true,
-      })
+    openScmResource(commandService, resource, { pinned: true })
   }
   const DecorationIcon = resolveIcon(resource.decorations?.iconPath)
 
@@ -554,8 +576,17 @@ const ScmFileRow = memo(function ScmFileRow({
         rowStyle ? { paddingLeft: indentPadding, ...rowStyle } : { paddingLeft: indentPadding }
       }
       data-tooltip={resource.decorations?.tooltip ?? resource.resourceUri}
-      onClick={(e) => rowClick(model, node, e, openChange)}
-      onDoubleClick={openChangePinned}
+      onClick={(e) => {
+        const openTarget = resolvePointerOpenTarget(e)
+        if (openTarget) {
+          openScmResource(commandService, resource, { pinned: true, openTarget })
+          return
+        }
+        rowClick(model, node, e, openChange)
+      }}
+      onDoubleClick={(e) => {
+        if (!e.altKey) openChangePinned()
+      }}
       onContextMenu={onContextMenu}
       {...resourceDragProps(() => selectionDragUris(uri.toString(), getSelectedUris()))}
     >
@@ -1528,28 +1559,15 @@ function ScmProviderView({ model, revision }: { model: IScmSourceControlModel; r
           if (n.kind !== 'file' || !n.resource.command) return
           if (opts.preview) {
             // Space previews the change without stealing focus from the list.
-            void commandService.executeCommand(
-              n.resource.command.command,
-              ...scmRowCommandArgs(n.resource),
-              {
-                preserveFocus: true,
-              },
-            )
+            openScmResource(commandService, n.resource, { preserveFocus: true })
             return
           }
           const target = resolveOpenTarget(opts.modifiers)
           if (target !== 'default') {
-            void commandService.executeCommand(
-              n.resource.command.command,
-              ...scmRowCommandArgs(n.resource),
-              { pinned: true, openTarget: target },
-            )
+            openScmResource(commandService, n.resource, { pinned: true, openTarget: target })
             return
           }
-          void commandService.executeCommand(
-            n.resource.command.command,
-            ...scmRowCommandArgs(n.resource),
-          )
+          openScmResource(commandService, n.resource)
         }}
       />
 

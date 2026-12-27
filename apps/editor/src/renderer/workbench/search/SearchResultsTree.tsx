@@ -53,7 +53,11 @@ import {
   type SearchNode,
   type SearchSnapshot,
 } from './searchTree.js'
-import { resolveOpenTarget } from '../../services/editor/openTarget.js'
+import {
+  resolveOpenTarget,
+  resolvePointerOpenTarget,
+  type OpenTarget,
+} from '../../services/editor/openTarget.js'
 import type { ISearchActivateMatchOptions } from './useSearchActions.js'
 import {
   SearchResultsContextMenu,
@@ -526,6 +530,30 @@ export const SearchResultsTree = forwardRef<SearchResultsTreeHandle, SearchResul
         setMenu({ x: e.clientX, y: e.clientY, items, keyboard: isKeyboardContextMenu(e) })
     }
 
+    const activateNode = useCallback(
+      (
+        n: SearchNode,
+        options: {
+          readonly preview: boolean
+          readonly target: OpenTarget
+          readonly preserveFocus: boolean
+        },
+      ): void => {
+        if (n.kind === 'match') {
+          rememberNodeFocus(n)
+          onActivateMatch(n.resource, n.match, n.rangeIndex, options)
+          return
+        }
+        if (n.kind === 'file') {
+          const first = n.fileMatch.matches[0]
+          if (!first) return
+          rememberNodeFocus(n)
+          onActivateMatch(n.resource, first, 0, { ...options, preview: false })
+        }
+      },
+      [onActivateMatch, rememberNodeFocus],
+    )
+
     const renderRow = (ctx: ITreeRowRenderContext<SearchNode>) => {
       const n = ctx.node.element
       const style: CSSProperties = { paddingLeft: ctx.indentPadding, ...(ctx.style ?? {}) }
@@ -597,7 +625,14 @@ export const SearchResultsTree = forwardRef<SearchResultsTreeHandle, SearchResul
             className={className}
             style={style}
             data-tooltip={n.relPath}
-            onClick={ctx.onClickRow}
+            onClick={(e) => {
+              const target = resolvePointerOpenTarget(e)
+              if (target) {
+                activateNode(n, { preview: false, target, preserveFocus: false })
+                return
+              }
+              ctx.onClickRow(e)
+            }}
             onContextMenu={(e) => openRowMenu(e, n)}
             {...resourceDragProps(() =>
               selectionDragUris(n.resource.toString(), getSelectedUris()),
@@ -669,10 +704,19 @@ export const SearchResultsTree = forwardRef<SearchResultsTreeHandle, SearchResul
           className={className}
           style={style}
           data-tooltip={n.match.preview}
-          onClick={ctx.onClickRow}
-          onDoubleClick={() =>
-            onActivateMatch(n.resource, n.match, n.rangeIndex, { preview: false })
-          }
+          onClick={(e) => {
+            const target = resolvePointerOpenTarget(e)
+            if (target) {
+              activateNode(n, { preview: false, target, preserveFocus: false })
+              return
+            }
+            ctx.onClickRow(e)
+          }}
+          onDoubleClick={(e) => {
+            if (!e.altKey) {
+              onActivateMatch(n.resource, n.match, n.rangeIndex, { preview: false })
+            }
+          }}
           onContextMenu={(e) => openRowMenu(e, n)}
           {...resourceDragProps(() => selectionDragUris(n.resource.toString(), getSelectedUris()))}
         >
@@ -718,8 +762,7 @@ export const SearchResultsTree = forwardRef<SearchResultsTreeHandle, SearchResul
             const n = node.element
             const target = resolveOpenTarget(opts.modifiers)
             if (n.kind === 'match') {
-              rememberNodeFocus(n)
-              onActivateMatch(n.resource, n.match, n.rangeIndex, {
+              activateNode(n, {
                 preview: opts.preview,
                 target,
                 // Space is the only keyboard gesture yielding preview:true
@@ -729,14 +772,7 @@ export const SearchResultsTree = forwardRef<SearchResultsTreeHandle, SearchResul
               return
             }
             if (n.kind === 'file' && opts.modifiers) {
-              const first = n.fileMatch.matches[0]
-              if (!first) return
-              rememberNodeFocus(n)
-              onActivateMatch(n.resource, first, 0, {
-                preview: false,
-                target,
-                preserveFocus: false,
-              })
+              activateNode(n, { preview: false, target, preserveFocus: false })
             }
           }}
           onRowKeyDown={(e, node) => {

@@ -226,7 +226,11 @@ export function createGitTimelineCommands(
   return [
     commands.registerCommand('git.timeline.openDiff', async (arg: unknown, options?: unknown) => {
       const { uri, currentHash, previousHash } = (arg ?? {}) as OpenDiffArg
-      const openTarget = (options as { openTarget?: 'side' | 'newWindow' } | undefined)?.openTarget
+      const openOptions = options as
+        | { openTarget?: 'side' | 'newWindow'; pinned?: boolean }
+        | undefined
+      const openTarget = openOptions?.openTarget
+      const pinned = openOptions?.pinned === true
       if (!uri || currentHash === undefined) return
       const repo = mgr.resolveRepo({ resourceUri: uri })
       if (!repo) return
@@ -271,7 +275,7 @@ export function createGitTimelineCommands(
           content: modified,
           fileName: rel,
           key: `git-timeline:${currentHash}:${rel}`,
-          pinned: false,
+          pinned,
           preserveFocus: false,
           ...(openTarget ? { openTarget } : {}),
         })
@@ -280,7 +284,7 @@ export function createGitTimelineCommands(
       // Working-tree entry with no HEAD (unborn branch): open the real file.
       if (currentHash === '' && currentExists && !previousExists) {
         await commands.executeCommand('_workbench.openFile', uri, {
-          pinned: false,
+          pinned,
           preserveFocus: false,
           viaResolver: true,
           ...(openTarget ? { openTarget } : {}),
@@ -293,7 +297,7 @@ export function createGitTimelineCommands(
         originalUri: fileUrl,
         original,
         modified,
-        pinned: false,
+        pinned,
         preserveFocus: false,
         openableUri: fileUrl,
         // Empty currentHash means the working tree — its side tracks live edits;

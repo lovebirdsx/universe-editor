@@ -1,7 +1,7 @@
 /*---------------------------------------------------------------------------------------------
- *  @p1 — list rows honour Ctrl/Meta+Enter (side group) and Alt+Enter (auxiliary
- *  window), covering the Explorer and the git diff entry points (SCM + Commit
- *  Changes); command buttons honour Ctrl/Alt+click (SCM title Git Graph). The
+ *  @p1 — list rows honour Ctrl/Meta+Enter (side group), Alt+Enter and
+ *  Alt+click (auxiliary window), covering Explorer, search results, SCM and
+ *  Commit Changes; command buttons honour Ctrl/Alt+click (SCM title Git Graph). The
  *  quick-pick variant lives in search/quickPickOpenTargets.
  *
  *  Files are copied into the side group (the original tab stays); sessions and
@@ -36,6 +36,14 @@ function mainWindowUris(page: Page): Promise<string[]> {
     if (!main) return []
     return main.groupIds.flatMap((id) => probe.getEditorGroupEditorUris(String(id)))
   })
+}
+
+function auxiliaryEditorUris(page: Page): Promise<string[]> {
+  return page.evaluate(() =>
+    window
+      .__E2E__!.getAuxiliaryWindows()
+      .flatMap((window) => window.groups.flatMap((group) => group.editorUris)),
+  )
 }
 
 async function focusRow(page: Page, row: Locator): Promise<void> {
@@ -121,6 +129,76 @@ test.describe('@p1 explorer open targets', () => {
       )
       .toContain(uri)
     expect(await mainWindowUris(page)).toContain(uri)
+  })
+
+  test('Alt+click opens files in one auxiliary window and keeps both pinned tabs', async ({
+    page,
+    workbench,
+    launchWorkspace,
+  }) => {
+    if (!launchWorkspace) throw new Error('workspaceSeeder 未生效')
+    await workbench.waitForRestored()
+    await workbench.showExplorer()
+    await page.waitForTimeout(RESTORE_WINDOW_MS)
+
+    const alpha = page.locator('[role="treeitem"]', { hasText: 'alpha.ts' })
+    const beta = page.locator('[role="treeitem"]', { hasText: 'beta.ts' })
+    await expect(alpha).toBeVisible({ timeout: 10_000 })
+    await alpha.click({ modifiers: ['Alt'] })
+
+    const alphaUri = URI.file(launchWorkspace.file('alpha.ts')).toString()
+    const betaUri = URI.file(launchWorkspace.file('beta.ts')).toString()
+    await expect
+      .poll(() => page.evaluate(() => window.__E2E__!.getAuxiliaryWindows().length), {
+        timeout: 20_000,
+      })
+      .toBe(1)
+    await expect.poll(() => auxiliaryEditorUris(page)).toContain(alphaUri)
+    expect(await mainWindowUris(page)).not.toContain(alphaUri)
+
+    await beta.click({ modifiers: ['Alt'] })
+    await expect.poll(() => auxiliaryEditorUris(page)).toContain(betaUri)
+    const auxiliaryUris = await auxiliaryEditorUris(page)
+    expect(auxiliaryUris).toContain(alphaUri)
+    expect(await page.evaluate(() => window.__E2E__!.getAuxiliaryWindows().length)).toBe(1)
+    expect(await mainWindowUris(page)).not.toContain(betaUri)
+  })
+})
+
+test.describe('@p1 search open targets', () => {
+  test.use({
+    workspaceSeeder: {
+      seed(dir) {
+        writeFileSync(join(dir, 'needle.ts'), 'export const needle = "alt-click-target"\n')
+      },
+    },
+  })
+
+  test('Alt+clicking a search match opens it in an auxiliary window', async ({
+    page,
+    workbench,
+    launchWorkspace,
+  }) => {
+    if (!launchWorkspace) throw new Error('workspaceSeeder 未生效')
+    await workbench.waitForRestored()
+    await workbench.waitForBootstrapFocusSettled()
+    await workbench.activityBar.click('workbench.view.search')
+
+    const searchView = page.getByTestId('search-view')
+    await expect(searchView).toBeVisible()
+    await searchView.getByRole('textbox', { name: 'Search', exact: true }).fill('alt-click-target')
+    const result = searchView.getByText('alt-click-target')
+    await expect(result).toBeVisible({ timeout: 10_000 })
+    await result.click({ modifiers: ['Alt'] })
+
+    const uri = URI.file(launchWorkspace.file('needle.ts')).toString()
+    await expect
+      .poll(() => page.evaluate(() => window.__E2E__!.getAuxiliaryWindows().length), {
+        timeout: 20_000,
+      })
+      .toBe(1)
+    await expect.poll(() => auxiliaryEditorUris(page)).toContain(uri)
+    expect(await mainWindowUris(page)).not.toContain(uri)
   })
 })
 
@@ -209,6 +287,36 @@ test.describe('@p1 scm open targets', () => {
           ),
         )
         .toBe(true)
+    } finally {
+      await closeApp(app)
+    }
+  })
+
+  test('Alt+click on an SCM file opens its diff in an auxiliary window', async () => {
+    test.setTimeout(120_000)
+    const { app, page } = await launchGitRepo()
+    try {
+      await page.evaluate(() => window.__E2E__!.runCommand('workbench.view.scm'))
+      await expect
+        .poll(() => page.evaluate(() => window.__E2E__!.getActiveViewContainerId(0)), {
+          timeout: 30_000,
+        })
+        .toBe('workbench.view.scm')
+
+      const row = page.locator('[role="treeitem"]', { hasText: 'a.ts' }).first()
+      await expect(row).toBeVisible({ timeout: 30_000 })
+      await page.waitForTimeout(RESTORE_WINDOW_MS)
+      await row.click({ modifiers: ['Alt'] })
+
+      await expect
+        .poll(() => page.evaluate(() => window.__E2E__!.getAuxiliaryWindows().length), {
+          timeout: 20_000,
+        })
+        .toBe(1)
+      await expect
+        .poll(() => auxiliaryEditorUris(page))
+        .toEqual(expect.arrayContaining([expect.stringContaining('a.ts')]))
+      expect((await mainWindowUris(page)).some((uri) => uri.includes('a.ts'))).toBe(false)
     } finally {
       await closeApp(app)
     }

@@ -15,6 +15,7 @@ import {
   fsPathToWorkspaceUri,
   ICommandService,
   IEditorResolverService,
+  IInstantiationService,
   IStorageService,
   localize,
   StorageScope,
@@ -28,7 +29,8 @@ import type { ITreeActivateModifiers } from '@universe-editor/workbench-ui'
 import { useObservable, useService } from '../../useService.js'
 import { useRemoteAuthority } from '../../useRemoteAuthority.js'
 import { COMMIT_CHANGES_VIEW_ID } from '../../../actions/commitChangesActions.js'
-import { resolveOpenTarget } from '../../../services/editor/openTarget.js'
+import { invocationOpenTarget, resolveOpenTarget } from '../../../services/editor/openTarget.js'
+import { openTargetServicesFrom, openUriEditor } from '../../../services/editor/openWithTarget.js'
 import { ActionButton } from '../scmShared.js'
 import {
   ChangesTree,
@@ -75,6 +77,7 @@ const openFileAction = {
 function CommitChangesContent({ payload }: { payload: ShowCommitChangesPayload }) {
   const commandService = useService(ICommandService)
   const editorResolverService = useService(IEditorResolverService)
+  const inst = useService(IInstantiationService)
   const authority = useRemoteAuthority()
   const viewMode = useObservable(commitChangesViewState.viewMode)
 
@@ -105,7 +108,16 @@ function CommitChangesContent({ payload }: { payload: ShowCommitChangesPayload }
               action={openFileAction}
               onRun={(e) => {
                 e.stopPropagation()
-                void editorResolverService.openEditor(fileUri, { pinned: true })
+                const target = invocationOpenTarget()
+                inst.invokeFunction((accessor) => {
+                  void openUriEditor(
+                    { ...openTargetServicesFrom(accessor), resolver: editorResolverService },
+                    target,
+                    fileUri,
+                    () => editorResolverService.openEditor(fileUri, { pinned: true }),
+                    { pinned: true },
+                  )
+                })
               }}
             />
           ) : null,
@@ -119,7 +131,7 @@ function CommitChangesContent({ payload }: { payload: ShowCommitChangesPayload }
         ),
       }
     },
-    [editorResolverService, authority],
+    [editorResolverService, inst, authority],
   )
 
   const openDiff = useCallback(

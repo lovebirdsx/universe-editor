@@ -237,6 +237,7 @@ describe('TimelineView — targeted opens', () => {
       item.command!.command,
       item.command!.arguments![0],
       {
+        pinned: true,
         openTarget: 'side',
       },
     )
@@ -256,6 +257,25 @@ describe('TimelineView — targeted opens', () => {
       item.command!.command,
       item.command!.arguments![0],
       {
+        pinned: true,
+        openTarget: 'newWindow',
+      },
+    )
+  })
+
+  it('Alt+clicking a file row opens the diff in a new window', async () => {
+    const item = makeGitCommitItem()
+    const ctx = setup([item])
+    await renderView(ctx.instantiation)
+
+    fireEvent.click(screen.getByText(item.label), { altKey: true, detail: 1 })
+
+    expect(ctx.executeCommand).toHaveBeenCalledTimes(1)
+    expect(ctx.executeCommand).toHaveBeenCalledWith(
+      item.command!.command,
+      item.command!.arguments![0],
+      {
+        pinned: true,
         openTarget: 'newWindow',
       },
     )
@@ -296,7 +316,7 @@ describe('TimelineView — context menu', () => {
     expect(executeCommand).toHaveBeenCalledWith(
       item.command!.command,
       item.command!.arguments![0],
-      { openTarget: 'side' },
+      { pinned: true, openTarget: 'side' },
     )
     expect(screen.queryByRole('menu')).toBeNull()
   })

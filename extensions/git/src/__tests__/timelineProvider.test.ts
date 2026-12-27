@@ -260,18 +260,18 @@ describe('git.timeline commands', () => {
     })
   })
 
-  it('openDiff forwards a trailing openTarget option', async () => {
+  it('openDiff forwards a trailing openTarget and pin option', async () => {
     const commands = registeredCommands()
     mocks.gitExec.mockResolvedValue(gitOk('blob'))
 
     await commands.get('git.timeline.openDiff')?.(
       { uri: FILE, currentHash: 'abc1234567890', previousHash: 'def0000' },
-      { openTarget: 'side' },
+      { openTarget: 'side', pinned: true },
     )
 
     expect(mocks.executeCommand).toHaveBeenCalledWith(
       '_workbench.openDiff',
-      expect.objectContaining({ openTarget: 'side' }),
+      expect.objectContaining({ openTarget: 'side', pinned: true }),
     )
   })
 

@@ -35,6 +35,7 @@ import {
 } from '@universe-editor/workbench-ui'
 import { ChevronDown, ChevronRight } from 'lucide-react'
 import { FileIcon } from '../files/fileIconTheme.js'
+import { resolvePointerOpenTarget } from '../../services/editor/openTarget.js'
 import { useObservable } from '../useService.js'
 import { useViewFocusable } from '../useViewFocusable.js'
 import {
@@ -154,11 +155,13 @@ function FileRowInner<TEntry>({
   describeFile,
   onPlain,
   onDouble,
+  onAlt,
 }: SharedRowProps<TEntry> & {
   node: Extract<ChangesTreeNode<TEntry>, { kind: 'file' }>
   describeFile: (entry: TEntry) => ChangesTreeFileDisplay
   onPlain: (entry: TEntry) => void
   onDouble: (entry: TEntry) => void
+  onAlt: (entry: TEntry) => void
 }) {
   const entry = node.item.entry
   const display = describeFile(entry)
@@ -176,8 +179,16 @@ function FileRowInner<TEntry>({
       {...(display.rowTestId !== undefined ? { 'data-testid': display.rowTestId } : {})}
       {...(display.rowDataStatus !== undefined ? { 'data-status': display.rowDataStatus } : {})}
       {...(dragUris !== undefined ? resourceDragProps(() => dragUris) : {})}
-      onClick={(e) => rowClick(model, node, e, () => onPlain(entry))}
-      onDoubleClick={() => onDouble(entry)}
+      onClick={(e) => {
+        if (resolvePointerOpenTarget(e)) {
+          onAlt(entry)
+          return
+        }
+        rowClick(model, node, e, () => onPlain(entry))
+      }}
+      onDoubleClick={(e) => {
+        if (!e.altKey) onDouble(entry)
+      }}
     >
       <FileIcon
         resource={display.iconUri}
@@ -340,6 +351,12 @@ export function ChangesTree<TEntry>({
     const { onFileDoubleClick: dbl, onActivateFile: activate } = callbacksRef.current
     if (dbl) dbl(entry)
     else activate(entry, { preview: false })
+  }, [])
+  const handleAltClick = useCallback((entry: TEntry) => {
+    callbacksRef.current.onActivateFile(entry, {
+      preview: false,
+      modifiers: { ctrl: false, meta: false, alt: true },
+    })
   }, [])
 
   const snapshotRef = useRef<ChangesTreeSnapshot<TEntry>>({
@@ -544,6 +561,7 @@ export function ChangesTree<TEntry>({
         describeFile={stableDescribe}
         onPlain={handlePlainClick}
         onDouble={handleDoubleClick}
+        onAlt={handleAltClick}
       />
     )
   }
