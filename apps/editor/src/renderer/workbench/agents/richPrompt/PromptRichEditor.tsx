@@ -35,7 +35,7 @@ import {
   isElementFocusedInActiveDocument,
 } from '../../../services/windows/workbenchDocuments.js'
 import { refDisplay, type PlacedRef } from '../../../services/acp/promptRef.js'
-import { isAcpPromptInputFocused } from '../acpPromptSurface.js'
+import { isAcpPromptInputFocused, isTextSurfaceFocused } from '../acpPromptSurface.js'
 import { ServicesContext } from '../../useService.js'
 import type {
   PromptChangeKind,
@@ -578,7 +578,10 @@ export function PromptRichEditor({
     }
 
     scheduleHeight()
-    if (autoFocus) view.focus()
+    // This component is a lazy chunk: its first mount can land after another
+    // field (e.g. a permission steer box) already took focus — don't steal it.
+    const active = currentWorkbenchDocumentOrUndefined()?.activeElement ?? null
+    if (autoFocus && !isTextSurfaceFocused(active)) view.focus()
     // Report ready after the effect settles. In StrictMode the first mount is
     // immediately torn down; this lets the cancelled task skip consuming the
     // host's one-shot switch seed / pending remote draft on a dead view.

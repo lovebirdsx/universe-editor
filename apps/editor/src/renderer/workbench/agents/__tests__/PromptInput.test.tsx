@@ -120,6 +120,8 @@ import { MonacoLoader } from '../../editor/monaco/MonacoLoader.js'
 import { initUserDocsForTests } from '../../../services/editor/docRegistry.js'
 import styles from '../agents.module.css'
 
+type MonacoModule = Awaited<ReturnType<typeof MonacoLoader.ensureInitialized>>
+
 const downscaleMock = vi.hoisted(() => vi.fn<(blob: Blob) => Promise<Blob>>(async (blob) => blob))
 vi.mock('../../../services/acp/promptImageCompression.js', () => ({
   downscaleImage: downscaleMock,
@@ -2702,6 +2704,56 @@ describe('PromptInput — focus handoff', () => {
     expect(contextKeyService.get('editorTextFocus')).not.toBe(true)
     act(() => host.blur())
     expect(contextKeyService.get('acpPromptInputFocused')).toBe(false)
+  })
+
+  // Regression: on a cold start Monaco loads lazily, and the prompt's mount can
+  // complete while another field (e.g. a permission card's steer textarea) has
+  // focus. Its auto-focus must not steal focus — and the keystrokes of an
+  // in-flight fill — from that field.
+  it('does not steal focus from another text input when a deferred Monaco load completes', async () => {
+    const field = document.createElement('textarea')
+    document.body.appendChild(field)
+    try {
+      field.focus()
+      let finishLoad: (m: MonacoModule) => void = () => {}
+      const pendingLoad = new Promise<MonacoModule>((resolve) => {
+        finishLoad = resolve
+      })
+      vi.spyOn(MonacoLoader, 'peek').mockReturnValue(undefined)
+      vi.spyOn(MonacoLoader, 'ensureInitialized').mockReturnValue(pendingLoad)
+
+      renderWithServices(<PromptInput session={makeSession()} autoFocus />)
+      expect(document.querySelector('.native-edit-context')).toBeNull()
+
+      await act(async () => {
+        finishLoad(monacoStub as unknown as MonacoModule)
+        await pendingLoad
+      })
+
+      expect(document.querySelector('.native-edit-context')).not.toBeNull()
+      expect(document.activeElement).toBe(field)
+    } finally {
+      field.remove()
+    }
+  })
+
+  it('still auto-focuses after a deferred Monaco load when no other text input holds focus', async () => {
+    let finishLoad: (m: MonacoModule) => void = () => {}
+    const pendingLoad = new Promise<MonacoModule>((resolve) => {
+      finishLoad = resolve
+    })
+    vi.spyOn(MonacoLoader, 'peek').mockReturnValue(undefined)
+    vi.spyOn(MonacoLoader, 'ensureInitialized').mockReturnValue(pendingLoad)
+
+    renderWithServices(<PromptInput session={makeSession()} autoFocus />)
+    expect(document.querySelector('.native-edit-context')).toBeNull()
+
+    await act(async () => {
+      finishLoad(monacoStub as unknown as MonacoModule)
+      await pendingLoad
+    })
+
+    expect(document.activeElement).toBe(getFocusHost())
   })
 })
 

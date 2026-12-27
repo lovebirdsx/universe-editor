@@ -31,7 +31,7 @@ import {
   currentWorkbenchDocumentOrUndefined,
   isElementFocusedInActiveDocument,
 } from '../../services/windows/workbenchDocuments.js'
-import { isAcpPromptInputFocused } from './acpPromptSurface.js'
+import { isAcpPromptInputFocused, isTextSurfaceFocused } from './acpPromptSurface.js'
 import type {
   PromptChangeKind,
   PromptChangeSource,
@@ -359,7 +359,7 @@ export function PromptMonacoEditor({
     let vimAttachment: VimAttachment | undefined
     let attachedVim: PromptVimOptions | undefined
     const disposables: monaco.IDisposable[] = []
-    const mount = (m: typeof monaco): void => {
+    const mount = (m: typeof monaco, allowAutoFocus: boolean): void => {
       if (disposed || !containerRef.current) return
       // Give the prompt model a dedicated inmemory URI so IInlineCompletionService
       // can scope it ('session') apart from real file editors ('editor').
@@ -611,17 +611,25 @@ export function PromptMonacoEditor({
         const off = initialCaret ?? initialText.length
         ed.setPosition(model.getPositionAt(off))
       }
-      if (autoFocus) ed.focus()
+      if (autoFocus && allowAutoFocus) ed.focus()
       onEditorReadyRef.current?.(ed, m)
       emitChange('content')
     }
 
     // Mount synchronously when Monaco is already loaded (reopening the panel,
     // and unit tests that preload it) so there's no empty-input flash; otherwise
-    // wait for the lazy first load.
+    // wait for the lazy first load. A deferred mount lands after other UI may
+    // already hold focus (a permission steer box), so only then check whether a
+    // text surface owns focus; a synchronous mount is a session switch and must
+    // still move focus to the new prompt.
     const loaded = MonacoLoader.peek()
-    if (loaded) mount(loaded)
-    else void MonacoLoader.ensureInitialized().then(mount)
+    if (loaded) mount(loaded, true)
+    else {
+      void MonacoLoader.ensureInitialized().then((m) => {
+        const active = currentWorkbenchDocumentOrUndefined()?.activeElement ?? null
+        mount(m, !isTextSurfaceFocused(active))
+      })
+    }
 
     // Capture the DOM node for the cleanup closure; this effect owns the editor
     // for the component's lifetime, so the ref cannot change underneath it.

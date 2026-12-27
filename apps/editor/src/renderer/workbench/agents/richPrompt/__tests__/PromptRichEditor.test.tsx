@@ -159,4 +159,47 @@ describe('PromptRichEditor', () => {
     await waitFor(() => expect(handleRef.current?.getText()).toBe(''))
     expect(handleRef.current?.listRefs()).toEqual([])
   })
+
+  it('does not steal focus from another text input when mounted with autoFocus', async () => {
+    const { config, contextKeys } = services()
+    const field = document.createElement('textarea')
+    document.body.appendChild(field)
+    try {
+      field.focus()
+      const handleRef = createRef<PromptEditorHandle>()
+      render(
+        <PromptRichEditor
+          handleRef={handleRef}
+          configService={config}
+          contextKeyService={contextKeys}
+          placeholder="Ask"
+          autoFocus
+          onChange={() => undefined}
+          onEnter={() => false}
+        />,
+      )
+      await waitFor(() => expect(handleRef.current).not.toBeNull())
+      expect(document.activeElement).toBe(field)
+    } finally {
+      field.remove()
+    }
+  })
+
+  it('focuses the editor on mount when autoFocus is set and nothing else holds focus', async () => {
+    const { config, contextKeys } = services()
+    const handleRef = createRef<PromptEditorHandle>()
+    const { container } = render(
+      <PromptRichEditor
+        handleRef={handleRef}
+        configService={config}
+        contextKeyService={contextKeys}
+        placeholder="Ask"
+        autoFocus
+        onChange={() => undefined}
+        onEnter={() => false}
+      />,
+    )
+    await waitFor(() => expect(handleRef.current).not.toBeNull())
+    expect(document.activeElement).toBe(container.querySelector('.cm-content'))
+  })
 })
