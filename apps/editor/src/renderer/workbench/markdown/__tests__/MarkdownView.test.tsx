@@ -35,6 +35,7 @@ import { MarkdownView, DocLinkContext } from '../MarkdownView.js'
 import type { OpenTarget } from '../../../services/editor/openTarget.js'
 import { ServicesContext } from '../../useService.js'
 import { MarkdownPreviewInput } from '../../../services/editor/MarkdownPreviewInput.js'
+import { MermaidRenderCache } from '../mermaidRenderCache.js'
 import {
   MarkdownPreviewRegistry,
   type IMarkdownPreviewController,
@@ -67,6 +68,7 @@ afterEach(() => {
   MarkdownPreviewRegistry._resetForTests()
   MarkdownPreviewViewStateCache._resetForTests()
   FileEditorRegistry._resetForTests()
+  MermaidRenderCache.clear()
   vi.restoreAllMocks()
   renderMock.mockReset()
   delete (window as { ipc?: unknown }).ipc

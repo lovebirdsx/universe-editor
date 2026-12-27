@@ -17,6 +17,7 @@ import { AcpChatViewStateCache } from '../../../services/acp/session/acpChatView
 import type { MermaidViewStateStore } from '../../../services/acp/session/acpMermaidViewState.js'
 import { MermaidBlock } from '../MermaidBlock.js'
 import { MarkdownStreamingContext } from '../markdownStreamingContext.js'
+import { MermaidRenderCache } from '../mermaidRenderCache.js'
 import {
   MermaidOverlayAutoFocusProvider,
   MermaidViewStateScope,
@@ -112,6 +113,7 @@ function transformOf(testId: string): string {
 afterEach(() => {
   cleanup()
   renderMock.mockReset()
+  MermaidRenderCache.clear()
   AcpChatViewStateCache._resetForTests()
 })
 

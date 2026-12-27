@@ -108,8 +108,13 @@ test.describe('@p1 agents — Mermaid reading state survives editor tab switch',
       .toBeGreaterThan(1)
     const inlineBefore = await readTransform(page, CONTENT)
 
+    const beforeSwitch = await page.evaluate(() => window.__E2E__!.getMermaidRenderCacheStats())
+
     await switchAwayAndBack(page, workbench)
     await expect(page.locator(`${CONTENT} svg`)).toHaveCount(1, { timeout: 12000 })
+    const afterSwitch = await page.evaluate(() => window.__E2E__!.getMermaidRenderCacheStats())
+    expect(afterSwitch.renders).toBe(beforeSwitch.renders)
+    expect(afterSwitch.hits).toBeGreaterThan(beforeSwitch.hits)
     await expect.poll(() => readTransform(page, CONTENT)).toEqual(inlineBefore)
 
     await page

@@ -21,6 +21,7 @@ import type { OpenMarkdownSymbol } from '../useMarkdownSymbolLink.js'
 import type { MarkdownFileLinkHandler } from '../useMarkdownFileLink.js'
 import { MERMAID_MAX_HEIGHT_SETTING } from '../mermaidOptions.js'
 import { MarkdownStreamingContext } from '../markdownStreamingContext.js'
+import { MermaidRenderCache } from '../mermaidRenderCache.js'
 import { ServicesContext } from '../../useService.js'
 
 vi.mock('../../editor/monaco/MonacoLoader.js', () => ({
@@ -43,6 +44,7 @@ afterEach(() => {
   cleanup()
   __resetVimSurfacesForTests()
   renderMock.mockReset()
+  MermaidRenderCache.clear()
 })
 
 function makeThemeService(): IThemeServiceType {
@@ -97,6 +99,24 @@ function renderBlock({
   const result = render(tree(streaming))
   return { ...result, rerenderStreaming: (value: boolean) => result.rerender(tree(value)) }
 }
+
+describe('MermaidBlock render cache', () => {
+  it('reuses the rendered svg when the block remounts', async () => {
+    let seq = 0
+    renderMock.mockImplementation(async () => `<svg data-render="${++seq}" viewBox="0 0 100 50"/>`)
+    const first = renderBlock({ code: 'graph TD; A-->B' })
+    await screen.findByTestId('mermaid-diagram')
+    const calls = renderMock.mock.calls.length
+
+    first.unmount()
+    await waitFor(() => expect(MermaidRenderCache._idleCount()).toBe(1))
+
+    const second = renderBlock({ code: 'graph TD; A-->B' })
+    expect(screen.getByTestId('mermaid-diagram')).toBeTruthy()
+    expect(renderMock).toHaveBeenCalledTimes(calls)
+    second.unmount()
+  })
+})
 
 /** happy-dom's WheelEvent drops MouseEvent init fields (modifiers, client coords). */
 function wheel(target: Element, init: WheelEventInit): void {

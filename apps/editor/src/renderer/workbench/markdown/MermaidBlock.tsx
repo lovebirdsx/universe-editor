@@ -12,10 +12,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { IThemeService, isDark as isDarkScheme } from '@universe-editor/platform'
 import {
-  MermaidLoader,
   applyMermaidSubgraphOverrides,
-  parseMermaidSubgraphs,
-  type MermaidSubgraphInfo,
   type MermaidSubgraphView,
 } from '@universe-editor/mermaid-runtime'
 import { IDENTITY_ZOOM, isIdentityZoom, type ZoomTransform } from '@universe-editor/workbench-ui'
@@ -29,6 +26,7 @@ import {
   useMermaidViewStateScope,
 } from './mermaidViewStateContext.js'
 import { extractMermaidSymbolLabels } from './mermaidLinks.js'
+import { useMermaidPresentation } from './useMermaidPresentation.js'
 import type { MermaidLinkActions } from './useMermaidDocLinks.js'
 import type { OpenMarkdownSymbol } from './useMarkdownSymbolLink.js'
 import type { MarkdownFileLinkHandler } from './useMarkdownFileLink.js'
@@ -79,11 +77,6 @@ export function MermaidBlock({
     return { store: scope.store, key, snapshot: scope.store.read(key, code) }
   })
   const restored = persistence?.snapshot
-  const [rendered, setRendered] = useState<{
-    readonly svg: string
-    readonly subgraphs: readonly MermaidSubgraphInfo[]
-  } | null>(null)
-  const [failed, setFailed] = useState(false)
   const [overrideState, setOverrideState] = useState<{
     readonly source: string
     readonly views: ReadonlyMap<string, MermaidSubgraphView>
@@ -112,12 +105,20 @@ export function MermaidBlock({
     () => (overrides.size === 0 ? code : applyMermaidSubgraphOverrides(code, overrides)),
     [code, overrides],
   )
+  const { artifact: rendered, failed } = useMermaidPresentation(
+    effectiveCode,
+    isDark ? 'dark' : 'default',
+    streaming,
+  )
+  // Labels and subgraph metadata must describe the SVG currently on screen,
+  // not a newer source whose render is still in flight.
+  const displayedSource = rendered?.source ?? effectiveCode
   const symbolLabels = useMemo(
     () =>
       openSymbolLink === undefined
         ? EMPTY_SYMBOL_LABELS
-        : extractMermaidSymbolLabels(effectiveCode),
-    [effectiveCode, openSymbolLink],
+        : extractMermaidSymbolLabels(displayedSource),
+    [displayedSource, openSymbolLink],
   )
   const links = useMemo<MermaidLinkActions | undefined>(() => {
     if (!linksEnabled || openFileLink === undefined) return undefined
@@ -209,34 +210,6 @@ export function MermaidBlock({
     if (!expanded || streaming || failed || rendered === null) return
     return persistence?.store.markExpandedMounted()
   }, [expanded, failed, persistence, rendered, streaming])
-
-  useEffect(() => {
-    // Parsing and laying out a diagram per frame is the most expensive thing a
-    // growing fence can do; the tail stays a code block until the message seals.
-    if (streaming) {
-      setRendered(null)
-      return
-    }
-    let cancelled = false
-    setFailed(false)
-    // Snapshot the subgraph metadata with the SVG it was rendered from: while
-    // the next render is in flight the old SVG must keep its old markers
-    // (clearing them from newer source metadata breaks optimistic toggles).
-    const renderedSubgraphs = parseMermaidSubgraphs(effectiveCode)
-    void MermaidLoader.render(effectiveCode, isDark ? 'dark' : 'default')
-      .then((svg) => {
-        if (!cancelled) setRendered({ svg, subgraphs: renderedSubgraphs })
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setRendered(null)
-          setFailed(true)
-        }
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [effectiveCode, isDark, streaming])
 
   if (streaming || failed || rendered === null) {
     return <CodeBlock code={code} lang="mermaid" {...(line !== undefined ? { line } : {})} />

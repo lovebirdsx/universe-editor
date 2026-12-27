@@ -1173,6 +1173,15 @@ export interface E2EProbe {
    */
   getActiveEditorTypeId(): string | undefined
   /**
+   * Counters for the in-renderer Mermaid render pool. Specs use them to prove a
+   * remounted diagram reused an idle render instead of invoking Mermaid again.
+   */
+  getMermaidRenderCacheStats(): {
+    readonly hits: number
+    readonly renders: number
+    readonly idle: number
+  }
+  /**
    * Open a file by absolute file-system path via EditorResolverService, bypassing
    * the native file picker dialog. Used by E2E specs that need to open a specific
    * file for resolver testing.

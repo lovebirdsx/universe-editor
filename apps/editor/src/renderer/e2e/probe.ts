@@ -104,6 +104,7 @@ import { swarmNotificationE2E } from '../services/swarm/swarmNotificationE2E.js'
 import { systemNotificationE2E } from '../services/extensions/systemNotificationE2E.js'
 import { memoryReminderE2E } from '../services/memory/memoryReminderE2E.js'
 import { applyViewDrop } from '../workbench/dnd/applyViewDrop.js'
+import { MermaidRenderCache } from '../workbench/markdown/mermaidRenderCache.js'
 import {
   E2E_PROBE_ENABLED_KEY,
   E2E_PROBE_KEY,
@@ -927,6 +928,7 @@ export function installE2EProbeIfEnabled(services: E2EProbeServices): IDisposabl
     getActiveEditorTypeId: () => {
       return services.editorGroupsService.activeGroup?.activeEditor?.typeId
     },
+    getMermaidRenderCacheStats: () => MermaidRenderCache.stats(),
     openFileUri: (fsPath: string, options?: { pinned?: boolean }) => {
       return services.editorResolverService.openEditor(URI.file(fsPath), options)
     },

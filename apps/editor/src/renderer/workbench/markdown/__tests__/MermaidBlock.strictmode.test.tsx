@@ -19,6 +19,7 @@ import {
 } from '@universe-editor/platform'
 import type { IThemeService as IThemeServiceType } from '@universe-editor/platform'
 import { MermaidBlock } from '../MermaidBlock.js'
+import { MermaidRenderCache } from '../mermaidRenderCache.js'
 import { ServicesContext } from '../../useService.js'
 
 vi.mock('../../editor/monaco/MonacoLoader.js', () => ({
@@ -40,6 +41,7 @@ vi.mock('@universe-editor/mermaid-runtime', async (importOriginal) => {
 afterEach(() => {
   cleanup()
   renderMock.mockReset()
+  MermaidRenderCache.clear()
 })
 
 function renderBlock(code: string) {

@@ -21,6 +21,7 @@ import type {
 } from '@universe-editor/platform'
 import { MarkdownView } from '../MarkdownView.js'
 import type { MarkdownLinkHandler } from '../MarkdownView.js'
+import { MermaidRenderCache } from '../mermaidRenderCache.js'
 import { ServicesContext } from '../../useService.js'
 
 // Monaco won't load under happy-dom; keep CodeBlock on its plain-text fallback.
@@ -106,6 +107,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  MermaidRenderCache.clear()
 })
 
 describe('MarkdownView commit links', () => {
