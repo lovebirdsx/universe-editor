@@ -1005,6 +1005,10 @@ export interface E2EReferencePeekState {
   readonly focusedUri?: string
   /** 1-based start line of the focused leaf reference. */
   readonly focusedLine?: number
+  /** Whether the focused row is a file group header (collapsible). */
+  readonly focusedCollapsible?: boolean
+  /** Whether the focused group header is currently collapsed. */
+  readonly focusedCollapsed?: boolean
   /** URI shown by the peek's inline preview editor. */
   readonly previewUri?: string
   /** 1-based line the inline preview editor is placed at. */

@@ -127,7 +127,7 @@ test.describe('@p1 references peek preview', () => {
       .toMatchObject({ filled: true })
   })
 
-  test('bare j/k move the focused reference and the live preview', async ({
+  test('Vim motions move the focused reference, fold groups and follow Enter', async ({
     page,
     workbench,
     launchWorkspace,
@@ -240,5 +240,122 @@ test.describe('@p1 references peek preview', () => {
     const withVim = await page.evaluate(() => window.__E2E__!.getReferencePeekState())
     expect(withVim?.previewLine).toBe(withVim?.focusedLine)
     expect(withVim?.previewUri).toBe(withVim?.focusedUri)
+
+    // List-surface motions (not the bare hjkl bridge): G/gg and a count. Group
+    // headers have a uri but no line; a leaf must keep the preview in sync.
+    const focusKey = (state: { focusedUri?: string; focusedLine?: number } | undefined): string =>
+      `${state?.focusedUri ?? ''}#${state?.focusedLine ?? ''}`
+    const vimBaseline = focusKey(withVim)
+    expect(withVim?.focusedLine).toEqual(expect.any(Number))
+    await page.keyboard.press('G')
+    await expect
+      .poll(
+        () =>
+          page.evaluate(async () => {
+            const state = await window.__E2E__!.getReferencePeekState()
+            return `${state?.focusedUri ?? ''}#${state?.focusedLine ?? ''}`
+          }),
+        { timeout: 10000 },
+      )
+      .not.toBe(vimBaseline)
+    const atLast = await page.evaluate(() => window.__E2E__!.getReferencePeekState())
+    if (atLast?.focusedLine !== undefined) {
+      expect(atLast.previewLine).toBe(atLast.focusedLine)
+      expect(atLast.previewUri).toBe(atLast.focusedUri)
+    }
+    expect(atLast?.focusedCollapsible).toBe(true)
+    const collapsedBefore = atLast?.focusedCollapsed
+    await page.keyboard.press('z')
+    await page.keyboard.press('a')
+    await expect
+      .poll(
+        async () =>
+          (await page.evaluate(() => window.__E2E__!.getReferencePeekState()))?.focusedCollapsed,
+        { timeout: 10000 },
+      )
+      .not.toBe(collapsedBefore)
+    await page.keyboard.press('z')
+    await page.keyboard.press('a')
+    await expect
+      .poll(
+        async () =>
+          (await page.evaluate(() => window.__E2E__!.getReferencePeekState()))?.focusedCollapsed,
+        { timeout: 10000 },
+      )
+      .toBe(collapsedBefore)
+
+    const lastKey = focusKey(atLast)
+    await page.keyboard.press('g')
+    await page.keyboard.press('g')
+    await expect
+      .poll(
+        () =>
+          page.evaluate(async () => {
+            const state = await window.__E2E__!.getReferencePeekState()
+            return `${state?.focusedUri ?? ''}#${state?.focusedLine ?? ''}`
+          }),
+        { timeout: 10000 },
+      )
+      .not.toBe(lastKey)
+    const atFirst = await page.evaluate(() => window.__E2E__!.getReferencePeekState())
+    if (atFirst?.focusedLine !== undefined) {
+      expect(atFirst.previewLine).toBe(atFirst.focusedLine)
+      expect(atFirst.previewUri).toBe(atFirst.focusedUri)
+    }
+
+    const firstKey = focusKey(atFirst)
+    await page.keyboard.press('2')
+    await page.keyboard.press('j')
+    await expect
+      .poll(
+        () =>
+          page.evaluate(async () => {
+            const state = await window.__E2E__!.getReferencePeekState()
+            return `${state?.focusedUri ?? ''}#${state?.focusedLine ?? ''}`
+          }),
+        { timeout: 10000 },
+      )
+      .not.toBe(firstKey)
+
+    await page.keyboard.press('Escape')
+    await expect
+      .poll(() => page.locator('.reference-zone-widget').isVisible(), { timeout: 10000 })
+      .toBe(false)
+
+    // Reopen and follow the focused reference through the Vim surface's Enter.
+    await expect
+      .poll(() => page.evaluate(() => window.__E2E__!.setActiveEditorCursor(1, 17)))
+      .toBe(true)
+    await page.evaluate(
+      () => void window.__E2E__!.runCommand('editor.action.referenceSearch.trigger'),
+    )
+    await expect
+      .poll(() => page.evaluate(() => window.__E2E__!.isReferencePeekFocused()), {
+        timeout: 15000,
+        intervals: [250, 500, 500, 1000],
+      })
+      .toBe(true)
+    await expect
+      .poll(
+        async () =>
+          (await page.evaluate(() => window.__E2E__!.getReferencePeekState()))?.focusedLine,
+        { timeout: 15000 },
+      )
+      .toEqual(expect.any(Number))
+    const enterTarget = await page.evaluate(() => window.__E2E__!.getReferencePeekState())
+    expect(enterTarget?.focusedUri).toEqual(expect.any(String))
+
+    await page.keyboard.press('Enter')
+    await expect
+      .poll(() => page.locator('.reference-zone-widget').isVisible(), { timeout: 10000 })
+      .toBe(false)
+    await expect
+      .poll(() => page.evaluate(() => window.__E2E__!.getActiveEditorUri()), { timeout: 10000 })
+      .toContain(enterTarget?.focusedUri?.split('/').pop())
+    await expect
+      .poll(() => page.evaluate(() => window.__E2E__!.getActiveEditorCursor()?.lineNumber), {
+        timeout: 10000,
+      })
+      .toBe(enterTarget?.focusedLine)
   })
 })

@@ -93,11 +93,18 @@ export interface MonacoLanguageFeaturesService {
  * collapse controller in `tree`; the same methods do not exist on the outer
  * wrapper.
  */
+export interface MonacoTreeNode {
+  readonly collapsible?: boolean
+  readonly collapsed?: boolean
+}
+
 export interface MonacoTreeInternals {
   getFocus(): unknown[]
   setSelection(items: unknown[], browserEvent?: unknown): void
   focusNext(count?: number, loop?: boolean, browserEvent?: unknown): void
   focusPrevious(count?: number, loop?: boolean, browserEvent?: unknown): void
+  focusFirst?(browserEvent?: unknown): void
+  focusLast?(browserEvent?: unknown): void
   /** Collapse the focused node, or step out to its parent when already collapsed. */
   onLeftArrow?(e: KeyboardEvent): void
   /** Expand the focused node, or step into its first child when already expanded. */
@@ -112,6 +119,10 @@ export interface MonacoListWidget {
   getHTMLElement(): HTMLElement
   /** Present on `AsyncDataTree` (which `ReferencesTree` extends). */
   readonly tree?: MonacoTreeInternals
+  /** `AsyncDataTree` reads a node's collapsible/collapsed state by element. */
+  getNode?(element: unknown): MonacoTreeNode | undefined
+  collapse?(element: unknown, recursive?: boolean): unknown
+  expand?(element: unknown, recursive?: boolean): unknown
 }
 
 export interface MonacoListService {

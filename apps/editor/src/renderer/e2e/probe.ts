@@ -733,12 +733,14 @@ export function installE2EProbeIfEnabled(services: E2EProbeServices): IDisposabl
     getReferencePeekState: async (): Promise<E2EReferencePeekState | undefined> => {
       const monacoNs = MonacoLoader.peek()
       if (!monacoNs) return undefined
-      const focused = (await MonacoLoader.getListService()).lastFocusedList?.getFocus()[0] as
+      const list = (await MonacoLoader.getListService()).lastFocusedList
+      const focused = list?.getFocus()[0] as
         | {
             uri?: { toString(): string }
             range?: { startLineNumber: number }
           }
         | undefined
+      const focusedNode = focused === undefined ? undefined : list?.getNode?.(focused)
       // The preview is monaco's embedded editor inside the peek zone; it is in
       // getEditors() like any other code editor.
       const preview = monacoNs.editor
@@ -750,6 +752,10 @@ export function installE2EProbeIfEnabled(services: E2EProbeServices): IDisposabl
       return {
         ...(focused?.uri !== undefined && { focusedUri: focused.uri.toString() }),
         ...(focused?.range !== undefined && { focusedLine: focused.range.startLineNumber }),
+        ...(focusedNode?.collapsible !== undefined && {
+          focusedCollapsible: focusedNode.collapsible,
+        }),
+        ...(focusedNode?.collapsed !== undefined && { focusedCollapsed: focusedNode.collapsed }),
         ...(previewModel != null && { previewUri: previewModel.uri.toString() }),
         ...(previewPosition != null && { previewLine: previewPosition.lineNumber }),
       }

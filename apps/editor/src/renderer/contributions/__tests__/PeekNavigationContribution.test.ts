@@ -10,11 +10,20 @@ import {
   setKeybindingChordPending,
 } from '@universe-editor/workbench-ui'
 import { PeekNavigationContribution } from '../PeekNavigationContribution.js'
+import type { IVimModeService } from '../../services/vim/vimModeService.js'
 
 const h = vi.hoisted(() => ({
   executeCommand: vi.fn(),
   listService: { lastFocusedList: undefined } as { lastFocusedList: unknown },
+  vim: { enabled: false, lists: true },
 }))
+
+function vimModeService(): IVimModeService {
+  return {
+    getEnabled: () => h.vim.enabled,
+    isSurfaceEnabled: (kind: string) => kind !== 'list' || h.vim.lists,
+  } as unknown as IVimModeService
+}
 
 vi.mock('../../workbench/editor/monaco/MonacoLoader.js', () => ({
   MonacoLoader: {
@@ -96,6 +105,8 @@ beforeEach(() => {
   document.body.append(tree)
   listHost.focus()
   h.listService.lastFocusedList = undefined
+  h.vim.enabled = false
+  h.vim.lists = true
 })
 
 afterEach(() => {
@@ -108,7 +119,7 @@ afterEach(() => {
 
 async function createContribution(list: unknown): Promise<void> {
   h.listService.lastFocusedList = list
-  contribution = new PeekNavigationContribution()
+  contribution = new PeekNavigationContribution(vimModeService())
   await new Promise((resolve) => setTimeout(resolve, 0))
 }
 
@@ -395,5 +406,72 @@ describe('PeekNavigationContribution bare navigation', () => {
     const event = press('Enter', { altKey: true })
     expect(h.executeCommand).toHaveBeenCalledWith('openReference', 'newWindow')
     expect(event.defaultPrevented).toBe(true)
+  })
+
+  it('leaves bare navigation to the Vim list surface when it owns the tree', async () => {
+    const { list } = makeFakeList(focusedTreeHost(), [{ id: 'a' }, { id: 'b' }])
+    await createContribution(list)
+    h.vim.enabled = true
+
+    const event = press('j')
+
+    expect(list.tree.focusNext).not.toHaveBeenCalled()
+    expect(event.defaultPrevented).toBe(false)
+  })
+
+  it('keeps the bare navigation fallback when the lists surface is disabled', async () => {
+    const { list } = makeFakeList(focusedTreeHost(), [{ id: 'a' }, { id: 'b' }])
+    await createContribution(list)
+    h.vim.enabled = true
+    h.vim.lists = false
+
+    const event = press('j')
+
+    expect(list.tree.focusNext).toHaveBeenCalledWith(1, false, event)
+    expect(event.defaultPrevented).toBe(true)
+  })
+
+  it('lets Vim own Enter while the tree is a Vim surface', async () => {
+    document.body.innerHTML = ''
+    const tree = document.createElement('div')
+    tree.className = 'ref-tree'
+    const row = document.createElement('div')
+    row.className = 'monaco-list-row'
+    const leaf = document.createElement('div')
+    leaf.tabIndex = 0
+    row.append(leaf)
+    tree.append(row)
+    document.body.append(tree)
+    leaf.focus()
+
+    const { list } = makeFakeList(tree, [{ id: 'a' }])
+    await createContribution(list)
+    h.vim.enabled = true
+
+    press('Enter')
+
+    expect(h.executeCommand).not.toHaveBeenCalled()
+  })
+
+  it('keeps Alt+Enter available while Vim owns the tree', async () => {
+    document.body.innerHTML = ''
+    const tree = document.createElement('div')
+    tree.className = 'ref-tree'
+    const row = document.createElement('div')
+    row.className = 'monaco-list-row'
+    const leaf = document.createElement('div')
+    leaf.tabIndex = 0
+    row.append(leaf)
+    tree.append(row)
+    document.body.append(tree)
+    leaf.focus()
+
+    const { list } = makeFakeList(tree, [{ id: 'a' }])
+    await createContribution(list)
+    h.vim.enabled = true
+
+    press('Enter', { altKey: true })
+
+    expect(h.executeCommand).toHaveBeenCalledWith('openReference', 'newWindow')
   })
 })

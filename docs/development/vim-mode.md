@@ -195,6 +195,8 @@ useVimSurface({
 
 `scrollViewport` 只移动视口，不移动焦点 / 选中项（`Ctrl+E/Y`）。列表 / 树 / 浮层 / 图谱的适配器各自提供 scroller 与行高；共享实现是 workbench-ui 的 `list/scrollViewport.ts`（`findScrollableElement` 从容器向上找真正滚动的祖先，`scrollViewportByRows` 按行高改 `scrollTop`，只夹下界）。焦点容器包着 `VirtualList` 的宿主（设置页、快捷键编辑器）必须显式传 `getScrollElement`，因为 VirtualList 的 scroller 是**子孙**而不是祖先。菜单没有纵向视口，不映射 `Ctrl+E/Y`。
 
+**Monaco 引用 peek 树**：`PeekNavigationContribution` 为每个工作台文档注册一个 `list` surface（`list:peek-tree`，`focus: 'within'`），`getElement` 动态解析持有焦点的 `.ref-tree`；动作适配在 `contributions/peekTreeVimSurface.ts`。标准列表动作翻译为树操作：计数、`gg/G/Ngg`、`Ctrl+D/U`、`Ctrl+E/Y`、`zc/zo/za`（`zc` 走左箭头语义、`zo` 只展开、`za` 切换）、`Enter/o` 打开引用、`p` 刷新预览、`Esc` 调 `closeReferenceSearch`。每次移动焦点后必须把 focus 镜像到 selection 并带键盘事件，否则预览滞后（与裸键桥接共用这条不变量）。Vim 开启且 lists surface 生效时由 dispatcher 接管，window-capture 桥接让行；Vim 关闭或 lists 关闭时桥接仍处理裸 `hjkl` / `Enter`，`Alt+Enter` 始终由桥接负责（默认列表键位里没有它）。
+
 **`K` 显示行提示**：`vimDefaultKeymap.ts` 的 `list.showHover` 只对 `list` kind 生效，宿主实现 `actions.showHover()`——`Tree` / `useFlatListNavigation` 用 `findRowElement` 找到聚焦行，Git / Perforce 图谱的 `useGraphKeyboardNav` 还额外回调 `onShowHover(row, key)`（Git 用它异步补全提交正文）。行 tooltip 由 `TooltipProvider` 的命令式 controller 打开（`tooltip/keyboardTooltip.ts` 按 `Document` 注册，`showKeyboardTooltipForRow(row)` 取 `row.ownerDocument`）：解析顺序是 `[data-tooltip-primary]` → 行根自身 → 行内第一个有 tooltip 的后代，`data-tooltip` / 暂存的原生 `title` 都认；挂多个徽章的行用 `data-tooltip-primary` 指定主提示。关闭是**任意击键**：总闸在 `ctrlNavigationRegistry.handleKeyDown` 最前面（Vim 会 `stopPropagation`，document 监听收不到），另加 500ms 轮询在目标行卸载或 `aria-selected="false"` 时兜底——宿主行若由虚拟光标选中却不写 `aria-selected`，程序化焦点移动后提示不会自动消失。
 
 **`f` / `F` 链接提示**：`markdownActions.ts` 的两个 Action2 用 `markdownLinkHintsAvailable` 门控（任一 Markdown 阅读容器聚焦即为 true），本身不依赖 Vim；Vim 开启时 `reader` 走「未映射放行」，聊天时间线则必须用 `useVimSurfaceKeymap` 的 **per-surface 键位**把 `f` / `F` 映射到 `list.showLinkHints` / `list.showLinkHintsToSide`——**不能**加进全局 `vimDefaultKeymap` 的 `list` 条目，否则 Explorer / 设置 / 图谱都会变。hints 激活期间宿主 surface 必须 `enabled: false`，把字母让给 document-capture 的标签过滤器；共享实现（hook + 浮层 + 活动容器注册）在 `workbench/markdown/linkHints/`。同一个 hints 管线还接 `Alt+F`（全局 Action2，target 为 `newWindow`，等同 Alt+点击新窗口）；它不经过 Vim 键位，带 Alt 的键由 `handleUnmapped` 放行。
@@ -452,6 +454,7 @@ KeybindingsRegistry.hasBindingAtOrAbove(
 | Agent 输入框（prompt） | `prompt:${sessionId}`（`promptVimSurfaceKey`）；`kind: 'editor'`、默认取 `vim.prompt.defaultMode`（出厂 `normal`），卸载时 forget（重新打开按该默认值开始）；同 session 的两个分屏共享模式记忆 |
 | 终端 | `terminal:${terminalId}`；默认 `insert`，终端在 panel / editor 间移动不重建键 |
 | 列表 / 树 / 图谱 | `list:${viewId}`；无 id 时 `list:auto:<n>` |
+| Monaco 引用 peek 树 | `list:peek-tree`（每文档一个，元素按焦点动态解析） |
 | AI 聊天时间线 | `chat:${sessionId}`（`kind: 'list'`；`f` / `F` 走 per-surface 键位） |
 | Markdown 预览 / 文档中心 / Trigger 报告 / 发行说明 / 扩展详情 README | `reader:auto:<n>` |
 | 菜单 | `menu:auto:<n>`（菜单短暂，通常无需记忆） |

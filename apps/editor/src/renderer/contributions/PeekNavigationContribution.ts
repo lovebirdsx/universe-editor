@@ -52,13 +52,20 @@
 
 import { Disposable, toDisposable, type IWorkbenchContribution } from '@universe-editor/platform'
 import {
-  isEditableElement,
+  getActiveVimSurface,
   isHTMLElementLike,
   isKeybindingChordPending,
+  registerVimSurface,
   type CtrlNavigationDirection,
 } from '@universe-editor/workbench-ui'
+import { IVimModeService } from '../services/vim/vimModeService.js'
 import { MonacoLoader, type MonacoListService } from '../workbench/editor/monaco/MonacoLoader.js'
 import { installPerWorkbenchDocument } from '../services/windows/workbenchDocumentEvents.js'
+import {
+  createPeekTreeVimRegistration,
+  PEEK_TREE_SURFACE_KEY,
+  resolvePeekTree,
+} from './peekTreeVimSurface.js'
 
 const PREVIEW_NAV_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End'])
 
@@ -86,12 +93,20 @@ function bareNavigationDirection(e: KeyboardEvent): CtrlNavigationDirection | un
 }
 
 export class PeekNavigationContribution extends Disposable implements IWorkbenchContribution {
+  private readonly _vimModeService: IVimModeService
   private _executeCommand: (<T = unknown>(id: string, ...args: unknown[]) => Promise<T>) | undefined
   private _listService: MonacoListService | undefined
   private _pendingFocusMirror: { dispose(): void } | undefined
 
-  constructor() {
+  private _vimOwnsPeekTree(doc: Document): boolean {
+    if (!this._vimModeService.getEnabled()) return false
+    if (!this._vimModeService.isSurfaceEnabled('list')) return false
+    return getActiveVimSurface(doc)?.surfaceKey === PEEK_TREE_SURFACE_KEY
+  }
+
+  constructor(@IVimModeService vimModeService: IVimModeService) {
     super()
+    this._vimModeService = vimModeService
     void MonacoLoader.getCommandService().then((svc) => {
       if (!this._store.isDisposed) this._executeCommand = svc.executeCommand.bind(svc)
     })
@@ -113,18 +128,10 @@ export class PeekNavigationContribution extends Disposable implements IWorkbench
       const direction = bareNavigationDirection(e)
       if (direction !== undefined) {
         // The peek can live in an auxiliary window; use that document's focus.
-        const active = doc.activeElement
-        if (!isHTMLElementLike(active) || !active.closest('.ref-tree')) return
-        // A search box or inline editing control inside the tree keeps its keys.
-        if (isEditableElement(active)) return
-        // lastFocusedList is renderer-wide and can still point at another
-        // editor group's tree; only move the tree that owns the focused element.
-        const list = this._listService?.lastFocusedList
-        if (!list || !list.getHTMLElement().contains(active)) return
-        // ReferencesTree extends AsyncDataTree, which wraps the actual
-        // AbstractTree focus/collapse controller; the arrow methods live there.
-        const tree = list.tree
-        if (!tree) return
+        const resolved = resolvePeekTree(doc, this._listService?.lastFocusedList)
+        if (resolved === undefined) return
+        if (this._vimOwnsPeekTree(doc)) return
+        const { list, tree } = resolved
 
         // Window capture runs before the document-capture global dispatcher,
         // which deliberately no longer checks defaultPrevented, and before
@@ -186,6 +193,7 @@ export class PeekNavigationContribution extends Disposable implements IWorkbench
       if (!isHTMLElementLike(active) || !active.closest('.ref-tree')) return
 
       if (e.key === 'Enter') {
+        if (this._vimOwnsPeekTree(doc)) return
         // Multi-file group headers keep the tree's own Enter handling so they
         // still expand/collapse; only leaf references are hijacked to jump.
         const row = active.closest('.monaco-list-row')
@@ -221,8 +229,17 @@ export class PeekNavigationContribution extends Disposable implements IWorkbench
         if (!view) return toDisposable(() => {})
         const handler = (e: KeyboardEvent): void => onKeyDown(doc, e)
         view.addEventListener('keydown', handler, true)
+        const vimSurface = registerVimSurface(
+          createPeekTreeVimRegistration({
+            doc,
+            getListService: () => this._listService,
+            getExecuteCommand: () => this._executeCommand,
+          }),
+          doc,
+        )
         return toDisposable(() => {
           view.removeEventListener('keydown', handler, true)
+          vimSurface.dispose()
         })
       }),
     )
