@@ -143,6 +143,102 @@ describe('MermaidRenderPool', () => {
     expect(pool.acquireIdle(rendered.key)).toBeUndefined()
   })
 
+  it('lets a same-commit takeover lease a suspended artifact before it reaches idle', async () => {
+    const pool = new MermaidRenderPool()
+    const rendered = artifact('same', '<svg id="one"/>')
+    const lease = pool.adopt(rendered)
+
+    lease.suspend()
+    expect(pool._idleCount()).toBe(0)
+
+    const takeover = pool.acquireIdle(rendered.key)
+    expect(takeover?.artifact).toBe(rendered)
+    expect(pool.stats()).toEqual({ hits: 1, renders: 1, idle: 0 })
+
+    await Promise.resolve()
+    expect(pool._idleCount()).toBe(0)
+    takeover?.release()
+    expect(pool.acquireIdle(rendered.key)?.artifact).toBe(rendered)
+  })
+
+  it('returns an unclaimed suspended artifact to idle in a microtask', async () => {
+    const pool = new MermaidRenderPool()
+    const rendered = artifact('a', '<svg/>')
+    pool.adopt(rendered).suspend()
+
+    expect(pool._idleCount()).toBe(0)
+    await Promise.resolve()
+    expect(pool._idleCount()).toBe(1)
+    expect(pool.stats().hits).toBe(0)
+  })
+
+  it('resumes the exact suspended artifact and ignores a repeat suspend', async () => {
+    const pool = new MermaidRenderPool()
+    const rendered = artifact('a', '<svg/>')
+    const lease = pool.adopt(rendered)
+    const hold = lease.suspend()
+
+    lease.release()
+    const resumed = hold.resume()
+    expect(resumed?.artifact).toBe(rendered)
+    expect(pool.acquireIdle(rendered.key)).toBeUndefined()
+    expect(hold.resume()).toBeUndefined()
+
+    resumed?.release()
+    expect(pool.acquireIdle(rendered.key)?.artifact).toBe(rendered)
+    await Promise.resolve()
+  })
+
+  it('does not resume an artifact another mount already took', () => {
+    const pool = new MermaidRenderPool()
+    const rendered = artifact('a', '<svg/>')
+    const hold = pool.adopt(rendered).suspend()
+    const taken = pool.acquireIdle(rendered.key)
+
+    expect(taken?.artifact).toBe(rendered)
+    expect(hold.resume()).toBeUndefined()
+  })
+
+  it('hands multiple suspended artifacts with the same key out separately', () => {
+    const pool = new MermaidRenderPool()
+    const first = artifact('same', '<svg id="one"/>')
+    const second = artifact('same', '<svg id="two"/>')
+    pool.adopt(first).suspend()
+    pool.adopt(second).suspend()
+
+    const a = pool.acquireIdle(first.key)
+    const b = pool.acquireIdle(first.key)
+    expect(a?.artifact).toBe(first)
+    expect(b?.artifact).toBe(second)
+    expect(pool.acquireIdle(first.key)).toBeUndefined()
+  })
+
+  it('drops suspended artifacts on clear', async () => {
+    const pool = new MermaidRenderPool()
+    const rendered = artifact('a', '<svg/>')
+    const hold = pool.adopt(rendered).suspend()
+
+    pool.clear()
+    expect(pool.acquireIdle(rendered.key)).toBeUndefined()
+    expect(hold.resume()).toBeUndefined()
+    await Promise.resolve()
+    expect(pool._idleCount()).toBe(0)
+  })
+
+  it('does not suspend artifacts the pool would not cache', () => {
+    const pool = new MermaidRenderPool({
+      maxIdleBytes: 0,
+      maxIdleEntries: 10,
+      maxArtifactBytes: 10,
+    })
+    const rendered = artifact('a', '<svg/>')
+    const hold = pool.adopt(rendered).suspend()
+
+    expect(pool.acquireIdle(rendered.key)).toBeUndefined()
+    expect(hold.resume()).toBeUndefined()
+    expect(pool._idleCount()).toBe(0)
+  })
+
   it('defaults the idle budget to 64 MiB', () => {
     expect(MERMAID_RENDER_CACHE_DEFAULT_MAX_MB).toBe(64)
     expect(MERMAID_RENDER_POOL_LIMITS.maxIdleBytes).toBe(64 * 1024 * 1024)

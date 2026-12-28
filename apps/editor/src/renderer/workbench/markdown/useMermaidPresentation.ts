@@ -7,7 +7,7 @@
  *  render arrives.
  *--------------------------------------------------------------------------------------------*/
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 import {
   MermaidLoader,
   parseMermaidSubgraphs,
@@ -18,6 +18,7 @@ import {
   mermaidRenderKey,
   type MermaidRenderArtifact,
   type MermaidRenderLease,
+  type MermaidRenderLeaseHold,
   type MermaidRenderPool,
 } from './mermaidRenderCache.js'
 
@@ -66,8 +67,8 @@ export function useMermaidPresentation(
 
   const ownedRef = useRef(new Map<MermaidRenderArtifact, MermaidRenderLease>())
   const displayedRef = useRef<MermaidRenderArtifact | null>(null)
+  const suspendedRef = useRef<Map<MermaidRenderArtifact, MermaidRenderLeaseHold> | null>(null)
   const requestRef = useRef(0)
-  const mountedRef = useRef(false)
 
   const holdLease = useCallback((lease: MermaidRenderLease) => {
     ownedRef.current.set(lease.artifact, lease)
@@ -89,28 +90,32 @@ export function useMermaidPresentation(
     if (previous !== null) releaseOwned(previous)
   }, [artifact, releaseOwned])
 
+  // Deleted fibers run layout cleanups before a replacement mounts in the same
+  // commit, so suspend hands the artifact over synchronously instead of waiting
+  // for passive cleanup; it only reaches the idle pool after this commit.
   useLayoutEffect(() => {
-    mountedRef.current = true
-  }, [])
-
-  useEffect(() => {
-    mountedRef.current = true
     return () => {
-      mountedRef.current = false
-      // StrictMode replays this cleanup without unmounting the DOM; release in
-      // a microtask so a real unmount still returns every owned artifact after
-      // the nodes are gone.
-      queueMicrotask(() => {
-        if (mountedRef.current) return
-        const leases = Array.from(ownedRef.current.values())
-        ownedRef.current.clear()
-        displayedRef.current = null
-        for (const lease of leases) lease.release()
-      })
+      const suspended = new Map<MermaidRenderArtifact, MermaidRenderLeaseHold>()
+      for (const lease of ownedRef.current.values()) {
+        suspended.set(lease.artifact, lease.suspend())
+      }
+      ownedRef.current.clear()
+      displayedRef.current = null
+      suspendedRef.current = suspended
     }
   }, [])
 
   useLayoutEffect(() => {
+    const suspended = suspendedRef.current
+    if (suspended !== null) {
+      suspendedRef.current = null
+      if (!desiredRef.current.streaming) {
+        for (const hold of suspended.values()) {
+          const lease = hold.resume()
+          if (lease !== undefined) holdLease(lease)
+        }
+      }
+    }
     const request = ++requestRef.current
     if (streaming) {
       setFailedKey(null)
@@ -120,7 +125,7 @@ export function useMermaidPresentation(
 
     setFailedKey(null)
     const current = artifactRef.current
-    if (current !== null && current.key === key) return
+    if (current !== null && current.key === key && ownedRef.current.has(current)) return
     // A layout effect may be replayed (StrictMode) before its state update
     // commits; the lease already held for this key is still the right display.
     for (const lease of ownedRef.current.values()) {

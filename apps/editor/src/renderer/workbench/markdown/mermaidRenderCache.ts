@@ -18,9 +18,20 @@ export interface MermaidRenderArtifact {
   readonly subgraphs: readonly MermaidSubgraphInfo[]
 }
 
+export interface MermaidRenderLeaseHold {
+  /** Takes the exact artifact back if no replacement lease claimed it. */
+  resume(): MermaidRenderLease | undefined
+}
+
 export interface MermaidRenderLease {
   readonly artifact: MermaidRenderArtifact
   release(): void
+  /**
+   * Detaches the lease for a same-commit replacement to take over. The artifact
+   * only becomes idle in a microtask, after React has finished the commit that
+   * removed its DOM (or StrictMode replayed the effect).
+   */
+  suspend(): MermaidRenderLeaseHold
 }
 
 export interface MermaidRenderPoolLimits {
@@ -65,8 +76,17 @@ function estimateBytes(artifact: Pick<MermaidRenderArtifact, 'svg' | 'source'>):
   return 2 * (artifact.svg.length + artifact.source.length)
 }
 
+const NOOP_HOLD: MermaidRenderLeaseHold = { resume: () => undefined }
+
+interface PendingArtifact {
+  readonly artifact: MermaidRenderArtifact
+  readonly generation: number
+  active: boolean
+}
+
 export class MermaidRenderPool {
   private readonly _idle = new Map<string, MermaidRenderArtifact>()
+  private readonly _pending = new Map<string, PendingArtifact[]>()
   private _idleBytes = 0
   private _generation = 0
   private _limits: MermaidRenderPoolLimits
@@ -90,14 +110,19 @@ export class MermaidRenderPool {
     this._trimIdle()
   }
 
-  /** Atomically removes and leases the idle artifact for `key`, if one exists. */
+  /** Atomically removes and leases the idle (or just-suspended) artifact for `key`. */
   acquireIdle(key: string): MermaidRenderLease | undefined {
     const artifact = this._idle.get(key)
-    if (artifact === undefined) return undefined
-    this._idle.delete(key)
-    this._idleBytes -= estimateBytes(artifact)
+    if (artifact !== undefined) {
+      this._idle.delete(key)
+      this._idleBytes -= estimateBytes(artifact)
+      this._hits += 1
+      return this._lease(artifact)
+    }
+    const pending = this._takePending(key)
+    if (pending === undefined) return undefined
     this._hits += 1
-    return this._lease(artifact)
+    return this._lease(pending)
   }
 
   /** Leases a freshly rendered artifact that is not in the idle pool yet. */
@@ -113,6 +138,7 @@ export class MermaidRenderPool {
   clear(): void {
     this._generation += 1
     this._idle.clear()
+    this._pending.clear()
     this._idleBytes = 0
     this._hits = 0
     this._renders = 0
@@ -126,30 +152,86 @@ export class MermaidRenderPool {
     return this._idleBytes
   }
 
+  private _canCache(artifact: MermaidRenderArtifact): boolean {
+    const { maxIdleBytes, maxIdleEntries, maxArtifactBytes } = this._limits
+    if (maxIdleBytes <= 0 || maxIdleEntries <= 0) return false
+    const bytes = estimateBytes(artifact)
+    return bytes <= maxArtifactBytes && bytes <= maxIdleBytes
+  }
+
+  private _takePending(key: string): MermaidRenderArtifact | undefined {
+    const queue = this._pending.get(key)
+    if (queue === undefined) return undefined
+    while (queue.length > 0) {
+      const entry = queue.shift()
+      if (entry === undefined) break
+      if (!entry.active || entry.generation !== this._generation) continue
+      entry.active = false
+      if (!this._canCache(entry.artifact)) continue
+      if (queue.length === 0) this._pending.delete(key)
+      return entry.artifact
+    }
+    if (queue.length === 0) this._pending.delete(key)
+    return undefined
+  }
+
+  private _removePending(key: string, entry: PendingArtifact): void {
+    const queue = this._pending.get(key)
+    if (queue === undefined) return
+    const index = queue.indexOf(entry)
+    if (index !== -1) queue.splice(index, 1)
+    if (queue.length === 0) this._pending.delete(key)
+  }
+
   private _lease(artifact: MermaidRenderArtifact): MermaidRenderLease {
     const generation = this._generation
-    let released = false
+    let held = true
     return {
       artifact,
       release: () => {
-        if (released) return
-        released = true
+        if (!held) return
+        held = false
         if (generation !== this._generation) return
         this._returnToIdle(artifact)
+      },
+      suspend: () => {
+        if (!held) return NOOP_HOLD
+        held = false
+        if (generation !== this._generation || !this._canCache(artifact)) return NOOP_HOLD
+        const key = artifact.key
+        const entry: PendingArtifact = { artifact, generation, active: true }
+        const queue = this._pending.get(key)
+        if (queue === undefined) this._pending.set(key, [entry])
+        else queue.push(entry)
+        queueMicrotask(() => {
+          if (!entry.active || entry.generation !== this._generation) return
+          entry.active = false
+          this._removePending(key, entry)
+          this._returnToIdle(artifact)
+        })
+        return {
+          resume: () => {
+            if (!entry.active || entry.generation !== this._generation) return undefined
+            entry.active = false
+            this._removePending(key, entry)
+            return this._lease(artifact)
+          },
+        }
       },
     }
   }
 
   private _returnToIdle(artifact: MermaidRenderArtifact): void {
-    const { maxIdleBytes, maxIdleEntries, maxArtifactBytes } = this._limits
-    if (maxIdleBytes <= 0 || maxIdleEntries <= 0) return
+    if (!this._canCache(artifact)) return
     const bytes = estimateBytes(artifact)
-    if (bytes > maxArtifactBytes || bytes > maxIdleBytes) return
     // One idle copy per diagram is enough. The active copy may still be mounted;
     // the idle one is for whichever mount comes next.
     if (this._idle.has(artifact.key)) return
 
-    while (this._idle.size >= maxIdleEntries || this._idleBytes + bytes > maxIdleBytes) {
+    while (
+      this._idle.size >= this._limits.maxIdleEntries ||
+      this._idleBytes + bytes > this._limits.maxIdleBytes
+    ) {
       const oldest = this._idle.keys().next()
       if (oldest.done) break
       const evicted = this._idle.get(oldest.value)

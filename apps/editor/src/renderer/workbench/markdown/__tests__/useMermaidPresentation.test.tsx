@@ -1,7 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { act, renderHook, waitFor } from '@testing-library/react'
+import { act, render, renderHook, screen, waitFor } from '@testing-library/react'
 import type { MermaidTheme } from '@universe-editor/mermaid-runtime'
-import { useMermaidPresentation } from '../useMermaidPresentation.js'
+import {
+  useMermaidPresentation,
+  type MermaidPresentationOptions,
+} from '../useMermaidPresentation.js'
 import {
   MermaidRenderPool,
   mermaidRenderKey,
@@ -39,6 +42,19 @@ type HookProps = {
   readonly source: string
   readonly theme: MermaidTheme
   readonly streaming: boolean
+}
+
+function Probe({
+  source,
+  options,
+  testId,
+}: {
+  readonly source: string
+  readonly options: MermaidPresentationOptions
+  readonly testId: string
+}) {
+  const { artifact } = useMermaidPresentation(source, 'default', false, options)
+  return <div data-testid={testId}>{artifact?.svg ?? 'pending'}</div>
 }
 
 const cleanups: Array<() => void> = []
@@ -102,6 +118,58 @@ describe('useMermaidPresentation', () => {
     expect(second.result.current.artifact?.svg).toContain('<svg')
     expect(original?.svg).toContain('<svg')
     expect(render).toHaveBeenCalledTimes(rendersBeforeRemount)
+  })
+
+  it('hands the artifact to a block mounted in the same commit as the old one unmounts', () => {
+    const pool = new MermaidRenderPool()
+    const rendered = artifact('graph TD; A-->B', '<svg id="cached"/>')
+    pool.adopt(rendered).release()
+    const renderMock = vi.fn(async () => '<svg id="fresh"/>')
+    const options = { pool, render: renderMock }
+
+    const view = render(
+      <Probe key="first" source={rendered.source} options={options} testId="first" />,
+    )
+    expect(screen.getByTestId('first').textContent).toBe('<svg id="cached"/>')
+    const hitsBefore = pool.stats().hits
+
+    view.rerender(<Probe key="second" source={rendered.source} options={options} testId="second" />)
+
+    expect(screen.getByTestId('second').textContent).toBe('<svg id="cached"/>')
+    expect(pool.stats().hits).toBe(hitsBefore + 1)
+    expect(renderMock).not.toHaveBeenCalled()
+    view.unmount()
+  })
+
+  it('hands distinct artifacts to simultaneous same-source blocks across a same-commit swap', async () => {
+    const pool = new MermaidRenderPool()
+    let seq = 0
+    const renderMock = vi.fn(async () => `<svg id="r${++seq}"/>`)
+    const options = { pool, render: renderMock }
+    const pair = (
+      <div data-testid="pair">
+        <Probe key="a" source="same" options={options} testId="a" />
+        <Probe key="b" source="same" options={options} testId="b" />
+      </div>
+    )
+
+    const view = render(<div key="first">{pair}</div>)
+    await waitFor(() => {
+      expect(screen.getByTestId('a').textContent).not.toBe('pending')
+      expect(screen.getByTestId('b').textContent).not.toBe('pending')
+    })
+    const firstA = screen.getByTestId('a').textContent
+    const firstB = screen.getByTestId('b').textContent
+    expect(firstA).not.toBe(firstB)
+    const calls = renderMock.mock.calls.length
+
+    view.rerender(<div key="second">{pair}</div>)
+
+    expect(screen.getByTestId('a').textContent).not.toBe('pending')
+    expect(screen.getByTestId('b').textContent).not.toBe('pending')
+    expect(screen.getByTestId('a').textContent).not.toBe(screen.getByTestId('b').textContent)
+    expect(renderMock).toHaveBeenCalledTimes(calls)
+    view.unmount()
   })
 
   it('keeps the displayed artifact leased while a replacement renders', async () => {

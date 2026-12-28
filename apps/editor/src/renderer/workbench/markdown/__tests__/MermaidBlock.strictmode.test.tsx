@@ -10,7 +10,7 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { StrictMode } from 'react'
-import { cleanup, render, waitFor } from '@testing-library/react'
+import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import {
   ColorScheme,
   IThemeService,
@@ -79,5 +79,19 @@ describe('MermaidBlock under StrictMode', () => {
     const { findByTestId } = renderBlock('pie\n "A" : 1')
     const diagram = await findByTestId('mermaid-diagram')
     expect(diagram.querySelector('path')).toBeTruthy()
+  })
+
+  it('reuses the cached svg across a StrictMode remount without rendering again', async () => {
+    renderMock.mockResolvedValue('<svg id="ok"><g/></svg>')
+    const first = renderBlock('pie\n "A" : 1')
+    await screen.findByTestId('mermaid-diagram')
+    const calls = renderMock.mock.calls.length
+
+    first.unmount()
+    const second = renderBlock('pie\n "A" : 1')
+
+    await screen.findByTestId('mermaid-diagram')
+    expect(renderMock).toHaveBeenCalledTimes(calls)
+    second.unmount()
   })
 })
