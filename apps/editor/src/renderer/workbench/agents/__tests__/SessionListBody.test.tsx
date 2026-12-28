@@ -476,14 +476,17 @@ describe('SessionListBody — archive / pin', () => {
     })
   })
 
-  it('inline archive/pin buttons dispatch the toggle commands without activating the row', () => {
+  it('row more menu dispatches archive without activating the row; pin stays inline', () => {
     const { history, executeCommand } = harness
     addEntry(history, 'a', 'alpha', 1000)
-    fireEvent.click(screen.getByRole('button', { name: 'Archive session (Del)' }))
+    expect(screen.queryByRole('button', { name: 'Archive session (Del)' })).toBeNull()
+    const row = screen.getByTestId('session-row-a')
+    fireEvent.click(within(row).getByRole('button', { name: 'More actions…' }))
+    fireEvent.click(screen.getByText('Archive Session'))
     expect(executeCommand).toHaveBeenCalledWith('workbench.action.agent.archiveSession', {
       sessionId: 'a',
     })
-    fireEvent.click(screen.getByRole('button', { name: 'Pin session' }))
+    fireEvent.click(within(row).getByRole('button', { name: 'Pin session' }))
     expect(executeCommand).toHaveBeenCalledWith('workbench.action.agent.pinSession', {
       sessionId: 'a',
     })
@@ -492,7 +495,7 @@ describe('SessionListBody — archive / pin', () => {
     expect(executeCommand).toHaveBeenCalledTimes(2)
   })
 
-  it('archived / pinned rows flip the inline button labels', async () => {
+  it('more menu and pin button flip labels for archived / pinned rows', async () => {
     const { history, filterService, executeCommand } = harness
     addEntry(history, 'a', 'alpha', 1000)
     addEntry(history, 'b', 'bravo', 2000)
@@ -503,7 +506,9 @@ describe('SessionListBody — archive / pin', () => {
     await act(async () => {
       filterService.toggleArchived()
     })
-    fireEvent.click(screen.getByRole('button', { name: 'Unarchive session (Shift+Del)' }))
+    const rowA = screen.getByTestId('session-row-a')
+    fireEvent.click(within(rowA).getByRole('button', { name: 'More actions…' }))
+    fireEvent.click(screen.getByText('Unarchive Session'))
     expect(executeCommand).toHaveBeenCalledWith('workbench.action.agent.unarchiveSession', {
       sessionId: 'a',
     })
@@ -725,12 +730,12 @@ describe('SessionListBody — archive / pin', () => {
     expect(document.querySelectorAll('[role="menuitem"][data-active]')).toHaveLength(1)
   })
 
-  it('foreign-worktree rows keep the archive/pin buttons (rename stays hidden)', () => {
+  it('foreign-worktree rows keep the more/pin buttons (rename stays hidden)', () => {
     const { history } = harness
     addEntry(history, 'f', 'foreign', 1000, 'fake', '/other')
     const row = screen.getByTestId('session-row-f')
     expect(row.dataset['foreign']).toBe('true')
-    expect(screen.getByRole('button', { name: 'Archive session (Del)' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'More actions…' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Pin session' })).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Rename session' })).toBeNull()
   })
@@ -1053,7 +1058,7 @@ describe('SessionListBody — optimistic pending rows', () => {
     expect(row.dataset['pending']).toBe('true')
     expect(within(row).getByLabelText('Connecting…')).toBeTruthy()
     // History-only affordances are hidden on the pending row.
-    expect(within(row).queryByRole('button', { name: 'Archive session (Del)' })).toBeNull()
+    expect(within(row).queryByRole('button', { name: 'More actions…' })).toBeNull()
     expect(within(row).queryByRole('button', { name: 'Pin session' })).toBeNull()
     expect(within(row).queryByRole('button', { name: 'Rename session' })).toBeNull()
     expect(within(row).getByRole('button', { name: 'Remove session' })).toBeTruthy()

@@ -219,6 +219,7 @@ interface SideTaskHarness {
   readonly historyRemoveDeleted: ReturnType<typeof vi.fn>
   readonly setHistoryPinned: ReturnType<typeof vi.fn>
   readonly setHistoryArchived: ReturnType<typeof vi.fn>
+  readonly notify: ReturnType<typeof vi.fn>
   readonly auxWindows: FakeAuxiliaryEditorWindowService
   /** The stubbed `IEditorService.activeEditor` — the real service derives it from
    *  the groups, so tests that open a tab must set it by hand. */
@@ -251,6 +252,7 @@ function makeSideTaskHarness(
   const historyRemoveDeleted = vi.fn()
   const setHistoryPinned = vi.fn()
   const setHistoryArchived = vi.fn()
+  const notify = vi.fn()
   const history = {
     _serviceBrand: undefined,
     entries: observableValue<readonly AcpSessionHistoryEntry[]>('t.entries', rows),
@@ -321,6 +323,10 @@ function makeSideTaskHarness(
     onDidChangeWorkspace: Event.None,
   } as unknown as IWorkspaceService)
   services.set(IUriIdentityService, { _serviceBrand: undefined } as unknown as IUriIdentityService)
+  services.set(INotificationService, {
+    _serviceBrand: undefined,
+    notify,
+  } as unknown as INotificationService)
   services.set(
     IAuxiliaryEditorWindowService,
     auxWindows as unknown as IAuxiliaryEditorWindowService,
@@ -350,6 +356,7 @@ function makeSideTaskHarness(
     historyRemoveDeleted,
     setHistoryPinned,
     setHistoryArchived,
+    notify,
     auxWindows,
     activeEditor,
     activeEditorId: () => {
@@ -839,6 +846,21 @@ describe('session flag commands', () => {
       ['durable-1', true],
       ['durable-1', false],
     ])
+    expect(h.notify).toHaveBeenCalledTimes(2)
+    type Notice = {
+      message: string
+      actions?: ReadonlyArray<{ label: string; run: () => void }>
+    }
+    const archiveNotice = h.notify.mock.calls[0]?.[0] as Notice
+    expect(archiveNotice.message).toBe('Archived session "durable-1"')
+    expect(archiveNotice.actions?.[0]?.label).toBe('Undo')
+    archiveNotice.actions?.[0]?.run()
+    expect(h.setHistoryArchived).toHaveBeenLastCalledWith('durable-1', false)
+
+    const unarchiveNotice = h.notify.mock.calls[1]?.[0] as Notice
+    expect(unarchiveNotice.message).toBe('Unarchived session "durable-1"')
+    unarchiveNotice.actions?.[0]?.run()
+    expect(h.setHistoryArchived).toHaveBeenLastCalledWith('durable-1', true)
   })
 })
 

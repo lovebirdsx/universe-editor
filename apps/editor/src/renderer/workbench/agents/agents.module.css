@@ -2097,7 +2097,7 @@
   right: 50px;
 }
 
-.sessionArchive {
+.sessionMore {
   composes: sessionDelete;
   right: 72px;
 }
@@ -2105,25 +2105,25 @@
 .sessionRow:hover .sessionDelete,
 .sessionRow:hover .sessionRename,
 .sessionRow:hover .sessionPin,
-.sessionRow:hover .sessionArchive,
+.sessionRow:hover .sessionMore,
 .sessionRows[data-focused='true'] .sessionRow[aria-selected='true'] .sessionDelete,
 .sessionRows[data-focused='true'] .sessionRow[aria-selected='true'] .sessionRename,
 .sessionRows[data-focused='true'] .sessionRow[aria-selected='true'] .sessionPin,
-.sessionRows[data-focused='true'] .sessionRow[aria-selected='true'] .sessionArchive {
+.sessionRows[data-focused='true'] .sessionRow[aria-selected='true'] .sessionMore {
   visibility: visible;
 }
 
 .sessionRow:hover .sessionDelete,
 .sessionRow:hover .sessionRename,
 .sessionRow:hover .sessionPin,
-.sessionRow:hover .sessionArchive {
+.sessionRow:hover .sessionMore {
   background: var(--vscode-list-hoverBackground, #2a2d2e);
 }
 
 .sessionRows[data-focused='true'] .sessionRow[aria-selected='true'] .sessionDelete,
 .sessionRows[data-focused='true'] .sessionRow[aria-selected='true'] .sessionRename,
 .sessionRows[data-focused='true'] .sessionRow[aria-selected='true'] .sessionPin,
-.sessionRows[data-focused='true'] .sessionRow[aria-selected='true'] .sessionArchive {
+.sessionRows[data-focused='true'] .sessionRow[aria-selected='true'] .sessionMore {
   background: var(--vscode-list-activeSelectionBackground, #094771);
 }
 
@@ -2139,7 +2139,7 @@
   color: var(--vscode-textLink-foreground, #4493f8);
 }
 
-.sessionArchive:hover {
+.sessionMore:hover {
   color: var(--vscode-textLink-foreground, #4493f8);
 }
 

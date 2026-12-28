@@ -38,8 +38,7 @@ import {
   Trash2,
   GitBranch,
   Pencil,
-  Archive,
-  ArchiveRestore,
+  MoreHorizontal,
   Pin,
   PinOff,
   Zap,
@@ -289,7 +288,7 @@ function SessionRow({
   onActivate,
   onRemove,
   onRename,
-  onToggleArchive,
+  onOpenMenu,
   onTogglePin,
   onOpenReport,
   onContextMenu,
@@ -311,7 +310,7 @@ function SessionRow({
   onActivate: () => void
   onRemove: () => void
   onRename: (() => void) | undefined
-  onToggleArchive: () => void
+  onOpenMenu: (anchor: { x: number; y: number }) => void
   onTogglePin: () => void
   /** Opens the trigger-run report; absent for sessions no trigger started. */
   onOpenReport: (() => void) | undefined
@@ -358,9 +357,7 @@ function SessionRow({
   // AI/manual rename, which is exactly when the tooltip is most useful.
   const rowTooltip =
     entry.firstPrompt ?? foreignStat?.firstPrompt ?? foreignStat?.title ?? entry.title
-  const archiveLabel = isArchived
-    ? localize('acp.sessions.unarchive', 'Unarchive session (Shift+Del)')
-    : localize('acp.sessions.archive', 'Archive session (Del)')
+  const moreLabel = localize('acp.sessions.moreActions', 'More actions…')
   const pinLabel = isPinned
     ? localize('acp.sessions.unpin', 'Unpin session')
     : localize('acp.sessions.pin', 'Pin session')
@@ -490,19 +487,16 @@ function SessionRow({
       {!isPending ? (
         <button
           type="button"
-          className={styles['sessionArchive']}
+          className={styles['sessionMore']}
           onClick={(e) => {
             e.stopPropagation()
-            onToggleArchive()
+            const rect = e.currentTarget.getBoundingClientRect()
+            onOpenMenu({ x: rect.left, y: rect.bottom })
           }}
-          aria-label={archiveLabel}
-          data-tooltip={archiveLabel}
+          aria-label={moreLabel}
+          data-tooltip={moreLabel}
         >
-          {isArchived ? (
-            <ArchiveRestore size={13} strokeWidth={1.75} />
-          ) : (
-            <Archive size={13} strokeWidth={1.75} />
-          )}
+          <MoreHorizontal size={13} strokeWidth={1.75} />
         </button>
       ) : null}
       {!isPending ? (
@@ -1137,12 +1131,7 @@ export function SessionListBody({
             const revealUnsupported =
               entry.authority !== undefined &&
               (!isWslAuthority(entry.authority) || host.platform !== 'win32')
-            const openContextMenu = (e: ReactMouseEvent) => {
-              e.preventDefault()
-              e.stopPropagation()
-              // The row is its own container, so there is no Tree to host the
-              // guard against Chromium's keyup supplement — swallow it here.
-              if (isKeyupContextMenuSupplement(e)) return
+            const openRowMenu = (x: number, y: number, keyboard: boolean) => {
               const items: SessionRowMenuItem[] = []
               if (!isPending) {
                 items.push({
@@ -1265,12 +1254,20 @@ export function SessionListBody({
                 run: onRemove,
               })
               setMenu({
-                x: e.clientX,
-                y: e.clientY,
+                x,
+                y,
                 sessionId: entry.id,
                 items,
-                keyboard: isKeyboardContextMenu(e),
+                keyboard,
               })
+            }
+            const openContextMenu = (e: ReactMouseEvent) => {
+              e.preventDefault()
+              e.stopPropagation()
+              // The row is its own container, so there is no Tree to host the
+              // guard against Chromium's keyup supplement — swallow it here.
+              if (isKeyupContextMenuSupplement(e)) return
+              openRowMenu(e.clientX, e.clientY, isKeyboardContextMenu(e))
             }
             return (
               <SessionRow
@@ -1287,7 +1284,7 @@ export function SessionListBody({
                 subPath={subPath}
                 sideTaskCount={sideTaskCounts.get(entry.id) ?? 0}
                 onRename={onRename}
-                onToggleArchive={onToggleArchive}
+                onOpenMenu={(anchor) => openRowMenu(anchor.x, anchor.y, false)}
                 onTogglePin={onTogglePin}
                 onOpenReport={onOpenReport}
                 onContextMenu={openContextMenu}

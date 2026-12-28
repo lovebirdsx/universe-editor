@@ -1343,12 +1343,52 @@ abstract class BaseSessionFlagAction extends Action2 {
     const editor = accessor.get(IEditorService)
     const sessionId = resolveSessionTargetId(arg, editor, sessions)
     if (sessionId === undefined) return
-    this.applyFlag(history, durableSessionId(sessions, sessionId))
+    const durableId = durableSessionId(sessions, sessionId)
+    this.applyFlag(history, durableId)
+    this.notifyFlagged(accessor, history, sessions, sessionId, durableId)
   }
   protected abstract applyFlag(history: IAcpSessionHistoryService, sessionId: string): void
+  protected notifyFlagged(
+    _accessor: ServicesAccessor,
+    _history: IAcpSessionHistoryService,
+    _sessions: IAcpSessionService,
+    _sessionId: string,
+    _durableId: string,
+  ): void {}
 }
 
-export class ArchiveAgentSessionAction extends BaseSessionFlagAction {
+/** Archive/unarchive share the Undo notification; pin/unpin stay silent. */
+abstract class BaseArchiveFlagAction extends BaseSessionFlagAction {
+  protected abstract readonly archived: boolean
+  protected abstract describeNotification(title: string | undefined): string
+
+  protected override applyFlag(history: IAcpSessionHistoryService, sessionId: string): void {
+    history.setHistoryArchived(sessionId, this.archived)
+  }
+
+  protected override notifyFlagged(
+    accessor: ServicesAccessor,
+    history: IAcpSessionHistoryService,
+    sessions: IAcpSessionService,
+    sessionId: string,
+    durableId: string,
+  ): void {
+    const notification = accessor.get(INotificationService)
+    const title = resolveLiveSessionTitle(history, sessions, sessionId)
+    notification.notify({
+      severity: Severity.Info,
+      message: this.describeNotification(title),
+      actions: [
+        {
+          label: localize('agent.archive.undo', 'Undo'),
+          run: () => history.setHistoryArchived(durableId, !this.archived),
+        },
+      ],
+    })
+  }
+}
+
+export class ArchiveAgentSessionAction extends BaseArchiveFlagAction {
   static readonly ID = 'workbench.action.agent.archiveSession'
   constructor() {
     super({
@@ -1368,12 +1408,15 @@ export class ArchiveAgentSessionAction extends BaseSessionFlagAction {
       f1: true,
     })
   }
-  protected override applyFlag(history: IAcpSessionHistoryService, sessionId: string): void {
-    history.setHistoryArchived(sessionId, true)
+  protected override readonly archived = true
+  protected override describeNotification(title: string | undefined): string {
+    return title !== undefined && title.length > 0
+      ? localize('agent.archive.archived', 'Archived session "{title}"', { title })
+      : localize('agent.archive.archivedNoTitle', 'Session archived')
   }
 }
 
-export class UnarchiveAgentSessionAction extends BaseSessionFlagAction {
+export class UnarchiveAgentSessionAction extends BaseArchiveFlagAction {
   static readonly ID = 'workbench.action.agent.unarchiveSession'
   constructor() {
     super({
@@ -1393,8 +1436,11 @@ export class UnarchiveAgentSessionAction extends BaseSessionFlagAction {
       f1: true,
     })
   }
-  protected override applyFlag(history: IAcpSessionHistoryService, sessionId: string): void {
-    history.setHistoryArchived(sessionId, false)
+  protected override readonly archived = false
+  protected override describeNotification(title: string | undefined): string {
+    return title !== undefined && title.length > 0
+      ? localize('agent.archive.unarchived', 'Unarchived session "{title}"', { title })
+      : localize('agent.archive.unarchivedNoTitle', 'Session unarchived')
   }
 }
 
