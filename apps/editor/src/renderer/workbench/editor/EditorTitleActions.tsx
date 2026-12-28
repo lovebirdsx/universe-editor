@@ -14,6 +14,7 @@ import {
   MenuId,
   MenuRegistry,
   combinedDisposable,
+  constObservable,
   isSubmenuEntry,
   localize,
   markAsSingleton,
@@ -23,15 +24,34 @@ import {
 import { ContextMenu } from '@universe-editor/workbench-ui'
 import { MoreHorizontal } from 'lucide-react'
 import { DiffEditorInput } from '../../services/editor/DiffEditorInput.js'
-import { useService } from '../useService.js'
+import { AcpSessionEditorInput } from '../../services/acp/session/acpSessionEditorInput.js'
+import { IAcpSessionService } from '../../services/acp/session/acpSessionService.js'
+import {
+  IAcpSessionHistoryService,
+  type AcpSessionHistoryEntry,
+} from '../../services/acp/session/acpSessionHistory.js'
+import { IAcpAgentRegistry } from '../../services/acp/acpAgentRegistry.js'
+import {
+  resolveAgentDisplayName,
+  resolveSessionEditorAgentId,
+  resolveSessionEditorCwd,
+} from '../../services/acp/session/sessionEditorContext.js'
+import { NewAgentSessionInCurrentEditorAction } from '../../actions/agentSessionActions.js'
+import { sessionDirectoryName } from '../../actions/_agentShared.js'
+import { useEventValue, useObservable, useOptionalService, useService } from '../useService.js'
 import { renderMenuIcon } from '../icons/menuIcon.js'
 import { useContextMenuMemory } from '../contextMenu/useContextMenuMemory.js'
-import { ViewTitleActions } from '../viewContainerHeader/ViewTitleActions.js'
+import { AgentNewSessionIcon } from '../agents/agentIcon.js'
+import {
+  ViewTitleActions,
+  type ViewTitleActionPresentation,
+} from '../viewContainerHeader/ViewTitleActions.js'
 import { useEditorGroupScopedContextKey } from './useEditorGroupScopedContextKey.js'
 import { DiffEditorLayoutPicker } from './DiffEditorLayoutPicker.js'
 import styles from '../viewContainerHeader/ViewTitleActions.module.css'
 
 const NAVIGATION_GROUP = 'navigation'
+const EMPTY_HISTORY = constObservable<readonly AcpSessionHistoryEntry[]>([])
 
 /** True when EditorTitle has at least one visible non-navigation entry for this scope. */
 function useHasOverflow(ctx: IContextKeyService): boolean {
@@ -59,13 +79,55 @@ function useHasOverflow(ctx: IContextKeyService): boolean {
 export function EditorTitleActions({ group }: { group: IEditorGroup }) {
   const ctx = useEditorGroupScopedContextKey(group)
   const commandService = useService(ICommandService)
+  const sessions = useOptionalService(IAcpSessionService)
+  const history = useOptionalService(IAcpSessionHistoryService)
+  const registry = useOptionalService(IAcpAgentRegistry)
   const hasOverflow = useHasOverflow(ctx)
   const btnRef = useRef<HTMLButtonElement>(null)
   const [menu, setMenu] = useState<{ x: number; y: number; keyboard: boolean } | null>(null)
   const memory = useContextMenuMemory()
 
+  const getActive = useCallback(() => group.activeEditor, [group])
+  const active = useEventValue(group.onDidActiveEditorChange, getActive)
+  // Re-render when history hydrates so a restored tab's tooltip picks up its cwd.
+  useObservable(history !== undefined ? history.entries : EMPTY_HISTORY)
+
+  let sessionActionPresentation: ViewTitleActionPresentation | undefined
+  if (
+    active instanceof AcpSessionEditorInput &&
+    sessions !== undefined &&
+    history !== undefined &&
+    registry !== undefined
+  ) {
+    const agentId = resolveSessionEditorAgentId(active, sessions) ?? registry.defaultAgentId()
+    const cwd = resolveSessionEditorCwd(active, sessions, history)
+    const agentName =
+      resolveAgentDisplayName(registry, agentId) ?? localize('acp.agent.generic', 'Agent')
+    const dirName = sessionDirectoryName(cwd)
+    sessionActionPresentation = {
+      icon: <AgentNewSessionIcon agentId={agentId} />,
+      tooltip:
+        dirName !== undefined
+          ? localize(
+              'acp.newSession.inheritWithDir',
+              'New {name} session here (same folder: {dir})',
+              { name: agentName, dir: dirName },
+            )
+          : localize('acp.newSession.inherit', 'New {name} session here (same agent & folder)', {
+              name: agentName,
+            }),
+    }
+  }
+
+  const actionPresentation = useCallback(
+    (action: { command: string }) =>
+      action.command === NewAgentSessionInCurrentEditorAction.ID
+        ? sessionActionPresentation
+        : undefined,
+    [sessionActionPresentation],
+  )
+
   const label = localize('editorTitle.moreActions', 'More Actions…')
-  const active = group.activeEditor
 
   return (
     <>
@@ -77,6 +139,7 @@ export function EditorTitleActions({ group }: { group: IEditorGroup }) {
         contextKeyService={ctx}
         group={NAVIGATION_GROUP}
         actionArg={{ groupId: group.id }}
+        actionPresentation={actionPresentation}
       />
       {hasOverflow && (
         <button

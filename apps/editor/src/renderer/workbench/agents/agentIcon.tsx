@@ -7,7 +7,7 @@
  *  by `activitybar/icon-map.ts` so the platform layer stays icon-library free.
  *--------------------------------------------------------------------------------------------*/
 
-import { Bot } from 'lucide-react'
+import { Bot, Plus } from 'lucide-react'
 import type { JSX } from 'react'
 import { IAcpAgentRegistry, agentIconId } from '../../services/acp/acpAgentRegistry.js'
 import { AGENT_LOGO_PATHS } from '../../services/acp/agentIconData.js'
@@ -104,4 +104,14 @@ export function AgentIcon({ agentId, size, className }: AgentIconByIdProps) {
   }
   const Icon = resolveAgentIcon(agentIconId(agentId, descriptorIcon))
   return <Icon size={size} className={className} />
+}
+
+/** Agent logo with a small plus badge: "new session with this agent". */
+export function AgentNewSessionIcon({ agentId }: { readonly agentId: string | undefined }) {
+  return (
+    <span className={styles['newSessionIcon']} aria-hidden="true">
+      <AgentIcon agentId={agentId} size={12} />
+      <Plus size={8} strokeWidth={2.5} className={styles['newSessionPlus']} aria-hidden="true" />
+    </span>
+  )
 }

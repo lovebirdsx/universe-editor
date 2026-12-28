@@ -29,6 +29,7 @@ import {
   GroupDirection,
   observableValue,
   registerAction2,
+  runWithInvocationModifiers,
   type IDisposable,
   type IQuickPickItem,
 } from '@universe-editor/platform'
@@ -929,6 +930,7 @@ describe('NewAgentSessionInCurrentEditorAction', () => {
     historyGet?: (id: string) => AcpSessionHistoryEntry | undefined
   }) {
     const groups = new EditorGroupsService()
+    const auxWindows = new FakeAuxiliaryEditorWindowService(groups)
     const live = new Map<string, IAcpSession>()
     if (opts.live !== undefined) live.set(opts.live.id, opts.live)
 
@@ -965,6 +967,7 @@ describe('NewAgentSessionInCurrentEditorAction', () => {
       focusSession: vi.fn(),
     } as unknown as IAcpChatWidgetService)
     services.set(IEditorGroupsService, groups)
+    services.set(IAuxiliaryEditorWindowService, auxWindows as never)
     services.set(IDialogService, {
       _serviceBrand: undefined,
       confirm: vi.fn(),
@@ -973,7 +976,7 @@ describe('NewAgentSessionInCurrentEditorAction', () => {
     registerWorkspaceServices(services)
     const inst = new InstantiationService(services)
     services.set(IInstantiationService, inst)
-    return { groups, inst, createSession, defaultAgentId }
+    return { groups, inst, createSession, defaultAgentId, auxWindows }
   }
 
   it('inherits the current session cwd from the live session', async () => {
@@ -1025,6 +1028,43 @@ describe('NewAgentSessionInCurrentEditorAction', () => {
 
     expect(b.createSession).toHaveBeenCalledWith('codex', undefined)
     expect(b.defaultAgentId).not.toHaveBeenCalled()
+  })
+
+  it('opens the inherited session in the right split on Ctrl', async () => {
+    const b = buildCwdCase({ live: fakeSession('old-session', 'codex', 'Old') })
+    b.groups.activeGroup.openEditor(
+      b.inst.createInstance(AcpSessionEditorInput, 'old-session', 'codex', 'Old'),
+    )
+
+    await runWithInvocationModifiers({ ctrlKey: true }, () =>
+      b.inst.invokeFunction((accessor) =>
+        new NewAgentSessionInCurrentEditorAction().run(accessor, { sessionId: 'old-session' }),
+      ),
+    )
+
+    expect(b.groups.groups).toHaveLength(2)
+    const right = b.groups.groups[1]!
+    expect(right.editors).toHaveLength(1)
+    expect((right.activeEditor as AcpSessionEditorInput).sessionId).toBe('new-session')
+  })
+
+  it('opens the inherited session in a new auxiliary window on Alt', async () => {
+    const b = buildCwdCase({ live: fakeSession('old-session', 'codex', 'Old') })
+    b.groups.activeGroup.openEditor(
+      b.inst.createInstance(AcpSessionEditorInput, 'old-session', 'codex', 'Old'),
+    )
+
+    await runWithInvocationModifiers({ altKey: true }, () =>
+      b.inst.invokeFunction((accessor) =>
+        new NewAgentSessionInCurrentEditorAction().run(accessor, { sessionId: 'old-session' }),
+      ),
+    )
+
+    expect(b.auxWindows.openCalls).toHaveLength(1)
+    const opened = b.auxWindows.openCalls[0]!.editor
+    expect(opened).toBeInstanceOf(AcpSessionEditorInput)
+    expect((opened as AcpSessionEditorInput).sessionId).toBe('new-session')
+    expect(b.groups.activeGroup.editors).toHaveLength(1)
   })
 })
 

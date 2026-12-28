@@ -25,7 +25,6 @@ afterEach(() => cleanup())
 
 function makeHarness() {
   const executeCommand = vi.fn(async () => undefined)
-  const createSession = vi.fn(async () => undefined)
   const refreshSessions = vi.fn(async () => undefined)
   const searchOpen = observableValue<boolean>('test.searchOpen', false)
   const toggleSearch = vi.fn(() => searchOpen.set(!searchOpen.get(), undefined, undefined))
@@ -33,13 +32,11 @@ function makeHarness() {
   const services = new ServiceCollection()
   services.set(IAcpSessionService, {
     _serviceBrand: undefined,
-    createSession,
     refreshSessions,
   } as never)
+  // SessionsFilterPopover reads the agent list.
   services.set(IAcpAgentRegistry, {
     _serviceBrand: undefined,
-    defaultAgentId: () => 'claude-code',
-    defaultAgentIdObs: observableValue('test.defaultAgentId', 'claude-code'),
     list: () => [],
   } as never)
   services.set(IAcpSessionFilterService, {
@@ -66,7 +63,7 @@ function makeHarness() {
   } as never)
   services.set(ICommandService, { _serviceBrand: undefined, executeCommand } as never)
 
-  return { services, executeCommand, createSession, refreshSessions, toggleSearch }
+  return { services, executeCommand, refreshSessions, toggleSearch }
 }
 
 function renderToolbar(services = makeHarness().services) {
@@ -78,24 +75,24 @@ function renderToolbar(services = makeHarness().services) {
 }
 
 describe('SessionsViewToolbar', () => {
-  it('renders every inline action plus the overflow trigger', () => {
+  it('renders the remaining inline actions and drops the duplicated creation entries', () => {
     renderToolbar()
     for (const testId of [
       'sessions-open-trigger-manager',
       'acp-session-search',
       'acp-session-filter',
-      'acp-new-session',
-      'acp-new-session-scope',
-      'acp-select-agent',
       'acp-refresh-sessions',
       'acp-sessions-toolbar-overflow',
     ]) {
       expect(screen.getByTestId(testId)).toBeTruthy()
     }
+    for (const removed of ['acp-new-session', 'acp-new-session-scope', 'acp-select-agent']) {
+      expect(screen.queryByTestId(removed)).toBeNull()
+    }
   })
 
   it('keeps actions callable from the inline buttons', () => {
-    const { services, executeCommand, createSession, refreshSessions, toggleSearch } = makeHarness()
+    const { services, executeCommand, refreshSessions, toggleSearch } = makeHarness()
     renderToolbar(services)
 
     fireEvent.click(screen.getByTestId('sessions-open-trigger-manager'))
@@ -104,9 +101,6 @@ describe('SessionsViewToolbar', () => {
     fireEvent.click(screen.getByTestId('acp-session-search'))
     expect(toggleSearch).toHaveBeenCalledTimes(1)
 
-    fireEvent.click(screen.getByTestId('acp-new-session'))
-    expect(createSession).toHaveBeenCalledWith('claude-code')
-
     fireEvent.click(screen.getByTestId('acp-refresh-sessions'))
     expect(refreshSessions).toHaveBeenCalledTimes(1)
 
@@ -114,12 +108,15 @@ describe('SessionsViewToolbar', () => {
     expect(screen.getByTestId('acp-sessions-filter-popover')).toBeTruthy()
   })
 
-  it('opens the overflow menu with every action and runs the picked action', () => {
-    const { services, executeCommand, createSession, refreshSessions, toggleSearch } = makeHarness()
+  it('opens the overflow menu with the remaining actions only and runs the picked action', () => {
+    const { services, executeCommand, refreshSessions, toggleSearch } = makeHarness()
     renderToolbar(services)
 
     fireEvent.click(screen.getByTestId('acp-sessions-toolbar-overflow'))
-    expect(screen.getAllByRole('menuitem')).toHaveLength(7)
+    expect(screen.getAllByRole('menuitem')).toHaveLength(4)
+    expect(screen.queryByRole('menuitem', { name: 'New session' })).toBeNull()
+    expect(screen.queryByRole('menuitem', { name: 'New session in…' })).toBeNull()
+    expect(screen.queryByRole('menuitem', { name: 'Choose agent…' })).toBeNull()
 
     fireEvent.click(screen.getByRole('menuitem', { name: 'Refresh session list' }))
     expect(refreshSessions).toHaveBeenCalledTimes(1)
@@ -127,10 +124,6 @@ describe('SessionsViewToolbar', () => {
     fireEvent.click(screen.getByTestId('acp-sessions-toolbar-overflow'))
     fireEvent.click(screen.getByRole('menuitem', { name: 'Trigger manager' }))
     expect(executeCommand).toHaveBeenCalledWith(OpenTriggerManagerAction.ID)
-
-    fireEvent.click(screen.getByTestId('acp-sessions-toolbar-overflow'))
-    fireEvent.click(screen.getByRole('menuitem', { name: 'New session' }))
-    expect(createSession).toHaveBeenCalledWith('claude-code')
 
     fireEvent.click(screen.getByTestId('acp-sessions-toolbar-overflow'))
     fireEvent.click(screen.getByRole('menuitem', { name: 'Search sessions' }))

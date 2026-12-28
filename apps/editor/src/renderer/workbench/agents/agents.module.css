@@ -2211,6 +2211,12 @@
   align-items: flex-start;
 }
 
+.emptyActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .emptySessionHint {
   align-self: center;
   width: min(100%, 560px);

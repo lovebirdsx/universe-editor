@@ -45,6 +45,7 @@ import {
   Loader2,
 } from 'lucide-react'
 import {
+  Button,
   IconButton,
   Input,
   fuzzyMatchField,
@@ -989,7 +990,30 @@ export function SessionListBody({
 
   if (merged.length === 0) {
     if (hideEmptyState) return null
-    return <p className={styles['empty']}>{localize('acp.sessions.empty', 'No sessions yet.')}</p>
+    return (
+      <div className={styles['emptyChat']} data-testid="acp-sessions-empty">
+        <p>{localize('acp.sessions.empty', 'No sessions yet.')}</p>
+        <div className={styles['emptyActions']}>
+          <Button
+            size="sm"
+            variant="primary"
+            onClick={() => void commandService.executeCommand('workbench.action.agent.newSession')}
+            data-testid="acp-empty-new-session"
+          >
+            {localize('acp.newSession', 'New session')}
+          </Button>
+          <Button
+            size="sm"
+            onClick={() =>
+              void commandService.executeCommand('workbench.action.agent.newSessionWithScope')
+            }
+            data-testid="acp-empty-new-session-scope"
+          >
+            {localize('acp.newSession.withScope', 'New session in…')}
+          </Button>
+        </div>
+      </div>
+    )
   }
 
   return (

@@ -11,7 +11,7 @@
  *  sits right where the user clicked.
  *--------------------------------------------------------------------------------------------*/
 
-import { useState, type MouseEvent as ReactMouseEvent } from 'react'
+import { useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
 import { Loader2 } from 'lucide-react'
 import {
   ICommandService,
@@ -20,18 +20,31 @@ import {
   runWithInvocationModifiers,
 } from '@universe-editor/platform'
 import { useService } from '../useService.js'
-import { useViewTitleActions } from './useViewTitleActions.js'
+import { useViewTitleActions, type ResolvedViewTitleAction } from './useViewTitleActions.js'
 import { resolveIcon } from '../icons/icon-map.js'
 import styles from './ViewTitleActions.module.css'
+
+export interface ViewTitleActionPresentation {
+  icon?: ReactNode
+  tooltip?: string
+}
 
 interface Props {
   menuId: MenuId
   contextKeyService: IContextKeyService
   group?: string
   actionArg?: unknown
+  /** Optional per-action presentation override (dynamic icon / tooltip). */
+  actionPresentation?: (action: ResolvedViewTitleAction) => ViewTitleActionPresentation | undefined
 }
 
-export function ViewTitleActions({ menuId, contextKeyService, group, actionArg }: Props) {
+export function ViewTitleActions({
+  menuId,
+  contextKeyService,
+  group,
+  actionArg,
+  actionPresentation,
+}: Props) {
   const commandService = useService(ICommandService)
   const actions = useViewTitleActions(menuId, contextKeyService, group)
   /** Commands currently in flight, driving each button's disabled + spin state. */
@@ -65,7 +78,9 @@ export function ViewTitleActions({ menuId, contextKeyService, group, actionArg }
         // A busy button keeps its own icon spinning; a command without an icon
         // falls back to a generic spinner so some feedback remains.
         const Glyph = busy ? (Icon ?? Loader2) : Icon
-        const tooltip = a.shortcut ? `${a.label} (${a.shortcut})` : a.label
+        const custom = actionPresentation?.(a)
+        const tooltip = custom?.tooltip ?? (a.shortcut ? `${a.label} (${a.shortcut})` : a.label)
+        const customIcon = custom?.icon !== undefined ? custom.icon : undefined
         return (
           <button
             key={a.command}
@@ -76,7 +91,9 @@ export function ViewTitleActions({ menuId, contextKeyService, group, actionArg }
             aria-label={tooltip}
             data-testid={`view-title-action-${a.command}`}
           >
-            {Glyph ? (
+            {!busy && customIcon !== undefined ? (
+              customIcon
+            ) : Glyph ? (
               <Glyph
                 size={14}
                 strokeWidth={1.75}

@@ -24,6 +24,7 @@ function makeRegistry() {
   return {
     _serviceBrand: undefined,
     defaultAgentIdObs: constObservable('claude-code'),
+    get: () => ({ id: 'claude-code', name: 'Claude Code', icon: 'claude' }),
   }
 }
 
@@ -41,16 +42,30 @@ function renderButtons(commands = { executeCommand: vi.fn() }) {
 }
 
 describe('AgentSessionButtons', () => {
-  it('renders the new-session and choose-agent buttons', () => {
+  it('renders the new-session split button and choose-agent button', () => {
     renderButtons()
     expect(screen.getByTestId('titlebar-new-session')).toBeTruthy()
+    expect(screen.getByTestId('titlebar-new-session-scope')).toBeTruthy()
     expect(screen.getByTestId('titlebar-select-agent')).toBeTruthy()
   })
 
-  it('routes new-session to the newSession command', () => {
+  it('routes new-session to the newSession command and names the default agent', () => {
     const { commands } = renderButtons()
-    fireEvent.click(screen.getByTestId('titlebar-new-session'))
+    const btn = screen.getByTestId('titlebar-new-session')
+    expect(btn.getAttribute('data-tooltip')).toContain('Claude Code')
+    fireEvent.click(btn)
     expect(commands.executeCommand).toHaveBeenCalledWith('workbench.action.agent.newSession')
+  })
+
+  it('opens the scope menu from the chevron and runs newSessionWithScope', () => {
+    const { commands } = renderButtons()
+    fireEvent.click(screen.getByTestId('titlebar-new-session-scope'))
+    const item = screen.getByRole('menuitem', { name: 'New session in…' })
+    expect(screen.getAllByRole('menuitem')).toHaveLength(1)
+    fireEvent.click(item)
+    expect(commands.executeCommand).toHaveBeenCalledWith(
+      'workbench.action.agent.newSessionWithScope',
+    )
   })
 
   it('routes choose-agent to the selectAgent command and names the current agent', () => {

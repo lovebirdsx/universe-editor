@@ -7,28 +7,23 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { useRef, useState, type MouseEvent as ReactMouseEvent } from 'react'
-import { ICommandService, localize, runWithInvocationModifiers } from '@universe-editor/platform'
-import { resolveOpenTarget } from '../../services/editor/openTarget.js'
-import { ChevronDown, Filter, MoreHorizontal, Plus, RefreshCw, Search, Zap } from 'lucide-react'
+import { ICommandService, localize } from '@universe-editor/platform'
+import { Filter, MoreHorizontal, RefreshCw, Search, Zap } from 'lucide-react'
 import { IconButton, ListMenu, type ListMenuEntry } from '@universe-editor/workbench-ui'
 import { OpenTriggerManagerAction } from '../../actions/triggerActions.js'
 import { useObservable, useService } from '../useService.js'
 import { IAcpSessionService } from '../../services/acp/session/acpSessionService.js'
-import { IAcpAgentRegistry, agentIconId } from '../../services/acp/acpAgentRegistry.js'
 import { IAcpSessionFilterService } from '../../services/acp/session/acpSessionFilterService.js'
 import { renderMenuIcon } from '../icons/menuIcon.js'
-import { AgentIcon } from './agentIcon.js'
 import { SessionsFilterPopover } from './SessionsFilterPopover.js'
 import styles from './agents.module.css'
 
 export function SessionsViewToolbar() {
   const service = useService(IAcpSessionService)
-  const registry = useService(IAcpAgentRegistry)
   const commands = useService(ICommandService)
   const filterService = useService(IAcpSessionFilterService)
   const searchOpen = useObservable(filterService.searchOpen)
   const filterDefault = useObservable(filterService.isFilterDefault)
-  const defaultAgentId = useObservable(registry.defaultAgentIdObs)
   const [refreshing, setRefreshing] = useState(false)
   const [filterOpen, setFilterOpen] = useState(false)
   const [more, setMore] = useState<{ x: number; y: number; keyboard: boolean } | null>(null)
@@ -44,12 +39,6 @@ export function SessionsViewToolbar() {
     void commands.executeCommand(OpenTriggerManagerAction.ID)
   }
 
-  const createPlainSession = () => {
-    void service.createSession(registry.defaultAgentId())
-  }
-
-  const newScopeLabel = localize('acp.newSession.withScope', 'New session in…')
-  const selectAgentLabel = localize('acp.selectAgent', 'Choose agent…')
   const moreLabel = localize('acp.sessions.moreActions', 'More actions…')
 
   const moreItems: ListMenuEntry[] = [
@@ -73,31 +62,6 @@ export function SessionsViewToolbar() {
       label: localize('acp.filter.menu', 'Filter sessions'),
       icon: 'filter',
       run: () => setFilterOpen((v) => !v),
-    },
-    {
-      kind: 'item',
-      id: 'new-session',
-      label: localize('acp.newSession', 'New session'),
-      icon: 'add',
-      run: createPlainSession,
-    },
-    {
-      kind: 'item',
-      id: 'new-session-with-scope',
-      label: newScopeLabel,
-      icon: 'chevron-down',
-      run: () => {
-        void commands.executeCommand('workbench.action.agent.newSessionWithScope')
-      },
-    },
-    {
-      kind: 'item',
-      id: 'select-agent',
-      label: selectAgentLabel,
-      icon: agentIconId(defaultAgentId),
-      run: () => {
-        void commands.executeCommand('workbench.action.agent.selectAgent')
-      },
     },
     {
       kind: 'item',
@@ -147,45 +111,6 @@ export function SessionsViewToolbar() {
         data-testid="acp-session-filter"
       >
         <Filter size={14} strokeWidth={1.75} />
-      </IconButton>
-      <IconButton
-        label={localize('acp.newSession', 'New session')}
-        command="workbench.action.agent.newSession"
-        onClick={(e) => {
-          // Plain click keeps the session in this view; Ctrl/Alt open its tab
-          // to the side / in a new window via the command.
-          if (resolveOpenTarget(e) === 'default') {
-            createPlainSession()
-            return
-          }
-          void runWithInvocationModifiers(e, () =>
-            commands.executeCommand('workbench.action.agent.newSession'),
-          )
-        }}
-        data-testid="acp-new-session"
-      >
-        <Plus size={14} strokeWidth={1.75} />
-      </IconButton>
-      <IconButton
-        label={newScopeLabel}
-        command="workbench.action.agent.newSessionWithScope"
-        onClick={() => void commands.executeCommand('workbench.action.agent.newSessionWithScope')}
-        className={styles['sessionsToolbarTier1']}
-        data-testid="acp-new-session-scope"
-      >
-        <ChevronDown size={14} strokeWidth={1.75} />
-      </IconButton>
-      <IconButton
-        label={selectAgentLabel}
-        command="workbench.action.agent.selectAgent"
-        data-tooltip={localize('acp.selectAgent.titled', 'Choose agent… (current: {name})', {
-          name: defaultAgentId,
-        })}
-        onClick={() => void commands.executeCommand('workbench.action.agent.selectAgent')}
-        className={styles['sessionsToolbarTier3']}
-        data-testid="acp-select-agent"
-      >
-        <AgentIcon agentId={defaultAgentId} size={14} />
       </IconButton>
       <IconButton
         label={localize('acp.refreshSessions', 'Refresh session list')}

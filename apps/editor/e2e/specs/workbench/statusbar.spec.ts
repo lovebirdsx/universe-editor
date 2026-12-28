@@ -37,6 +37,23 @@ test.describe('@p1 agent session buttons', () => {
       .toBe(1)
   })
 
+  test('the new-session chevron opens the scope picker without creating a session', async ({
+    page,
+    workbench,
+  }) => {
+    await workbench.waitForRestored()
+    await expect(page.getByTestId('titlebar-new-session-scope')).toBeVisible()
+    expect(await page.evaluate(() => window.__E2E__!.getAcpSessionCount())).toBe(0)
+
+    await page.getByTestId('titlebar-new-session-scope').click()
+    await page.getByRole('menuitem', { name: 'New session in…' }).click()
+    await workbench.quickInput.waitForVisible()
+
+    await page.keyboard.press('Escape')
+    await workbench.quickInput.waitForHidden()
+    expect(await page.evaluate(() => window.__E2E__!.getAcpSessionCount())).toBe(0)
+  })
+
   test('choose-agent only switches the default without creating a session', async ({
     page,
     workbench,

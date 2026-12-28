@@ -123,7 +123,7 @@ export const EN_US_MESSAGES: MessageMap = {
   'action.newFile.title': 'New File…',
   'action.newFolder.title': 'New Folder…',
   'action.newUntitledFile.title': 'New File',
-  'action.agent.newSessionInCurrentEditor': 'New Agent Session in Current Editor',
+  'action.agent.newSessionInCurrentEditor': 'New Agent Session (Current Agent & Folder)',
   'action.nextEditor.title': 'Open Next Editor',
   'action.nextViewContainer.title': 'Open Next View Container',
   'action.openContainingFolder.title': 'Open Containing Folder',

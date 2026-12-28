@@ -386,6 +386,23 @@ function focusedRowIds(): string[] {
   )
 }
 
+describe('SessionListBody — empty state creation actions', () => {
+  it('offers new-session shortcuts when there are no sessions', async () => {
+    const harness = await makeHarness()
+    try {
+      expect(screen.getByText('No sessions yet.')).toBeTruthy()
+      fireEvent.click(screen.getByTestId('acp-empty-new-session'))
+      expect(harness.executeCommand).toHaveBeenCalledWith('workbench.action.agent.newSession')
+      fireEvent.click(screen.getByTestId('acp-empty-new-session-scope'))
+      expect(harness.executeCommand).toHaveBeenCalledWith(
+        'workbench.action.agent.newSessionWithScope',
+      )
+    } finally {
+      harness.dispose()
+    }
+  })
+})
+
 describe('SessionListBody — archive / pin', () => {
   let harness: Harness
   beforeEach(async () => {

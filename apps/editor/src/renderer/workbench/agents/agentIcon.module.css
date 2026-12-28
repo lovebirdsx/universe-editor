@@ -9,3 +9,20 @@
 .bot {
   color: var(--vscode-workbench-accent, #0070e0);
 }
+
+.newSessionIcon {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+}
+
+.newSessionPlus {
+  position: absolute;
+  right: -3px;
+  bottom: -3px;
+  color: currentColor;
+  pointer-events: none;
+}

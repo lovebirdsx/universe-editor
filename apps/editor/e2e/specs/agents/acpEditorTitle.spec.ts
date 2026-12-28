@@ -59,6 +59,12 @@ test.describe('@p1 agents — editor title nav icons', () => {
     for (const cmd of NAV_COMMANDS_IN_ORDER) {
       await expect(page.locator(`[data-testid="view-title-action-${cmd}"]`)).toBeVisible()
     }
+    // 第一处新建会话按钮的 tooltip（在动态展示覆盖里）写明继承当前 Agent 的名称。
+    await expect(
+      page.locator(
+        '[data-testid="view-title-action-workbench.action.agent.newSessionInCurrentEditor"]',
+      ),
+    ).toHaveAttribute('data-tooltip', /Echo Agent/)
     for (const cmd of OVERFLOW_COMMANDS) {
       await expect(page.locator(`[data-testid="view-title-action-${cmd}"]`)).toHaveCount(0)
     }

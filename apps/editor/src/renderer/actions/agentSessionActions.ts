@@ -63,6 +63,10 @@ import {
   planSessionRemoval,
 } from '../services/acp/session/sessionRemoval.js'
 import { AcpSessionEditorInput } from '../services/acp/session/acpSessionEditorInput.js'
+import {
+  resolveSessionEditorAgentId,
+  resolveSessionEditorCwd,
+} from '../services/acp/session/sessionEditorContext.js'
 import { AcpPromptReplaceInbox } from '../services/acp/session/acpPromptReplaceInbox.js'
 import { IAcpMessageAttachmentStore } from '../services/acp/session/acpMessageAttachmentStore.js'
 import { IAcpSessionAutoRenameService } from '../services/acp/session/acpSessionAutoRenameService.js'
@@ -139,7 +143,7 @@ export class NewAgentSessionInCurrentEditorAction extends Action2 {
       id: NewAgentSessionInCurrentEditorAction.ID,
       title: localize2(
         'action.agent.newSessionInCurrentEditor',
-        'New Agent Session in Current Editor',
+        'New Agent Session (Current Agent & Folder)',
       ),
       category: CATEGORY,
       icon: 'add',
@@ -169,6 +173,8 @@ export class NewAgentSessionInCurrentEditorAction extends Action2 {
     const groups = accessor.get(IEditorGroupsService)
     const history = accessor.get(IAcpSessionHistoryService)
     const inst = accessor.get(IInstantiationService)
+    const open = createdSessionOpenServicesFrom(accessor)
+    const target = invocationOpenTarget()
 
     const group = resolveEditorGroup(arg, groups)
     if (!group) return
@@ -177,6 +183,13 @@ export class NewAgentSessionInCurrentEditorAction extends Action2 {
     const cwd = resolveSessionEditorCwd(current, sessions, history)
 
     const session = await sessions.createSession(agentId, cwd !== undefined ? { cwd } : undefined)
+    if (target === 'side') {
+      openSessionInRightSplit(open.groups, open.inst, session, group)
+      return
+    }
+    if (target === 'newWindow') {
+      if (await openSessionInNewWindow(open.groups, open.inst, open.auxWindows, session)) return
+    }
     const nextInput = inst.createInstance(
       AcpSessionEditorInput,
       session.id,
@@ -1650,34 +1663,6 @@ function resolveTargetSessionEditor(
   )
 }
 
-function resolveSessionEditorAgentId(
-  editor: IEditorGroup['activeEditor'],
-  sessions: IAcpSessionService,
-): string | undefined {
-  if (editor instanceof AcpSessionEditorInput) {
-    return editor.agentId ?? sessions.getById(editor.sessionId)?.agentId
-  }
-  return sessions.activeSession.get()?.agentId
-}
-
-/** Live session cwd first, history row (keyed by the durable agent id) as the
- *  fallback for a restored tab that is not live yet. Deliberately no
- *  activeSession fallback for non-session editors — unlike agentId, a plain
- *  file tab has no session cwd to inherit, so the new session keeps the
- *  workspace root. */
-function resolveSessionEditorCwd(
-  editor: IEditorGroup['activeEditor'],
-  sessions: IAcpSessionService,
-  history: IAcpSessionHistoryService,
-): string | undefined {
-  if (editor instanceof AcpSessionEditorInput) {
-    const live = sessions.getById(editor.sessionId)
-    const historyId = live?.sessionIdOnAgent.get() ?? editor.sessionId
-    return live?.cwd ?? history.get(historyId)?.cwd
-  }
-  return undefined
-}
-
 function openSessionEditorInGroup(
   group: IEditorGroup,
   input: AcpSessionEditorInput,
@@ -1720,8 +1705,8 @@ function openSessionInSplit(
   inst: IInstantiationService,
   session: { id: string; agentId: string | undefined },
   direction: GroupDirection,
+  source: IEditorGroup = groups.activeGroup,
 ): IEditorGroup {
-  const source = groups.activeGroup
   let target = groups.findGroup({ direction }, source) ?? source
   if (target === source) target = groups.addGroup(source, direction)
   groups.activateGroup(target)
@@ -1758,8 +1743,9 @@ export function openSessionInRightSplit(
   groups: IEditorGroupsService,
   inst: IInstantiationService,
   session: { id: string; agentId: string | undefined },
+  source?: IEditorGroup,
 ): void {
-  openSessionInSplit(groups, inst, session, GroupDirection.Right)
+  openSessionInSplit(groups, inst, session, GroupDirection.Right, source)
 }
 
 /**
