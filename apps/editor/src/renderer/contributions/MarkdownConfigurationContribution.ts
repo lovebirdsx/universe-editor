@@ -1,21 +1,31 @@
 /*---------------------------------------------------------------------------------------------
  *  Copyright (c) Universe Editor Authors. All rights reserved.
  *  Registers the markdown.* settings: the preview's YAML frontmatter toggle,
- *  typography, LaTeX math rendering, and the inline Mermaid diagram height cap.
+ *  typography, LaTeX math rendering, the inline Mermaid diagram height cap, and
+ *  the Mermaid render cache budget.
  *--------------------------------------------------------------------------------------------*/
 
 import {
   ConfigurationRegistry,
   Disposable,
+  IConfigurationService,
   IWorkbenchContribution,
   localize,
 } from '@universe-editor/platform'
+import {
+  MERMAID_RENDER_CACHE_DEFAULT_MAX_MB,
+  MERMAID_RENDER_CACHE_MAX_MAX_MB,
+  MermaidRenderCache,
+  resolveMermaidRenderCacheMaxSizeBytes,
+} from '../workbench/markdown/mermaidRenderCache.js'
+
+export const MERMAID_CACHE_MAX_SIZE_SETTING = 'markdown.mermaid.cacheMaxSizeMB'
 
 export class MarkdownConfigurationContribution
   extends Disposable
   implements IWorkbenchContribution
 {
-  constructor() {
+  constructor(@IConfigurationService private readonly _configuration: IConfigurationService) {
     super()
     this._register(
       ConfigurationRegistry.registerConfiguration({
@@ -55,6 +65,16 @@ export class MarkdownConfigurationContribution
               'Maximum height of an inline Mermaid diagram (e.g. "400px", "40vh"). Leave empty for no limit. Applies to the markdown preview and AI chat; the expanded full-screen view is unaffected.',
             ),
           },
+          [MERMAID_CACHE_MAX_SIZE_SETTING]: {
+            type: 'number',
+            default: MERMAID_RENDER_CACHE_DEFAULT_MAX_MB,
+            minimum: 0,
+            maximum: MERMAID_RENDER_CACHE_MAX_MAX_MB,
+            description: localize(
+              'settings.markdown.mermaid.cacheMaxSizeMB',
+              'Maximum memory (in MB) for cached rendered Mermaid diagrams so switching tabs or scrolling back reuses them without re-rendering. Set to 0 to disable the cache.',
+            ),
+          },
           'markdown.preview.fontFamily': {
             type: 'string',
             default: '',
@@ -86,5 +106,18 @@ export class MarkdownConfigurationContribution
         },
       }),
     )
+    this._applyMermaidRenderCacheMaxSize()
+    this._register(
+      this._configuration.onDidChangeConfiguration((e) => {
+        if (e.affectsConfiguration(MERMAID_CACHE_MAX_SIZE_SETTING)) {
+          this._applyMermaidRenderCacheMaxSize()
+        }
+      }),
+    )
+  }
+
+  private _applyMermaidRenderCacheMaxSize(): void {
+    const raw = this._configuration.get<unknown>(MERMAID_CACHE_MAX_SIZE_SETTING)
+    MermaidRenderCache.setMaxIdleBytes(resolveMermaidRenderCacheMaxSizeBytes(raw))
   }
 }

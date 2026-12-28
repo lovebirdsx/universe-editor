@@ -36,10 +36,19 @@ export interface MermaidRenderCacheStats {
 }
 
 const MIB = 1024 * 1024
+export const MERMAID_RENDER_CACHE_DEFAULT_MAX_MB = 64
+export const MERMAID_RENDER_CACHE_MAX_MAX_MB = 1024
 export const MERMAID_RENDER_POOL_LIMITS: MermaidRenderPoolLimits = {
-  maxIdleBytes: 16 * MIB,
+  maxIdleBytes: MERMAID_RENDER_CACHE_DEFAULT_MAX_MB * MIB,
   maxIdleEntries: 128,
   maxArtifactBytes: 1 * MIB,
+}
+
+export function resolveMermaidRenderCacheMaxSizeBytes(raw: unknown): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0) {
+    return MERMAID_RENDER_CACHE_DEFAULT_MAX_MB * MIB
+  }
+  return Math.floor(Math.min(raw, MERMAID_RENDER_CACHE_MAX_MAX_MB) * MIB)
 }
 
 // Bump when the prepared source or Mermaid render options change in a way that
@@ -60,10 +69,26 @@ export class MermaidRenderPool {
   private readonly _idle = new Map<string, MermaidRenderArtifact>()
   private _idleBytes = 0
   private _generation = 0
+  private _limits: MermaidRenderPoolLimits
   private _hits = 0
   private _renders = 0
 
-  constructor(private readonly _limits: MermaidRenderPoolLimits = MERMAID_RENDER_POOL_LIMITS) {}
+  constructor(limits: MermaidRenderPoolLimits = MERMAID_RENDER_POOL_LIMITS) {
+    this._limits = limits
+  }
+
+  limits(): MermaidRenderPoolLimits {
+    return { ...this._limits }
+  }
+
+  setMaxIdleBytes(maxIdleBytes: number): void {
+    if (!Number.isFinite(maxIdleBytes) || maxIdleBytes < 0) {
+      maxIdleBytes = MERMAID_RENDER_POOL_LIMITS.maxIdleBytes
+    }
+    if (maxIdleBytes === this._limits.maxIdleBytes) return
+    this._limits = { ...this._limits, maxIdleBytes }
+    this._trimIdle()
+  }
 
   /** Atomically removes and leases the idle artifact for `key`, if one exists. */
   acquireIdle(key: string): MermaidRenderLease | undefined {
@@ -116,16 +141,15 @@ export class MermaidRenderPool {
   }
 
   private _returnToIdle(artifact: MermaidRenderArtifact): void {
+    const { maxIdleBytes, maxIdleEntries, maxArtifactBytes } = this._limits
+    if (maxIdleBytes <= 0 || maxIdleEntries <= 0) return
     const bytes = estimateBytes(artifact)
-    if (bytes > this._limits.maxArtifactBytes || bytes > this._limits.maxIdleBytes) return
+    if (bytes > maxArtifactBytes || bytes > maxIdleBytes) return
     // One idle copy per diagram is enough. The active copy may still be mounted;
     // the idle one is for whichever mount comes next.
     if (this._idle.has(artifact.key)) return
 
-    while (
-      this._idle.size >= this._limits.maxIdleEntries ||
-      this._idleBytes + bytes > this._limits.maxIdleBytes
-    ) {
+    while (this._idle.size >= maxIdleEntries || this._idleBytes + bytes > maxIdleBytes) {
       const oldest = this._idle.keys().next()
       if (oldest.done) break
       const evicted = this._idle.get(oldest.value)
@@ -134,6 +158,29 @@ export class MermaidRenderPool {
     }
     this._idle.set(artifact.key, artifact)
     this._idleBytes += bytes
+  }
+
+  private _trimIdle(): void {
+    const { maxIdleBytes, maxIdleEntries, maxArtifactBytes } = this._limits
+    if (maxIdleBytes <= 0 || maxIdleEntries <= 0) {
+      this._idle.clear()
+      this._idleBytes = 0
+      return
+    }
+    for (const [key, artifact] of this._idle) {
+      const bytes = estimateBytes(artifact)
+      if (bytes > maxArtifactBytes || bytes > maxIdleBytes) {
+        this._idle.delete(key)
+        this._idleBytes -= bytes
+      }
+    }
+    while (this._idle.size > maxIdleEntries || this._idleBytes > maxIdleBytes) {
+      const oldest = this._idle.keys().next()
+      if (oldest.done) break
+      const evicted = this._idle.get(oldest.value)
+      this._idle.delete(oldest.value)
+      if (evicted !== undefined) this._idleBytes -= estimateBytes(evicted)
+    }
   }
 }
 

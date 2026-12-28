@@ -1723,6 +1723,8 @@ export const ZH_CN_MESSAGES: MessageMap = {
     '在 markdown 预览中渲染 LaTeX 数学公式（`$…$`、`$$…$$` 和 ```math 代码块）。',
   'settings.markdown.math.macros':
     '对所有公式生效的自定义 KaTeX 宏，键为宏名（如 \\RR），值为宏定义（如 \\mathbb{R}）。',
+  'settings.markdown.mermaid.cacheMaxSizeMB':
+    '已渲染 Mermaid 图表的缓存上限（单位 MB），用于在切换标签或滚动回来时复用渲染结果而无需重新渲染。设为 0 可关闭缓存。',
   'settings.markdown.mermaid.maxHeight':
     '内联 Mermaid 图表的最大高度（如 "400px"、"40vh"）。留空表示不限制。作用于 Markdown 预览与 AI 聊天；展开的全屏视图不受影响。',
   'settings.markdown.preview.fontFamily':

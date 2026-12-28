@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import type { MermaidSubgraphInfo } from '@universe-editor/mermaid-runtime'
 import {
+  MERMAID_RENDER_CACHE_DEFAULT_MAX_MB,
+  MERMAID_RENDER_POOL_LIMITS,
   MermaidRenderPool,
   mermaidRenderKey,
+  resolveMermaidRenderCacheMaxSizeBytes,
   type MermaidRenderArtifact,
 } from '../mermaidRenderCache.js'
 
@@ -138,5 +141,117 @@ describe('MermaidRenderPool', () => {
     reacquired?.release()
     expect(pool.stats()).toEqual({ hits: 0, renders: 0, idle: 0 })
     expect(pool.acquireIdle(rendered.key)).toBeUndefined()
+  })
+
+  it('defaults the idle budget to 64 MiB', () => {
+    expect(MERMAID_RENDER_CACHE_DEFAULT_MAX_MB).toBe(64)
+    expect(MERMAID_RENDER_POOL_LIMITS.maxIdleBytes).toBe(64 * 1024 * 1024)
+    expect(new MermaidRenderPool().limits().maxIdleBytes).toBe(64 * 1024 * 1024)
+  })
+
+  it('shrinks the idle pool FIFO when the byte budget is lowered', () => {
+    const pool = new MermaidRenderPool({
+      maxIdleBytes: 1000,
+      maxIdleEntries: 10,
+      maxArtifactBytes: 1000,
+    })
+    const a = artifact('a', '<svg/>')
+    const b = artifact('b', '<svg/>')
+    const c = artifact('c', '<svg/>')
+
+    pool.adopt(a).release()
+    pool.adopt(b).release()
+    pool.adopt(c).release()
+    pool.setMaxIdleBytes(28)
+
+    expect(pool._idleCount()).toBe(2)
+    expect(pool._idleBytesForTests()).toBe(28)
+    expect(pool.acquireIdle(a.key)).toBeUndefined()
+    expect(pool.acquireIdle(b.key)?.artifact).toBe(b)
+    expect(pool.acquireIdle(c.key)?.artifact).toBe(c)
+  })
+
+  it('drops idle artifacts larger than the new budget', () => {
+    const pool = new MermaidRenderPool({
+      maxIdleBytes: 1000,
+      maxIdleEntries: 10,
+      maxArtifactBytes: 1000,
+    })
+    const small = artifact('a', '<svg/>')
+    const large = artifact('large', '<svg>12345</svg>')
+
+    pool.adopt(small).release()
+    pool.adopt(large).release()
+    pool.setMaxIdleBytes(30)
+
+    expect(pool._idleCount()).toBe(1)
+    expect(pool.acquireIdle(large.key)).toBeUndefined()
+    expect(pool.acquireIdle(small.key)?.artifact).toBe(small)
+
+    pool.adopt(large).release()
+    expect(pool._idleCount()).toBe(0)
+  })
+
+  it('treats a zero budget as disabled, including zero-byte artifacts', () => {
+    const pool = new MermaidRenderPool()
+    const rendered = artifact('a', '<svg/>')
+    const empty = artifact('', '')
+
+    pool.adopt(rendered).release()
+    pool.setMaxIdleBytes(0)
+    expect(pool._idleCount()).toBe(0)
+    expect(pool._idleBytesForTests()).toBe(0)
+
+    pool.adopt(rendered).release()
+    pool.adopt(empty).release()
+    expect(pool._idleCount()).toBe(0)
+  })
+
+  it('keeps stats and live leases intact when the budget shrinks, and does not restore evicted artifacts when it grows', () => {
+    const pool = new MermaidRenderPool({
+      maxIdleBytes: 1000,
+      maxIdleEntries: 10,
+      maxArtifactBytes: 1000,
+    })
+    const a = artifact('a', '<svg/>')
+    const b = artifact('b', '<svg/>')
+    const lease = pool.adopt(a)
+
+    pool.setMaxIdleBytes(0)
+    lease.release()
+    expect(pool._idleCount()).toBe(0)
+    expect(pool.stats()).toEqual({ hits: 0, renders: 1, idle: 0 })
+
+    pool.adopt(b).release()
+    pool.setMaxIdleBytes(1)
+    expect(pool.stats()).toEqual({ hits: 0, renders: 2, idle: 0 })
+
+    pool.setMaxIdleBytes(1000)
+    expect(pool.acquireIdle(b.key)).toBeUndefined()
+    pool.adopt(b).release()
+    expect(pool.acquireIdle(b.key)?.artifact).toBe(b)
+  })
+})
+
+describe('resolveMermaidRenderCacheMaxSizeBytes', () => {
+  const DEFAULT_BYTES = MERMAID_RENDER_CACHE_DEFAULT_MAX_MB * 1024 * 1024
+
+  it('accepts finite non-negative MB values, including zero', () => {
+    expect(resolveMermaidRenderCacheMaxSizeBytes(0)).toBe(0)
+    expect(resolveMermaidRenderCacheMaxSizeBytes(8)).toBe(8 * 1024 * 1024)
+    expect(resolveMermaidRenderCacheMaxSizeBytes(0.5)).toBe(512 * 1024)
+  })
+
+  it('clamps to the maximum cache size', () => {
+    expect(resolveMermaidRenderCacheMaxSizeBytes(999999)).toBe(1024 * 1024 * 1024)
+  })
+
+  it('falls back to the default for invalid values', () => {
+    expect(resolveMermaidRenderCacheMaxSizeBytes(undefined)).toBe(DEFAULT_BYTES)
+    expect(resolveMermaidRenderCacheMaxSizeBytes(null)).toBe(DEFAULT_BYTES)
+    expect(resolveMermaidRenderCacheMaxSizeBytes('8')).toBe(DEFAULT_BYTES)
+    expect(resolveMermaidRenderCacheMaxSizeBytes(Number.NaN)).toBe(DEFAULT_BYTES)
+    expect(resolveMermaidRenderCacheMaxSizeBytes(Number.POSITIVE_INFINITY)).toBe(DEFAULT_BYTES)
+    expect(resolveMermaidRenderCacheMaxSizeBytes(-1)).toBe(DEFAULT_BYTES)
   })
 })
