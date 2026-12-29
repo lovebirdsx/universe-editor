@@ -94,6 +94,7 @@ export class QuickAccessController extends Disposable implements IQuickAccessCon
         picker.items = []
         picker.busy = false
         picker.filterExternally = false
+        picker.itemNavigation = false
         picker.filterMode = 'fuzzy'
         picker.matchOnDescription = false
         picker.matchOnDetail = false

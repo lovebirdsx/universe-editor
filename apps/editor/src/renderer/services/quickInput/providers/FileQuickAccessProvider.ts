@@ -782,6 +782,7 @@ export class FileQuickAccessProvider implements IQuickAccessProvider {
   ): void {
     const { disposables, token } = options
     picker.filterExternally = true
+    picker.itemNavigation = true
     picker.placeholder = localize('quickInput.goToFile.placeholder', 'Go to File…')
 
     const focus = focusScopeForMention(this._focus)

@@ -611,8 +611,9 @@ export function QuickPickPanel({
     focusedIdxRef.current = value
     setFocusedIdxState(value)
   }, [])
-  const [navigating, setNavigatingState] = useState(false)
-  const navigatingRef = useRef(false)
+  const initialNavigating = navigation?.initialNavigating === true
+  const [navigating, setNavigatingState] = useState(initialNavigating)
+  const navigatingRef = useRef(initialNavigating)
   // Quick navigate opens locked: the modifier is still held, so the field is read-only
   // until Enter hands it over. Tracked by identity rather than a boolean because a new
   // `pick()` mints a fresh `quickNavigate` object: should a host ever swap one picker
@@ -1392,7 +1393,12 @@ export function QuickPickPanel({
     }
   }
 
-  const navigationEnabled = navigation !== undefined
+  // Externally-filtered pickers are path-input dialogs (SimpleFileDialog) unless
+  // the host explicitly opts into row navigation. Never publish a navigation
+  // handle that would flip such a picker read-only or swallow its typing.
+  const navigationEnabled =
+    navigation !== undefined && (!filterExternally || state.itemNavigation === true)
+  const activeNavigation = navigationEnabled ? navigation : undefined
   const onNavigationHandleRef = useRef(onNavigationHandle)
   onNavigationHandleRef.current = onNavigationHandle
   useEffect(() => {
@@ -1409,11 +1415,11 @@ export function QuickPickPanel({
   }, [navigationEnabled])
 
   const navigationHint =
-    navigation === undefined
+    activeNavigation === undefined
       ? undefined
       : navigating
-        ? navigation.browseHint
-        : navigation.filterHint
+        ? activeNavigation.browseHint
+        : activeNavigation.filterHint
 
   return (
     <div
@@ -1422,7 +1428,9 @@ export function QuickPickPanel({
       role="dialog"
       aria-modal
       data-testid="quick-input"
-      data-navigation={navigation !== undefined ? (navigating ? 'browse' : 'filter') : undefined}
+      data-navigation={
+        activeNavigation !== undefined ? (navigating ? 'browse' : 'filter') : undefined
+      }
       {...(containerWidth !== undefined ? { style: { width: containerWidth } } : {})}
     >
       {state.title !== undefined && state.title !== '' && (
@@ -1431,9 +1439,9 @@ export function QuickPickPanel({
         </div>
       )}
       <div className={styles['inputRow']}>
-        {navigation !== undefined && (
+        {activeNavigation !== undefined && (
           <span className={styles['navigationLabel']} data-testid="quick-input-navigation-label">
-            {navigating ? navigation.browseLabel : navigation.filterLabel}
+            {navigating ? activeNavigation.browseLabel : activeNavigation.filterLabel}
           </span>
         )}
         <input
@@ -1446,6 +1454,9 @@ export function QuickPickPanel({
           }}
           onCompositionEnd={(e) => {
             composingRef.current = false
+            // Navigating drops edits synchronously too: a late IME commit must
+            // not rewrite the field or trigger the host's external filtering.
+            if (navigatingRef.current) return
             // Report the final composed text once, now that the IME has committed,
             // so the host runs its autocomplete on the settled value.
             const value = e.currentTarget.value

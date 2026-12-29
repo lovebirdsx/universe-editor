@@ -102,6 +102,7 @@ class FakeQuickPick<T extends IQuickPickItem> implements IQuickPick<T> {
   prefix = ''
   mruIds: readonly string[] = []
   filterExternally = false
+  itemNavigation = false
   filterMode: 'fuzzy' | 'word' = 'fuzzy'
   matchOnDescription = false
   matchOnDetail = false
@@ -636,6 +637,7 @@ describe('FileQuickAccessProvider', () => {
     const picker = new FakeQuickPick<IQuickPickItem>()
     run(provider, picker)
     expect(picker.filterExternally).toBe(true)
+    expect(picker.itemNavigation).toBe(true)
 
     // The listing is prefetched on open (one matchAll walk), before any typing.
     await flushPromises()
@@ -814,6 +816,7 @@ describe('FileQuickAccessProvider', () => {
 
     expect(fileSearch.calls).toHaveLength(0)
     expect(picker.matchOnDescription).toBe(true)
+    expect(picker.itemNavigation).toBe(false)
     expect(picker.items).toHaveLength(1)
     expect(picker.items[0]).toMatchObject({ label: 'a.ts' })
   })

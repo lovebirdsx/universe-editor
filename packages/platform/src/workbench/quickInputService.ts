@@ -183,6 +183,12 @@ export interface IPickOptions {
   readonly filterMode?: QuickPickFilterMode
   readonly presentation?: QuickPickPresentation
   /**
+   * When the host filters the list itself (`filterExternally`), still allow
+   * list navigation over the highlighted row (e.g. Vim browse mode). Defaults
+   * to false.
+   */
+  readonly itemNavigation?: boolean
+  /**
    * Optional prefix string identifying the picker's mode (VSCode-style quick
    * access, e.g. ">" for commands). When set, the input is prefilled with this
    * prefix and filtering only happens against the remainder; if the user wipes
@@ -263,6 +269,12 @@ export interface IQuickPick<T extends IQuickPickItem> extends IDisposable {
    */
   mruIds: readonly string[]
   filterExternally: boolean
+  /**
+   * When the host filters the list itself (`filterExternally`), still allow
+   * list navigation over the highlighted row (e.g. Vim browse mode). Defaults
+   * to false.
+   */
+  itemNavigation?: boolean
   /** Panel-side filtering algorithm when `filterExternally` is false. Defaults to 'fuzzy'. */
   filterMode: QuickPickFilterMode
   /** Also match the query against each item's description. Defaults to false. */

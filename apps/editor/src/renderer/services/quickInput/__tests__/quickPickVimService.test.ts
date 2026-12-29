@@ -112,7 +112,10 @@ interface HarnessOptions {
   enabled?: boolean
   listsEnabled?: boolean
   previous?: IVimActiveSurface
+  config?: Record<string, unknown>
 }
+
+type PickPatch = Partial<QuickPickState> & { itemNavigation?: boolean }
 
 const cleanups: (() => void)[] = []
 
@@ -141,7 +144,13 @@ function createHarness(options: HarnessOptions = {}) {
     },
     onDidChangeState: stateEmitter.event,
   }
-  const config = { onDidChangeConfiguration: configEmitter.event }
+  const configValues: Record<string, unknown> = { ...(options.config ?? {}) }
+  const config = {
+    get<T>(key: string): T | undefined {
+      return configValues[key] as T | undefined
+    },
+    onDidChangeConfiguration: configEmitter.event,
+  }
   const vim = new FakeVim(options.enabled ?? true, options.listsEnabled ?? true)
   if (options.previous !== undefined) vim.active = options.previous
   const service = new QuickPickVimService(quickInput as never, vim as never, config as never)
@@ -161,21 +170,25 @@ function createHarness(options: HarnessOptions = {}) {
     state.current = next
     stateEmitter.fire(next)
   }
-  const openPick = (patch: Partial<QuickPickState> = {}): void => {
+  const openPick = (patch: PickPatch = {}): void => {
     state.sessionId++
     fire({ type: 'pick', ...patch })
   }
-  const openInput = (patch: Partial<QuickPickState> = {}): void => {
+  const openInput = (patch: PickPatch = {}): void => {
     state.sessionId++
     fire({ type: 'input', ...patch })
   }
-  const update = (patch: Partial<QuickPickState>): void => {
+  const update = (patch: PickPatch): void => {
     if (state.current === null) throw new Error('no open picker')
     fire({ ...state.current, ...patch })
   }
   const hide = (): void => fire(null)
   const fireConfig = (...keys: string[]): void => {
     configEmitter.fire({ affectsConfiguration: (key) => keys.includes(key) })
+  }
+  const setConfig = (key: string, value: unknown): void => {
+    configValues[key] = value
+    fireConfig(key)
   }
   const attach = (
     sessionId: number,
@@ -200,6 +213,7 @@ function createHarness(options: HarnessOptions = {}) {
     update,
     hide,
     fireConfig,
+    setConfig,
     attach,
   }
 }
@@ -248,6 +262,36 @@ describe('QuickPickVimService — inclusion', () => {
 
     expect(h.service.isActive()).toBe(false)
     expect(__getVimSurfaceCountForTests(h.state.document)).toBe(0)
+  })
+
+  it('includes externally filtered pickers that opt into item navigation', () => {
+    const h = createHarness()
+    h.openPick({ filterExternally: true, itemNavigation: true })
+
+    expect(h.service.isActive()).toBe(true)
+    expect(h.service.isBrowsing()).toBe(false)
+    expect(h.vim.active?.surfaceKey).toBe('quickPick:1')
+    expect(h.vim.active?.defaultMode).toBe('insert')
+    expect(__getVimSurfaceCountForTests(h.state.document)).toBe(1)
+  })
+
+  it('starts managing an externally filtered picker once it declares itemNavigation', () => {
+    const h = createHarness()
+    h.openPick({ filterExternally: true })
+    expect(h.service.isActive()).toBe(false)
+
+    h.update({ itemNavigation: true })
+    expect(h.service.isActive()).toBe(true)
+    expect(h.vim.active?.surfaceKey).toBe('quickPick:1')
+  })
+
+  it('excludes input boxes and quickNavigate pickers even with itemNavigation', () => {
+    const h = createHarness()
+    h.openInput({ itemNavigation: true })
+    expect(h.service.isActive()).toBe(false)
+
+    h.openPick({ quickNavigate: { modifier: 'alt' } as never, itemNavigation: true })
+    expect(h.service.isActive()).toBe(false)
   })
 
   it('excludes quickNavigate pickers even after the panel unlocks', () => {
@@ -304,6 +348,9 @@ describe('QuickPickVimService — inclusion', () => {
     const h = createHarness()
     expect(h.service.isEnabledFor({ type: 'input' })).toBe(false)
     expect(h.service.isEnabledFor({ type: 'pick', filterExternally: true })).toBe(false)
+    expect(
+      h.service.isEnabledFor({ type: 'pick', filterExternally: true, itemNavigation: true }),
+    ).toBe(true)
     expect(
       h.service.isEnabledFor({ type: 'pick', quickNavigate: { modifier: 'alt' } as never }),
     ).toBe(false)
@@ -503,6 +550,145 @@ describe('QuickPickVimService — handle attach and mode projection', () => {
       defaultMode: 'normal',
     })
     expect(h.vim.active?.surfaceKey).toBe('quickPick:1')
+  })
+})
+
+describe('QuickPickVimService — start mode', () => {
+  it('defaults to filter (insert) start', () => {
+    const h = createHarness()
+    h.openPick()
+
+    expect(h.service.isBrowsing()).toBe(false)
+    expect(h.vim.active?.defaultMode).toBe('insert')
+    expect(h.vim.getMode('quickPick:1', 'insert')).toBe('insert')
+  })
+
+  it('starts in browse (normal) when configured, including browsing flags and handle state', () => {
+    const h = createHarness({ config: { 'vim.quickPick.startMode': 'browse' } })
+    const observedBrowsing: boolean[] = []
+    const sub = h.service.onDidChangeBrowsing(() => {
+      observedBrowsing.push(h.service.isBrowsing())
+    })
+    h.openPick()
+
+    expect(h.service.isBrowsing()).toBe(true)
+    expect(h.browsing).toEqual([true])
+    expect(observedBrowsing).toEqual([true])
+    expect(h.vim.active?.defaultMode).toBe('normal')
+    expect(h.vim.modes.has('quickPick:1')).toBe(false)
+    expect(h.vim.getMode('quickPick:1', h.vim.active!.defaultMode)).toBe('normal')
+    expect(__getVimSurfaceCountForTests(h.state.document)).toBe(1)
+
+    const { handle, element } = createHandle()
+    h.attach(1, handle, element)
+    expect(handle.setNavigating).toHaveBeenCalledWith(true)
+    expect(getActiveVimSurface(h.state.document)?.surface.defaultMode).toBe('normal')
+    sub.dispose()
+  })
+
+  it('applies browse start to a handle that is already attached when the session restarts', () => {
+    const h = createHarness({ config: { 'vim.quickPick.startMode': 'browse' } })
+    h.openPick()
+    const { handle } = createHandle()
+    h.attach(1, handle)
+    handle.setNavigating.mockClear()
+
+    h.vim.enabled = false
+    h.fireConfig('vim.enabled')
+    expect(h.service.isActive()).toBe(false)
+    handle.setNavigating.mockClear()
+
+    h.vim.enabled = true
+    h.fireConfig('vim.enabled')
+    expect(h.service.isActive()).toBe(true)
+    expect(h.service.isBrowsing()).toBe(true)
+    expect(handle.setNavigating).toHaveBeenCalledWith(true)
+  })
+
+  it('follows last mode and falls back to filter when there is no memory', () => {
+    const h = createHarness({ config: { 'vim.quickPick.startMode': 'last' } })
+    h.openPick()
+
+    expect(h.service.isBrowsing()).toBe(false)
+    expect(h.vim.active?.defaultMode).toBe('insert')
+    expect(h.vim.getMode('quickPick:1', 'insert')).toBe('insert')
+  })
+
+  it('remembers browse across sessions when startMode is last', () => {
+    const h = createHarness({ config: { 'vim.quickPick.startMode': 'last' } })
+    h.openPick()
+    h.vim.setMode('quickPick:1', 'normal')
+    expect(h.service.isBrowsing()).toBe(true)
+    h.hide()
+
+    h.openPick()
+    expect(h.service.isActive()).toBe(true)
+    expect(h.service.isBrowsing()).toBe(true)
+    expect(h.vim.active?.surfaceKey).toBe('quickPick:2')
+    expect(h.vim.active?.defaultMode).toBe('normal')
+    expect(h.vim.modes.has('quickPick:2')).toBe(false)
+  })
+
+  it('remembers returning to insert within a session for the next last start', () => {
+    const h = createHarness({ config: { 'vim.quickPick.startMode': 'last' } })
+    h.openPick()
+    h.vim.setMode('quickPick:1', 'normal')
+    h.vim.setMode('quickPick:1', 'insert')
+    expect(h.service.isBrowsing()).toBe(false)
+    h.hide()
+
+    h.openPick()
+    expect(h.service.isBrowsing()).toBe(false)
+    expect(h.vim.active?.defaultMode).toBe('insert')
+  })
+
+  it('records the opening mode for future last starts', () => {
+    const h = createHarness({ config: { 'vim.quickPick.startMode': 'browse' } })
+    h.openPick()
+    expect(h.service.isBrowsing()).toBe(true)
+    h.hide()
+
+    h.setConfig('vim.quickPick.startMode', 'last')
+    h.openPick()
+    expect(h.service.isBrowsing()).toBe(true)
+    expect(h.vim.active?.defaultMode).toBe('normal')
+  })
+
+  it('applies a mid-session startMode change only to the next session', () => {
+    const h = createHarness()
+    h.openPick()
+    expect(h.service.isBrowsing()).toBe(false)
+
+    h.setConfig('vim.quickPick.startMode', 'browse')
+    expect(h.service.isActive()).toBe(true)
+    expect(h.service.isBrowsing()).toBe(false)
+    expect(h.vim.active?.defaultMode).toBe('insert')
+    expect(h.vim.getMode('quickPick:1', 'insert')).toBe('insert')
+
+    h.hide()
+    h.openPick()
+    expect(h.service.isBrowsing()).toBe(true)
+    expect(h.vim.active?.defaultMode).toBe('normal')
+  })
+
+  it('falls back to filter for an invalid startMode value', () => {
+    const h = createHarness({ config: { 'vim.quickPick.startMode': 'bogus' } })
+    h.openPick()
+
+    expect(h.service.isBrowsing()).toBe(false)
+    expect(h.vim.active?.defaultMode).toBe('insert')
+  })
+
+  it('leaves input boxes and quickNavigate pickers unaffected by browse start', () => {
+    const h = createHarness({ config: { 'vim.quickPick.startMode': 'browse' } })
+    h.openInput()
+    expect(h.service.isActive()).toBe(false)
+    expect(h.service.isBrowsing()).toBe(false)
+    expect(h.vim.active).toBeUndefined()
+
+    h.openPick({ quickNavigate: { modifier: 'alt' } as never })
+    expect(h.service.isActive()).toBe(false)
+    expect(h.service.isBrowsing()).toBe(false)
   })
 })
 

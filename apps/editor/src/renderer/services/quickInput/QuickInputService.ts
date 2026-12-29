@@ -175,6 +175,7 @@ export class QuickInputService extends Disposable implements IQuickInputService 
     let _mruIds: readonly string[] = []
     let _busy = false
     let _filterExternally = false
+    let _itemNavigation = false
     let _filterMode: QuickPickFilterMode = 'fuzzy'
     let _matchOnDescription = false
     let _matchOnDetail = false
@@ -204,6 +205,7 @@ export class QuickInputService extends Disposable implements IQuickInputService 
         placeholder: _placeholder,
         busy: _busy,
         filterExternally: _filterExternally,
+        itemNavigation: _itemNavigation,
         filterMode: _filterMode,
         matchOnDescription: _matchOnDescription,
         matchOnDetail: _matchOnDetail,
@@ -285,6 +287,13 @@ export class QuickInputService extends Disposable implements IQuickInputService 
       },
       set filterExternally(v) {
         _filterExternally = v
+        pushState()
+      },
+      get itemNavigation() {
+        return _itemNavigation
+      },
+      set itemNavigation(v) {
+        _itemNavigation = v ?? false
         pushState()
       },
       get filterMode() {
@@ -461,6 +470,7 @@ export class QuickInputService extends Disposable implements IQuickInputService 
           matchOnDetail: options?.matchOnDetail,
           filterMode: options?.filterMode,
           presentation: options?.presentation,
+          itemNavigation: options?.itemNavigation ?? false,
           quickNavigate: options?.quickNavigate,
           busy: options?.busy,
           onItemRemove: options?.onItemRemove,

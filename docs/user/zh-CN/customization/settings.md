@@ -153,13 +153,26 @@
 
 ### 打开 Quick Pick 时切英文（Windows）
 
-`quickInput.autoSwitchInputMethod`（默认 `true`）控制筛选型 Quick Pick（命令面板、文件/符号搜索、路径输入等）打开时是否把系统输入法切到英文。
+`quickInput.autoSwitchInputMethod`（默认 `true`）控制筛选型 Quick Pick（命令面板、快速打开、文件/符号搜索、路径输入等）打开时是否把系统输入法切到英文。
 
 - 只覆盖带筛选列表的 picker；重命名、提交信息等自由文本输入框保持原输入法。
 - 切到英文后**不锁定**：按 `Shift` 仍可切回中文，编辑器不会拉回。
 - 关闭 Quick Pick 后恢复打开前的输入法；若打开前 Vim Normal 正持有英文，则仍回到英文。
-- Vim 开启时，筛选型 Quick Pick 有 FILTER（默认输入）与 BROWSE（`Esc` 进入的只读浏览）两态：FILTER 沿用上面的借用语义；BROWSE 会临时**强制英文**，即使本设置为 `false` 或之前在 FILTER 手切过中文也会切回英文。窗口失焦时释放英文，回焦且仍在 BROWSE 时重新切英文；回到 FILTER 只撤销强制并恢复借用策略；关闭 Quick Pick 仍按打开前的输入法恢复。详见[快捷键速查表 · Quick Pick](../reference/editor-shortcuts.md#quick-pick命令面板--筛选列表)。
+- Vim 开启时，纳入双态的筛选型 Quick Pick 有 FILTER 与 BROWSE（只读浏览）两态，起始模式由 `vim.quickPick.startMode` 决定（默认 `filter`，见下节）：FILTER 沿用上面的借用语义；BROWSE 会临时**强制英文**，即使本设置为 `false` 或之前在 FILTER 手切过中文也会切回英文（以 BROWSE 起始时打开即强制）。窗口失焦时释放英文，回焦且仍在 BROWSE 时重新切英文；回到 FILTER 只撤销强制并恢复借用策略；关闭 Quick Pick 仍按打开前的输入法恢复。详见[快捷键速查表 · Quick Pick](../reference/editor-shortcuts.md#quick-pick命令面板--筛选列表)。
 - 仅 Windows 生效。
+
+### Quick Pick 起始模式（Vim）
+
+Vim 开启时，纳入双态的筛选型 Quick Pick（命令面板、无工作区时的最近文件、打开工作区时的文件快速打开等）默认从输入过滤的 FILTER 开始。`vim.quickPick.startMode` 控制其起始模式：
+
+| 值 | 含义 |
+| --- | --- |
+| `"filter"`（默认） | 每次打开都从 FILTER 开始，与旧行为一致 |
+| `"browse"` | 每次打开直接进入 BROWSE：输入框初始只读，可立即用 `j` / `k` 等浏览列表 |
+| `"last"` | 跟随上一次 Quick Pick 会话最后所处的模式；仅本次运行期间的内存记忆，重启后重置，尚无记录时按 FILTER；打开时的起始模式与之后在 FILTER / BROWSE 间的切换都会更新这份记忆，关闭后保留 |
+
+- 只影响纳入双态的筛选型 Quick Pick（自由文本输入框、quick-navigate 切换器、文件对话框、工作区符号、全局搜索等不纳入的 picker 不受影响）；双态本身由 `vim.surfaces.lists` 控制开关，没有单独开关。
+- 已有 Quick Pick 打开期间修改该设置不改变当前模式，下一次打开生效。详见[快捷键速查表 · Quick Pick](../reference/editor-shortcuts.md#quick-pick命令面板--筛选列表)。
 
 ## 自动保存
 

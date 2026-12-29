@@ -51,12 +51,16 @@ export const IQuickPickVimService = createDecorator<IQuickPickVimService>('quick
 
 /** vim.surfaces.lists also governs Quick Pick (`isSurfaceEnabled('quickPick')`). */
 const CONFIG_KEYS = ['vim.enabled', 'vim.surfaces.lists'] as const
+const START_MODE_KEY = 'vim.quickPick.startMode'
+
+type QuickPickMode = 'insert' | 'normal'
 
 interface QuickPickVimSession {
   readonly sessionId: number
   readonly key: string
   readonly previous: IVimActiveSurface | undefined
   readonly registration: { dispose(): void }
+  readonly defaultMode: QuickPickMode
 }
 
 export class QuickPickVimService extends Disposable implements IQuickPickVimService {
@@ -70,6 +74,7 @@ export class QuickPickVimService extends Disposable implements IQuickPickVimServ
   private _handle: QuickInputNavigationHandle | null = null
   private _handleSessionId: number | undefined
   private _browsing = false
+  private _lastMode: QuickPickMode | undefined
 
   constructor(
     @IQuickInputService quickInput: IQuickInputService,
@@ -88,6 +93,7 @@ export class QuickPickVimService extends Disposable implements IQuickPickVimServ
       this._vim.onDidChangeMode((event) => {
         const session = this._session
         if (session === null || event.surfaceKey !== session.key) return
+        this._lastMode = event.mode === 'normal' ? 'normal' : 'insert'
         this._projectMode(event.mode)
       }),
     )
@@ -146,7 +152,7 @@ export class QuickPickVimService extends Disposable implements IQuickPickVimServ
       state !== null &&
       state.type === 'pick' &&
       state.quickNavigate === undefined &&
-      state.filterExternally !== true &&
+      (!state.filterExternally || state.itemNavigation === true) &&
       this._vim.getEnabled() &&
       this._vim.isSurfaceEnabled('quickPick')
     )
@@ -177,6 +183,8 @@ export class QuickPickVimService extends Disposable implements IQuickPickVimServ
   private _startSession(sessionId: number): void {
     const key = `quickPick:${sessionId}`
     const previous = this._vim.activeSurface
+    const defaultMode = this._resolveStartMode()
+    this._lastMode = defaultMode
     this._vim.forgetSurface(key)
     const registration = registerVimSurface(
       {
@@ -184,18 +192,25 @@ export class QuickPickVimService extends Disposable implements IQuickPickVimServ
         kind: 'quickPick',
         getSurfaceKey: () => key,
         getElement: () => this._activeHandle()?.getElement() ?? null,
-        defaultMode: 'insert',
+        defaultMode,
         coordinatorManagesInputMethod: false,
         actions: this._createActions(key),
         keymap: quickPickVimKeymap,
       },
       this._quickInput.currentDocument,
     )
-    this._session = { sessionId, key, previous, registration }
-    this._setBrowsing(false)
+    this._session = { sessionId, key, previous, registration, defaultMode }
+    this._setBrowsing(defaultMode === 'normal')
     this._activate(this._session)
-    this._activeHandle()?.setNavigating(false)
+    this._activeHandle()?.setNavigating(defaultMode === 'normal')
     this._onDidChangeActive.fire(true)
+  }
+
+  private _resolveStartMode(): QuickPickMode {
+    const setting = this._config.get<unknown>(START_MODE_KEY)
+    if (setting === 'browse') return 'normal'
+    if (setting === 'last') return this._lastMode ?? 'insert'
+    return 'insert'
   }
 
   private _endSession(): void {
@@ -226,7 +241,7 @@ export class QuickPickVimService extends Disposable implements IQuickPickVimServ
       surfaceKey: session.key,
       kind: 'quickPick',
       id: session.key,
-      defaultMode: 'insert',
+      defaultMode: session.defaultMode,
       coordinatorManagesInputMethod: false,
     })
   }

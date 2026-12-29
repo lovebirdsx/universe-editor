@@ -643,6 +643,20 @@ export class SettingsContribution extends Disposable implements IWorkbenchContri
               'Mode an agent chat prompt starts in when it is opened. "normal" starts in Vim Normal mode; "insert" starts ready to type. Only affects the prompt while Vim is enabled and vim.surfaces.editor is on.',
             ),
           },
+          'vim.quickPick.startMode': {
+            type: 'string',
+            default: 'filter',
+            enum: ['filter', 'browse', 'last'],
+            enumItemLabels: {
+              filter: localize('settings.vim.quickPick.startMode.filter', 'FILTER'),
+              browse: localize('settings.vim.quickPick.startMode.browse', 'BROWSE'),
+              last: localize('settings.vim.quickPick.startMode.last', 'Follow last'),
+            },
+            description: localize(
+              'settings.vim.quickPick.startMode.description',
+              'Mode a filtering Quick Pick starts in when it is opened. "filter" starts ready to type and filter; "browse" starts in list browsing (read-only input, j/k navigation); "last" follows the mode of the previous Quick Pick in this app session (starts in filter when there is none yet). Only affects filtering Quick Picks managed by Vim; free-text inputs and excluded pickers are unaffected.',
+            ),
+          },
         },
       }),
     )

@@ -32,6 +32,11 @@ export interface QuickPickState {
   /** When true, row descriptions keep their content width and the label truncates first. */
   preserveDescription?: boolean | undefined
   filterExternally?: boolean | undefined
+  /**
+   * Host filters items itself but still allows list navigation over the
+   * highlighted row (e.g. Vim browse mode). Defaults to false.
+   */
+  itemNavigation?: boolean | undefined
   /** Locked (modifier still held) until Enter; releasing the modifier accepts the
    *  focused row. The panel owns the lock state — the host only declares the mode. */
   quickNavigate?: IQuickNavigateOptions | undefined

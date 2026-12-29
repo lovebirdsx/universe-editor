@@ -232,6 +232,32 @@ describe('QuickInputService — onDidChangeState', () => {
     qp.dispose()
   })
 
+  it('itemNavigation defaults to false and flows through createQuickPick / pick()', async () => {
+    const { svc } = createService()
+    const qp = svc.createQuickPick()
+    qp.show()
+    expect(qp.itemNavigation).toBe(false)
+    expect(svc.currentState?.itemNavigation).toBe(false)
+
+    qp.itemNavigation = true
+    expect(qp.itemNavigation).toBe(true)
+    expect(svc.currentState?.itemNavigation).toBe(true)
+
+    qp.itemNavigation = false
+    expect(svc.currentState?.itemNavigation).toBe(false)
+    qp.dispose()
+
+    const withOption = svc.pick([{ id: 'a', label: 'A' }], { itemNavigation: true })
+    expect(svc.currentState?.itemNavigation).toBe(true)
+    svc.hide()
+    await expect(withOption).resolves.toBeUndefined()
+
+    const defaultPick = svc.pick([{ id: 'a', label: 'A' }])
+    expect(svc.currentState?.itemNavigation).toBe(false)
+    svc.hide()
+    await expect(defaultPick).resolves.toBeUndefined()
+  })
+
   it('keyMods snapshots the modifiers of the most recent accept (createQuickPick path)', () => {
     const { svc } = createService()
     const qp = svc.createQuickPick<{ id: string; label: string }>()

@@ -159,11 +159,11 @@
 
 **常见问题**：
 
-- **按键没反应或在输入框里打不出 Vim 命令**：普通输入框（搜索框、行内输入框等）、自由文本输入框（重命名、提交信息等）、quick-navigate 切换器（如 `Ctrl+Tab`）、宿主自行过滤的 picker（文件对话框、工作区符号、全局搜索、打开工作区时的文件 Quick Open）、模态对话框、HTML 预览（Webview）里 Vim 不介入，这是设计；筛选型 Quick Pick（命令面板、无工作区的最近文件等）有两态（见[Quick Pick](#quick-pick命令面板--筛选列表)），在 FILTER 下也是直接输入。Chat 输入框是例外，它是内嵌编辑器，按 Vim 工作——起始模式由 `vim.prompt.defaultMode` 决定，默认 `normal`（按 `i` 开始输入），设为 `insert` 则聚焦即可打字。
+- **按键没反应或在输入框里打不出 Vim 命令**：普通输入框（搜索框、行内输入框等）、自由文本输入框（重命名、提交信息等）、quick-navigate 切换器（如 `Ctrl+Tab`）、未纳入双态的宿主自行过滤 picker（文件对话框、工作区符号、全局搜索等）、模态对话框、HTML 预览（Webview）里 Vim 不介入，这是设计；筛选型 Quick Pick（命令面板、无工作区时的最近文件、打开工作区时的文件快速打开等）有两态（见[Quick Pick](#quick-pick命令面板--筛选列表)），在 FILTER 下也是直接输入，起始模式还可用 `vim.quickPick.startMode` 指定。Chat 输入框是例外，它是内嵌编辑器，按 Vim 工作——起始模式由 `vim.prompt.defaultMode` 决定，默认 `normal`（按 `i` 开始输入），设为 `insert` 则聚焦即可打字。
 - **某个键被快捷键抢走了**：你若给该键绑定了自己的快捷键，Vim 会让行（保留键除外），见下文[优先级](#优先级用户键位保留集与自定义映射)。
 - **`Ctrl+V` 不能粘贴 / `Ctrl+R` 变成重做**：编辑器文本 Normal 下这些 Ctrl 键归 Vim；需要粘贴先 `i` 进入 Insert，或用 `p`。
 - **想在终端里用**：终端默认是 Insert（按键属于 shell），按 `Ctrl+Shift+\` 进入终端 Normal Mode。
-- **中文输入法停在中文**：`vim.autoSwitchInputMethod`（默认开，仅 Windows）会在 Normal 下切英文、Insert 恢复；Normal 持有英文期间若按 `Win+Space` 或单按 `Shift` 切到中文，也会自动拉回英文。只有**当前有焦点**的界面会切；切到别的应用（Alt+Tab）或窗口失焦时会还给你原来的输入法，回来后再切英文；多个分屏同时打开时，后台的编辑器不会抢走当前编辑器的英文。Quick Pick（`Ctrl+P` / `Ctrl+Shift+P` / `@` / `#` / 路径输入）由 `quickInput.autoSwitchInputMethod`（默认开，仅 Windows）与 Vim 双态共同控制：FILTER 下打开时借用英文但不锁定，可按 `Shift` 切回中文；Vim 开启且进入 BROWSE（`Esc`）时**强制英文**（即使关闭该设置或之前在 FILTER 手切过中文），窗口失焦时释放、回焦且仍在 BROWSE 时重新切英文；回到 FILTER（`i` / `a` / `/`）只撤销强制、恢复借用策略；关闭 Quick Pick 后无论处于哪种状态都恢复打开前的输入法。`showInputBox` 等自由文本输入框不受影响。终端另有 `terminal.integrated.autoSwitchInputMethodOnFocus`（默认关，仅 Windows）：开启后每次聚焦终端、以及从 Normal 按 `i` / `a` / `q` 回到 Insert 时切一次英文但不锁定，方便直接打命令；想输入中文可手动切回，离开终端时仅在期间未手动切换过输入法的情况下恢复进入前的输入法（手动切换过则保留选择），见[终端 Normal Mode](#终端-normal-mode)。Output 面板的 Normal 也由 `vim.autoSwitchInputMethod` 管理，其中 Monaco 查找框聚焦时保持原生输入法。
+- **中文输入法停在中文**：`vim.autoSwitchInputMethod`（默认开，仅 Windows）会在 Normal 下切英文、Insert 恢复；Normal 持有英文期间若按 `Win+Space` 或单按 `Shift` 切到中文，也会自动拉回英文。只有**当前有焦点**的界面会切；切到别的应用（Alt+Tab）或窗口失焦时会还给你原来的输入法，回来后再切英文；多个分屏同时打开时，后台的编辑器不会抢走当前编辑器的英文。Quick Pick（`Ctrl+P` / `Ctrl+Shift+P` / `@` / `#` / 路径输入）由 `quickInput.autoSwitchInputMethod`（默认开，仅 Windows）与 Vim 双态共同控制：FILTER 下打开时借用英文但不锁定，可按 `Shift` 切回中文；Vim 开启且处于 BROWSE（`Esc` 进入，或由 `vim.quickPick.startMode` 设为 `browse` / `last` 跟随到 BROWSE）时**强制英文**（即使关闭该设置或之前在 FILTER 手切过中文；以 BROWSE 起始时打开即强制），窗口失焦时释放、回焦且仍在 BROWSE 时重新切英文；回到 FILTER（`i` / `a` / `/`）只撤销强制、恢复借用策略；关闭 Quick Pick 后无论处于哪种状态都恢复打开前的输入法。`showInputBox` 等自由文本输入框不受影响。终端另有 `terminal.integrated.autoSwitchInputMethodOnFocus`（默认关，仅 Windows）：开启后每次聚焦终端、以及从 Normal 按 `i` / `a` / `q` 回到 Insert 时切一次英文但不锁定，方便直接打命令；想输入中文可手动切回，离开终端时仅在期间未手动切换过输入法的情况下恢复进入前的输入法（手动切换过则保留选择），见[终端 Normal Mode](#终端-normal-mode)。Output 面板的 Normal 也由 `vim.autoSwitchInputMethod` 管理，其中 Monaco 查找框聚焦时保持原生输入法。
 - **想临时关掉某一块**：`vim.surfaces.*` 可按界面关闭，例如 `vim.surfaces.editor` 只关编辑器文本（含 Chat 输入框、Output 面板与未打开编辑器时的空白编辑区）；`vim.surfaces.fallback` 关掉工作台兜底（见下方「没有专属界面的区域」）。
 - **想看当前有哪些键**：`Space ?`（键位速查表）或命令「Vim：显示当前键位映射」。
 
@@ -181,10 +181,10 @@
 
 ### 模式、记忆与透传
 
-- **Normal / Insert / Visual**：编辑器文本与 Chat 输入框有 Normal、Insert 与三种 Visual（`v` 按字符、`V` 按行、`Ctrl+V` 块选择）；其它第一方 surface 没有自己的 Insert，`Esc` 会回到 Normal 并把后续按键交还给 Vim。筛选型 Quick Pick 特殊：默认是输入过滤的 FILTER（对应 Insert），`Esc` / `Ctrl+[` 进入只读浏览的 BROWSE（对应 Normal，状态栏显示 `FILTER` / `BROWSE`），再按 `Esc` 关闭面板。
-- **模式按 surface 实例记忆**（仅内存，重启后重置）：编辑器按「编辑器组 + 输入」记忆，同一个文件在两个分屏里互不影响；关闭标签页会忘掉该输入的模式，重新打开从 Normal 开始。终端按终端实例记忆，默认是 Insert。Chat 输入框按 session 记忆，起始模式取 `vim.prompt.defaultMode`（默认 Normal）；切走再回来按该默认值开始，同一 session 的两个分屏共享。列表 / 菜单 / 浮层 / 标签栏 / ActivityBar / 视图容器标题默认 Normal。Quick Pick 不跨面板记忆：每次打开都从 FILTER 开始，关闭即忘掉 BROWSE。
+- **Normal / Insert / Visual**：编辑器文本与 Chat 输入框有 Normal、Insert 与三种 Visual（`v` 按字符、`V` 按行、`Ctrl+V` 块选择）；其它第一方 surface 没有自己的 Insert，`Esc` 会回到 Normal 并把后续按键交还给 Vim。筛选型 Quick Pick 特殊：默认是输入过滤的 FILTER（对应 Insert），`Esc` / `Ctrl+[` 进入只读浏览的 BROWSE（对应 Normal，状态栏显示 `FILTER` / `BROWSE`），再按 `Esc` 关闭面板；起始模式也可由 `vim.quickPick.startMode` 改为直接进入 BROWSE 或跟随上一次会话。
+- **模式按 surface 实例记忆**（仅内存，重启后重置）：编辑器按「编辑器组 + 输入」记忆，同一个文件在两个分屏里互不影响；关闭标签页会忘掉该输入的模式，重新打开从 Normal 开始。终端按终端实例记忆，默认是 Insert。Chat 输入框按 session 记忆，起始模式取 `vim.prompt.defaultMode`（默认 Normal）；切走再回来按该默认值开始，同一 session 的两个分屏共享。列表 / 菜单 / 浮层 / 标签栏 / ActivityBar / 视图容器标题默认 Normal。Quick Pick 默认每次打开都从 FILTER 开始；`vim.quickPick.startMode` 设为 `browse` 时每次直接进入 BROWSE，设为 `last` 时跟随上一次 Quick Pick 会话最后所处的模式（仅本次应用会话内的内存记忆，不跨重启，尚无记录时按 FILTER；关闭后保留这份记忆）。
 - **Insert 模式只处理 `Esc` 与 `Ctrl+[`**（编辑器内另见下文 Insert 一节；编辑器里 `Ctrl+[` 同样退出 Insert，不会变成 Monaco 的「减少缩进」）：其余按键全部原样输入。编辑器与终端在切到 Normal 时，`vim.autoSwitchInputMethod`（默认开启，仅 Windows）会把系统输入法临时切到英文，Insert 恢复；输入法组合期间的按键（`isComposing` / `keyCode 229`）一律放行。Quick Pick 的 FILTER 下 `Esc` / `Ctrl+[` 只切到 BROWSE，不关闭面板也不清空输入。
-- **输入框、Quick Input、对话框透传**：普通可编辑控件（搜索框、行内输入框等）聚焦时，裸键保持普通输入；自由文本 Quick Input（`showInputBox`）、quick-navigate 切换器（`Ctrl+Tab` 等）与宿主自行过滤的 picker 打开期间 Vim 不介入，筛选型 Quick Pick 按[Quick Pick 双态](#quick-pick命令面板--筛选列表)工作；带 `[data-renderer-dialog]` 的模态对话框同样透传。**Chat 输入框例外**：它是内嵌的 Monaco 编辑器，按编辑器 Vim 工作，起始模式由 `vim.prompt.defaultMode` 决定（默认 Normal，按 `i` 进 Insert；设为 `insert` 则打开即可打字）；Normal 下 Enter 是 Vim 的换行移动、不再发送消息，浮层打开时 Esc / 方向键先归浮层，空闲 Esc 把焦点交回 Chat 时间线（从时间线按 `i` 可回来）。
+- **输入框、Quick Input、对话框透传**：普通可编辑控件（搜索框、行内输入框等）聚焦时，裸键保持普通输入；自由文本 Quick Input（`showInputBox`）、quick-navigate 切换器（`Ctrl+Tab` 等）与未纳入双态的宿主自行过滤 picker（文件对话框、工作区符号、全局搜索等）打开期间 Vim 不介入，筛选型 Quick Pick（含打开工作区时的文件快速打开）按[Quick Pick 双态](#quick-pick命令面板--筛选列表)工作；带 `[data-renderer-dialog]` 的模态对话框同样透传。**Chat 输入框例外**：它是内嵌的 Monaco 编辑器，按编辑器 Vim 工作，起始模式由 `vim.prompt.defaultMode` 决定（默认 Normal，按 `i` 进 Insert；设为 `insert` 则打开即可打字）；Normal 下 Enter 是 Vim 的换行移动、不再发送消息，浮层打开时 Esc / 方向键先归浮层，空闲 Esc 把焦点交回 Chat 时间线（从时间线按 `i` 可回来）。
 - **Webview 不支持**：焦点进入 iframe（例如 HTML 预览）时 Vim 不介入，按键留在 frame 内。需要宿主标记的场景使用 `data-vim-surface="webview"`。
 - **按键序列只认当前可用的**：带 `when` 条件的键位在条件不成立时不会占住前缀——例如不在对比编辑器里时按 `]` 不会进入「等待下一键」，而是直接交回编辑器自己的 `]` 前缀。
 - **未映射键**：Normal 模式下，列表 / 菜单 / 浮层 / 终端 / 空白编辑区里未映射的可打印键会被 Vim 吞掉，不会触发 Quick Open 或输入到别处，并在状态栏短暂提示 `Unsupported: <键>`；功能键和组合键照常交给工作台。把 `vim.passThroughUnmappedKeys` 设为 `true` 可让这些可打印键继续下传。Quick Pick 的 BROWSE 不吞未映射键：只处理自己的浏览键位，其余按键按面板规则透传（不提示 `Unsupported`）。
@@ -366,12 +366,12 @@ Chat 时间线（焦点在时间线而非输入框时）：`j` / `k` 上下滚�
 
 ### Quick Pick（命令面板 / 筛选列表）
 
-开启 Vim 后，筛选型 Quick Pick（命令面板、无工作区时的最近文件等）有两态：默认 **FILTER**，按 `Esc` / `Ctrl+[` 进入 **BROWSE**。状态栏显示 `FILTER` / `BROWSE`，输入框左侧同时显示对应标签（只有纳入双态的 picker 才显示；排除的 picker 保持原样）。
+开启 Vim 后，纳入双态的筛选型 Quick Pick（命令面板、无工作区时的最近文件、打开工作区时的文件快速打开等）有两态：默认 **FILTER**，按 `Esc` / `Ctrl+[` 进入 **BROWSE**（也可由 `vim.quickPick.startMode` 改变起始模式）。状态栏显示 `FILTER` / `BROWSE`，输入框左侧同时显示对应标签（起始模式为 BROWSE 时打开即显示 `BROWSE`；只有纳入双态的 picker 才显示；排除的 picker 保持原样）。
 
 | 状态 | 操作 |
 | --- | --- |
-| FILTER（默认） | 直接输入文字过滤列表（支持中文输入法）；`Enter` 接受当前高亮项；`Esc` / `Ctrl+[` 进入 BROWSE（不关闭面板、不清空已输入文字） |
-| BROWSE | 输入框变为只读，用下表的键位浏览 |
+| FILTER（默认起始） | 直接输入文字过滤列表（支持中文输入法）；`Enter` 接受当前高亮项；`Esc` / `Ctrl+[` 进入 BROWSE（不关闭面板、不清空已输入文字） |
+| BROWSE | 输入框变为只读，用下表的键位浏览（起始模式为 BROWSE 时打开即只读） |
 
 BROWSE 键位：
 
@@ -384,10 +384,11 @@ BROWSE 键位：
 | 回到 FILTER 继续过滤 | `i`、`a` 或 `/`（保留已输入文字） |
 | 关闭 Quick Pick | `q` 或 `Esc` |
 
-- **不纳入双态的情况**：`showInputBox` 等自由文本输入框、`Ctrl+Tab` 等 quick-navigate 切换器、宿主自行过滤的 picker（打开工作区时的文件 Quick Open、工作区符号、全局搜索、文件对话框），以及关闭 `vim.enabled` 或 `vim.surfaces.lists` 时，保持原有行为（`Ctrl+Tab` 仍是按住修饰键切换、松开接受、`Esc` 取消）。
+- **开始与记忆**：`vim.quickPick.startMode` 控制起始模式——`filter`（默认）每次从 FILTER 开始；`browse` 每次直接进入 BROWSE（输入框初始只读，可立即用 `j` / `k` 等浏览）；`last` 跟随上一次 Quick Pick 会话最后所处的模式，仅本次运行期间的内存记忆，重启后重置，尚无记录时按 FILTER；打开时的起始模式与之后在 FILTER / BROWSE 间的切换都会更新这份记忆，关闭后保留。只影响纳入双态的筛选型 Quick Pick；已有 Quick Pick 打开期间修改该设置不改变当前模式，下一次打开生效。
+- **纳入与排除**：打开工作区时的文件快速打开虽然由宿主过滤列表，但允许对宿主提供的当前列表导航，因此纳入双态（面板本身不本地过滤，BROWSE 按宿主当前列表导航）。`showInputBox` 等自由文本输入框、`Ctrl+Tab` 等 quick-navigate 切换器、文件对话框（路径输入）、工作区符号、全局搜索等其它宿主自行过滤的 picker，以及关闭 `vim.enabled` 或 `vim.surfaces.lists` 时不纳入，保持原有行为（`Ctrl+Tab` 仍是按住修饰键切换、松开接受、`Esc` 取消），也不显示 FILTER / BROWSE 标签与底部提示。
 - **键位隔离**：BROWSE 只认上表与面板自身支持的按键（多选时 `Space` 勾选当前行、`Tab`、方向键、`PageUp` / `PageDown`、`Delete`、带修饰键的组合等仍交给面板）；未映射键不由 Vim 吞掉，也不提示 `Unsupported`，交给面板按自身规则处理（不支持的键在只读输入框上被忽略）。leader（`Space` 序列）与通用列表键（如 `h` / `l`、`o`、`p`、`K`）在此界面不可用；`vim.keymap` 可按 `id` 覆盖或解绑 `quickPick.*` 条目。
-- **模式与开关**：每次重新打开 Quick Pick 都从 FILTER 开始，BROWSE 不跨面板记忆；由 `vim.surfaces.lists` 控制是否启用双态，没有单独开关。
-- **输入法**：FILTER 下沿用 `quickInput.autoSwitchInputMethod` 的英文借用（默认开，仅 Windows，可按 `Shift` 手切中文）；BROWSE 强制英文（即使关闭该设置或之前在 FILTER 手切过中文），窗口失焦时释放、回焦且仍在 BROWSE 时重新切英文；回到 FILTER 只撤销强制并恢复借用策略；关闭 Quick Pick 后无论处于哪种状态都恢复打开前的输入法。
+- **开关**：由 `vim.surfaces.lists` 控制是否启用双态，没有单独开关。
+- **输入法**：FILTER 下沿用 `quickInput.autoSwitchInputMethod` 的英文借用（默认开，仅 Windows，可按 `Shift` 手切中文）；BROWSE 强制英文（即使关闭该设置或之前在 FILTER 手切过中文；以 BROWSE 起始时打开即强制），窗口失焦时释放、回焦且仍在 BROWSE 时重新切英文；回到 FILTER 只撤销强制并恢复借用策略；关闭 Quick Pick 后无论处于哪种状态都恢复打开前的输入法。
 
 ### 输出面板（Output）
 
@@ -550,8 +551,9 @@ Normal Mode 是只读的：写命令（`d`、`c`、`p`、`x` 等）会提示不�
 | `vim.surfaces.editor` | `true` | 编辑器文本、Chat 输入框、Output 面板与空白编辑区；关闭后编辑器按普通 Monaco 工作，leader 序列也不再生效 |
 | `vim.surfaces.fallback` | `true` | 工作台兜底：没有专属 Vim 界面的焦点位置（图片预览、展开的 Mermaid 全屏、纯 React 编辑器、侧栏 / 面板空白等）仍可用 leader；只认 leader，局部键位与数字透传，原生控件上让行；在展开的 Mermaid 全屏里执行命令前会先关闭全屏 |
 | `vim.prompt.defaultMode` | `normal` | 新打开的 Chat 输入框起始模式：`normal`（按 `i` 开始输入）或 `insert`（打开即可打字）；仅在 Vim 启用且 `vim.surfaces.editor` 开启时生效 |
+| `vim.quickPick.startMode` | `filter` | 筛选型 Quick Pick 的起始模式：`filter`（每次从 FILTER 开始，等同旧行为）、`browse`（每次直接进入 BROWSE，输入框初始只读）、`last`（跟随上一次 Quick Pick 会话最后所处的模式，仅内存记忆、不跨重启，尚无记录时按 FILTER）；仅影响纳入双态的筛选型 Quick Pick，修改后下一次打开生效 |
 
-Quick Pick 的输入法受 Vim 双态影响：FILTER 下由 `quickInput.autoSwitchInputMethod`（默认 `true`，仅 Windows）在筛选型 Quick Pick（`Ctrl+P` / `Ctrl+Shift+P` / `@` / `#` / 路径输入）打开时借用英文输入法，但不锁定，可按 `Shift` 切回中文；Vim 开启且处于 BROWSE 时强制英文（即使该设置为 `false` 或之前在 FILTER 手切过中文），窗口失焦时释放、回焦且仍在 BROWSE 时重新切英文；回到 FILTER 只撤销强制并恢复借用策略；关闭 Quick Pick 后按打开前的输入法恢复。`showInputBox` 等自由文本输入框保持原输入法。
+Quick Pick 的输入法受 Vim 双态影响：FILTER 下由 `quickInput.autoSwitchInputMethod`（默认 `true`，仅 Windows）在筛选型 Quick Pick（`Ctrl+P` / `Ctrl+Shift+P` / `@` / `#` / 路径输入）打开时借用英文输入法，但不锁定，可按 `Shift` 切回中文；Vim 开启且处于 BROWSE 时强制英文（即使该设置为 `false` 或之前在 FILTER 手切过中文；含 `vim.quickPick.startMode` 设为 `browse` 或 `last` 跟随到 BROWSE 时打开即强制），窗口失焦时释放、回焦且仍在 BROWSE 时重新切英文；回到 FILTER 只撤销强制并恢复借用策略；关闭 Quick Pick 后按打开前的输入法恢复。`showInputBox` 等自由文本输入框保持原输入法。
 
 ### 排障：当前键位与分发轨迹
 

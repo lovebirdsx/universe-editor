@@ -224,6 +224,7 @@ export const VIM_SERVICE_CONFIG_KEYS = [
   'vim.multiCursor.ctrlD',
   'vim.surfaces.lists',
   'vim.surfaces.menus',
+  'vim.quickPick.startMode',
   'vim.surfaces.overlays',
   'vim.surfaces.tabs',
   'vim.surfaces.activityBar',

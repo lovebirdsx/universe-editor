@@ -92,6 +92,7 @@ export function QuickInputPortal() {
     }
   }, [quickPickVim, activeSessionId])
 
+  const initialNavigating = managed && quickPickVim !== undefined && quickPickVim.isBrowsing()
   const navigation = useMemo<QuickInputNavigationOptions>(
     () => ({
       filterLabel: localize('quickInput.vim.filterLabel', 'FILTER'),
@@ -104,8 +105,9 @@ export function QuickInputPortal() {
         'quickInput.vim.browseHint',
         'j/k select · i filter · Enter accept · Esc close',
       ),
+      initialNavigating,
     }),
-    [],
+    [initialNavigating],
   )
 
   const close = () => {

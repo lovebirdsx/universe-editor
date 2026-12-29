@@ -87,6 +87,7 @@ class FakeQuickPick<T extends IQuickPickItem> implements IQuickPick<T> {
   prefix = ''
   mruIds: readonly string[] = []
   filterExternally = false
+  itemNavigation = false
   filterMode: 'fuzzy' | 'word' = 'fuzzy'
   matchOnDescription = false
   matchOnDetail = false
@@ -247,6 +248,7 @@ describe('QuickAccessController', () => {
             // Provider opts into external filtering; the controller must have
             // reset it to the default beforehand.
             picker.filterExternally = true
+            picker.itemNavigation = true
           }
         },
         prefix: '',
@@ -266,11 +268,14 @@ describe('QuickAccessController', () => {
     void controller.show()
     const picker = quickInput.picker!
     expect(picker.filterExternally).toBe(true)
+    expect(picker.itemNavigation).toBe(true)
 
     picker.value = '@'
-    // The symbol provider leaves filterExternally untouched, so the controller's
-    // reset to false must be visible.
+    // The symbol provider leaves filterExternally / itemNavigation untouched, so
+    // the controller's resets must be visible (a stale itemNavigation would let
+    // the next externally-filtered provider opt into navigation by accident).
     expect(picker.filterExternally).toBe(false)
+    expect(picker.itemNavigation).toBe(false)
   })
 
   it('hiding the picker disposes the active provider store and the picker', () => {

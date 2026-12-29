@@ -3205,6 +3205,184 @@ describe('QuickPickPanel navigation handle', () => {
     fireEvent.change(field(), { target: { value: 'line' } })
     expect(screen.getAllByRole('option')).toHaveLength(1)
   })
+
+  it('drives an externally filtered item-navigation list through the handle', () => {
+    const onAccept = vi.fn()
+    const onClose = vi.fn()
+    const hostItems: QuickPickInput<IQuickPickItem>[] = [
+      { type: 'separator', id: 'sep.recent', label: 'Recently Opened' },
+      { id: 'file.a', label: 'a.ts' },
+      { id: 'file.b', label: 'b.ts' },
+      { type: 'separator', id: 'sep.other', label: 'Other Results' },
+      { id: 'file.c', label: 'c.ts' },
+    ]
+    const { handle } = renderWithNavigation(
+      {
+        items: hostItems,
+        filterExternally: true,
+        itemNavigation: true,
+        onAccept,
+      },
+      onClose,
+    )
+    expect(handle().getSelectableCount()).toBe(3)
+    expect(handle().getActiveIndex()).toBe(0)
+    expect(selectedText()).toContain('a.ts')
+
+    act(() => handle().moveActive(1))
+    expect(handle().getActiveIndex()).toBe(1)
+    expect(selectedText()).toContain('b.ts')
+    act(() => handle().moveActive(10))
+    expect(handle().getActiveIndex()).toBe(2)
+    expect(selectedText()).toContain('c.ts')
+    act(() => handle().moveActive(-10))
+    expect(handle().getActiveIndex()).toBe(0)
+    act(() => handle().setActiveIndex(2))
+    expect(handle().getActiveIndex()).toBe(2)
+    expect(selectedText()).toContain('c.ts')
+
+    act(() => handle().accept())
+    expect(onAccept).toHaveBeenCalledWith([{ id: 'file.c', label: 'c.ts' }], {
+      ctrl: false,
+      alt: false,
+    })
+    expect(onClose).toHaveBeenCalledOnce()
+  })
+
+  it('re-bases an externally filtered item-navigation handle on host-updated items', () => {
+    const navigationOptionsForTest = navigationOptions
+    const onAccept = vi.fn()
+    const firstItems: QuickPickInput<IQuickPickItem>[] = [
+      { id: 'file.a', label: 'a.ts' },
+      { id: 'file.b', label: 'b.ts' },
+    ]
+    const secondItems: QuickPickInput<IQuickPickItem>[] = [
+      { type: 'separator', id: 'sep.recent', label: 'Recently Opened' },
+      { id: 'file.b', label: 'b.ts' },
+      { id: 'file.c', label: 'c.ts' },
+      { id: 'file.d', label: 'd.ts' },
+    ]
+    let handle: QuickInputNavigationHandle | null = null
+    const onNavigationHandle = vi.fn((h: QuickInputNavigationHandle | null) => {
+      handle = h
+    })
+    const getHandle = () => {
+      if (!handle) throw new Error('navigation handle was not published')
+      return handle
+    }
+    const stateFor = (list: QuickPickInput<IQuickPickItem>[]): QuickPickState =>
+      makeState({
+        prefix: undefined,
+        items: list,
+        filterExternally: true,
+        itemNavigation: true,
+        onAccept,
+      })
+    const { rerender } = render(
+      <QuickPickPanel
+        state={stateFor(firstItems)}
+        onClose={() => undefined}
+        navigation={navigationOptionsForTest}
+        onNavigationHandle={onNavigationHandle}
+      />,
+    )
+    act(() => getHandle().setNavigating(true))
+    act(() => getHandle().moveActive(1))
+    expect(getHandle().getActiveIndex()).toBe(1)
+    expect(selectedText()).toContain('b.ts')
+
+    rerender(
+      <QuickPickPanel
+        state={stateFor(secondItems)}
+        onClose={() => undefined}
+        navigation={navigationOptionsForTest}
+        onNavigationHandle={onNavigationHandle}
+      />,
+    )
+    expect(getHandle().getSelectableCount()).toBe(3)
+    // The host's fresh items replace the list (a section separator now sits at
+    // raw index 0); row b.ts stays highlighted, now at selectable offset 0.
+    expect(getHandle().getActiveIndex()).toBe(0)
+    expect(selectedText()).toContain('b.ts')
+
+    act(() => getHandle().moveActive(1))
+    expect(getHandle().getActiveIndex()).toBe(1)
+    expect(selectedText()).toContain('c.ts')
+    act(() => getHandle().accept())
+    expect(onAccept).toHaveBeenCalledWith([{ id: 'file.c', label: 'c.ts' }], {
+      ctrl: false,
+      alt: false,
+    })
+  })
+
+  it('starts in browse on the first commit when initialNavigating is set', () => {
+    const { handle } = renderWithNavigation({}, vi.fn(), {
+      ...navigationOptions,
+      initialNavigating: true,
+    })
+    const root = screen.getByTestId('quick-input')
+    expect(root.getAttribute('data-navigation')).toBe('browse')
+    expect(screen.getByTestId('quick-input-navigation-label').textContent).toBe('Browse')
+    expect(field().readOnly).toBe(true)
+    expect(handle().isNavigating()).toBe(true)
+    act(() => handle().setNavigating(false))
+    expect(root.getAttribute('data-navigation')).toBe('filter')
+    expect(field().readOnly).toBe(false)
+  })
+
+  it('keeps typing and host filtering locked out while navigating an externally filtered list', () => {
+    const onValueChange = vi.fn()
+    const { handle } = renderWithNavigation({
+      items: [
+        { id: 'file.a', label: 'a.ts' },
+        { id: 'file.b', label: 'b.ts' },
+      ],
+      filterExternally: true,
+      itemNavigation: true,
+      onValueChange,
+    })
+    act(() => handle().setNavigating(true))
+    const input = field()
+    expect(input.readOnly).toBe(true)
+
+    for (const key of [' ', 'j', 'Backspace']) {
+      const event = createEvent.keyDown(input, { key })
+      fireEvent(input, event)
+      expect(event.defaultPrevented).toBe(true)
+    }
+    expect(input.value).toBe('')
+    expect(onValueChange).not.toHaveBeenCalled()
+
+    // Stray change / IME commit racing the navigation gate must not reach the host.
+    fireEvent.change(input, { target: { value: 'x' } })
+    fireEvent.compositionEnd(input, { data: 'x' })
+    expect(onValueChange).not.toHaveBeenCalled()
+  })
+
+  it('does not enable navigation for an externally filtered picker without itemNavigation', () => {
+    const onNavigationHandle = vi.fn()
+    const onValueChange = vi.fn()
+    render(
+      <QuickPickPanel
+        state={makeState({
+          prefix: undefined,
+          items: [{ id: 'folder.a', label: 'apps' }],
+          filterExternally: true,
+          onValueChange,
+        })}
+        onClose={() => undefined}
+        navigation={navigationOptions}
+        onNavigationHandle={onNavigationHandle}
+      />,
+    )
+    expect(onNavigationHandle).not.toHaveBeenCalled()
+    expect(screen.queryByTestId('quick-input-navigation-label')).toBeNull()
+    expect(screen.queryByTestId('quick-input-navigation-hint')).toBeNull()
+    const input = field()
+    expect(input.readOnly).toBe(false)
+    fireEvent.change(input, { target: { value: '/foo ' } })
+    expect(onValueChange).toHaveBeenLastCalledWith('/foo ')
+  })
 })
 
 describe('QuickInputPanel input box', () => {

@@ -9,6 +9,8 @@ export interface QuickInputNavigationOptions {
   readonly browseLabel: string
   readonly filterHint?: string | undefined
   readonly browseHint?: string | undefined
+  /** 首次挂载时的导航状态，避免以 browse 起始时首帧短暂渲染为 FILTER。 */
+  readonly initialNavigating?: boolean | undefined
 }
 
 export interface QuickInputNavigationHandle {

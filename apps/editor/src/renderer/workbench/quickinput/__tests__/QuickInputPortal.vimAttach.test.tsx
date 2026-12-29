@@ -36,24 +36,24 @@ class FakeStorage implements IStorageServiceType {
   }
 }
 
-function createFakeQuickPickVim(enabled = true) {
+function createFakeQuickPickVim(enabled = true, browsing = false) {
   return {
     onDidChangeBrowsing: Event.None,
     onDidChangeActive: Event.None,
     isActive: () => enabled,
-    isBrowsing: () => false,
+    isBrowsing: () => browsing,
     isEnabledFor: () => enabled,
     attachPanel: vi.fn(),
   }
 }
 
-function renderPortal(enabled = true) {
+function renderPortal(enabled = true, browsing = false) {
   const services = new ServiceCollection()
   services.set(IStorageService, new FakeStorage())
   services.set(IContextKeyService, new ContextKeyService())
   const instantiation = new InstantiationService(services)
   const svc = instantiation.createInstance(QuickInputService)
-  const quickPickVim = createFakeQuickPickVim(enabled)
+  const quickPickVim = createFakeQuickPickVim(enabled, browsing)
   services.set(IQuickInputService, svc)
   services.set(IQuickPickVimService, quickPickVim as never)
   const view = render(
@@ -132,5 +132,17 @@ describe('QuickInputPortal — Vim navigation handle attachment', () => {
     expect(screen.queryByTestId('quick-input-navigation-label')).toBeNull()
     expect(screen.queryByTestId('quick-input-navigation-hint')).toBeNull()
     expect(quickPickVim.attachPanel).not.toHaveBeenCalled()
+  })
+
+  it('renders BROWSE from the first commit when the session starts browsing', async () => {
+    const { svc } = renderPortal(true, true)
+
+    await act(async () => {
+      void svc.pick([{ id: 'a', label: 'Alpha' }])
+    })
+    expect(screen.getByTestId('quick-input').getAttribute('data-navigation')).toBe('browse')
+    expect(screen.getByTestId('quick-input-navigation-label').textContent).toBe('BROWSE')
+    const input = screen.getByTestId('quick-input-field') as HTMLInputElement
+    expect(input.readOnly).toBe(true)
   })
 })

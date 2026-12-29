@@ -1692,6 +1692,11 @@ export const ZH_CN_MESSAGES: MessageMap = {
     '打开 Agent Chat 输入框时的起始模式。"normal" 从 Vim Normal 模式开始；"insert" 打开即可打字。仅在 Vim 已启用且 vim.surfaces.editor 开启时影响该输入框。',
   'settings.vim.prompt.defaultMode.normal': 'Normal',
   'settings.vim.prompt.defaultMode.insert': 'Insert',
+  'settings.vim.quickPick.startMode.description':
+    '打开筛选型 Quick Pick 时的起始模式。"filter" 打开即可输入筛选；"browse" 直接从列表浏览开始（输入框只读，可用 j/k 导航）；"last" 沿用本次应用会话中上一次 Quick Pick 所处的模式（尚无记录时为 filter）。仅影响由 Vim 管理的筛选型 Quick Pick，不影响纯文本输入与被排除的 picker。',
+  'settings.vim.quickPick.startMode.filter': 'FILTER',
+  'settings.vim.quickPick.startMode.browse': 'BROWSE',
+  'settings.vim.quickPick.startMode.last': '跟随之前设定',
   'settings.files.nativeDialog.enable.description':
     '打开文件/文件夹及保存时使用操作系统文件对话框，而不是内置对话框。',
   'settings.issueReporter': '问题报告器',

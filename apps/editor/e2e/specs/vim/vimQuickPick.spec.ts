@@ -4,15 +4,15 @@
  *  A filtering Quick Pick that Vim manages starts in FILTER (insert) where typing
  *  filters as usual; Escape enters BROWSE (normal, read-only input) where j/k walks
  *  the highlighted row, Enter accepts it, and i/a// returns to FILTER. Escape closes
- *  from BROWSE. Command palette is used for the dual-state flow because workspace
- *  Quick Open uses host-side filtering (`filterExternally`) and stays excluded.
+ *  from BROWSE. Command palette is used for the dual-state flow; workspace Quick
+ *  Open opts into `itemNavigation` and joins later (see vimQuickPickWorkspace).
  *  Quick-navigate pickers (Ctrl+Tab) are excluded too and keep their locked gesture.
  *--------------------------------------------------------------------------------------------*/
 
 import type { Page } from '@playwright/test'
 import { test, expect } from '../../fixtures/sharedApp.js'
 import type { WorkbenchPO } from '../../pages/WorkbenchPO.js'
-import { setVimEnabled, statusText } from '../../pages/vimHelpers.js'
+import { setVimConfig, setVimEnabled, statusText } from '../../pages/vimHelpers.js'
 
 async function openCommandPalette(page: Page): Promise<void> {
   // showCommands awaits the pick internally; fire-and-forget.
@@ -128,6 +128,101 @@ test.describe('@p1 vim quick pick', () => {
     await expect.poll(() => statusText(page)).toBe('BROWSE')
     await page.keyboard.press('Escape')
     await workbench.quickInput.waitForHidden()
+  })
+
+  test('startMode browse opens in BROWSE and last follows the previous session mode', async ({
+    page,
+    workbench,
+  }) => {
+    test.slow()
+    await workbench.waitForRestored()
+    await workbench.waitForBootstrapFocusSettled()
+    await setVimEnabled(page, true)
+
+    const dialog = workbench.quickInput.dialog
+    const input = workbench.quickInput.input
+    const navigationLabel = page.getByTestId('quick-input-navigation-label')
+
+    try {
+      await setVimConfig(page, 'vim.quickPick.startMode', 'browse')
+
+      // Browse start: the very first rendered state is BROWSE with a read-only input.
+      await openCommandPalette(page)
+      await workbench.quickInput.waitForVisible()
+      await expect(dialog).toHaveAttribute('data-navigation', 'browse')
+      await expect(navigationLabel).toHaveText('BROWSE')
+      await expect(input).toHaveAttribute('readonly', '')
+      await expect.poll(() => statusText(page)).toBe('BROWSE')
+
+      // i returns to an editable FILTER session.
+      await page.keyboard.press('i')
+      await expect(dialog).toHaveAttribute('data-navigation', 'filter')
+      await expect(navigationLabel).toHaveText('FILTER')
+      await expect(input).not.toHaveAttribute('readonly', '')
+      await expect(input).toBeFocused()
+      await expect.poll(() => statusText(page)).toBe('FILTER')
+
+      // Escape enters BROWSE; Escape there closes, leaving BROWSE as the last mode.
+      await page.keyboard.press('Escape')
+      await expect(dialog).toBeVisible()
+      await expect(dialog).toHaveAttribute('data-navigation', 'browse')
+      await expect.poll(() => statusText(page)).toBe('BROWSE')
+      await page.keyboard.press('Escape')
+      await workbench.quickInput.waitForHidden()
+
+      await setVimConfig(page, 'vim.quickPick.startMode', 'last')
+
+      // last follows the previous session's final mode (BROWSE).
+      await openCommandPalette(page)
+      await workbench.quickInput.waitForVisible()
+      await expect(dialog).toHaveAttribute('data-navigation', 'browse')
+      await expect(navigationLabel).toHaveText('BROWSE')
+      await expect(input).toHaveAttribute('readonly', '')
+      await expect.poll(() => statusText(page)).toBe('BROWSE')
+
+      // i -> FILTER: typing filters as usual; Esc -> BROWSE keeps the query, Esc closes.
+      await page.keyboard.press('i')
+      await expect(dialog).toHaveAttribute('data-navigation', 'filter')
+      await expect(input).not.toHaveAttribute('readonly', '')
+      await page.keyboard.type('Split')
+      await expect(input).toHaveValue('>Split')
+      await page.keyboard.press('Escape')
+      await expect(dialog).toBeVisible()
+      await expect(dialog).toHaveAttribute('data-navigation', 'browse')
+      await expect(input).toHaveValue('>Split')
+      await page.keyboard.press('Escape')
+      await workbench.quickInput.waitForHidden()
+
+      // Reopen under last: the prior session ended in BROWSE, so it starts in BROWSE.
+      await openCommandPalette(page)
+      await workbench.quickInput.waitForVisible()
+      await expect(dialog).toHaveAttribute('data-navigation', 'browse')
+      await expect.poll(() => statusText(page)).toBe('BROWSE')
+
+      // Changing the setting mid-session must not alter the open FILTER session;
+      // the next open picks it up.
+      await page.keyboard.press('i')
+      await expect(dialog).toHaveAttribute('data-navigation', 'filter')
+      await expect(input).not.toHaveAttribute('readonly', '')
+      await setVimConfig(page, 'vim.quickPick.startMode', 'browse')
+      await expect(dialog).toHaveAttribute('data-navigation', 'filter')
+      await expect(navigationLabel).toHaveText('FILTER')
+      await expect(input).not.toHaveAttribute('readonly', '')
+      await expect.poll(() => statusText(page)).toBe('FILTER')
+      await page.keyboard.press('Escape')
+      await expect(dialog).toHaveAttribute('data-navigation', 'browse')
+      await page.keyboard.press('Escape')
+      await workbench.quickInput.waitForHidden()
+
+      await openCommandPalette(page)
+      await workbench.quickInput.waitForVisible()
+      await expect(dialog).toHaveAttribute('data-navigation', 'browse')
+      await expect(navigationLabel).toHaveText('BROWSE')
+      await page.keyboard.press('Escape')
+      await workbench.quickInput.waitForHidden()
+    } finally {
+      await setVimConfig(page, 'vim.quickPick.startMode', 'filter')
+    }
   })
 
   test('quickNavigate (Ctrl+Tab) stays outside the Vim Quick Pick surface', async ({
