@@ -42,6 +42,16 @@ async function groupIds(page: Page): Promise<string[]> {
   )
 }
 
+async function clickVisiblePrompt(page: Page, groupId: string): Promise<void> {
+  // keep-alive 会话页签会让分屏副本留在 DOM（visibility:hidden），只点当前可见的输入框。
+  await page
+    .locator(
+      `[data-group-id="${groupId}"] [data-testid="acp-prompt-drop-host"] .monaco-editor:visible`,
+    )
+    .first()
+    .click()
+}
+
 async function activeGroupId(page: Page): Promise<string | undefined> {
   return page.evaluate(() => window.__E2E__!.getActiveGroupId())
 }
@@ -103,18 +113,12 @@ test.describe('@regression quick open targets the focused group even for a previ
     expect(leftId).not.toBe(rightId)
 
     // 先点左组 prompt(用户在左组工作过),activeGroup 应归左。
-    await page
-      .locator(`[data-group-id="${leftId}"] [data-testid="acp-prompt-drop-host"] .monaco-editor`)
-      .first()
-      .click()
+    await clickVisiblePrompt(page, leftId!)
     await expect.poll(() => activeElementGroup(page)).toBe(leftId)
     await expect.poll(() => activeGroupId(page)).toBe(leftId)
 
     // 再点右组 prompt —— 用户手势。activeGroup 必须翻到右组(断言一)。
-    await page
-      .locator(`[data-group-id="${rightId}"] [data-testid="acp-prompt-drop-host"] .monaco-editor`)
-      .first()
-      .click()
+    await clickVisiblePrompt(page, rightId!)
     await expect.poll(() => activeElementGroup(page)).toBe(rightId)
     await expect.poll(() => activeGroupId(page)).toBe(rightId)
 

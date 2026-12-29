@@ -168,7 +168,8 @@ test('计划反馈草稿在两个会话页签之间切换后保留 @regression',
   await expect
     .poll(() => page.evaluate(() => window.__E2E__!.getActiveAcpSessionId()))
     .not.toBe(firstSessionId)
-  await expect(page.getByTestId('acp-permission-steer-input')).toHaveCount(0)
+  // keep-alive 保留后台会话的隐藏 DOM：断言新会话页签看不到旧会话的反馈输入框。
+  await expect(page.getByTestId('acp-permission-steer-input')).toBeHidden()
 
   // 两个页签的 typeId 都是 acp.session，只能按会话 id 判断切回。
   await workbench.runCommand('workbench.action.previousEditor')
