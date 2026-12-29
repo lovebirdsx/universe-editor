@@ -176,6 +176,9 @@ export function MermaidBlock({
   const onOverlayTransformChange = (transform: ZoomTransform): void => {
     if (!expandedRef.current) return
     overlayTransformRef.current = transform
+    // The keep-alive slot hides the overlay portal while its editor is
+    // inactive; remounting it must resume the last zoom/pan, not identity.
+    overlayInitialTransformRef.current = transform
     writeViewState()
   }
 

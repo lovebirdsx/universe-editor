@@ -1,9 +1,11 @@
 /*---------------------------------------------------------------------------------------------
  *  Mermaid viewing state across session editor tab switches (@p1).
  *
- *  Switching to another editor unmounts the whole session chat. The inline
- *  zoom/pan and an open expanded viewer must come back unchanged; closing the
- *  viewer explicitly must not reopen it on the next round trip.
+ *  The session chat editor is keep-alive, so switching away hides the same DOM
+ *  instead of unmounting it. Inline zoom/pan and an open expanded viewer must
+ *  come back unchanged without re-rendering diagrams (or re-leasing cached
+ *  artifacts); closing the viewer explicitly must not reopen it on the next
+ *  round trip.
  *--------------------------------------------------------------------------------------------*/
 
 import { dirname, resolve } from 'node:path'
@@ -109,12 +111,14 @@ test.describe('@p1 agents — Mermaid reading state survives editor tab switch',
     const inlineBefore = await readTransform(page, CONTENT)
 
     const beforeSwitch = await page.evaluate(() => window.__E2E__!.getMermaidRenderCacheStats())
+    await page.locator(CONTENT).evaluate((el) => el.setAttribute('data-keep-alive-mermaid', '1'))
 
     await switchAwayAndBack(page, workbench)
     await expect(page.locator(`${CONTENT} svg`)).toHaveCount(1, { timeout: 12000 })
     const afterSwitch = await page.evaluate(() => window.__E2E__!.getMermaidRenderCacheStats())
     expect(afterSwitch.renders).toBe(beforeSwitch.renders)
-    expect(afterSwitch.hits).toBeGreaterThan(beforeSwitch.hits)
+    expect(afterSwitch.hits).toBe(beforeSwitch.hits)
+    await expect(page.locator(CONTENT)).toHaveAttribute('data-keep-alive-mermaid', '1')
     await expect.poll(() => readTransform(page, CONTENT)).toEqual(inlineBefore)
 
     await page

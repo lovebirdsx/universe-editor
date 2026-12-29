@@ -27,6 +27,7 @@ import {
   type ZoomTransform,
 } from '@universe-editor/workbench-ui'
 import type { OpenTarget } from '../../services/editor/openTarget.js'
+import { useEditorSlotVisible } from '../editor/EditorGroupContext.js'
 import { createFallbackSurfaceRegistration } from '../vim/useWorkbenchVimFallback.js'
 import { LinkHintsOverlay } from './linkHints/LinkHintsOverlay.js'
 import { useMarkdownLinkHints } from './linkHints/useMarkdownLinkHints.js'
@@ -48,6 +49,7 @@ export function MermaidOverlay({
   onTransformChange,
   autoFocus = true,
   returnFocusRef,
+  fallbackFocusRef,
 }: {
   readonly svg: string
   readonly symbolLabels: ReadonlySet<string>
@@ -59,9 +61,22 @@ export function MermaidOverlay({
   readonly onTransformChange?: ((transform: ZoomTransform) => void) | undefined
   readonly autoFocus?: boolean | undefined
   readonly returnFocusRef?: RefObject<HTMLElement | null> | undefined
+  readonly fallbackFocusRef?: RefObject<HTMLElement | null> | undefined
 }) {
   const ownerDocument = useOwnerDocument()
-  if (!ownerDocument) return null
+  const visible = useEditorSlotVisible()
+  const hiddenRef = useRef(!visible)
+  hiddenRef.current = !visible
+  const hiddenBeforeVisibleRef = useRef(false)
+  if (!visible) hiddenBeforeVisibleRef.current = true
+  const restoredAfterHide = hiddenBeforeVisibleRef.current
+  // A keep-alive slot unmounts the portal while hidden; keep the live zoom/pan
+  // here so remounting resumes where it left off instead of jumping to identity.
+  const lastTransformRef = useRef(initialTransform)
+  useEffect(() => {
+    if (initialTransform !== undefined) lastTransformRef.current = initialTransform
+  }, [initialTransform])
+  if (!ownerDocument || !visible) return null
   return createPortal(
     <MermaidOverlayBody
       svg={svg}
@@ -70,10 +85,16 @@ export function MermaidOverlay({
       subgraphs={subgraphs}
       onSubgraphToggle={onSubgraphToggle}
       onClose={onClose}
-      initialTransform={initialTransform}
-      onTransformChange={onTransformChange}
+      initialTransform={lastTransformRef.current}
+      onTransformChange={(transform) => {
+        lastTransformRef.current = transform
+        onTransformChange?.(transform)
+      }}
       autoFocus={autoFocus}
       returnFocusRef={returnFocusRef}
+      fallbackFocusRef={fallbackFocusRef}
+      skipFocusRestore={restoredAfterHide}
+      hiddenRef={hiddenRef}
       targetDocument={ownerDocument}
     />,
     ownerDocument.body,
@@ -91,6 +112,9 @@ function MermaidOverlayBody({
   onTransformChange,
   autoFocus,
   returnFocusRef,
+  fallbackFocusRef,
+  skipFocusRestore,
+  hiddenRef,
   targetDocument,
 }: {
   readonly svg: string
@@ -103,6 +127,9 @@ function MermaidOverlayBody({
   readonly onTransformChange?: ((transform: ZoomTransform) => void) | undefined
   readonly autoFocus?: boolean | undefined
   readonly returnFocusRef?: RefObject<HTMLElement | null> | undefined
+  readonly fallbackFocusRef?: RefObject<HTMLElement | null> | undefined
+  readonly skipFocusRestore: boolean
+  readonly hiddenRef: RefObject<boolean>
   readonly targetDocument: Document
 }) {
   const stageRef = useRef<HTMLDivElement | null>(null)
@@ -122,7 +149,8 @@ function MermaidOverlayBody({
   }, [autoFocusEnabled])
   const closingViaCommandRef = useRef(false)
   const requestClose = useCallback((): void => {
-    const fallback = returnFocusRef?.current ?? null
+    const fallback =
+      returnFocusRef?.current ?? (skipFocusRestore ? (fallbackFocusRef?.current ?? null) : null)
     onClose()
     if (fallback === null) return
     queueMicrotask(() => {
@@ -135,7 +163,7 @@ function MermaidOverlayBody({
         active.isConnected === false
       if (lost && fallback.isConnected) fallback.focus({ preventScroll: true })
     })
-  }, [onClose, returnFocusRef, targetDocument])
+  }, [fallbackFocusRef, onClose, returnFocusRef, skipFocusRestore, targetDocument])
   useMermaidSvgContent(contentRef, svg)
   useMarkdownLinkDetailsNestedSurface(contentRef)
   const docLinks = useMermaidDocLinks({
@@ -206,7 +234,12 @@ function MermaidOverlayBody({
       targetDocument={targetDocument}
       initialFocusRef={panelRef}
       autoFocus={autoFocusEnabled}
-      shouldRestoreFocus={() => !closingViaCommandRef.current && returnFocusRef === undefined}
+      shouldRestoreFocus={() =>
+        !closingViaCommandRef.current &&
+        !hiddenRef.current &&
+        !skipFocusRestore &&
+        returnFocusRef === undefined
+      }
     >
       <div
         className={styles['mermaidOverlayBackdrop']}

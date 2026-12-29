@@ -27,6 +27,7 @@ import {
   type IEditorInput,
 } from '@universe-editor/platform'
 import { EditorGroupView } from '../EditorGroupView.js'
+import { useEditorPresentationId, useEditorSlotVisible } from '../EditorGroupContext.js'
 import { EditorGroupsService } from '../../../services/editor/EditorGroupsService.js'
 import { ServicesContext } from '../../useService.js'
 
@@ -102,6 +103,54 @@ class KeepAliveEditor extends EditorInput {
   }
 }
 
+class LazyLayoutEditor extends EditorInput {
+  private _visible = true
+  constructor(private readonly _name: string) {
+    super()
+  }
+  get typeId() {
+    return 'lazyLayout'
+  }
+  get resource() {
+    return URI.from({ scheme: 'acp-session', path: `/${this._name}` })
+  }
+  getName() {
+    return this._name
+  }
+  override get keepAliveWhenInactive(): boolean {
+    return true
+  }
+  override get lazyKeepAliveMount(): boolean {
+    return true
+  }
+  override get preserveLayoutWhenInactive(): boolean {
+    return true
+  }
+  get isVisible(): boolean {
+    return this._visible
+  }
+  override setVisible(visible: boolean): void {
+    this._visible = visible
+  }
+}
+
+function LazyLayoutComponent({ input }: { input: LazyLayoutEditor }) {
+  const presentationId = useEditorPresentationId()
+  const visible = useEditorSlotVisible()
+  const name = input.getName()
+  useEffect(() => {
+    bump(mounts, name)
+    return () => bump(unmounts, name)
+  }, [name])
+  return (
+    <div
+      data-testid={`lazy-${name}`}
+      data-presentation-id={presentationId}
+      data-slot-visible-context={String(visible)}
+    />
+  )
+}
+
 function FakeComponent({ input }: { input: FakeEditor }) {
   return <div data-testid="fake-editor">{input.label}</div>
 }
@@ -124,6 +173,7 @@ function KeepAliveComponent({ input }: { input: KeepAliveEditor }) {
 const components = new Map<string, React.ComponentType<{ input: IEditorInput }>>([
   ['fake', FakeComponent as unknown as React.ComponentType<{ input: IEditorInput }>],
   ['keepAlive', KeepAliveComponent as unknown as React.ComponentType<{ input: IEditorInput }>],
+  ['lazyLayout', LazyLayoutComponent as unknown as React.ComponentType<{ input: IEditorInput }>],
 ])
 
 function resolveComponent(key: string) {
@@ -214,6 +264,95 @@ describe('EditorGroupView keep-alive slots', () => {
     } finally {
       alive.dispose()
       fake.dispose()
+    }
+  })
+
+  it('lazily mounts session-style keep-alive slots and hides them without losing layout', () => {
+    mounts.clear()
+    unmounts.clear()
+    const lazy = EditorRegistry.registerEditorProvider({
+      typeId: 'lazyLayout',
+      componentKey: 'lazyLayout',
+    })
+    const fake = EditorRegistry.registerEditorProvider({ typeId: 'fake', componentKey: 'fake' })
+    try {
+      const svc = new EditorGroupsService()
+      const a = new LazyLayoutEditor('a')
+      const b = new LazyLayoutEditor('b')
+      const c = new FakeEditor('c')
+      svc.activeGroup.openEditor(a)
+      svc.activeGroup.openEditor(b)
+      svc.activeGroup.openEditor(c)
+
+      const { container, unmount } = renderWithServices(
+        <EditorGroupView
+          group={svc.activeGroup}
+          groupsService={svc}
+          resolveComponent={resolveComponent}
+        />,
+      )
+
+      const slotA = container.querySelector<HTMLElement>('[data-editor-slot="acp-session:/a"]')
+      const slotB = container.querySelector<HTMLElement>('[data-editor-slot="acp-session:/b"]')
+      expect(slotA).not.toBeNull()
+      expect(slotB).not.toBeNull()
+      // Never activated: placeholder slot exists but its component is not mounted.
+      expect(screen.queryByTestId('lazy-a')).toBeNull()
+      expect(screen.queryByTestId('lazy-b')).toBeNull()
+      expect(unmounts.get('a') ?? 0).toBe(0)
+      expect(screen.getByTestId('fake-editor').textContent).toBe('c')
+
+      // Activating a mounts it and marks the slot visible.
+      fireEvent.click(screen.getAllByRole('tab')[0]!)
+      const nodeA = screen.getByTestId('lazy-a')
+      expect(nodeA.getAttribute('data-presentation-id')).toBe(a.id)
+      expect(nodeA.getAttribute('data-slot-visible-context')).toBe('true')
+      expect(slotA!.getAttribute('data-slot-visible')).toBe('true')
+      expect(slotA!.hasAttribute('hidden')).toBe(false)
+      expect(slotA!.hasAttribute('inert')).toBe(false)
+      // Effects may mount → cleanup → mount once under the test StrictMode baseline.
+      const aMounts = mounts.get('a') ?? 0
+      const aUnmounts = unmounts.get('a') ?? 0
+      expect(screen.queryByTestId('lazy-b')).toBeNull()
+
+      // Leaving a hides it in place: layout preserved (no hidden), inert for
+      // interaction/a11y, visibility context false, same DOM node kept.
+      fireEvent.click(screen.getAllByRole('tab')[1]!)
+      const nodeB = screen.getByTestId('lazy-b')
+      expect(screen.getByTestId('lazy-a')).toBe(nodeA)
+      expect(nodeA.getAttribute('data-slot-visible-context')).toBe('false')
+      expect(nodeA.getAttribute('data-presentation-id')).toBe(a.id)
+      expect(slotA!.getAttribute('data-slot-visible')).toBe('false')
+      expect(slotA!.hasAttribute('hidden')).toBe(false)
+      expect(slotA!.getAttribute('aria-hidden')).toBe('true')
+      expect(slotA!.hasAttribute('inert')).toBe(true)
+      expect(nodeB.getAttribute('data-presentation-id')).toBe(b.id)
+      const bMounts = mounts.get('b') ?? 0
+      const bUnmounts = unmounts.get('b') ?? 0
+      expect(mounts.get('a') ?? 0).toBe(aMounts)
+      expect(unmounts.get('a') ?? 0).toBe(aUnmounts)
+
+      // The ordinary editor still uses the direct-child path while both
+      // session slots stay mounted offscreen.
+      fireEvent.click(screen.getAllByRole('tab')[2]!)
+      expect(screen.getByTestId('fake-editor').textContent).toBe('c')
+      expect(slotA!.getAttribute('data-slot-visible')).toBe('false')
+      expect(slotB!.getAttribute('data-slot-visible')).toBe('false')
+      expect(screen.getByTestId('lazy-a')).toBe(nodeA)
+      expect(screen.getByTestId('lazy-b')).toBe(nodeB)
+      expect(mounts.get('a') ?? 0).toBe(aMounts)
+      expect(mounts.get('b') ?? 0).toBe(bMounts)
+      expect(unmounts.get('a') ?? 0).toBe(aUnmounts)
+      expect(unmounts.get('b') ?? 0).toBe(bUnmounts)
+      expect(a.isVisible).toBe(false)
+      expect(b.isVisible).toBe(false)
+
+      act(() => unmount())
+      expect(unmounts.get('a')).toBe(aUnmounts + 1)
+      expect(unmounts.get('b')).toBe(bUnmounts + 1)
+    } finally {
+      fake.dispose()
+      lazy.dispose()
     }
   })
 

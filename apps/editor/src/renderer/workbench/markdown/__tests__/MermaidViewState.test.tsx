@@ -22,6 +22,7 @@ import {
   MermaidOverlayAutoFocusProvider,
   MermaidViewStateScope,
 } from '../mermaidViewStateContext.js'
+import { EditorSlotVisibleContext } from '../../editor/EditorGroupContext.js'
 import { ServicesContext } from '../../useService.js'
 
 vi.mock('../../editor/monaco/MonacoLoader.js', () => ({
@@ -76,6 +77,7 @@ function tree(
   path: readonly (string | number)[],
   code = 'graph TD; A-->B',
   overlayAutoFocus = true,
+  slotVisible = true,
 ) {
   const inst = makeServices()
   const content = (index: number): ReactNode => {
@@ -90,7 +92,9 @@ function tree(
     <ServicesContext.Provider value={inst}>
       <MarkdownStreamingContext.Provider value={false}>
         <MermaidOverlayAutoFocusProvider value={overlayAutoFocus}>
-          {content(0)}
+          <EditorSlotVisibleContext.Provider value={slotVisible}>
+            {content(0)}
+          </EditorSlotVisibleContext.Provider>
         </MermaidOverlayAutoFocusProvider>
       </MarkdownStreamingContext.Provider>
     </ServicesContext.Provider>
@@ -280,6 +284,30 @@ describe('Mermaid viewing state across remounts', () => {
     } finally {
       outside.remove()
     }
+  })
+
+  it('unmounts an open overlay while the slot is hidden and restores it with its zoom', async () => {
+    renderMock.mockResolvedValue(SCOPED_SVG)
+    const store = AcpChatViewStateCache.mermaidViewState('s1', 'g1:input')
+    const path = ['slot:1', 'fence:0:3'] as const
+    const first = renderAt(store, path)
+    await screen.findByTestId('mermaid-diagram')
+    fireEvent.click(screen.getByTestId('mermaid-expand'))
+    await screen.findByTestId('mermaid-overlay')
+    fireEvent.click(screen.getByTestId('mermaid-zoom-in-overlay'))
+    const overlayTransform = transformOf('mermaid-overlay-content')
+
+    first.rerender(tree(store, path, 'graph TD; A-->B', true, false))
+    expect(screen.queryByTestId('mermaid-overlay')).toBeNull()
+    expect(screen.getByTestId('mermaid-diagram')).toBeTruthy()
+
+    first.rerender(tree(store, path, 'graph TD; A-->B', true, true))
+    await screen.findByTestId('mermaid-overlay')
+    expect(transformOf('mermaid-overlay-content')).toBe(overlayTransform)
+
+    fireEvent.click(screen.getByTestId('mermaid-close'))
+    await waitFor(() => expect(screen.queryByTestId('mermaid-overlay')).toBeNull())
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId('mermaid-viewport')))
   })
 
   it('does not write on mount, including the StrictMode rehearsal', async () => {

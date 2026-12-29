@@ -137,6 +137,24 @@ export abstract class EditorInput extends Disposable implements IEditorInput {
   }
 
   /**
+   * Opt-in for `keepAliveWhenInactive`: wait until the editor has been active
+   * at least once before mounting its component. Prevents restored background
+   * tabs from all mounting their heavy subtrees at startup.
+   */
+  get lazyKeepAliveMount(): boolean {
+    return false
+  }
+
+  /**
+   * Opt-in for `keepAliveWhenInactive`: keep the hidden slot in layout
+   * (`visibility: hidden` + `inert`) instead of `display: none`, so the editor
+   * keeps its scroll position and observed dimensions across tab switches.
+   */
+  get preserveLayoutWhenInactive(): boolean {
+    return false
+  }
+
+  /**
    * Visibility hook for `keepAliveWhenInactive` inputs. Called by the editor
    * group when the tab becomes active / inactive; hiding is not a dispose.
    */

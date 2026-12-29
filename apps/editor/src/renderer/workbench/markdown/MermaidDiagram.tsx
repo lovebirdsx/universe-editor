@@ -113,6 +113,7 @@ export function MermaidDiagram({
           onClose={onClose}
           {...(overlayAutoFocus !== undefined ? { autoFocus: overlayAutoFocus } : {})}
           {...(overlayRestored === true ? { returnFocusRef: viewportRef } : {})}
+          fallbackFocusRef={viewportRef}
           {...(overlayInitialTransform !== undefined
             ? { initialTransform: overlayInitialTransform }
             : {})}

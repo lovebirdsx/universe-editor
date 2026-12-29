@@ -31,6 +31,8 @@ export interface IAcpSessionOutlineController {
   getActiveKey(): string | undefined
   /** Move keyboard focus into the chat (so it can be scrolled / navigated). */
   focus(): void
+  /** False while this controller's editor slot is hidden (keep-alive tabs). */
+  isVisible?(): boolean
   /** Fires when the active slot may have changed — the user scrolled the timeline
    *  or moved the keyboard selection. */
   readonly onDidChangeActive: Emitter<void>['event']
@@ -61,6 +63,10 @@ class AcpSessionOutlineRegistryImpl {
   get(sessionId: string): IAcpSessionOutlineController | undefined {
     const list = this._map.get(sessionId)
     if (!list || list.length === 0) return undefined
+    for (let i = list.length - 1; i >= 0; i--) {
+      const controller = list[i]
+      if (controller !== undefined && controller.isVisible?.() !== false) return controller
+    }
     return list[list.length - 1]
   }
 

@@ -5,7 +5,7 @@
  *  a session that exists in history but isn't live yet.
  *--------------------------------------------------------------------------------------------*/
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import { AlertCircle, KeyRound, Loader2, RotateCw } from 'lucide-react'
 import {
   ICommandService,
@@ -39,7 +39,9 @@ type ResumePhase =
   | { kind: 'paused' }
   | { kind: 'error'; message: string; needsAuth: boolean }
 
-export function AcpSessionEditor({ input }: { input: IEditorInput }) {
+// Keep-alive slots re-render on every tab switch; memoizing on the stable
+// input keeps a hidden ChatBody from reconciling its whole timeline tree.
+export const AcpSessionEditor = memo(function AcpSessionEditor({ input }: { input: IEditorInput }) {
   const service = useService(IAcpSessionService)
   const history = useService(IAcpSessionHistoryService)
   const workspace = useService(IWorkspaceService)
@@ -101,7 +103,7 @@ export function AcpSessionEditor({ input }: { input: IEditorInput }) {
       onPhaseChange={setPhaseFor}
     />
   )
-}
+})
 
 /**
  * Read-only resume of a session that belongs to another worktree: kicks off

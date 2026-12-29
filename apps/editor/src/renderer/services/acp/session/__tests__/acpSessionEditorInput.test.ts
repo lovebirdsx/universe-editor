@@ -257,6 +257,19 @@ describe('AcpSessionEditorInput', () => {
     )
   })
 
+  it('opts into lazy layout-preserving keep-alive and forwards visibility', () => {
+    const input = makeInput('sess-keep-alive')
+    expect(input.keepAliveWhenInactive).toBe(true)
+    expect(input.lazyKeepAliveMount).toBe(true)
+    expect(input.preserveLayoutWhenInactive).toBe(true)
+    expect(input.isVisible).toBe(true)
+    input.setVisible(false)
+    expect(input.isVisible).toBe(false)
+    input.setVisible(true)
+    expect(input.isVisible).toBe(true)
+    input.dispose()
+  })
+
   describe('cwd badge (hasSubdirCwd)', () => {
     const withWorkspace = (): IWorkspaceServiceType => ({
       ...stubWorkspace,

@@ -130,3 +130,15 @@ codex 侧曾整条缺链，症状=跨 worktree 看该 codex 会话显示**首条
 - **不是首个用户回合**：ChatBody 的 `hasFirstUserMessage` / `firstUserIdx` / plan bar 锚点、`StickyUserMessageBar.firstUserItem()`、桌面 fork 列表与手机 `firstUserId` / `firstUserMessage()` 都必须用 `isUserAuthoredTurn()` 语义跳过 autoRetry；只改其中一处会让 autoRetry 恰为首条 user 时整行消失。
 - **手机协议**：`MobileTimelineMessageItem.autoRetry?` / `MobileMessageUpsertEvent.autoRetry?`（v30）；`validate.ts` 必须同步，否则网关出站自校验会把字段丢掉；`sessionStore.buildMessage()` 要在后缀 upsert 时从 existing 继承。
 - **大纲**：`acpTimelineOutline.itemLabel()` 对 autoRetry 固定显示本地化的「自动重试」，不显示「继续」或恢复指令首行。
+
+
+## ACP session tab 采用 lazy keep-alive + preserve-layout
+
+`AcpSessionEditorInput` 开启 `keepAliveWhenInactive` / `lazyKeepAliveMount` / `preserveLayoutWhenInactive`：切走不卸载 ChatBody（避免重挂 145k markdown / 18 个 Mermaid / Monaco），首次激活前不挂载；隐藏用 `position:absolute; inset:0` + `visibility:hidden; pointer-events:none` + `inert`/`aria-hidden`（不用 `hidden`/display:none，保 scrollTop 与虚拟列表尺寸），并 `setVisible(false)`。
+
+改 ACP session UI 必守：
+
+- 取自身 editor id 用 `useEditorPresentationId()`，**不能**用 `group.activeEditor.id`（隐藏时指向别的 tab）；`useMermaidViewState` 的 presentationKey 为 `${group.id}:${自身 editorId}`。
+- `createPortal` 到 body 的浮层（`MermaidOverlay` / `ChatImage` 预览）必须读 `useEditorSlotVisible()`，隐藏时返回 null 卸载 portal，避免压在别的编辑器上；重新可见要恢复 zoom 与焦点（`MermaidOverlay` 自存 `lastTransformRef`，隐藏后 remount 用 `fallbackFocusRef` 兜底关闭焦点，`skipFocusRestore` 关掉旧 focus snapshot）。
+- 多实例注册表（widget / outline）隐藏副本仍注册：`focusSession` 在 `focusInput()` 失败时回退 `focusTimeline()`；`widgetForSession` / outline registry 优先返回可见 controller。
+- `AcpSessionEditor` 用 `memo`，slot 切 tab 只变 visible context，不得让整个 timeline 重渲染。

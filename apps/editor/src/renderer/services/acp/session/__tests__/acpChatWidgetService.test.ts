@@ -286,6 +286,16 @@ describe('AcpChatWidgetService', () => {
     expect(a.timelineSpy).not.toHaveBeenCalled()
   })
 
+  it('focusSession falls back to the timeline when the prompt input refuses focus', () => {
+    const a = makeWidget('a', 's1', 'prompt')
+    a.focusSpy.mockReturnValue(false)
+    svc.register(a.widget)
+
+    expect(svc.focusSession('s1')).toBe(true)
+    expect(a.focusSpy).toHaveBeenCalledOnce()
+    expect(a.timelineSpy).toHaveBeenCalledOnce()
+  })
+
   it('focusSession reports failure when no widget is mounted for the session', () => {
     const b = makeWidget('b', 's2', 'timeline')
     svc.register(b.widget)
@@ -316,6 +326,31 @@ describe('AcpChatWidgetService', () => {
     expect(svc.widgetForSession('s1')).toBe(newA.widget)
     expect(svc.widgetForSession('s2')).toBe(b.widget)
     expect(svc.widgetForSession('missing')).toBeUndefined()
+  })
+
+  it('widgetForSession prefers the visible copy when a keep-alive tab is hidden', () => {
+    const hiddenSlot = document.createElement('div')
+    hiddenSlot.setAttribute('data-editor-slot', 's1')
+    hiddenSlot.setAttribute('data-slot-visible', 'false')
+    document.body.appendChild(hiddenSlot)
+    const visibleSlot = document.createElement('div')
+    visibleSlot.setAttribute('data-editor-slot', 's1b')
+    visibleSlot.setAttribute('data-slot-visible', 'true')
+    document.body.appendChild(visibleSlot)
+
+    const hidden = makeWidget('hidden', 's1')
+    hiddenSlot.appendChild(hidden.container)
+    const visible = makeWidget('visible', 's1')
+    visibleSlot.appendChild(visible.container)
+    // Register the visible one first so the hidden one is "latest" — the
+    // visibility filter, not registration order, must win.
+    svc.register(visible.widget)
+    svc.register(hidden.widget)
+
+    expect(svc.widgetForSession('s1')).toBe(visible.widget)
+    expect(svc.focusSessionInput('s1')).toBe(true)
+    expect(visible.focusSpy).toHaveBeenCalledOnce()
+    expect(hidden.focusSpy).not.toHaveBeenCalled()
   })
 
   // One session split across two editor groups: focus routing must land on the

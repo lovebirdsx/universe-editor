@@ -57,6 +57,9 @@
  *    - report-markdown-image             → emits a data-URI markdown image
  *    - report-mermaid                    → emits a mermaid fence at line start
  *                                          (the phone renders it as a diagram)
+ *    - report-heavy-session              → emits one ~145k markdown message with
+ *                                          18 mermaid blocks (9 unique sources
+ *                                          duplicated twice) for tab-switch perf
  *    - elicit-form                       → sends elicitation/create (form mode),
  *                                          echoes the user's response
  *    - elicit-url                        → sends elicitation/create (url mode),
@@ -203,6 +206,59 @@ function subagentChunk(i, chunkSize, fenced) {
   const tail = i % 5 === 4 ? '\n\n' : '\n'
   return marker + 'a'.repeat(chunkSize - marker.length - tail.length) + tail
 }
+
+// Synthetic payload mirroring the shape of a long real session: few timeline
+// rows, huge markdown bodies, and nine unique Mermaid sources each repeated
+// twice (18 live diagrams) so switching tabs used to rebuild the whole tree.
+const HEAVY_MERMAID_COUNT = 9
+const HEAVY_SESSION_TARGET_CHARS = 145000
+
+function heavyMermaidSource(index) {
+  const lines = ['graph TD']
+  for (let i = 0; i < 24; i++) {
+    const from = `n${i}[Stage ${index}-${i}]`
+    const to = `n${i + 1}[Stage ${index}-${i + 1}]`
+    lines.push(`  ${from} --> ${to}`)
+    if (i % 3 === 0 && i + 2 < 24) {
+      lines.push(`  ${from} --> n${i + 2}[Stage ${index}-${i + 2}]`)
+    }
+  }
+  return lines.join('\n')
+}
+
+function buildHeavySessionMarkdown() {
+  const diagrams = []
+  for (let i = 0; i < HEAVY_MERMAID_COUNT; i++) {
+    diagrams.push('```mermaid\n' + heavyMermaidSource(i) + '\n```')
+  }
+  const parts = ['# Heavy session tab-switch fixture']
+  let diagramCursor = 0
+  while (parts.join('\n\n').length < HEAVY_SESSION_TARGET_CHARS) {
+    const section = parts.length
+    const items = []
+    for (let i = 0; i < 8; i++) {
+      items.push(
+        `- item ${section}-${i}: \`sessionDoc.${section}_${i}\` keeps rendering state local ${'x'.repeat(90)}`,
+      )
+    }
+    parts.push(`## Section ${section}`)
+    parts.push(
+      `Paragraph ${section} with \`inlineCode${section}\` and **bold** and a [link](https://example.com/${section}) ${'lorem ipsum dolor sit amet '.repeat(12)}`,
+    )
+    parts.push(items.join('\n'))
+    if (diagramCursor < diagrams.length * 2) {
+      parts.push(diagrams[diagramCursor % diagrams.length])
+      diagramCursor++
+    }
+  }
+  while (diagramCursor < diagrams.length * 2) {
+    parts.push(diagrams[diagramCursor % diagrams.length])
+    diagramCursor++
+  }
+  return parts.join('\n\n')
+}
+
+let cachedHeavySessionMarkdown = null
 
 // Select options advertised on session/new when ECHO_AGENT_CONFIG_OPTIONS=1.
 // The current values keep the bar's natural width between SIDEBAR_MIN (170px,
@@ -1151,6 +1207,23 @@ async function runPrompt(id, params) {
       update: {
         sessionUpdate: 'agent_message_chunk',
         content: { type: 'text', text: `![demo](data:image/png;base64,${PNG_BASE64})` },
+      },
+    })
+    activeTurns.delete(sessionId)
+    return reply(id, { stopReason: 'end_turn' })
+  }
+
+  // Test directive: "report-heavy-session" emits a large markdown message with
+  // 18 mermaid blocks so E2E can verify the session editor survives tab
+  // switches without unmounting/rebuilding its DOM.
+  if (userText === 'report-heavy-session') {
+    if (cachedHeavySessionMarkdown === null)
+      cachedHeavySessionMarkdown = buildHeavySessionMarkdown()
+    notify('session/update', {
+      sessionId,
+      update: {
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: cachedHeavySessionMarkdown },
       },
     })
     activeTurns.delete(sessionId)

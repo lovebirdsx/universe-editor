@@ -80,7 +80,7 @@ import { ChatBody } from '../ChatBody.js'
 import { AcpSessionEditorInput } from '../../../services/acp/session/acpSessionEditorInput.js'
 import { ServicesContext } from '../../useService.js'
 import { EditorGroupsService } from '../../../services/editor/EditorGroupsService.js'
-import { EditorGroupContext } from '../../editor/EditorGroupContext.js'
+import { EditorGroupContext, EditorPresentationIdContext } from '../../editor/EditorGroupContext.js'
 import styles from '../agents.module.css'
 import { IAcpPromptHistoryService } from '../../../services/acp/session/acpPromptHistoryService.js'
 import { IAcpSlashCommandUsageService } from '../../../services/acp/session/acpSlashCommandUsageService.js'
@@ -1204,6 +1204,30 @@ describe('ChatBody — focus surface survives an editor tab round trip', () => {
       </ServicesContext.Provider>,
     )
     expect(focusedSurface()).toBe('prompt')
+  })
+
+  it('keys Mermaid view state by its own slot editor id while the group shows another editor', () => {
+    const group = {
+      id: 7,
+      activeEditor: { id: 'editor:other' },
+      isActive: true,
+      lastActivationPreservedFocus: false,
+    } as unknown as IEditorGroup
+    const spy = vi.spyOn(AcpChatViewStateCache, 'mermaidViewState')
+    try {
+      render(
+        <ServicesContext.Provider value={makeInstantiation()}>
+          <EditorGroupContext.Provider value={group}>
+            <EditorPresentationIdContext.Provider value="editor:hidden">
+              <ChatBody session={makeSession('s1', items)} />
+            </EditorPresentationIdContext.Provider>
+          </EditorGroupContext.Provider>
+        </ServicesContext.Provider>,
+      )
+      expect(spy).toHaveBeenCalledWith('s1', '7:editor:hidden')
+    } finally {
+      spy.mockRestore()
+    }
   })
 })
 

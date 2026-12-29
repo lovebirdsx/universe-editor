@@ -82,7 +82,7 @@
 6. **FakeStorage 启动 fire workspace-swap**：启动期 `onDidChangeWorkspaceScope` 微任务会 close 掉刚建未 attach 的 session——测试给 service 自身的 storage 要退订该启动事件。
 7. **其余 SDK 协议坑**（ToolKind / cancel 双步 / terminal ownership / stderr 通道 / env denylist / stdio MCP 不带 type）：全在 `../CLAUDE.md`「SDK 关键约定」#2-#10。
 8. **会话标题四个写入方，优先级 manual > ai > 首条 prompt 派生 > agent 报告** → [cases-session-ui.md](cases-session-ui.md)。
-9. **长 timeline 滚动抖动 / 链接提示开侧组后被回流钉底**（各两条成因）→ [cases-session-ui.md](cases-session-ui.md)。
+9. **timeline 滚动/钉底、keep-alive tab 卡顿** → [cases-session-ui.md](cases-session-ui.md)。
 10. **第一条用户消息不在 `displayTimeline`**：语义操作用完整 `timeline` → [cases-session-ui.md](cases-session-ui.md)。
 11. **`status:'closed'` 有两义**：空闲回收=静默 seal 可唤醒；用户 close=真关闭。判别式收口 `isDormant`/`_wakeIfDormant()`/`ensureAwake()` + `isResidentLive`，**别再自己拼** → [cases-session-recovery.md](cases-session-recovery.md)。
 12. **断连时挂起的提问/权限卡会改变重连衔接文案**（有挂起卡发引导语，否则裸「继续」会被 agent 误解为跳过问题）→ [cases-session-recovery.md](cases-session-recovery.md)。

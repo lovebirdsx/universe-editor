@@ -51,6 +51,7 @@ export class AcpSessionEditorInput extends EditorInput {
   private readonly _hasAutomation: ISettableObservable<boolean>
   /** True when an agent trigger started this session; drives the palette / tab menus. */
   readonly hasAutomation: IObservable<boolean>
+  private readonly _isVisible: ISettableObservable<boolean>
 
   /**
    * `agentId` is captured at construction so a stale serialized input — left
@@ -75,6 +76,7 @@ export class AcpSessionEditorInput extends EditorInput {
     this.sideTaskCount = this._sideTaskCount
     this._hasAutomation = observableValue<boolean>(`acpSessionHasAutomation:${sessionId}`, false)
     this.hasAutomation = this._hasAutomation
+    this._isVisible = observableValue<boolean>(`acpSessionVisible:${sessionId}`, true)
     this._lastTitle =
       initialTitle !== undefined && initialTitle.length > 0
         ? truncateSessionTitle(initialTitle)
@@ -160,6 +162,26 @@ export class AcpSessionEditorInput extends EditorInput {
 
   override getName(): string {
     return this._lastTitle
+  }
+
+  override get keepAliveWhenInactive(): boolean {
+    return true
+  }
+
+  override get lazyKeepAliveMount(): boolean {
+    return true
+  }
+
+  override get preserveLayoutWhenInactive(): boolean {
+    return true
+  }
+
+  get isVisible(): boolean {
+    return this._isVisible.get()
+  }
+
+  override setVisible(visible: boolean): void {
+    this._isVisible.set(visible, undefined)
   }
 
   override getIconId(): string {

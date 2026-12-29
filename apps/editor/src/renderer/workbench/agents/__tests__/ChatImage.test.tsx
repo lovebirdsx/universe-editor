@@ -7,6 +7,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { ChatImage, computeDisplaySize } from '../ChatImage.js'
+import { EditorSlotVisibleContext } from '../../editor/EditorGroupContext.js'
 
 const SRC = 'data:image/png;base64,YWJjZA=='
 
@@ -227,6 +228,23 @@ describe('ChatImage', () => {
       window.dispatchEvent(new Event('resize'))
       await new Promise((r) => setTimeout(r, 0))
     })
+    expect(screen.getByTestId('acp-image-preview-popover')).toBeTruthy()
+  })
+
+  it('unmounts the portaled popover while its keep-alive slot is hidden', () => {
+    const renderWithVisibility = (visible: boolean) => (
+      <EditorSlotVisibleContext.Provider value={visible}>
+        <ChatImage src={SRC} alt="pic" testId="thumb" />
+      </EditorSlotVisibleContext.Provider>
+    )
+    const { rerender } = render(renderWithVisibility(true))
+    fireEvent.click(screen.getByTestId('thumb'))
+    expect(screen.getByTestId('acp-image-preview-popover')).toBeTruthy()
+
+    rerender(renderWithVisibility(false))
+    expect(screen.queryByTestId('acp-image-preview-popover')).toBeNull()
+
+    rerender(renderWithVisibility(true))
     expect(screen.getByTestId('acp-image-preview-popover')).toBeTruthy()
   })
 

@@ -303,6 +303,19 @@
   display: none;
 }
 
+/* Layout-preserving keep-alive slots: stacked over the content container so
+ * hidden editors keep their dimensions, scroll position and ResizeObserver
+ * measurements; `visibility` + `inert` make them non-interactive. */
+.editorSlotPreserveLayout {
+  position: absolute;
+  inset: 0;
+}
+
+.editorSlotPreserveLayout[data-slot-visible='false'] {
+  visibility: hidden;
+  pointer-events: none;
+}
+
 .editorSlot > * {
   flex: 1 1 auto;
   min-height: 0;

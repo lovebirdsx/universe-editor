@@ -173,7 +173,7 @@ import { ChatFindWidget } from './ChatFindWidget.js'
 import { useChatFind } from './useChatFind.js'
 import { useAcpTimelineFollowSelection } from './useAcpTimelineFollowSelection.js'
 import { useTimelineViewportFollow } from './useTimelineViewportFollow.js'
-import { useEditorGroup } from '../editor/EditorGroupContext.js'
+import { useEditorGroup, useEditorPresentationId } from '../editor/EditorGroupContext.js'
 import { isEditorActivationPreservingFocus } from '../editor/editorTabsFocus.js'
 import styles from './agents.module.css'
 
@@ -367,12 +367,15 @@ export function ChatBody({
 
 function useMermaidViewState(sessionId: string) {
   const group = useEditorGroup()
-  const activeEditorId = group?.activeEditor?.id
+  // Keep-alive tabs stay mounted while another editor is active; pin the
+  // presentation to this slot's own editor id instead of the group's active one.
+  const ownEditorId = useEditorPresentationId()
+  const editorId = ownEditorId ?? group?.activeEditor?.id
   // Reading state belongs to this editor presentation, not just the session:
   // two split groups showing the same session have different viewports and
   // must not share an expanded modal.
   const presentationKey =
-    group === null || activeEditorId === undefined ? undefined : `${group.id}:${activeEditorId}`
+    group === null || editorId === undefined ? undefined : `${group.id}:${editorId}`
   const store = useMemo(
     () =>
       presentationKey === undefined
@@ -2124,6 +2127,13 @@ function ChatScroll({
         return el ? captureAnchor(el)?.key : undefined
       },
       focus: () => containerRef.current?.focus({ preventScroll: true }),
+      isVisible: () => {
+        const container = containerRef.current
+        if (container === null) return false
+        const slot = container.closest('[data-editor-slot]')
+        if (slot === null) return true
+        return slot.getAttribute('data-slot-visible') !== 'false' && !slot.hasAttribute('hidden')
+      },
       onDidChangeActive: activeEmitter.event,
     }
     AcpSessionOutlineRegistry.register(session.id, controller)

@@ -243,6 +243,12 @@ export interface IAcpChatWidgetService {
 
 export const IAcpChatWidgetService = createDecorator<IAcpChatWidgetService>('acpChatWidgetService')
 
+function isChatWidgetVisible(widget: AcpChatWidget): boolean {
+  const slot = widget.container.closest('[data-editor-slot]')
+  if (slot === null) return true
+  return slot.getAttribute('data-slot-visible') !== 'false' && !slot.hasAttribute('hidden')
+}
+
 interface Entry {
   widget: AcpChatWidget
   focused: boolean
@@ -410,7 +416,11 @@ export class AcpChatWidgetService extends Disposable implements IAcpChatWidgetSe
     // claim the focus — report failure so `focusEditorInput` falls back to the
     // group body, exactly as before this surface routing existed.
     if (!target) return false
-    return target.getFocusSurface() === 'timeline' ? target.focusTimeline() : target.focusInput()
+    if (target.getFocusSurface() === 'timeline') return target.focusTimeline()
+    // Read-only chats have no prompt input, and a hidden/detached input can
+    // refuse focus; fall back to the timeline instead of dropping focus on the
+    // group body now that the widget no longer remounts on every tab switch.
+    return target.focusInput() || target.focusTimeline()
   }
 
   focusSessionInput(sessionId: string): boolean {
@@ -429,16 +439,21 @@ export class AcpChatWidgetService extends Disposable implements IAcpChatWidgetSe
       if (entry.widget.sessionId === sessionId) matches.push(entry.widget)
     }
     if (matches.length <= 1) return matches[0]
+    // Keep-alive session tabs leave their widget registered while hidden; a
+    // hidden duplicate must not hijack focus/commands routed to the visible one.
+    const visibleMatches = matches.filter((widget) => isChatWidgetVisible(widget))
+    const candidates = visibleMatches.length > 0 ? visibleMatches : matches
+    if (candidates.length <= 1) return candidates[0]
     // One session editor can be split across groups: resolve to the copy in
     // the *active* group — the fallback copy must not hijack routed commands.
     // focusSessionInput runs right after the target group was activated, so
     // activeGroup already points at the destination here.
     const activeGroupId = String(this._editorGroups.activeGroup.id)
-    const inActive = matches.find(
+    const inActive = candidates.find(
       (w) =>
         w.container.closest('[data-group-id]')?.getAttribute('data-group-id') === activeGroupId,
     )
-    return inActive ?? matches.at(-1)
+    return inActive ?? candidates.at(-1)
   }
 
   // The popover gates its commands on the *focused* widget, so a blurred input

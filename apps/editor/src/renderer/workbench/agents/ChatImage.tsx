@@ -30,6 +30,7 @@ import {
 } from '@universe-editor/workbench-ui'
 import { toPngBase64 } from '../../services/acp/promptImage.js'
 import { useOptionalService } from '../useService.js'
+import { useEditorSlotVisible } from '../editor/EditorGroupContext.js'
 import styles from './agents.module.css'
 
 export function ChatImage({
@@ -202,6 +203,7 @@ function ImagePreviewPopover({
   const stageRef = useRef<HTMLDivElement | null>(null)
   const imgRef = useRef<HTMLImageElement | null>(null)
   const contextDocument = useOwnerDocument()
+  const visible = useEditorSlotVisible()
   const [size, setSize] = useState<DisplaySize | null>(null)
   const [placement, setPlacement] = useState<Placement | null>(null)
   const zoom = useZoomPan({ viewportRef: stageRef, contentRef: imgRef, wheelZoom: 'always' })
@@ -223,9 +225,9 @@ function ImagePreviewPopover({
   useLayoutEffect(() => {
     const anchor = anchorRef.current
     const popover = containerRef.current
-    if (!anchor || !popover || !size) return
+    if (!anchor || !popover || !size || !visible) return
     setPlacement(computePlacement(anchor, popover, size))
-  }, [anchorRef, size])
+  }, [anchorRef, size, visible])
 
   // Re-track the anchor on scroll/resize instead of dismissing: the chat pins
   // itself to the bottom whenever a new session message arrives, and treating
@@ -258,6 +260,7 @@ function ImagePreviewPopover({
   }, [anchorRef, retrack])
 
   useEffect(() => {
+    if (!visible) return
     // The preview lives in the thumbnail's document: an auxiliary window's
     // document has its own selection, listeners and viewport metrics.
     const doc = anchorRef.current?.ownerDocument ?? contextDocument
@@ -297,7 +300,7 @@ function ImagePreviewPopover({
       view.removeEventListener('resize', scheduleRetrack)
       view.removeEventListener('scroll', scheduleRetrack, true)
     }
-  }, [anchorRef, contextDocument, onDismiss, scheduleRetrack])
+  }, [anchorRef, contextDocument, onDismiss, scheduleRetrack, visible])
 
   const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   useEffect(
@@ -321,7 +324,7 @@ function ImagePreviewPopover({
   }, [src, hostService])
 
   const ownerDocument = anchorRef.current?.ownerDocument ?? contextDocument
-  if (!ownerDocument) return null
+  if (!ownerDocument || !visible) return null
   return createPortal(
     <>
       {size?.isLarge ? (

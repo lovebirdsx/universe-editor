@@ -88,7 +88,11 @@ import {
   IGNORED_RESOURCE_FOREGROUND,
   IScmIgnoredResourcesService,
 } from '../../services/scm/ScmIgnoredResourcesService.js'
-import { EditorGroupContext } from './EditorGroupContext.js'
+import {
+  EditorGroupContext,
+  EditorPresentationIdContext,
+  EditorSlotVisibleContext,
+} from './EditorGroupContext.js'
 import { EditorTitleActions } from './EditorTitleActions.js'
 import { EditorTabContextMenu } from './EditorTabContextMenu.js'
 import { EditorGroupContextMenu } from './EditorGroupContextMenu.js'
@@ -608,6 +612,7 @@ export const EditorGroupView = memo(function EditorGroupView({
     setTabBarEl(el)
   }, [])
   const bodyRef = useRef<HTMLDivElement>(null)
+  const activatedKeepAliveRef = useRef<Set<string>>(new Set())
   /** Last pointer position relative to the body — read on drop to recompute zone. */
   const bodyDropPosRef = useRef<{ x: number; y: number } | null>(null)
   const [canScrollLeft, setCanScrollLeft] = useState(false)
@@ -1106,7 +1111,7 @@ export const EditorGroupView = memo(function EditorGroupView({
     windowFocus,
   ])
 
-  const renderEditor = (active: EditorInput, reactKey?: string) => {
+  const renderEditor = (active: EditorInput, reactKey?: string, visible = true) => {
     const provider = EditorRegistry.getProvider(active.typeId)
     if (!provider) {
       return <div className={styles['welcome']}>No editor provider for "{active.typeId}"</div>
@@ -1133,6 +1138,7 @@ export const EditorGroupView = memo(function EditorGroupView({
     // selection / the review's expanded gaps, whose useState initializers only
     // run on mount) and leave title actions bound to A's stale DOM. Key them by
     // input id so an in-place swap remounts a clean surface.
+    let rendered: React.ReactNode
     if (
       provider.componentKey === 'markdown.preview' ||
       provider.componentKey === 'doc' ||
@@ -1141,16 +1147,24 @@ export const EditorGroupView = memo(function EditorGroupView({
       provider.componentKey === 'changesReview' ||
       provider.componentKey === PerforceGraphEditorInput.TYPE_ID
     ) {
-      return (
+      rendered = (
         <EditorGroupContext.Provider value={group} key={reactKey}>
           <Component key={active.id} input={active} />
         </EditorGroupContext.Provider>
       )
+    } else {
+      rendered = (
+        <EditorGroupContext.Provider value={group} key={reactKey}>
+          <Component input={active} />
+        </EditorGroupContext.Provider>
+      )
     }
     return (
-      <EditorGroupContext.Provider value={group} key={reactKey}>
-        <Component input={active} />
-      </EditorGroupContext.Provider>
+      <EditorPresentationIdContext.Provider value={active.id}>
+        <EditorSlotVisibleContext.Provider value={visible}>
+          {rendered}
+        </EditorSlotVisibleContext.Provider>
+      </EditorPresentationIdContext.Provider>
     )
   }
 
@@ -1158,21 +1172,34 @@ export const EditorGroupView = memo(function EditorGroupView({
     const active = group.activeEditor
     if (!active) return fallback ?? null
     // Inputs that must keep their component mounted while hidden (trusted
-    // views) get a stable keyed slot; hiding them is not a close.
+    // views, agent sessions) get a stable keyed slot; hiding them is not a close.
     const keepAlive = group.editors.filter((editor) => editor.keepAliveWhenInactive)
     if (keepAlive.length === 0) return renderEditor(active)
     return (
       <>
-        {keepAlive.map((editor) => (
-          <div
-            key={editor.id}
-            className={styles['editorSlot']}
-            data-editor-slot={editor.id}
-            hidden={editor !== active}
-          >
-            {renderEditor(editor, editor.id)}
-          </div>
-        ))}
+        {keepAlive.map((editor) => {
+          const isActive = editor === active
+          const lazy = editor.lazyKeepAliveMount
+          if (isActive) activatedKeepAliveRef.current.add(editor.id)
+          const shouldMount = !lazy || isActive || activatedKeepAliveRef.current.has(editor.id)
+          const preserveLayout = editor.preserveLayoutWhenInactive
+          return (
+            <div
+              key={editor.id}
+              className={
+                preserveLayout
+                  ? `${styles['editorSlot']} ${styles['editorSlotPreserveLayout'] ?? ''}`
+                  : styles['editorSlot']
+              }
+              data-editor-slot={editor.id}
+              {...(preserveLayout ? { 'data-slot-visible': String(isActive) } : {})}
+              hidden={!preserveLayout && !isActive}
+              {...(preserveLayout && !isActive ? { 'aria-hidden': true, inert: true } : {})}
+            >
+              {shouldMount ? renderEditor(editor, editor.id, isActive) : null}
+            </div>
+          )
+        })}
         {!active.keepAliveWhenInactive ? renderEditor(active) : null}
       </>
     )
