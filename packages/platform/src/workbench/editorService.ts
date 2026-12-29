@@ -155,6 +155,16 @@ export abstract class EditorInput extends Disposable implements IEditorInput {
   }
 
   /**
+   * Opt-in for `lazyKeepAliveMount`: a hidden slot may be unmounted and lazily
+   * remounted under memory pressure. Only return true when the view is showing
+   * stable content whose state can be restored and holds no one-shot lifecycle
+   * state (e.g. a resume error placeholder).
+   */
+  get reclaimableWhenHidden(): boolean {
+    return false
+  }
+
+  /**
    * Visibility hook for `keepAliveWhenInactive` inputs. Called by the editor
    * group when the tab becomes active / inactive; hiding is not a dispose.
    */

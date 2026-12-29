@@ -15,20 +15,25 @@ import {
   ContextKeyService,
   EditorInput,
   EditorRegistry,
+  Emitter,
   ICommandService,
   IContextKeyService,
   IDialogService,
   InstantiationService,
   ServiceCollection,
   URI,
+  observableValue,
   type ICommandService as ICommandServiceType,
   type IConfirmResult,
   type IDialogService as IDialogServiceType,
   type IEditorInput,
+  type IObservable,
 } from '@universe-editor/platform'
 import { EditorGroupView } from '../EditorGroupView.js'
 import { useEditorPresentationId, useEditorSlotVisible } from '../EditorGroupContext.js'
 import { EditorGroupsService } from '../../../services/editor/EditorGroupsService.js'
+import { IMemoryPressureService } from '../../../services/memory/memoryPressureService.js'
+import { MemoryPressureLevel } from '../../../services/memory/memoryPressureLevels.js'
 import { ServicesContext } from '../../useService.js'
 
 const stubDialog: IDialogServiceType = {
@@ -44,13 +49,50 @@ const stubCommand: ICommandServiceType = {
   },
 }
 
-function renderWithServices(node: React.ReactNode) {
+function renderWithServices(
+  node: React.ReactNode,
+  configure?: (services: ServiceCollection) => void,
+) {
   const services = new ServiceCollection()
   services.set(IDialogService, stubDialog)
   services.set(ICommandService, stubCommand)
   services.set(IContextKeyService, new ContextKeyService())
+  configure?.(services)
   const inst = new InstantiationService(services)
   return render(<ServicesContext.Provider value={inst}>{node}</ServicesContext.Provider>)
+}
+
+class FakeMemoryPressure {
+  readonly _serviceBrand: undefined
+  readonly level: IObservable<MemoryPressureLevel>
+  private readonly _level = observableValue<MemoryPressureLevel>(
+    'test.memoryPressure',
+    MemoryPressureLevel.Normal,
+  )
+  private readonly _onDidRelease = new Emitter<MemoryPressureLevel>()
+  readonly onDidRelease = this._onDidRelease.event
+
+  constructor() {
+    this.level = this._level
+  }
+
+  setLevel(level: MemoryPressureLevel): void {
+    this._level.set(level, undefined)
+  }
+
+  fireRelease(level: MemoryPressureLevel): void {
+    this._onDidRelease.fire(level)
+  }
+
+  dispose(): void {
+    this._onDidRelease.dispose()
+  }
+}
+
+function withPressure(pressure: FakeMemoryPressure) {
+  return (services: ServiceCollection) => {
+    services.set(IMemoryPressureService, pressure as unknown as IMemoryPressureService)
+  }
 }
 
 const mounts = new Map<string, number>()
@@ -105,7 +147,10 @@ class KeepAliveEditor extends EditorInput {
 
 class LazyLayoutEditor extends EditorInput {
   private _visible = true
-  constructor(private readonly _name: string) {
+  constructor(
+    private readonly _name: string,
+    private readonly _reclaimable = true,
+  ) {
     super()
   }
   get typeId() {
@@ -125,6 +170,9 @@ class LazyLayoutEditor extends EditorInput {
   }
   override get preserveLayoutWhenInactive(): boolean {
     return true
+  }
+  override get reclaimableWhenHidden(): boolean {
+    return this._reclaimable
   }
   get isVisible(): boolean {
     return this._visible
@@ -376,6 +424,211 @@ describe('EditorGroupView keep-alive slots', () => {
       expect(rendered.parentElement).toBe(body)
     } finally {
       fake.dispose()
+    }
+  })
+
+  it('unloads hidden reclaimable lazy slots under pressure and only remounts on activation', () => {
+    mounts.clear()
+    unmounts.clear()
+    const lazy = EditorRegistry.registerEditorProvider({
+      typeId: 'lazyLayout',
+      componentKey: 'lazyLayout',
+    })
+    const fake = EditorRegistry.registerEditorProvider({ typeId: 'fake', componentKey: 'fake' })
+    const pressure = new FakeMemoryPressure()
+    try {
+      const svc = new EditorGroupsService()
+      const a = new LazyLayoutEditor('a')
+      const b = new LazyLayoutEditor('b')
+      const c = new FakeEditor('c')
+      svc.activeGroup.openEditor(a)
+      svc.activeGroup.openEditor(b)
+      svc.activeGroup.openEditor(c)
+
+      const { container, unmount } = renderWithServices(
+        <EditorGroupView
+          group={svc.activeGroup}
+          groupsService={svc}
+          resolveComponent={resolveComponent}
+        />,
+        withPressure(pressure),
+      )
+
+      // Visit a and b, then leave a active and b hidden-but-mounted.
+      fireEvent.click(screen.getAllByRole('tab')[0]!)
+      fireEvent.click(screen.getAllByRole('tab')[1]!)
+      fireEvent.click(screen.getAllByRole('tab')[0]!)
+      const nodeA = screen.getByTestId('lazy-a')
+      expect(screen.getByTestId('lazy-b')).toBeTruthy()
+      const slotA = container.querySelector<HTMLElement>('[data-editor-slot="acp-session:/a"]')!
+      const slotB = container.querySelector<HTMLElement>('[data-editor-slot="acp-session:/b"]')!
+      const bUnmounts = unmounts.get('b') ?? 0
+      const aUnmounts = unmounts.get('a') ?? 0
+
+      act(() => pressure.setLevel(MemoryPressureLevel.Elevated))
+      expect(screen.getByTestId('lazy-a')).toBe(nodeA)
+      expect(unmounts.get('a') ?? 0).toBe(aUnmounts)
+      expect(screen.queryByTestId('lazy-b')).toBeNull()
+      expect(unmounts.get('b') ?? 0).toBeGreaterThan(bUnmounts)
+      // The tab and its layout-preserving placeholder survive; only the body unmounts.
+      expect(screen.getAllByRole('tab')).toHaveLength(3)
+      expect(slotB.isConnected).toBe(true)
+      expect(slotB.getAttribute('data-slot-visible')).toBe('false')
+      expect(slotA.getAttribute('data-slot-visible')).toBe('true')
+
+      // Clearing the pressure must not mass-remount hidden sessions.
+      act(() => pressure.setLevel(MemoryPressureLevel.Normal))
+      expect(screen.queryByTestId('lazy-b')).toBeNull()
+      expect(screen.getByTestId('lazy-a')).toBe(nodeA)
+
+      // Explicit activation mounts only that session; the other stays mounted because
+      // the pressure is gone and it was never evicted.
+      fireEvent.click(screen.getAllByRole('tab')[1]!)
+      expect(screen.getByTestId('lazy-b')).toBeTruthy()
+      const nodeAAfterB = screen.getByTestId('lazy-a')
+      expect(nodeAAfterB).toBe(nodeA)
+
+      act(() => unmount())
+    } finally {
+      pressure.dispose()
+      fake.dispose()
+      lazy.dispose()
+    }
+  })
+
+  it('unloads a session again when switching away while pressure persists', () => {
+    mounts.clear()
+    unmounts.clear()
+    const lazy = EditorRegistry.registerEditorProvider({
+      typeId: 'lazyLayout',
+      componentKey: 'lazyLayout',
+    })
+    const pressure = new FakeMemoryPressure()
+    try {
+      const svc = new EditorGroupsService()
+      const a = new LazyLayoutEditor('a')
+      const b = new LazyLayoutEditor('b')
+      svc.activeGroup.openEditor(a)
+      svc.activeGroup.openEditor(b)
+
+      renderWithServices(
+        <EditorGroupView
+          group={svc.activeGroup}
+          groupsService={svc}
+          resolveComponent={resolveComponent}
+        />,
+        withPressure(pressure),
+      )
+
+      fireEvent.click(screen.getAllByRole('tab')[0]!)
+      fireEvent.click(screen.getAllByRole('tab')[1]!)
+      act(() => pressure.setLevel(MemoryPressureLevel.Critical))
+      expect(screen.queryByTestId('lazy-a')).toBeNull()
+      expect(screen.getByTestId('lazy-b')).toBeTruthy()
+
+      fireEvent.click(screen.getAllByRole('tab')[0]!)
+      expect(screen.getByTestId('lazy-a')).toBeTruthy()
+      expect(screen.queryByTestId('lazy-b')).toBeNull()
+    } finally {
+      pressure.dispose()
+      lazy.dispose()
+    }
+  })
+
+  it('evicts on a forced release even when the pressure level stays normal', () => {
+    mounts.clear()
+    unmounts.clear()
+    const lazy = EditorRegistry.registerEditorProvider({
+      typeId: 'lazyLayout',
+      componentKey: 'lazyLayout',
+    })
+    const pressure = new FakeMemoryPressure()
+    try {
+      const svc = new EditorGroupsService()
+      const a = new LazyLayoutEditor('a')
+      const b = new LazyLayoutEditor('b')
+      svc.activeGroup.openEditor(a)
+      svc.activeGroup.openEditor(b)
+
+      const { container } = renderWithServices(
+        <EditorGroupView
+          group={svc.activeGroup}
+          groupsService={svc}
+          resolveComponent={resolveComponent}
+        />,
+        withPressure(pressure),
+      )
+
+      fireEvent.click(screen.getAllByRole('tab')[0]!)
+      fireEvent.click(screen.getAllByRole('tab')[1]!)
+      fireEvent.click(screen.getAllByRole('tab')[0]!)
+      const nodeA = screen.getByTestId('lazy-a')
+      expect(screen.getByTestId('lazy-b')).toBeTruthy()
+
+      act(() => pressure.fireRelease(MemoryPressureLevel.Critical))
+      expect(screen.getByTestId('lazy-a')).toBe(nodeA)
+      expect(screen.queryByTestId('lazy-b')).toBeNull()
+      const slotB = container.querySelector<HTMLElement>('[data-editor-slot="acp-session:/b"]')!
+      expect(slotB.isConnected).toBe(true)
+
+      fireEvent.click(screen.getAllByRole('tab')[1]!)
+      expect(screen.getByTestId('lazy-b')).toBeTruthy()
+    } finally {
+      pressure.dispose()
+      lazy.dispose()
+    }
+  })
+
+  it('keeps non-reclaimable lazy and non-lazy keep-alive slots mounted under pressure', () => {
+    mounts.clear()
+    unmounts.clear()
+    const lazy = EditorRegistry.registerEditorProvider({
+      typeId: 'lazyLayout',
+      componentKey: 'lazyLayout',
+    })
+    const keepAlive = EditorRegistry.registerEditorProvider({
+      typeId: 'keepAlive',
+      componentKey: 'keepAlive',
+    })
+    const fake = EditorRegistry.registerEditorProvider({ typeId: 'fake', componentKey: 'fake' })
+    const pressure = new FakeMemoryPressure()
+    try {
+      const svc = new EditorGroupsService()
+      const resumer = new LazyLayoutEditor('resumer', false)
+      const session = new LazyLayoutEditor('session')
+      const trusted = new KeepAliveEditor('trusted')
+      const c = new FakeEditor('c')
+      svc.activeGroup.openEditor(resumer)
+      svc.activeGroup.openEditor(session)
+      svc.activeGroup.openEditor(trusted)
+      svc.activeGroup.openEditor(c)
+
+      renderWithServices(
+        <EditorGroupView
+          group={svc.activeGroup}
+          groupsService={svc}
+          resolveComponent={resolveComponent}
+        />,
+        withPressure(pressure),
+      )
+
+      fireEvent.click(screen.getAllByRole('tab')[0]!)
+      fireEvent.click(screen.getAllByRole('tab')[1]!)
+      fireEvent.click(screen.getAllByRole('tab')[2]!)
+      fireEvent.click(screen.getAllByRole('tab')[3]!)
+      expect(screen.getByTestId('lazy-resumer')).toBeTruthy()
+      expect(screen.getByTestId('lazy-session')).toBeTruthy()
+      expect(screen.getByTestId('keep-alive-trusted')).toBeTruthy()
+
+      act(() => pressure.setLevel(MemoryPressureLevel.Elevated))
+      expect(screen.getByTestId('lazy-resumer')).toBeTruthy()
+      expect(screen.queryByTestId('lazy-session')).toBeNull()
+      expect(screen.getByTestId('keep-alive-trusted')).toBeTruthy()
+    } finally {
+      pressure.dispose()
+      fake.dispose()
+      keepAlive.dispose()
+      lazy.dispose()
     }
   })
 })

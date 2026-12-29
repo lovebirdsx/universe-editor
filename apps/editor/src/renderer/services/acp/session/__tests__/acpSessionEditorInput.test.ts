@@ -270,6 +270,17 @@ describe('AcpSessionEditorInput', () => {
     input.dispose()
   })
 
+  it('is reclaimable only while a live session exists', () => {
+    const state: { live?: IAcpSession } = {}
+    const { inst } = makeAccessor([], { getById: () => state.live })
+    const input = inst.createInstance(AcpSessionEditorInput, 'sess-reclaim', 'fake', undefined)
+    expect(input.reclaimableWhenHidden).toBe(false)
+
+    state.live = { id: 'sess-reclaim' } as unknown as IAcpSession
+    expect(input.reclaimableWhenHidden).toBe(true)
+    input.dispose()
+  })
+
   describe('cwd badge (hasSubdirCwd)', () => {
     const withWorkspace = (): IWorkspaceServiceType => ({
       ...stubWorkspace,

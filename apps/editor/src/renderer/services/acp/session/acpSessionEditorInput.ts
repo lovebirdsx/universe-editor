@@ -176,6 +176,12 @@ export class AcpSessionEditorInput extends EditorInput {
     return true
   }
 
+  override get reclaimableWhenHidden(): boolean {
+    // Only a mounted live ChatBody can be dropped safely; resumer/paused/error/
+    // foreign previews carry one-shot state that must survive hiding.
+    return this._sessions.getById(this.sessionId) !== undefined
+  }
+
   get isVisible(): boolean {
     return this._isVisible.get()
   }

@@ -142,3 +142,12 @@ codex 侧曾整条缺链，症状=跨 worktree 看该 codex 会话显示**首条
 - `createPortal` 到 body 的浮层（`MermaidOverlay` / `ChatImage` 预览）必须读 `useEditorSlotVisible()`，隐藏时返回 null 卸载 portal，避免压在别的编辑器上；重新可见要恢复 zoom 与焦点（`MermaidOverlay` 自存 `lastTransformRef`，隐藏后 remount 用 `fallbackFocusRef` 兜底关闭焦点，`skipFocusRestore` 关掉旧 focus snapshot）。
 - 多实例注册表（widget / outline）隐藏副本仍注册：`focusSession` 在 `focusInput()` 失败时回退 `focusTimeline()`；`widgetForSession` / outline registry 优先返回可见 controller。
 - `AcpSessionEditor` 用 `memo`，slot 切 tab 只变 visible context，不得让整个 timeline 重渲染。
+
+## 内存压力卸载隐藏的 ACP session
+
+隐藏 keep-alive 仍占 DOM/Monaco/SVG，多会话线性涨内存。`EditorGroupView` 订阅可选 `IMemoryPressureService`：
+
+- `level !== Normal`（constrained）时隐藏的 lazy slot 不挂载；`onDidRelease(level !== Normal)`（越线 / 5s 重试 / E2E 强制 `release`，level 可能仍 Normal）立即把隐藏且 `reclaimableWhenHidden` 的 id 从已挂载集合移除。挂载集合改为 React state，在提交后的 layout effect 维护，禁止再在 render 里改 ref。
+- `EditorInput.reclaimableWhenHidden` 默认 false；`AcpSessionEditorInput` 仅在 `_sessions.getById(sessionId)` 存在（正在显示 live `ChatBody`）时为 true。未 resume / paused / error / foreign preview 返回 false，保持挂载——否则重挂会清掉 `phaseBySessionId` / `resumeAnywayRef` / failed 态，压力清理后再次自动 resume 或丢掉 Load Anyway。
+- active session 永远挂载；压力回 Normal **不自动重挂**已卸载的隐藏 session（避免内存瞬涨），等用户再激活走 lazy 重挂。不关 tab、不丢 input/session；滚动 / Mermaid 视图 / 草稿沿用既有 cache/persister（草稿仍可能被 `acp.promptDrafts` releaser 按策略裁剪）。
+- 单测 `EditorGroupView.keepAlive.test.tsx`、E2E `agentsMemoryPressureEviction.spec.ts`（用 `getMemoryPressure('critical')` 验证隐藏 B 卸载、active A 不重建、切回 B 恢复）。

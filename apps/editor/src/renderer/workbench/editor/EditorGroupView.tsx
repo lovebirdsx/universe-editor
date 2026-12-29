@@ -93,6 +93,8 @@ import {
   EditorPresentationIdContext,
   EditorSlotVisibleContext,
 } from './EditorGroupContext.js'
+import { IMemoryPressureService } from '../../services/memory/memoryPressureService.js'
+import { MemoryPressureLevel } from '../../services/memory/memoryPressureLevels.js'
 import { EditorTitleActions } from './EditorTitleActions.js'
 import { EditorTabContextMenu } from './EditorTabContextMenu.js'
 import { EditorGroupContextMenu } from './EditorGroupContextMenu.js'
@@ -117,6 +119,11 @@ const EMPTY_IGNORED_VERSION: IObservable<number> = observableValue('emptyScmIgno
 const EMPTY_SUBDIR_CWD: IObservable<boolean> = observableValue('emptySubdirCwd', false)
 
 const EMPTY_SIDE_TASK_COUNT: IObservable<number> = observableValue('emptySideTaskCount', 0)
+
+const NORMAL_MEMORY_PRESSURE: IObservable<MemoryPressureLevel> = observableValue(
+  'editorGroupNormalMemoryPressure',
+  MemoryPressureLevel.Normal,
+)
 
 const PATH_LIKE_TOOLTIP_SCHEMES = new Set(['file', 'diff', 'merge', 'markdown-preview'])
 
@@ -591,6 +598,9 @@ export const EditorGroupView = memo(function EditorGroupView({
   const workbenchWindows = useOptionalService(IWorkbenchWindowService)
   const auxiliaryWindows = useOptionalService(IAuxiliaryEditorWindowService)
   const windowFocus = useOptionalService(IWindowFocusService)
+  const memoryPressure = useOptionalService(IMemoryPressureService)
+  const pressureLevel = useObservable(memoryPressure?.level ?? NORMAL_MEMORY_PRESSURE)
+  const pressureConstrained = pressureLevel !== MemoryPressureLevel.Normal
   const host = useOptionalService(IHostService)
   const dndLogger = useMemo(
     () => loggerService?.createLogger({ id: 'editorDnd', name: 'Editor DnD' }),
@@ -612,7 +622,9 @@ export const EditorGroupView = memo(function EditorGroupView({
     setTabBarEl(el)
   }, [])
   const bodyRef = useRef<HTMLDivElement>(null)
-  const activatedKeepAliveRef = useRef<Set<string>>(new Set())
+  const [activatedKeepAliveIds, setActivatedKeepAliveIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  )
   /** Last pointer position relative to the body — read on drop to recompute zone. */
   const bodyDropPosRef = useRef<{ x: number; y: number } | null>(null)
   const [canScrollLeft, setCanScrollLeft] = useState(false)
@@ -1180,8 +1192,11 @@ export const EditorGroupView = memo(function EditorGroupView({
         {keepAlive.map((editor) => {
           const isActive = editor === active
           const lazy = editor.lazyKeepAliveMount
-          if (isActive) activatedKeepAliveRef.current.add(editor.id)
-          const shouldMount = !lazy || isActive || activatedKeepAliveRef.current.has(editor.id)
+          const mountedByPressure =
+            lazy &&
+            activatedKeepAliveIds.has(editor.id) &&
+            !(pressureConstrained && editor.reclaimableWhenHidden)
+          const shouldMount = !lazy || isActive || mountedByPressure
           const preserveLayout = editor.preserveLayoutWhenInactive
           return (
             <div
@@ -1213,6 +1228,61 @@ export const EditorGroupView = memo(function EditorGroupView({
       editor.setVisible?.(editor === active)
     }
   }, [group, activeEditor, groupVersion])
+
+  // Committed mount bookkeeping for lazy keep-alive tabs. Pressure eviction removes
+  // ids here so clearing the pressure never auto-remounts hidden sessions.
+  useLayoutEffect(() => {
+    const active = group.activeEditor
+    const lazyKeepAlive = group.editors.filter(
+      (editor) => editor.keepAliveWhenInactive && editor.lazyKeepAliveMount,
+    )
+    setActivatedKeepAliveIds((prev) => {
+      let next: Set<string> | undefined
+      const writable = () => (next ??= new Set(prev))
+      if (active && active.keepAliveWhenInactive && active.lazyKeepAliveMount) {
+        if (!prev.has(active.id)) writable().add(active.id)
+      }
+      if (pressureConstrained) {
+        for (const editor of lazyKeepAlive) {
+          if (editor !== active && editor.reclaimableWhenHidden && prev.has(editor.id)) {
+            writable().delete(editor.id)
+          }
+        }
+      }
+      const liveIds = new Set(lazyKeepAlive.map((editor) => editor.id))
+      for (const id of prev) {
+        if (!liveIds.has(id)) writable().delete(id)
+      }
+      return next ?? prev
+    })
+  }, [group, activeEditor, groupVersion, pressureConstrained])
+
+  // A release pass can run without a level change (forced probe, same-level retry,
+  // or a pressure blip React never rendered in between): evict immediately.
+  useEffect(() => {
+    if (!memoryPressure) return
+    const subscription = memoryPressure.onDidRelease((level) => {
+      if (level === MemoryPressureLevel.Normal) return
+      const active = group.activeEditor
+      setActivatedKeepAliveIds((prev) => {
+        let next: Set<string> | undefined
+        for (const editor of group.editors) {
+          if (
+            editor === active ||
+            !editor.keepAliveWhenInactive ||
+            !editor.lazyKeepAliveMount ||
+            !editor.reclaimableWhenHidden ||
+            !prev.has(editor.id)
+          ) {
+            continue
+          }
+          ;(next ??= new Set(prev)).delete(editor.id)
+        }
+        return next ?? prev
+      })
+    })
+    return () => subscription.dispose()
+  }, [memoryPressure, group])
 
   return (
     <div

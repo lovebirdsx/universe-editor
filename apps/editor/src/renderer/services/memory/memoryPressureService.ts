@@ -82,6 +82,12 @@ export interface IMemoryPressureService {
   readonly level: IObservable<MemoryPressureLevel>
   readonly onDidChangeLevel: Event<MemoryPressureLevel>
   readonly onDidSample: Event<MemoryPressureSample>
+  /**
+   * Fired after every release pass that actually ran. Lets resources whose
+   * cleanup is asynchronous or not byte-measurable (UI subtrees) react; this
+   * does not participate in `MemoryReleaseReport` totals.
+   */
+  readonly onDidRelease: Event<MemoryPressureLevel>
   /** Register a cache. Disposing the returned handle unregisters it. */
   registerReleaser(releaser: IMemoryReleaser): IDisposable
   /** Read the heap, re-evaluate, and release if a line was crossed. */
@@ -161,9 +167,13 @@ export class MemoryPressureService extends Disposable implements IMemoryPressure
   private readonly _onDidSample = this._register(
     new Emitter<MemoryPressureSample>({ onListenerError: () => {} }),
   )
+  private readonly _onDidRelease = this._register(
+    new Emitter<MemoryPressureLevel>({ onListenerError: () => {} }),
+  )
   readonly level: IObservable<MemoryPressureLevel> = this._level
   readonly onDidChangeLevel: Event<MemoryPressureLevel> = this._onDidChangeLevel.event
   readonly onDidSample: Event<MemoryPressureSample> = this._onDidSample.event
+  readonly onDidRelease: Event<MemoryPressureLevel> = this._onDidRelease.event
 
   private readonly _releasers: { releaser: IMemoryReleaser; order: number }[] = []
   private readonly _logger: ILogger
@@ -369,6 +379,7 @@ export class MemoryPressureService extends Disposable implements IMemoryPressure
         `[memory] released ${Math.round(total / 1024)}KiB at ${MEMORY_PRESSURE_LEVEL_NAMES[level]}: ${detail}`,
       )
     }
+    this._onDidRelease.fire(level)
     return reports
   }
 

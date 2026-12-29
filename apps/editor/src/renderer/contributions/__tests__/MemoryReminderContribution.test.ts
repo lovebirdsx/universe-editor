@@ -3,7 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { Emitter, Severity, observableValue } from '@universe-editor/platform'
+import { Emitter, Event, Severity, observableValue } from '@universe-editor/platform'
 import { MemoryReminderContribution } from '../MemoryReminderContribution.js'
 import { MemoryPressureLevel } from '../../services/memory/memoryPressureLevels.js'
 import type {
@@ -86,6 +86,7 @@ function harness(armImpl?: () => Promise<HeapSnapshotStatus>): Harness {
     level: observableValue<MemoryPressureLevel>('test', MemoryPressureLevel.Normal),
     onDidChangeLevel: levelEmitter.event,
     onDidSample: sampleEmitter.event,
+    onDidRelease: Event.None,
     registerReleaser: () => ({ dispose: () => {} }),
     sample: () => MemoryPressureLevel.Normal,
     release: () => [],

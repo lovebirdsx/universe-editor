@@ -253,6 +253,55 @@ describe('MemoryPressureService — releasers', () => {
   })
 })
 
+describe('MemoryPressureService — release event', () => {
+  it('fires once per release pass with the level', () => {
+    const { service, setUsed } = harness()
+    const seen: MemoryPressureLevel[] = []
+    service.onDidRelease((level) => seen.push(level))
+
+    setUsed(2 * GIB)
+    service.sample()
+    setUsed(3 * GIB)
+    service.sample()
+    service.release(MemoryPressureLevel.Critical)
+
+    expect(seen).toEqual([
+      MemoryPressureLevel.Elevated,
+      MemoryPressureLevel.Critical,
+      MemoryPressureLevel.Critical,
+    ])
+    service.dispose()
+  })
+
+  it('does not fire for a re-entrant call that was skipped', () => {
+    const { service } = harness()
+    const seen: MemoryPressureLevel[] = []
+    service.onDidRelease((level) => seen.push(level))
+    service.registerReleaser({
+      id: 'recursive',
+      release: () => {
+        service.release(MemoryPressureLevel.Elevated)
+        return 1
+      },
+    })
+
+    service.release(MemoryPressureLevel.Critical)
+    expect(seen).toEqual([MemoryPressureLevel.Critical])
+    service.dispose()
+  })
+
+  it('survives a listener that throws and still returns the reports', () => {
+    const { service } = harness()
+    service.onDidRelease(() => {
+      throw new Error('subscriber blew up')
+    })
+    service.registerReleaser({ id: 'cache', release: () => 4 })
+
+    expect(service.release(MemoryPressureLevel.Elevated)).toEqual([{ id: 'cache', freed: 4 }])
+    service.dispose()
+  })
+})
+
 describe('MemoryPressureService — cadence', () => {
   it('samples at the slow interval and tightens once constrained', () => {
     const { service, timers, setUsed } = harness()
