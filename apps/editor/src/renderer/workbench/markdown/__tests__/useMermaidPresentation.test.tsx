@@ -323,4 +323,34 @@ describe('useMermaidPresentation', () => {
     expect(second).toBeTruthy()
     expect(first).not.toBe(second)
   })
+
+  it('reuses cached artifacts for both simultaneous same-source blocks after a tab-switch remount', async () => {
+    const pool = new MermaidRenderPool()
+    let seq = 0
+    const renderMock = vi.fn(async () => `<svg id="r${++seq}"/>`)
+    const options = { pool, render: renderMock }
+    const pair = (
+      <div>
+        <Probe source="same" options={options} testId="a" />
+        <Probe source="same" options={options} testId="b" />
+      </div>
+    )
+
+    const first = render(pair)
+    await waitFor(() => {
+      expect(screen.getByTestId('a').textContent).not.toBe('pending')
+      expect(screen.getByTestId('b').textContent).not.toBe('pending')
+    })
+    const calls = renderMock.mock.calls.length
+
+    first.unmount()
+    await flushAsync()
+
+    const second = render(pair)
+    expect(screen.getByTestId('a').textContent).not.toBe('pending')
+    expect(screen.getByTestId('b').textContent).not.toBe('pending')
+    expect(screen.getByTestId('a').textContent).not.toBe(screen.getByTestId('b').textContent)
+    expect(renderMock).toHaveBeenCalledTimes(calls)
+    second.unmount()
+  })
 })

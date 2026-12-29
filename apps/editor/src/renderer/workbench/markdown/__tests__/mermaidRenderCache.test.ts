@@ -40,7 +40,7 @@ describe('MermaidRenderPool', () => {
     expect(pool.acquireIdle(rendered.key)?.artifact).toBe(rendered)
   })
 
-  it('keeps only one idle copy per key and ignores repeated releases', () => {
+  it('keeps same-key idle copies from separate renders and ignores repeated releases', () => {
     const pool = new MermaidRenderPool()
     const first = artifact('same', '<svg id="one"/>')
     const second = artifact('same', '<svg id="two"/>')
@@ -50,8 +50,10 @@ describe('MermaidRenderPool', () => {
     lease.release()
     pool.adopt(second).release()
 
-    expect(pool._idleCount()).toBe(1)
+    expect(pool._idleCount()).toBe(2)
     expect(pool.acquireIdle(first.key)?.artifact).toBe(first)
+    expect(pool.acquireIdle(first.key)?.artifact).toBe(second)
+    expect(pool.acquireIdle(first.key)).toBeUndefined()
     expect(pool._idleBytesForTests()).toBe(0)
   })
 
@@ -211,6 +213,38 @@ describe('MermaidRenderPool', () => {
     expect(a?.artifact).toBe(first)
     expect(b?.artifact).toBe(second)
     expect(pool.acquireIdle(first.key)).toBeUndefined()
+  })
+
+  it('keeps same-key artifacts separate after suspended leases settle to idle', async () => {
+    const pool = new MermaidRenderPool()
+    const first = artifact('same', '<svg id="one"/>')
+    const second = artifact('same', '<svg id="two"/>')
+    pool.adopt(first).suspend()
+    pool.adopt(second).suspend()
+    await Promise.resolve()
+
+    expect(pool._idleCount()).toBe(2)
+    expect(pool.acquireIdle(first.key)?.artifact).toBe(first)
+    expect(pool.acquireIdle(first.key)?.artifact).toBe(second)
+    expect(pool.acquireIdle(first.key)).toBeUndefined()
+    expect(pool.stats()).toEqual({ hits: 2, renders: 2, idle: 0 })
+  })
+
+  it('evicts same-key idle copies individually against the shared entry budget', () => {
+    const pool = new MermaidRenderPool({
+      maxIdleBytes: 1000,
+      maxIdleEntries: 1,
+      maxArtifactBytes: 1000,
+    })
+    const first = artifact('same', '<svg id="one"/>')
+    const second = artifact('same', '<svg id="two"/>')
+
+    pool.adopt(first).release()
+    pool.adopt(second).release()
+
+    expect(pool._idleCount()).toBe(1)
+    expect(pool.acquireIdle(first.key)?.artifact).toBe(second)
+    expect(pool._idleBytesForTests()).toBe(0)
   })
 
   it('drops suspended artifacts on clear', async () => {

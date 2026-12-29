@@ -84,9 +84,20 @@ interface PendingArtifact {
   active: boolean
 }
 
+interface IdleCopy {
+  readonly key: string
+  readonly artifact: MermaidRenderArtifact
+  readonly bytes: number
+  active: boolean
+}
+
 export class MermaidRenderPool {
-  private readonly _idle = new Map<string, MermaidRenderArtifact>()
+  private readonly _idle = new Map<string, IdleCopy[]>()
+  // Return order across all copies; same-key copies are evicted one at a time.
+  private readonly _idleOrder: IdleCopy[] = []
+  private _idleArtifacts = new WeakSet<MermaidRenderArtifact>()
   private readonly _pending = new Map<string, PendingArtifact[]>()
+  private _idleEntries = 0
   private _idleBytes = 0
   private _generation = 0
   private _limits: MermaidRenderPoolLimits
@@ -112,12 +123,15 @@ export class MermaidRenderPool {
 
   /** Atomically removes and leases the idle (or just-suspended) artifact for `key`. */
   acquireIdle(key: string): MermaidRenderLease | undefined {
-    const artifact = this._idle.get(key)
-    if (artifact !== undefined) {
+    const copies = this._idle.get(key)
+    if (copies !== undefined) {
+      const copy = copies[0]
+      if (copy !== undefined) {
+        this._removeIdleCopy(copy)
+        this._hits += 1
+        return this._lease(copy.artifact)
+      }
       this._idle.delete(key)
-      this._idleBytes -= estimateBytes(artifact)
-      this._hits += 1
-      return this._lease(artifact)
     }
     const pending = this._takePending(key)
     if (pending === undefined) return undefined
@@ -132,20 +146,19 @@ export class MermaidRenderPool {
   }
 
   stats(): MermaidRenderCacheStats {
-    return { hits: this._hits, renders: this._renders, idle: this._idle.size }
+    return { hits: this._hits, renders: this._renders, idle: this._idleEntries }
   }
 
   clear(): void {
     this._generation += 1
-    this._idle.clear()
+    this._clearIdle()
     this._pending.clear()
-    this._idleBytes = 0
     this._hits = 0
     this._renders = 0
   }
 
   _idleCount(): number {
-    return this._idle.size
+    return this._idleEntries
   }
 
   _idleBytesForTests(): number {
@@ -223,45 +236,73 @@ export class MermaidRenderPool {
 
   private _returnToIdle(artifact: MermaidRenderArtifact): void {
     if (!this._canCache(artifact)) return
+    // Repeated releases are ignored, and one artifact must never be leased twice;
+    // distinct renders of the same diagram have distinct SVG ids and may coexist.
+    if (this._idleArtifacts.has(artifact)) return
     const bytes = estimateBytes(artifact)
-    // One idle copy per diagram is enough. The active copy may still be mounted;
-    // the idle one is for whichever mount comes next.
-    if (this._idle.has(artifact.key)) return
 
     while (
-      this._idle.size >= this._limits.maxIdleEntries ||
+      this._idleEntries >= this._limits.maxIdleEntries ||
       this._idleBytes + bytes > this._limits.maxIdleBytes
     ) {
-      const oldest = this._idle.keys().next()
-      if (oldest.done) break
-      const evicted = this._idle.get(oldest.value)
-      this._idle.delete(oldest.value)
-      if (evicted !== undefined) this._idleBytes -= estimateBytes(evicted)
+      if (!this._evictOldest()) break
     }
-    this._idle.set(artifact.key, artifact)
+    const copy: IdleCopy = { key: artifact.key, artifact, bytes, active: true }
+    const copies = this._idle.get(artifact.key)
+    if (copies === undefined) this._idle.set(artifact.key, [copy])
+    else copies.push(copy)
+    this._idleOrder.push(copy)
+    this._idleArtifacts.add(artifact)
+    this._idleEntries += 1
     this._idleBytes += bytes
+  }
+
+  private _removeIdleCopy(copy: IdleCopy): void {
+    if (!copy.active) return
+    copy.active = false
+    const copies = this._idle.get(copy.key)
+    if (copies !== undefined) {
+      const index = copies.indexOf(copy)
+      if (index !== -1) copies.splice(index, 1)
+      if (copies.length === 0) this._idle.delete(copy.key)
+    }
+    const orderIndex = this._idleOrder.indexOf(copy)
+    if (orderIndex !== -1) this._idleOrder.splice(orderIndex, 1)
+    this._idleArtifacts.delete(copy.artifact)
+    this._idleEntries -= 1
+    this._idleBytes -= copy.bytes
+  }
+
+  private _evictOldest(): boolean {
+    const oldest = this._idleOrder[0]
+    if (oldest === undefined) return false
+    this._removeIdleCopy(oldest)
+    return true
+  }
+
+  private _clearIdle(): void {
+    this._idle.clear()
+    this._idleOrder.length = 0
+    this._idleArtifacts = new WeakSet()
+    this._idleEntries = 0
+    this._idleBytes = 0
   }
 
   private _trimIdle(): void {
     const { maxIdleBytes, maxIdleEntries, maxArtifactBytes } = this._limits
     if (maxIdleBytes <= 0 || maxIdleEntries <= 0) {
-      this._idle.clear()
-      this._idleBytes = 0
+      this._clearIdle()
       return
     }
-    for (const [key, artifact] of this._idle) {
-      const bytes = estimateBytes(artifact)
-      if (bytes > maxArtifactBytes || bytes > maxIdleBytes) {
-        this._idle.delete(key)
-        this._idleBytes -= bytes
+    for (const copies of [...this._idle.values()]) {
+      for (const copy of [...copies]) {
+        if (copy.bytes > maxArtifactBytes || copy.bytes > maxIdleBytes) {
+          this._removeIdleCopy(copy)
+        }
       }
     }
-    while (this._idle.size > maxIdleEntries || this._idleBytes > maxIdleBytes) {
-      const oldest = this._idle.keys().next()
-      if (oldest.done) break
-      const evicted = this._idle.get(oldest.value)
-      this._idle.delete(oldest.value)
-      if (evicted !== undefined) this._idleBytes -= estimateBytes(evicted)
+    while (this._idleEntries > maxIdleEntries || this._idleBytes > maxIdleBytes) {
+      if (!this._evictOldest()) break
     }
   }
 }
