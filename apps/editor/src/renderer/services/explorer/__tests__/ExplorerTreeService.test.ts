@@ -331,7 +331,7 @@ describe('ExplorerTreeService', () => {
     expect(tree.getChildren(root)?.some((c) => c.name === 'new.txt')).toBe(true)
   })
 
-  it('watcher event for an unknown parent is ignored', async () => {
+  it('watcher event for an unknown parent is ignored when outside the root', async () => {
     const tree = inst.createInstance(ExplorerTreeService)
     await flush()
     fs.calls.list.length = 0
@@ -340,6 +340,61 @@ describe('ExplorerTreeService', () => {
     await flush()
     expect(fs.calls.list).toHaveLength(0)
     expect(tree).toBeDefined()
+  })
+
+  it('path notifications for files in a new directory refresh the nearest loaded ancestor', async () => {
+    const tree = inst.createInstance(ExplorerTreeService)
+    await flush()
+    const added = URI.joinPath(root, 'generated')
+    const nested = URI.joinPath(added, 'nested')
+    fs.dirs.set(root.toString(), [
+      ...(fs.dirs.get(root.toString()) ?? []),
+      { name: 'generated', isFile: false, isDirectory: true },
+    ])
+    fs.dirs.set(added.toString(), [{ name: 'nested', isFile: false, isDirectory: true }])
+    fs.dirs.set(nested.toString(), [{ name: 'new.txt', isFile: true, isDirectory: false }])
+    fs.calls.list.length = 0
+
+    tree.notifyPathsChanged([URI.joinPath(nested, 'new.txt')])
+    await flush()
+
+    expect(fs.calls.list).toEqual([root.toString()])
+    expect(tree.getChildren(root)?.some((c) => c.name === 'generated')).toBe(true)
+  })
+
+  it('path notifications only mark a collapsed directory stale', async () => {
+    const tree = inst.createInstance(ExplorerTreeService)
+    await flush()
+    const src = URI.joinPath(root, 'src')
+    await tree.expand(src)
+    tree.collapse(src)
+    fs.dirs.set(src.toString(), [
+      ...(fs.dirs.get(src.toString()) ?? []),
+      { name: 'new.ts', isFile: true, isDirectory: false },
+    ])
+    fs.calls.list.length = 0
+
+    tree.notifyPathsChanged([URI.joinPath(src, 'new.ts')])
+    await flush()
+    expect(fs.calls.list).toHaveLength(0)
+
+    await tree.expand(src)
+    expect(tree.getChildren(src)?.some((c) => c.name === 'new.ts')).toBe(true)
+  })
+
+  it('path notifications for one directory coalesce into one read', async () => {
+    const tree = inst.createInstance(ExplorerTreeService)
+    await flush()
+    fs.calls.list.length = 0
+
+    tree.notifyPathsChanged([
+      URI.joinPath(root, 'a.txt'),
+      URI.joinPath(root, 'b.txt'),
+      URI.joinPath(root, 'a.txt'),
+    ])
+    await flush()
+
+    expect(fs.calls.list).toEqual([root.toString()])
   })
 
   it('switching workspace re-arms the watcher on the new root', async () => {

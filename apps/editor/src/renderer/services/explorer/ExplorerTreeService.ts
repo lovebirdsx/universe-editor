@@ -1257,32 +1257,55 @@ export class ExplorerTreeService extends Disposable {
     return false
   }
 
-  private _onWatcherEvents(events: readonly IFileChangeEvent[]): void {
-    if (!this._root || events.length === 0) return
+  /**
+   * Invalidate every cached directory affected by a path change. Used by the
+   * watcher and by sources that already know what they wrote (agent tools), so
+   * both follow the same lazy/visibility rules.
+   */
+  notifyPathsChanged(resources: readonly URI[]): void {
+    if (!this._root || resources.length === 0) return
     const necessary = this._collectVisibleChainIds()
     const seen = new Set<string>()
     let staleOnly = 0
-    for (const ev of events) {
-      const resource = normalizeUri(ev.resource)
-      const parent = parentOf(resource)
+    for (const resource of resources) {
+      const parent = parentOf(normalizeUri(resource))
       if (!parent) continue
-      const key = parent.toString()
+      const directory = this._nearestLoadedAncestor(parent)
+      if (!directory) continue
+      const key = directory.toString()
       if (seen.has(key)) continue
-      if (!this._nodes.has(key) && !necessary.has(key)) continue
       seen.add(key)
       if (necessary.has(key)) {
-        void this.refresh(parent)
+        void this.refresh(directory)
       } else {
         // 已加载但看不见的目录：只失效，不读取；重新可见/展开时按需刷新。
-        this._invalidateSubtree(parent)
+        this._invalidateSubtree(directory)
         staleOnly++
       }
     }
     if (seen.size > 0) {
       this._logger.debug(
-        `watcher refresh parents=${seen.size - staleOnly} stale=${staleOnly} events=${events.length}`,
+        `path refresh parents=${seen.size - staleOnly} stale=${staleOnly} paths=${resources.length}`,
       )
     }
+  }
+
+  private _onWatcherEvents(events: readonly IFileChangeEvent[]): void {
+    this.notifyPathsChanged(events.map((event) => event.resource))
+  }
+
+  /** Nearest directory on the path that the tree has already loaded. */
+  private _nearestLoadedAncestor(start: URI): URI | null {
+    const root = this._root
+    if (!root) return null
+    let current: URI | null = start
+    for (let depth = 0; current && depth < 64; depth++) {
+      if (!sameUri(root, current) && !isDescendant(root, current)) return null
+      if (this._nodes.has(current.toString())) return current
+      if (sameUri(current, root)) return null
+      current = parentOf(current)
+    }
+    return null
   }
 
   /** 当前可见行涉及的必要目录 id。 */

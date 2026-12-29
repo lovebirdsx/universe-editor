@@ -36,6 +36,7 @@ import { FocusPulseContribution } from '../FocusPulseContribution.js'
 import { WorkspaceExplorerRevealContribution } from '../WorkspaceExplorerRevealContribution.js'
 import { WindowTitleContribution } from '../WindowTitleContribution.js'
 import { ExplorerAutoRevealContribution } from '../ExplorerAutoRevealContribution.js'
+import { ExplorerSessionChangesContribution } from '../ExplorerSessionChangesContribution.js'
 import { RecentFilesContribution } from '../RecentFilesContribution.js'
 import { NotificationStatusContribution } from '../NotificationStatusContribution.js'
 import { WorkspaceTrustContribution } from '../WorkspaceTrustContribution.js'
@@ -358,6 +359,12 @@ ContributionsRegistry.registerContribution(
 ContributionsRegistry.registerContribution(
   'workbench.contrib.explorerAutoReveal',
   ExplorerAutoRevealContribution,
+  WorkbenchPhase.AfterRestore,
+)
+
+ContributionsRegistry.registerContribution(
+  'workbench.contrib.explorerSessionChanges',
+  ExplorerSessionChangesContribution,
   WorkbenchPhase.AfterRestore,
 )
 
