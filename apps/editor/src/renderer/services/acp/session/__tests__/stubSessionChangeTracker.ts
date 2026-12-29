@@ -5,7 +5,7 @@
  *  without the real persisted-state machinery.
  *--------------------------------------------------------------------------------------------*/
 
-import { Event, observableValue, type IObservable } from '@universe-editor/platform'
+import { observableValue, type IObservable } from '@universe-editor/platform'
 import type {
   ISessionChangeTrackerService,
   RewindFileImpact,
@@ -29,7 +29,6 @@ export class StubSessionChangeTracker implements ISessionChangeTrackerService {
   readonly dismissedWatched: { sessionId: string; path: string }[] = []
   readonly clearedSessions: string[] = []
   readonly restoredCalls: { sessionId: string; toolCallIds: readonly string[] }[] = []
-  readonly onDidTouchFile = Event.None
   /** Overridable impact returned by previewRestore/restore. */
   restoreImpact: RewindFileImpact = { filesChanged: [], insertions: 0, deletions: 0 }
   private readonly _empty: IObservable<readonly SessionFileChange[]> = observableValue(

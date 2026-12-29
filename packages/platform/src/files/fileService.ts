@@ -5,6 +5,7 @@
 
 import { createDecorator } from '../di/instantiation.js'
 import type { URI } from '../base/uri.js'
+import type { Event } from '../base/event.js'
 import type { IFileSystemProviderCapabilities } from './fileSystemProvider.js'
 
 export type FileSystemErrorCode =
@@ -53,8 +54,23 @@ export interface IDirectoryEntry {
  * URI scheme (see `fileSystemProvider.ts`); a scheme without a provider throws
  * `FileSystemError`.
  */
+
+export type FileOperation = 'created' | 'updated' | 'deleted' | 'moved' | 'copied'
+
+/** A successful write performed through {@link IFileService}. `updated` may also
+ *  have created the target (writeFile does not stat first), so directory views
+ *  treat it as a possible addition and decide from their own model. */
+export interface IFileOperationEvent {
+  readonly operation: FileOperation
+  readonly resource: URI
+  readonly source?: URI
+}
+
 export interface IFileService {
   readonly _serviceBrand: undefined
+
+  /** Successful structural writes made through this service, local or remote. */
+  readonly onDidRunOperation?: Event<IFileOperationEvent>
 
   readFile(resource: URI): Promise<Uint8Array>
   /** Reads at most the first `maxBytes` bytes of a file (e.g. binary detection). */

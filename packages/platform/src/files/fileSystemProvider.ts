@@ -11,9 +11,11 @@
 
 import { URI, type UriComponents } from '../base/uri.js'
 import { Disposable, toDisposable, type IDisposable } from '../base/lifecycle.js'
+import { Emitter, type Event } from '../base/event.js'
 import {
   FileSystemError,
   type IDirectoryEntry,
+  type IFileOperationEvent,
   type IFileService,
   type IFileStat,
 } from './fileService.js'
@@ -118,6 +120,8 @@ export class FileService extends Disposable implements IFileService {
   declare readonly _serviceBrand: undefined
 
   readonly providers: FileSystemProviderRegistry
+  private readonly _onDidRunOperation = this._register(new Emitter<IFileOperationEvent>())
+  readonly onDidRunOperation: Event<IFileOperationEvent> = this._onDidRunOperation.event
 
   constructor(providers?: FileSystemProviderRegistry) {
     super()
@@ -150,7 +154,8 @@ export class FileService extends Disposable implements IFileService {
 
   async writeFile(resource: URI, content: Uint8Array | string): Promise<void> {
     const { provider, uri } = this._resolve(resource)
-    return provider.writeFile(uri, content)
+    await provider.writeFile(uri, content)
+    this._onDidRunOperation.fire({ operation: 'updated', resource: uri })
   }
 
   async exists(resource: URI): Promise<boolean> {
@@ -193,7 +198,8 @@ export class FileService extends Disposable implements IFileService {
 
   async createDirectory(resource: URI): Promise<void> {
     const { provider, uri } = this._resolve(resource)
-    return provider.createDirectory(uri)
+    await provider.createDirectory(uri)
+    this._onDidRunOperation.fire({ operation: 'created', resource: uri })
   }
 
   async getCapabilities(resource: URI): Promise<IFileSystemProviderCapabilities> {
@@ -202,7 +208,8 @@ export class FileService extends Disposable implements IFileService {
 
   async delete(resource: URI, opts?: { recursive?: boolean; useTrash?: boolean }): Promise<void> {
     const { provider, uri } = this._resolve(resource)
-    return provider.delete(uri, opts)
+    await provider.delete(uri, opts)
+    this._onDidRunOperation.fire({ operation: 'deleted', resource: uri })
   }
 
   /**
@@ -230,9 +237,11 @@ export class FileService extends Disposable implements IFileService {
           error instanceof FileSystemError ? error.code : 'UNKNOWN',
         )
       }
+      this._onDidRunOperation.fire({ operation: 'moved', resource: dst, source: uri })
       return
     }
-    return provider.rename(uri, dst, opts)
+    await provider.rename(uri, dst, opts)
+    this._onDidRunOperation.fire({ operation: 'moved', resource: dst, source: uri })
   }
 
   /**
@@ -250,7 +259,7 @@ export class FileService extends Disposable implements IFileService {
         throw new FileSystemError(`Unsupported target scheme: ${dst.scheme}`, 'UNKNOWN')
       }
       try {
-        return await copyAcrossProviders(provider, uri, targetProvider, dst, opts)
+        await copyAcrossProviders(provider, uri, targetProvider, dst, opts)
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
         throw new FileSystemError(
@@ -258,8 +267,11 @@ export class FileService extends Disposable implements IFileService {
           error instanceof FileSystemError ? error.code : 'UNKNOWN',
         )
       }
+      this._onDidRunOperation.fire({ operation: 'copied', resource: dst, source: uri })
+      return
     }
-    return provider.copy(uri, dst, opts)
+    await provider.copy(uri, dst, opts)
+    this._onDidRunOperation.fire({ operation: 'copied', resource: dst, source: uri })
   }
 
   async listRecursive(

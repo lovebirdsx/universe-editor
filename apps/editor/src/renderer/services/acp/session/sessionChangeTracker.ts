@@ -23,7 +23,6 @@
 
 import {
   createDecorator,
-  Emitter,
   observableValue,
   registerSingleton,
   InstantiationType,
@@ -36,7 +35,6 @@ import {
   ILoggerService,
   StorageScope,
   absolutePathToWorkspaceUri,
-  type Event,
   type IObservable,
   type ISettableObservable,
 } from '@universe-editor/platform'
@@ -123,13 +121,6 @@ export interface ISessionChangeTrackerService {
    * ignored for the session until an agent tool call touches the path.
    */
   dismissWatched(sessionId: string, path: string): void
-  /**
-   * The agent reported or the watcher observed a file change. Fires before any
-   * diff work and even if the diff is later dropped: consumers that only need
-   * the affected path (Explorer) must not wait for file reads or fall back to
-   * the filesystem watcher.
-   */
-  readonly onDidTouchFile: Event<URI>
   /** Observable list of whole-file changes for a session (empty if none/unknown). */
   changesFor(sessionId: string): IObservable<readonly SessionFileChange[]>
   /**
@@ -467,9 +458,6 @@ export class SessionChangeTrackerService
   implements ISessionChangeTrackerService
 {
   declare readonly _serviceBrand: undefined
-
-  private readonly _onDidTouchFile = this._register(new Emitter<URI>())
-  readonly onDidTouchFile = this._onDidTouchFile.event
 
   /** Per-session observable lists, lazily created on first access. */
   private readonly _observables = new Map<
@@ -1278,7 +1266,6 @@ export class SessionChangeTrackerService
   ): void {
     const created = opts?.created === true
     if (hunks.length === 0 && !created) return
-    this._onDidTouchFile.fire(this._pathToUri(path))
     const batch: DiffBatch = created
       ? { toolCallId, hunks: [...hunks], created: true }
       : { toolCallId, hunks: [...hunks] }
@@ -1384,7 +1371,6 @@ export class SessionChangeTrackerService
     const key = this._pathKey(path)
     const files = this._filesFor(sessionId)
     const existing = files.get(key)
-    this._onDidTouchFile.fire(this._pathToUri(path))
     if (existing) {
       // Already tracked (or dismissed) — just refresh: the disk changed under
       // a tracked file, so the diff against its pinned baseline moved too.

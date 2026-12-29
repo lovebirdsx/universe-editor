@@ -728,13 +728,9 @@ export class SettingsContribution extends Disposable implements IWorkbenchContri
           'files.watcherExclude': {
             type: 'object',
             default: {
-              '**/node_modules/**': true,
-              '**/.git/**': true,
-              '**/.vs/**': true,
-              '**/dist/**': true,
-              '**/out/**': true,
-              '**/.turbo/**': true,
-              '**/.next/**': true,
+              '**/.git/objects/**': true,
+              '**/.git/subtree-cache/**': true,
+              '**/.hg/store/**': true,
             },
             additionalProperties: { type: 'boolean' },
             description: localize(

@@ -325,10 +325,95 @@ describe('ExplorerTreeService', () => {
       ...(fs.dirs.get(root.toString()) ?? []),
       { name: 'new.txt', isFile: true, isDirectory: false },
     ])
-    watcher.fire([{ type: 'modified', resource: URI.joinPath(root, 'new.txt') }])
+    tree.changeReactionDelayMs = 0
+    watcher.fire([{ type: 'added', resource: URI.joinPath(root, 'new.txt') }])
     await flush()
     expect(fs.calls.list).toContain(root.toString())
     expect(tree.getChildren(root)?.some((c) => c.name === 'new.txt')).toBe(true)
+  })
+
+  it('an update to a known file does not re-read its directory', async () => {
+    const tree = inst.createInstance(ExplorerTreeService)
+    await flush()
+    tree.changeReactionDelayMs = 0
+    fs.calls.list.length = 0
+
+    watcher.fire([{ type: 'modified', resource: URI.joinPath(root, 'README.md') }])
+    await flush()
+
+    expect(fs.calls.list).toHaveLength(0)
+  })
+
+  it('refreshes the parent when a known entry is deleted', async () => {
+    const tree = inst.createInstance(ExplorerTreeService)
+    await flush()
+    tree.changeReactionDelayMs = 0
+    fs.dirs.set(
+      root.toString(),
+      (fs.dirs.get(root.toString()) ?? []).filter((c) => c.name !== 'README.md'),
+    )
+    fs.calls.list.length = 0
+
+    watcher.fire([{ type: 'deleted', resource: URI.joinPath(root, 'README.md') }])
+    await flush()
+
+    expect(fs.calls.list).toEqual([root.toString()])
+    expect(tree.getChildren(root)?.some((c) => c.name === 'README.md')).toBe(false)
+  })
+
+  it('a file-service creation shows up without a watcher event', async () => {
+    const tree = inst.createInstance(ExplorerTreeService)
+    await flush()
+    tree.changeReactionDelayMs = 0
+    fs.dirs.set(root.toString(), [
+      ...(fs.dirs.get(root.toString()) ?? []),
+      { name: 'added.txt', isFile: true, isDirectory: false },
+    ])
+    fs.calls.list.length = 0
+
+    fs.fireOperation({ operation: 'created', resource: URI.joinPath(root, 'added.txt') })
+    await flush()
+
+    expect(fs.calls.list).toEqual([root.toString()])
+    expect(tree.getChildren(root)?.some((c) => c.name === 'added.txt')).toBe(true)
+  })
+
+  it('a file-service operation and its later watcher event read the directory once', async () => {
+    const tree = inst.createInstance(ExplorerTreeService)
+    await flush()
+    tree.changeReactionDelayMs = 0
+    const added = URI.joinPath(root, 'both.txt')
+    fs.dirs.set(root.toString(), [
+      ...(fs.dirs.get(root.toString()) ?? []),
+      { name: 'both.txt', isFile: true, isDirectory: false },
+    ])
+    fs.calls.list.length = 0
+
+    fs.fireOperation({ operation: 'updated', resource: added })
+    await flush()
+    expect(fs.calls.list).toEqual([root.toString()])
+
+    watcher.fire([{ type: 'added', resource: added }])
+    await flush()
+
+    expect(fs.calls.list).toEqual([root.toString()])
+    expect(tree.getChildren(root)?.some((c) => c.name === 'both.txt')).toBe(true)
+  })
+
+  it('a window-focus resync catches a change no watcher event reported', async () => {
+    const tree = inst.createInstance(ExplorerTreeService)
+    await flush()
+    fs.dirs.set(root.toString(), [
+      (fs.dirs.get(root.toString()) ?? []).find((c) => c.name === 'src')!,
+      { name: 'focus-added.txt', isFile: true, isDirectory: false },
+    ])
+    fs.calls.list.length = 0
+
+    tree.refreshAfterWindowFocus()
+    await flush()
+
+    expect(fs.calls.list).toContain(root.toString())
+    expect(tree.getChildren(root)?.some((c) => c.name === 'focus-added.txt')).toBe(true)
   })
 
   it('watcher event for an unknown parent is ignored when outside the root', async () => {
@@ -336,13 +421,14 @@ describe('ExplorerTreeService', () => {
     await flush()
     fs.calls.list.length = 0
     const stranger = URI.file('/elsewhere/x.txt')
+    tree.changeReactionDelayMs = 0
     watcher.fire([{ type: 'modified', resource: stranger }])
     await flush()
     expect(fs.calls.list).toHaveLength(0)
     expect(tree).toBeDefined()
   })
 
-  it('path notifications for files in a new directory refresh the nearest loaded ancestor', async () => {
+  it('a change in a new directory refreshes the nearest loaded ancestor', async () => {
     const tree = inst.createInstance(ExplorerTreeService)
     await flush()
     const added = URI.joinPath(root, 'generated')
@@ -355,14 +441,15 @@ describe('ExplorerTreeService', () => {
     fs.dirs.set(nested.toString(), [{ name: 'new.txt', isFile: true, isDirectory: false }])
     fs.calls.list.length = 0
 
-    tree.notifyPathsChanged([URI.joinPath(nested, 'new.txt')])
+    tree.changeReactionDelayMs = 0
+    watcher.fire([{ type: 'added', resource: URI.joinPath(nested, 'new.txt') }])
     await flush()
 
     expect(fs.calls.list).toEqual([root.toString()])
     expect(tree.getChildren(root)?.some((c) => c.name === 'generated')).toBe(true)
   })
 
-  it('path notifications only mark a collapsed directory stale', async () => {
+  it('a change only marks a collapsed directory stale', async () => {
     const tree = inst.createInstance(ExplorerTreeService)
     await flush()
     const src = URI.joinPath(root, 'src')
@@ -374,7 +461,8 @@ describe('ExplorerTreeService', () => {
     ])
     fs.calls.list.length = 0
 
-    tree.notifyPathsChanged([URI.joinPath(src, 'new.ts')])
+    tree.changeReactionDelayMs = 0
+    watcher.fire([{ type: 'added', resource: URI.joinPath(src, 'new.ts') }])
     await flush()
     expect(fs.calls.list).toHaveLength(0)
 
@@ -382,15 +470,16 @@ describe('ExplorerTreeService', () => {
     expect(tree.getChildren(src)?.some((c) => c.name === 'new.ts')).toBe(true)
   })
 
-  it('path notifications for one directory coalesce into one read', async () => {
+  it('changes for one directory coalesce into one read', async () => {
     const tree = inst.createInstance(ExplorerTreeService)
     await flush()
     fs.calls.list.length = 0
 
-    tree.notifyPathsChanged([
-      URI.joinPath(root, 'a.txt'),
-      URI.joinPath(root, 'b.txt'),
-      URI.joinPath(root, 'a.txt'),
+    tree.changeReactionDelayMs = 0
+    watcher.fire([
+      { type: 'added', resource: URI.joinPath(root, 'a.txt') },
+      { type: 'added', resource: URI.joinPath(root, 'b.txt') },
+      { type: 'added', resource: URI.joinPath(root, 'a.txt') },
     ])
     await flush()
 
@@ -1237,6 +1326,7 @@ describe('ExplorerTreeService — on-demand invalidation and identity', () => {
     // A sibling lands in the intermediate `src`: the chain stops there, so the
     // visible row id moves from the tail (lib) back to src.
     await fs.writeFile(URI.joinPath(src, 'new.txt'), new Uint8Array())
+    tree.changeReactionDelayMs = 0
     watcher.fire([{ type: 'added', resource: URI.joinPath(src, 'new.txt') }])
     await flush()
 
@@ -1422,6 +1512,7 @@ describe('ExplorerTreeService — on-demand invalidation and identity', () => {
     // watcher says the directory changed underneath it.
     tree.collapse(a)
     watcher.fire([{ type: 'added', resource: URI.joinPath(x, 'new.txt') }])
+    tree.flushPendingChanges()
     release()
     await expanding
     await flush()
@@ -1513,6 +1604,7 @@ describe('ExplorerTreeService — collapsed chains stay unread', () => {
     fs.calls.list.length = 0
     const added = URI.joinPath(lib, 'new.txt')
     await fs.writeFile(added, new Uint8Array())
+    tree.changeReactionDelayMs = 0
     watcher.fire([{ type: 'added', resource: added }])
     await flush()
 
@@ -1528,6 +1620,7 @@ describe('ExplorerTreeService — collapsed chains stay unread', () => {
 
     fs.calls.list.length = 0
     const ghost = URI.joinPath(src, 'ghost.txt')
+    tree.changeReactionDelayMs = 0
     watcher.fire([{ type: 'added', resource: ghost }])
     await flush()
 

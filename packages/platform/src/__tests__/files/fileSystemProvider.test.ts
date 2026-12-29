@@ -274,3 +274,50 @@ describe('FileService scheme dispatch', () => {
     expect(provider.seen).toHaveLength(1)
   })
 })
+
+describe('FileService operation events', () => {
+  it('reports successful structural writes with their source and target', async () => {
+    const svc = new FileService()
+    svc.providers.register('file', new RecordingProvider())
+    const events: Array<{ operation: string; resource: string; source?: string }> = []
+    svc.onDidRunOperation?.((event) => {
+      events.push({
+        operation: event.operation,
+        resource: event.resource.toString(),
+        ...(event.source ? { source: event.source.toString() } : {}),
+      })
+    })
+
+    const a = URI.file('/a.ts')
+    const b = URI.file('/b.ts')
+    await svc.writeFile(a, 'x')
+    await svc.createDirectory(URI.file('/dir'))
+    await svc.rename(a, b)
+    await svc.copy(b, URI.file('/c.ts'))
+    await svc.delete(b)
+
+    expect(events).toEqual([
+      { operation: 'updated', resource: a.toString() },
+      { operation: 'created', resource: URI.file('/dir').toString() },
+      { operation: 'moved', resource: b.toString(), source: a.toString() },
+      {
+        operation: 'copied',
+        resource: URI.file('/c.ts').toString(),
+        source: b.toString(),
+      },
+      { operation: 'deleted', resource: b.toString() },
+    ])
+  })
+
+  it('does not report a write that the provider rejected', async () => {
+    const svc = new FileService()
+    const provider = new RecordingProvider()
+    vi.spyOn(provider, 'writeFile').mockRejectedValue(new FileSystemError('no', 'EACCES'))
+    svc.providers.register('file', provider)
+    const events: string[] = []
+    svc.onDidRunOperation?.((event) => events.push(event.operation))
+
+    await expect(svc.writeFile(URI.file('/a.ts'), 'x')).rejects.toMatchObject({ code: 'EACCES' })
+    expect(events).toEqual([])
+  })
+})

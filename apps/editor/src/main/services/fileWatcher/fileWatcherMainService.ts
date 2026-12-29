@@ -69,12 +69,9 @@ const MAX_PENDING_RENAME_PROBES = 1024
 // Use the `/**` form so toIgnore() also derives the directory form, letting
 // parcel prune the subtree (matching a child path needs the `/**` variant).
 const DEFAULT_IGNORE: readonly string[] = [
-  '**/node_modules/**',
-  '**/.git/**',
-  '**/.vs/**',
-  '**/dist/**',
-  '**/out/**',
-  '**/.turbo/**',
+  '**/.git/objects/**',
+  '**/.git/subtree-cache/**',
+  '**/.hg/store/**',
 ]
 
 const PARCEL_EVENT_TYPE: Record<WatcherRawEventType, FileChangeType> = {

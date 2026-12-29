@@ -21,6 +21,7 @@ import {
   URI,
   type IDirectoryEntry,
   type IFileChangeEvent,
+  type IFileOperationEvent,
   type IFileService as IFileServiceType,
   type IFileWatcherService as IFileWatcherServiceType,
   type ILogger,
@@ -38,6 +39,7 @@ import { IFileClipboardService } from '../../../../shared/ipc/fileClipboardServi
 export interface FakeFs extends IFileServiceType {
   dirs: Map<string, IDirectoryEntry[]>
   files: Set<string>
+  fireOperation(event: IFileOperationEvent): void
   calls: {
     list: string[]
     writeFile: string[]
@@ -60,6 +62,7 @@ export function makeFs(initial: Record<string, IDirectoryEntry[]> = {}): FakeFs 
     copy: [] as string[],
     delete: [] as string[],
   }
+  const operations = new Emitter<IFileOperationEvent>()
   const basename = (resource: URI) => resource.path.split('/').at(-1) ?? resource.path
   const parent = (resource: URI): URI | null => {
     const slash = resource.path.lastIndexOf('/')
@@ -90,6 +93,10 @@ export function makeFs(initial: Record<string, IDirectoryEntry[]> = {}): FakeFs 
     dirs,
     files,
     calls,
+    onDidRunOperation: operations.event,
+    fireOperation(event) {
+      operations.fire(event)
+    },
     async readFile() {
       throw new Error('not used')
     },

@@ -119,32 +119,33 @@ describe('FileWatcherMainService', () => {
     WATCHER_TEST_TIMEOUT,
   )
 
-  it('ignores changes inside node_modules', async () => {
-    await fs.mkdir(join(root, 'node_modules'), { recursive: true })
+  it('ignores changes inside .git/objects', async () => {
+    await fs.mkdir(join(root, '.git', 'objects'), { recursive: true })
     await svc.watch(URI.file(root))
     const c = startCollecting(svc)
-    await fs.writeFile(join(root, 'node_modules', 'pkg.json'), '{}')
+    await fs.writeFile(join(root, '.git', 'objects', 'object'), '{}')
     await new Promise((r) => setTimeout(r, NO_EVENT_WINDOW_MS))
     svc._flushForTests()
     c.stop()
-    const insideNodeModules = c.events.filter((e) =>
-      normPath(reviveFsPath(e)).includes(normPath(`${root}${pathSep}node_modules`)),
+    const inside = c.events.filter((e) =>
+      normPath(reviveFsPath(e)).includes(normPath(`${root}${pathSep}.git`)),
     )
-    expect(insideNodeModules.length).toBe(0)
+    expect(inside.length).toBe(0)
   })
 
-  it('ignores changes inside .vs', async () => {
-    await fs.mkdir(join(root, '.vs'), { recursive: true })
+  it('watches ordinary build and dependency directories by default', async () => {
+    await fs.mkdir(join(root, 'dist'), { recursive: true })
     await svc.watch(URI.file(root))
     const c = startCollecting(svc)
-    await fs.writeFile(join(root, '.vs', 'index.vsidx'), '1')
-    await new Promise((r) => setTimeout(r, NO_EVENT_WINDOW_MS))
-    svc._flushForTests()
+    await fs.writeFile(join(root, 'dist', 'built.js'), '1')
+    await vi.waitFor(() => {
+      svc._flushForTests()
+      const inside = c.events.filter((e) =>
+        normPath(reviveFsPath(e)).includes(normPath(`${root}${pathSep}dist`)),
+      )
+      expect(inside.length).toBeGreaterThan(0)
+    }, WAIT)
     c.stop()
-    const insideVs = c.events.filter((e) =>
-      normPath(reviveFsPath(e)).includes(normPath(`${root}${pathSep}.vs`)),
-    )
-    expect(insideVs.length).toBe(0)
   })
 
   it('applies excludes passed to watch()', async () => {
@@ -165,18 +166,18 @@ describe('FileWatcherMainService', () => {
     'setExcludes re-applies the ignore set on the active watch',
     async () => {
       await svc.watch(URI.file(root))
-      // node_modules is no longer ignored once we install an empty exclude set.
+      // .git/objects is no longer ignored once we install an empty exclude set.
       // Re-subscribes are coalesced through a quiet window before reaching
       // native, so wait it out for the write below to be observed.
       await svc.setExcludes([])
       await new Promise((r) => setTimeout(r, 1200))
-      await fs.mkdir(join(root, 'node_modules'), { recursive: true })
+      await fs.mkdir(join(root, '.git', 'objects'), { recursive: true })
       const c = startCollecting(svc)
-      await fs.writeFile(join(root, 'node_modules', 'pkg.json'), '{}')
+      await fs.writeFile(join(root, '.git', 'objects', 'object'), '{}')
       await vi.waitFor(() => {
         svc._flushForTests()
         const inside = c.events.filter((e) =>
-          normPath(reviveFsPath(e)).includes(normPath(`${root}${pathSep}node_modules`)),
+          normPath(reviveFsPath(e)).includes(normPath(`${root}${pathSep}.git`)),
         )
         expect(inside.length).toBeGreaterThan(0)
       }, WAIT)

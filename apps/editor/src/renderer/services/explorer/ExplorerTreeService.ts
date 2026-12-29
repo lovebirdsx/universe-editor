@@ -78,6 +78,9 @@ const SLOW_LIST_READ_MS = 200
 const SLOW_LIST_PROCESS_MS = 50
 const LARGE_DIRECTORY_ENTRIES = 10_000
 
+/** VSCode waits 500ms so in-editor operations land before the watcher reaction. */
+const FILE_CHANGE_REACT_DELAY_MS = 500
+
 /** 一次目录读取的耗时剖面（slow-path 归因用）。 */
 interface IDirectoryReadReport {
   resource: URI
@@ -239,6 +242,14 @@ export class ExplorerTreeService extends Disposable {
   readonly onDidRunFileOperation: Event<readonly IFileRenameOperation[]> =
     this._onDidRunFileOperation.event
 
+  /** Test seam: shorten the watcher reaction window without fake timers. */
+  changeReactionDelayMs = FILE_CHANGE_REACT_DELAY_MS
+  private readonly _pendingChanges = new Map<
+    string,
+    { resource: URI; mayAdd: boolean; mayRemove: boolean }
+  >()
+  private _changeTimer: ReturnType<typeof setTimeout> | undefined
+
   constructor(
     @IWorkspaceService private readonly _workspace: IWorkspaceService,
     @IFileService private readonly _fileService: IFileService,
@@ -280,6 +291,17 @@ export class ExplorerTreeService extends Disposable {
       this._coldStartSettled = true
     })
     this._register(this._watcher.onDidChangeFiles((events) => this._onWatcherEvents(events)))
+    const operations = this._fileService.onDidRunOperation
+    if (operations) {
+      this._register(operations((event) => this._onFileOperation(event)))
+    }
+    this._register({
+      dispose: () => {
+        if (this._changeTimer !== undefined) clearTimeout(this._changeTimer)
+        this._changeTimer = undefined
+        this._pendingChanges.clear()
+      },
+    })
     // Watcher process crash-restart: events during the gap are lost, so
     // re-read everything already loaded to resync the tree.
     this._register(this._watcher.onDidRestart(() => this._refreshLoadedNodes()))
@@ -893,6 +915,12 @@ export class ExplorerTreeService extends Disposable {
     this._refreshLoadedNodes()
   }
 
+  /** Window regained focus: re-read visible expanded dirs to heal missed watcher events. */
+  refreshAfterWindowFocus(): void {
+    if (!this._root) return
+    void this.refresh(this._root, true)
+  }
+
   /** (Re-)arm or tear down the recursive file watcher for `root`. Idempotent — the main-process watcher dedupes same-root re-subscribes. */
   private _syncWatch(root: URI | null): void {
     this._watchArmed = false
@@ -1258,40 +1286,122 @@ export class ExplorerTreeService extends Disposable {
   }
 
   /**
-   * Invalidate every cached directory affected by a path change. Used by the
-   * watcher and by sources that already know what they wrote (agent tools), so
-   * both follow the same lazy/visibility rules.
+   * VSCode-style reaction to file changes: accumulate briefly so the watcher
+   * does not race an in-editor operation, then refresh only what the model is
+   * still missing. Content updates to known entries need no directory read.
    */
-  notifyPathsChanged(resources: readonly URI[]): void {
-    if (!this._root || resources.length === 0) return
+  private _onWatcherEvents(events: readonly IFileChangeEvent[]): void {
+    for (const event of events) {
+      this._queueChange(event.resource, event.type !== 'deleted', event.type === 'deleted')
+    }
+  }
+
+  private _onFileOperation(event: {
+    readonly operation: 'created' | 'updated' | 'deleted' | 'moved' | 'copied'
+    readonly resource: URI
+    readonly source?: URI
+  }): void {
+    switch (event.operation) {
+      case 'created':
+      case 'copied':
+      case 'updated':
+        this._queueChange(event.resource, true, false)
+        break
+      case 'deleted':
+        this._queueChange(event.resource, false, true)
+        break
+      case 'moved':
+        if (event.source) this._queueChange(event.source, false, true)
+        this._queueChange(event.resource, true, false)
+        break
+    }
+  }
+
+  private _queueChange(resource: URI, mayAdd: boolean, mayRemove: boolean): void {
+    const normalized = normalizeUri(resource)
+    const key = normalized.toString()
+    const pending = this._pendingChanges.get(key)
+    if (pending) {
+      pending.mayAdd ||= mayAdd
+      pending.mayRemove ||= mayRemove
+    } else {
+      this._pendingChanges.set(key, { resource: normalized, mayAdd, mayRemove })
+    }
+    if (this._changeTimer === undefined) {
+      this._changeTimer = setTimeout(() => {
+        this._changeTimer = undefined
+        this._applyPendingChanges()
+      }, this.changeReactionDelayMs)
+    }
+  }
+
+  /** Flush pending watcher/operation changes now (tests and shutdown paths). */
+  flushPendingChanges(): void {
+    if (this._changeTimer !== undefined) clearTimeout(this._changeTimer)
+    this._changeTimer = undefined
+    this._applyPendingChanges()
+  }
+
+  private _applyPendingChanges(): void {
+    if (!this._root || this._pendingChanges.size === 0) {
+      this._pendingChanges.clear()
+      return
+    }
+    const changes = [...this._pendingChanges.values()]
+    this._pendingChanges.clear()
     const necessary = this._collectVisibleChainIds()
-    const seen = new Set<string>()
+    const targets = new Map<string, URI>()
+    for (const change of changes) {
+      const target = change.mayAdd
+        ? this._additionTarget(change.resource)
+        : change.mayRemove
+          ? this._removalTarget(change.resource)
+          : null
+      if (target) targets.set(target.toString(), target)
+    }
     let staleOnly = 0
-    for (const resource of resources) {
-      const parent = parentOf(normalizeUri(resource))
-      if (!parent) continue
-      const directory = this._nearestLoadedAncestor(parent)
-      if (!directory) continue
-      const key = directory.toString()
-      if (seen.has(key)) continue
-      seen.add(key)
-      if (necessary.has(key)) {
-        void this.refresh(directory)
+    for (const target of targets.values()) {
+      if (necessary.has(target.toString())) {
+        void this.refresh(target)
       } else {
         // 已加载但看不见的目录：只失效，不读取；重新可见/展开时按需刷新。
-        this._invalidateSubtree(directory)
+        this._invalidateSubtree(target)
         staleOnly++
       }
     }
-    if (seen.size > 0) {
+    if (targets.size > 0) {
       this._logger.debug(
-        `path refresh parents=${seen.size - staleOnly} stale=${staleOnly} paths=${resources.length}`,
+        `file change refresh=${targets.size - staleOnly} stale=${staleOnly} paths=${changes.length}`,
       )
     }
   }
 
-  private _onWatcherEvents(events: readonly IFileChangeEvent[]): void {
-    this.notifyPathsChanged(events.map((event) => event.resource))
+  /** Directory to read when a path may have appeared, or null if already known. */
+  private _additionTarget(resource: URI): URI | null {
+    const parent = parentOf(resource)
+    if (!parent) return null
+    const directory = this._nearestLoadedAncestor(parent)
+    if (!directory) return null
+    return this._knowsChildToward(directory, resource) ? null : directory
+  }
+
+  /** Refresh the known parent only when the deleted row is actually in the model. */
+  private _removalTarget(resource: URI): URI | null {
+    const parent = parentOf(resource)
+    if (!parent) return null
+    const node = this._nodes.get(parent.toString())
+    if (!node?.children?.some((child) => sameUri(child.resource, resource))) return null
+    return parent
+  }
+
+  /** Whether the direct child of `ancestor` on the way to `resource` is in the model. */
+  private _knowsChildToward(ancestor: URI, resource: URI): boolean {
+    const relative = relativeTo(ancestor, resource)
+    const first = relative.split('/')[0]
+    if (!first) return true
+    const childResource = URI.joinPath(ancestor, first)
+    const node = this._nodes.get(ancestor.toString())
+    return node?.children?.some((child) => sameUri(child.resource, childResource)) === true
   }
 
   /** Nearest directory on the path that the tree has already loaded. */

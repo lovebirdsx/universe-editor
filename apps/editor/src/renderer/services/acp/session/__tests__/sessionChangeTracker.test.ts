@@ -663,13 +663,6 @@ describe('SessionChangeTrackerService — added (Write create)', () => {
     expect(list[0]?.current).toBe('alpha\nbeta')
   })
 
-  it('announces the touched resource without waiting for the diff rebuild', async () => {
-    const touched: URI[] = []
-    svc.onDidTouchFile((uri) => touched.push(uri))
-    svc.record(SID, '/work/new.ts', 'tc-1', [createHunk(['alpha'])], { created: true })
-    expect(touched.map((uri) => uri.fsPath)).toEqual(['/work/new.ts'])
-  })
-
   it('surfaces an EMPTY-content Write create (zero hunks) as added — the core bug', async () => {
     files.set('/work/empty.ts', '')
     const obs = svc.changesFor(SID)

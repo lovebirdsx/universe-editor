@@ -45,8 +45,10 @@ describe('SettingsContribution', () => {
       ConfigurationRegistry.getDefaultValue('terminal.integrated.autoSwitchInputMethodOnFocus'),
     ).toBe(false)
     expect(ConfigurationRegistry.getDefaultValue('files.nativeDialog.enable')).toBe(true)
-    expect(ConfigurationRegistry.getDefaultValue('files.watcherExclude')).toMatchObject({
-      '**/.vs/**': true,
+    expect(ConfigurationRegistry.getDefaultValue('files.watcherExclude')).toEqual({
+      '**/.git/objects/**': true,
+      '**/.git/subtree-cache/**': true,
+      '**/.hg/store/**': true,
     })
     expect(ConfigurationRegistry.getDefaultValue(STARTUP_WARNING_ENABLED_KEY)).toBe(
       import.meta.env.DEV,
