@@ -1,0 +1,84 @@
+.placeholder {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  width: 100%;
+  height: 100%;
+  min-height: 120px;
+  padding: 24px;
+  box-sizing: border-box;
+  color: var(--vscode-descriptionForeground, #8a8a92);
+  font-size: 13px;
+  text-align: center;
+}
+
+.inline {
+  flex-direction: row;
+  height: auto;
+  min-height: 0;
+  padding: 4px;
+  gap: 6px;
+  justify-content: flex-start;
+  text-align: left;
+}
+
+.label {
+  line-height: 1.4;
+}
+
+.detail {
+  max-width: 520px;
+  opacity: 0.8;
+  line-height: 1.4;
+  word-break: break-word;
+}
+
+.errorTitle {
+  color: var(--vscode-errorForeground, #f48771);
+  font-weight: 600;
+}
+
+.retry {
+  background: none;
+  border: 1px solid var(--vscode-workbench-border, #454545);
+  border-radius: 3px;
+  color: var(--vscode-foreground, #ccc);
+  cursor: pointer;
+  font-size: 12px;
+  padding: 3px 12px;
+}
+
+.retry:hover {
+  background: var(--vscode-toolbar-hoverBackground, rgba(90, 93, 94, 0.31));
+}
+
+.skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+  padding: 12px 16px;
+  box-sizing: border-box;
+}
+
+.skeletonRow {
+  height: 12px;
+  border-radius: 3px;
+  background: var(--vscode-workbench-border, #454545);
+  opacity: 0.45;
+  animation: workbench-ui-skeleton-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes workbench-ui-skeleton-pulse {
+  50% {
+    opacity: 0.2;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skeletonRow {
+    animation: none;
+  }
+}

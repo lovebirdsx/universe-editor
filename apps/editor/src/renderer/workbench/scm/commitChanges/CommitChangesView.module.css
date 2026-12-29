@@ -12,6 +12,13 @@
   font-size: 12px;
 }
 
+.pending {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px;
+}
+
 .header {
   flex-shrink: 0;
   padding: 2px 4px 6px;

@@ -144,4 +144,55 @@ describe('createCommitChangesFollower', () => {
     follow('abc')
     await vi.waitFor(() => expect(applied).toEqual(['abc']))
   })
+
+  it('retries from onError with a fresh sequence despite the cleared payload', async () => {
+    commitChangesViewState.show(payload('old'))
+    let shouldFail = true
+    const applied: string[] = []
+    let retry: (() => void) | undefined
+    const follow = createCommitChangesFollower({
+      providerId: 'git',
+      build: async (ref) => {
+        if (shouldFail) throw new Error('boom')
+        return payload(ref)
+      },
+      apply: async (p) => {
+        applied.push(p.commitRef)
+      },
+      onError: (_error, run) => {
+        retry = run
+      },
+    })
+
+    follow('abc')
+    await vi.waitFor(() => expect(retry).toBeDefined())
+    // The failed follow cleared the payload; the retry must still run.
+    expect(commitChangesViewState.payload.get()).toBeNull()
+    shouldFail = false
+    retry?.()
+    await vi.waitFor(() => expect(applied).toEqual(['abc']))
+  })
+
+  it('drops an error from a superseded follow', async () => {
+    commitChangesViewState.show(payload('old'))
+    let rejectA: ((error: unknown) => void) | undefined
+    const onError = vi.fn()
+    const follow = createCommitChangesFollower({
+      providerId: 'git',
+      build: (ref) =>
+        ref === 'a'
+          ? new Promise((_resolve, reject) => {
+              rejectA = reject
+            })
+          : Promise.resolve(payload(ref)),
+      apply: async () => undefined,
+      onError,
+    })
+
+    follow('a')
+    follow('b')
+    rejectA?.(new Error('stale failure'))
+    await new Promise((r) => setTimeout(r, 0))
+    expect(onError).not.toHaveBeenCalled()
+  })
 })

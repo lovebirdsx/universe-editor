@@ -11,6 +11,7 @@ import {
   ICommandService,
   IEditorInput,
   IEditorService,
+  IProgressService,
   IWorkspaceService,
   REMOTE_SCHEME,
   localize,
@@ -19,9 +20,11 @@ import {
   toDisplayPath,
   type URI,
 } from '@universe-editor/platform'
-import { useService } from '../useService.js'
+import { useOptionalService, useService } from '../useService.js'
 import { DocEditorInput } from '../../services/editor/DocEditorInput.js'
 import { workspaceFullLabel } from '../../services/workspace/workspaceLabel.js'
+import { openFolderWithProgress } from '../../services/workspace/openFolderWithProgress.js'
+import { IRemoteConnectIntentService } from '../../services/remote/RemoteConnectIntentService.js'
 import styles from './EditorArea.module.css'
 
 const RECENT_LIMIT = 5
@@ -36,6 +39,8 @@ export function recentPathLabel(folder: URI): string {
 
 export function WelcomeEditor(_props: { input: IEditorInput }) {
   const workspace = useService(IWorkspaceService)
+  const progress = useService(IProgressService)
+  const connectIntents = useOptionalService(IRemoteConnectIntentService)
   const editorService = useService(IEditorService)
   const commands = useService(ICommandService)
   const recent = useSyncExternalStore(
@@ -152,7 +157,13 @@ export function WelcomeEditor(_props: { input: IEditorInput }) {
                   <button
                     type="button"
                     className={styles['welcome-recent-item']}
-                    onClick={() => void workspace.openFolder(entry.folder)}
+                    onClick={() =>
+                      void openFolderWithProgress(
+                        { progress, workspace, ...(connectIntents ? { connectIntents } : {}) },
+                        entry.folder,
+                        localize('progress.openRecent', 'Opening {name}…', { name: entry.name }),
+                      )
+                    }
                     data-tooltip={workspaceFullLabel(entry.folder)}
                   >
                     {isRemote ? (

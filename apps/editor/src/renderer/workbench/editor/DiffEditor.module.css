@@ -23,3 +23,12 @@
   color: var(--vscode-descriptionForeground, #888);
   font-size: 12px;
 }
+
+.pendingOverlay {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: flex;
+  align-items: stretch;
+  background: var(--vscode-editor-background, #1e1e1e);
+}

@@ -22,21 +22,26 @@ import {
   ICommandService,
   IConfigurationService,
   IContextKeyService,
+  INotificationService,
   localize,
   MenuId,
   runWithInvocationModifiers,
+  Severity,
   type IScopedContextKeyService,
 } from '@universe-editor/platform'
 import type { ITimelineItemDto } from '@universe-editor/extensions-common'
 import {
   ContextMenu,
+  ErrorPlaceholder,
+  LoadingPlaceholder,
+  Spinner,
   Tree,
   TreeModel,
   useOwnedTreeModel,
   isKeyboardContextMenu,
   type ITreeDataSource,
 } from '@universe-editor/workbench-ui'
-import { useObservable, useService } from '../useService.js'
+import { useObservable, useOptionalService, useService } from '../useService.js'
 import { useViewFocusable } from '../useViewFocusable.js'
 import { useTreeRowFocusMemory } from '../useTreeRowFocusMemory.js'
 import { IEditorViewTargetService } from '../../services/editor/EditorViewTargetService.js'
@@ -139,6 +144,7 @@ export function TimelineView() {
   const commandService = useService(ICommandService)
   const configService = useService(IConfigurationService)
   const contextKeyService = useService(IContextKeyService)
+  const notification = useOptionalService(INotificationService)
 
   const uri = useObservable(timelineService.uri)
   const pinnedUri = useObservable(timelineService.pinnedUri)
@@ -149,6 +155,9 @@ export function TimelineView() {
   const [items, setItems] = useState<ITimelineItemDto[]>([])
   const [hasMore, setHasMore] = useState(false)
   const [loading, setLoading] = useState(false)
+  const [loadMoreBusy, setLoadMoreBusy] = useState(false)
+  const loadMoreBusyRef = useRef(false)
+  const [error, setError] = useState<string | null>(null)
   const [menu, setMenu] = useState<TimelineMenuState | null>(null)
 
   const containerRef = useRef<HTMLDivElement>(null)
@@ -183,62 +192,99 @@ export function TimelineView() {
 
   const loadFirstPage = useCallback(async () => {
     const generation = ++loadGenerationRef.current
+    // A new generation supersedes any in-flight load-more request; release its
+    // busy gate so the new target's "Load more" row is usable immediately.
+    loadMoreBusyRef.current = false
+    setLoadMoreBusy(false)
     const target = uri
     if (!target || activeProviders.length === 0) {
       cursorsRef.current = new Map()
       setItems([])
       setHasMore(false)
+      setError(null)
       setLoading(false)
       return
     }
+    // Clear the previous file's history before fetching: stale rows from
+    // another file must not be read as this file's timeline while loading.
+    cursorsRef.current = new Map()
+    setItems([])
+    setHasMore(false)
+    setError(null)
     setLoading(true)
     const limit = configService.get<number>('timeline.pageSize') ?? DEFAULT_PAGE_SIZE
-    const pages = await Promise.all(
-      activeProviders.map((p) => timelineService.getTimeline(p.handle, target, { limit })),
-    )
-    if (generation !== loadGenerationRef.current) return
-    const cursors = new Map<number, string>()
-    const pageItems: ITimelineItemDto[][] = []
-    pages.forEach((dto, i) => {
-      const provider = activeProviders[i]
-      if (!dto || !provider) return
-      pageItems.push(dto.items)
-      if (dto.cursor !== undefined) cursors.set(provider.handle, dto.cursor)
-    })
-    cursorsRef.current = cursors
-    setItems(mergeTimelineItems(pageItems))
-    setHasMore(cursors.size > 0)
-    setLoading(false)
+    try {
+      const pages = await Promise.all(
+        activeProviders.map((p) => timelineService.getTimeline(p.handle, target, { limit })),
+      )
+      if (generation !== loadGenerationRef.current) return
+      const cursors = new Map<number, string>()
+      const pageItems: ITimelineItemDto[][] = []
+      pages.forEach((dto, i) => {
+        const provider = activeProviders[i]
+        if (!dto || !provider) return
+        pageItems.push(dto.items)
+        if (dto.cursor !== undefined) cursors.set(provider.handle, dto.cursor)
+      })
+      cursorsRef.current = cursors
+      setItems(mergeTimelineItems(pageItems))
+      setHasMore(cursors.size > 0)
+    } catch (e) {
+      if (generation !== loadGenerationRef.current) return
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      if (generation === loadGenerationRef.current) setLoading(false)
+    }
   }, [uri, activeProviders, timelineService, configService])
 
   const loadMore = useCallback(async () => {
+    if (loadMoreBusyRef.current) return
     const target = uri
     if (!target) return
     const pending = activeProviders.filter((p) => cursorsRef.current.has(p.handle))
     if (pending.length === 0) return
     const generation = loadGenerationRef.current
     const limit = configService.get<number>('timeline.pageSize') ?? DEFAULT_PAGE_SIZE
-    const pages = await Promise.all(
-      pending.map((p) => {
-        const cursor = cursorsRef.current.get(p.handle)
-        return timelineService.getTimeline(p.handle, target, {
-          ...(cursor !== undefined ? { cursor } : {}),
-          limit,
-        })
-      }),
-    )
-    if (generation !== loadGenerationRef.current) return
-    const pageItems: ITimelineItemDto[][] = []
-    pages.forEach((dto, i) => {
-      const provider = pending[i]
-      if (!provider) return
-      if (!dto || dto.cursor === undefined) cursorsRef.current.delete(provider.handle)
-      else cursorsRef.current.set(provider.handle, dto.cursor)
-      if (dto) pageItems.push(dto.items)
-    })
-    setItems((prev) => mergeTimelineItems([prev, ...pageItems]))
-    setHasMore(cursorsRef.current.size > 0)
-  }, [uri, activeProviders, timelineService, configService])
+    loadMoreBusyRef.current = true
+    setLoadMoreBusy(true)
+    try {
+      const pages = await Promise.all(
+        pending.map((p) => {
+          const cursor = cursorsRef.current.get(p.handle)
+          return timelineService.getTimeline(p.handle, target, {
+            ...(cursor !== undefined ? { cursor } : {}),
+            limit,
+          })
+        }),
+      )
+      if (generation !== loadGenerationRef.current) return
+      const pageItems: ITimelineItemDto[][] = []
+      pages.forEach((dto, i) => {
+        const provider = pending[i]
+        if (!provider) return
+        if (!dto || dto.cursor === undefined) cursorsRef.current.delete(provider.handle)
+        else cursorsRef.current.set(provider.handle, dto.cursor)
+        if (dto) pageItems.push(dto.items)
+      })
+      setItems((prev) => mergeTimelineItems([prev, ...pageItems]))
+      setHasMore(cursorsRef.current.size > 0)
+    } catch (e) {
+      if (generation !== loadGenerationRef.current) return
+      notification?.notify({
+        severity: Severity.Error,
+        message: localize('timeline.loadMoreFailed', 'Unable to load more timeline items: {0}', {
+          0: e instanceof Error ? e.message : String(e),
+        }),
+      })
+    } finally {
+      // Only the current generation may clear busy: a superseded request's
+      // finally must not wipe a newer load-more request's spinner/gate.
+      if (generation === loadGenerationRef.current) {
+        loadMoreBusyRef.current = false
+        setLoadMoreBusy(false)
+      }
+    }
+  }, [uri, activeProviders, timelineService, configService, notification])
 
   // (Re)load whenever the follow target or the provider set changes.
   useEffect(() => {
@@ -390,10 +436,14 @@ export function TimelineView() {
                   }
                   onClick={(e) => {
                     ctx.onClickRow(e)
-                    void loadMore()
+                    if (!loadMoreBusy) void loadMore()
                   }}
                 >
-                  {localize('timeline.loadMore', 'Load more')}
+                  {loadMoreBusy ? (
+                    <Spinner size={12} />
+                  ) : (
+                    localize('timeline.loadMore', 'Load more')
+                  )}
                 </div>
               )
             }
@@ -489,12 +539,18 @@ export function TimelineView() {
             if (node) openRowMenu(e, node.element)
           }}
         />
+      ) : error !== null ? (
+        <ErrorPlaceholder
+          title={localize('timeline.loadFailed', 'Unable to load timeline')}
+          detail={error}
+          onRetry={() => void loadFirstPage()}
+        />
+      ) : loading ? (
+        <LoadingPlaceholder label={localize('timeline.loading', 'Loading timeline…')} />
       ) : (
-        !loading && (
-          <div className={styles['empty']}>
-            {localize('timeline.noItems', 'No timeline information was provided.')}
-          </div>
-        )
+        <div className={styles['empty']}>
+          {localize('timeline.noItems', 'No timeline information was provided.')}
+        </div>
       )}
       {menu && (
         <ContextMenu

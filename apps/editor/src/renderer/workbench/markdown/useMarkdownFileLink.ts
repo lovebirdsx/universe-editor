@@ -57,6 +57,11 @@ import { MarkdownPreviewInput } from '../../services/editor/MarkdownPreviewInput
 import { MarkdownPreviewRegistry } from '../../services/editor/MarkdownPreviewRegistry.js'
 import { openPreviewInGroup } from '../../services/editor/openPreviewInGroup.js'
 import {
+  IPendingActivityService,
+  isPendingActivityCancelled,
+  pendingLinkSurface,
+} from '../../services/pending/pendingActivityService.js'
+import {
   openFreshInputWithTarget,
   openSingletonWithTarget,
   openUriWithTarget,
@@ -115,6 +120,8 @@ export interface OpenMarkdownLinkOptions {
    * window instead of a new one.
    */
   readonly openFolderInCurrentWindow?: boolean
+  /** Per-link identity so only the clicked link shows a pending state. */
+  readonly linkId?: string
 }
 
 /** Open a path found in rendered markdown; shared by markdown and Mermaid links. */
@@ -333,6 +340,7 @@ export function useMarkdownFileLink(
   const lifecycleService = useOptionalService(ILifecycleService)
   const quickAccess = useOptionalService(IQuickAccessController)
   const windowFocus = useOptionalService(IWindowFocusService)
+  const pendingActivity = useOptionalService(IPendingActivityService)
   const resolve = useMarkdownLinkResolver(baseUri)
 
   return useCallback(
@@ -344,7 +352,9 @@ export function useMarkdownFileLink(
       opts?: OpenMarkdownLinkOptions,
     ) => {
       if (!editorService || !instantiation) return
-      void resolve(rawPath).then(async (resolution) => {
+      const open = async (signal: AbortSignal): Promise<void> => {
+        const resolution = await resolve(rawPath)
+        if (signal.aborted) return
         if (resolution.kind === 'missing' || resolution.kind === 'unavailable') {
           reportUnresolvedMarkdownLink(notificationService, resolution, rawPath)
           return
@@ -501,6 +511,33 @@ export function useMarkdownFileLink(
         } else {
           editorService.openEditor(input, { pinned: true, ...revealOptions })
         }
+      }
+      const key = `markdown-link:${opts?.linkId ?? rawPath}`
+      const label = localize('markdown.link.opening', 'Opening {0}…', { 0: rawPath })
+      const task = (signal: AbortSignal): Promise<void> => open(signal)
+      const running = pendingActivity
+        ? pendingActivity.run(
+            {
+              key,
+              surfaces: opts?.linkId ? [pendingLinkSurface('markdown', opts.linkId)] : [],
+              label,
+              delayMs: 150,
+              escalateAfterMs: 1000,
+              cancellable: true,
+            },
+            task,
+          )
+        : task(new AbortController().signal)
+      void running.catch((error) => {
+        if (isPendingActivityCancelled(error)) return
+        notificationService?.notify({
+          severity: Severity.Error,
+          message: localize('markdown.link.openFailed', 'Failed to open link {0}: {1}', {
+            0: rawPath,
+            1: error instanceof Error ? error.message : String(error),
+          }),
+          sticky: true,
+        })
       })
     },
     [
@@ -519,6 +556,7 @@ export function useMarkdownFileLink(
       quickAccess,
       previewLinks,
       windowFocus,
+      pendingActivity,
     ],
   )
 }

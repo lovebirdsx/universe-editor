@@ -93,7 +93,18 @@ import {
   ShowCommitChangesAction,
 } from '../../actions/commitChangesActions.js'
 import { createCommitChangesFollower } from '../scm/commitChanges/graphFollow.js'
+import {
+  commitChangesViewState,
+  COMMIT_CHANGES_PANEL_SURFACE,
+} from '../scm/commitChanges/viewState.js'
 import { getOrBuildGraphPayload } from '../scm/commitChanges/graphPayloadCache.js'
+import {
+  IPendingActivityService,
+  isPendingActivityCancelled,
+  notifyActionError,
+  pendingItemSurface,
+} from '../../services/pending/pendingActivityService.js'
+import { usePendingActivity } from '../pending/usePendingActivity.js'
 import { buildChangePayload } from './commitChangesPayload.js'
 import {
   GitGraphContextMenu,
@@ -311,12 +322,14 @@ const ChangeRow = memo(function ChangeRow({
   onRowClick: (id: string, e: MouseEvent) => void
   onChangeMenu: (change: P4GraphChangeDto, e: MouseEvent) => void
 }) {
+  const pending = usePendingActivity(pendingItemSurface('perforceGraph', change.id))
   return (
     <div
       className={`${styles['row']} ${selected ? styles['rowSelected'] : ''}`}
       style={{ height: ROW_HEIGHT }}
       role="option"
       aria-selected={selected}
+      aria-busy={pending !== undefined ? true : undefined}
       data-id={change.id}
       onClick={(e) => onRowClick(change.id, e)}
       onContextMenu={(e) => onChangeMenu(change, e)}
@@ -338,6 +351,7 @@ const ChangeRow = memo(function ChangeRow({
           data-tooltip-primary=""
           data-tooltip={change.body || change.message}
         >
+          {pending !== undefined && <Spinner size={10} />}
           {change.message}
         </span>
       </span>
@@ -365,6 +379,7 @@ export function PerforceGraphEditor({ input }: { input: IEditorInput }) {
   // Optional: the toast is the only thing that needs it, and the probe itself
   // must still work in a container that has no notification service (tests).
   const notification = useOptionalService(INotificationService)
+  const pendingActivity = useOptionalService(IPendingActivityService)
   const loggerService = useOptionalService(ILoggerService)
   const logger = useMemo(
     () => loggerService?.createLogger({ id: 'perforceGraph', name: 'Perforce Graph' }) ?? null,
@@ -378,6 +393,9 @@ export function PerforceGraphEditor({ input }: { input: IEditorInput }) {
   const [syncPoint, setSyncPoint] = useState<P4GraphSyncPoint | null>(() => view.syncPoint)
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(() => view.result === null)
+  const [loadMoreBusy, setLoadMoreBusy] = useState(false)
+  const loadMoreBusyRef = useRef(false)
+  const [refreshBusy, setRefreshBusy] = useState(false)
   const [menu, setMenu] = useState<GitGraphMenuState | null>(null)
   const [syncDialog, setSyncDialog] = useState<PerforceGraphSyncDialogState | null>(null)
 
@@ -390,8 +408,13 @@ export function PerforceGraphEditor({ input }: { input: IEditorInput }) {
   // Latest-wins sequence shared by the click bridge and the silent follow: the
   // most recent dispatch supersedes anything still in flight.
   const graphSyncSeqRef = useRef(0)
+  // Pending-activity keys started by graph selections (click bridge + silent
+  // follow) so deselecting / picking the pending node can abort them and clear
+  // their row spinner + panel skeleton immediately.
+  const activePendingKeysRef = useRef<Set<string>>(new Set())
 
   const [limit, setLimit] = useState(() => view.limit)
+  const consumedLimitRef = useRef(limit)
   const [columnWidths, setColumnWidths] = useState(() => ({
     ...view.columnWidths,
   }))
@@ -448,6 +471,13 @@ export function PerforceGraphEditor({ input }: { input: IEditorInput }) {
   // revalidate already in flight when a reveal starts cannot resolve afterwards
   // and clobber the paged-in result (last dispatch wins).
   const fetchSeqRef = useRef(0)
+  // Spinner ownership is separate from fetchSeqRef: a silent revalidate bumps
+  // fetchSeqRef to own the result without adopting the spinner, so the
+  // superseded load/reveal must still be allowed to turn it off.
+  const loadingTokenRef = useRef(0)
+  // Generation over repo switches so a slow setRepo failure cannot clobber the
+  // newer selection's error/loading state.
+  const repoEpochRef = useRef(0)
   // Generation counter over have-point probes. Deliberately NOT `fetchSeqRef`:
   // that one also advances for revealCommit's paging, and a paging read returns
   // the same scope — dropping the badge for it would flicker the row marker off
@@ -760,6 +790,7 @@ export function PerforceGraphEditor({ input }: { input: IEditorInput }) {
   const load = useCallback(() => {
     let cancelled = false
     const seq = ++fetchSeqRef.current
+    const loadingToken = ++loadingTokenRef.current
     // A different scope's sync point must not label this list while its own
     // answer is in flight; the loading state covers the list, so clearing here
     // is invisible. An in-flight probe is abandoned with it — its answer is
@@ -796,7 +827,7 @@ export function PerforceGraphEditor({ input }: { input: IEditorInput }) {
           setError(e instanceof Error ? e.message : String(e))
       })
       .finally(() => {
-        if (!cancelled) setLoading(false)
+        if (!cancelled && loadingToken === loadingTokenRef.current) setLoading(false)
       })
     return () => {
       cancelled = true
@@ -895,8 +926,44 @@ export function PerforceGraphEditor({ input }: { input: IEditorInput }) {
         build: fetchChangePayload,
         apply: (payload) => commands.executeCommand(ShowCommitChangesAction.ID, payload),
         seq: graphSyncSeqRef,
+        ...(pendingActivity !== undefined
+          ? {
+              pendingActivity,
+              pendingSpec: (id: string) => ({
+                key: `perforce-graph:follow:${id}`,
+                surfaces: [pendingItemSurface('perforceGraph', id), COMMIT_CHANGES_PANEL_SURFACE],
+                label: localize('perforceGraph.loadingChanges', 'Loading changes for #{0}…', {
+                  0: id,
+                }),
+                delayMs: 0,
+                escalateAfterMs: 1000,
+              }),
+            }
+          : {}),
+        onError: (error, retry) => {
+          commitChangesViewState.fail({
+            message: error instanceof Error ? error.message : String(error),
+            retry,
+          })
+          if (notification) {
+            notifyActionError(
+              notification,
+              localize('perforceGraph.loadingChangesFailed', 'Unable to load change details'),
+              error,
+              retry,
+            )
+          }
+        },
       }),
-    [commands, fetchChangePayload],
+    [commands, fetchChangePayload, pendingActivity, notification],
+  )
+
+  const followSelectionCommit = useCallback(
+    (id: string) => {
+      activePendingKeysRef.current.add(`perforce-graph:follow:${id}`)
+      followCommitChanges(id)
+    },
+    [followCommitChanges],
   )
 
   // Reveal entry point (timeline / blame / Commit Changes → the observable
@@ -992,7 +1059,7 @@ export function PerforceGraphEditor({ input }: { input: IEditorInput }) {
           }
           if (nextLimit !== limit) setLimit(nextLimit)
           setSelection([landing])
-          followCommitChanges(landing)
+          followSelectionCommit(landing)
           // Scroll now when the row is already rendered (re-reveal of a loaded
           // change commits no state change); otherwise the layout effect picks
           // it up once the row lands in the DOM.
@@ -1008,7 +1075,7 @@ export function PerforceGraphEditor({ input }: { input: IEditorInput }) {
       result,
       limit,
       scrollPendingReveal,
-      followCommitChanges,
+      followSelectionCommit,
       view.pendingReveal,
       notification,
       logger,
@@ -1069,32 +1136,46 @@ export function PerforceGraphEditor({ input }: { input: IEditorInput }) {
 
   // Background reload: refresh data in place without the loading flicker, keeping
   // the current selection when its change still exists.
-  const revalidate = useCallback(() => {
-    // A reveal in progress drives its own paging; a mid-flight revalidate
-    // would clobber the intermediate result and filter out the target.
-    if (revealingRef.current) return
-    const seq = ++fetchSeqRef.current
-    const opts = queryRef.current
-    void commands
-      .executeCommand<P4GraphLoadResult>(PerforceGraphCommands.getChanges, opts)
-      .then((r) => {
-        if (!r || seq !== fetchSeqRef.current) return
-        setError(loadErrorFor(r))
-        setResult(r)
-        setListed(scopeOfListing(opts))
-        setSelection((prev) => {
-          const next = prev.filter((id) => id === PENDING_ID || r.changes.some((c) => c.id === id))
-          return next.length === prev.length && next.every((h, i) => h === prev[i]) ? prev : next
+  const revalidate = useCallback(
+    (override?: P4GraphLoadOptions): Promise<void> => {
+      // A reveal in progress drives its own paging; a mid-flight revalidate
+      // would clobber the intermediate result and filter out the target.
+      if (revealingRef.current) return Promise.resolve()
+      const seq = ++fetchSeqRef.current
+      const opts = override ?? queryRef.current
+      return commands
+        .executeCommand<P4GraphLoadResult>(PerforceGraphCommands.getChanges, opts)
+        .then((r) => {
+          if (seq !== fetchSeqRef.current) return
+          setLoading(false)
+          if (!r) return
+          setError(loadErrorFor(r))
+          setResult(r)
+          setListed(scopeOfListing(opts))
+          setSelection((prev) => {
+            const next = prev.filter(
+              (id) => id === PENDING_ID || r.changes.some((c) => c.id === id),
+            )
+            return next.length === prev.length && next.every((h, i) => h === prev[i]) ? prev : next
+          })
+          // This is where a get through the editor shows up: the extension writes
+          // the ledger before the sync command resolves, so re-reading it here
+          // picks up the new sync point without any server round trip.
+          refreshSyncPoint()
         })
-        // This is where a get through the editor shows up: the extension writes
-        // the ledger before the sync command resolves, so re-reading it here
-        // picks up the new sync point without any server round trip.
-        refreshSyncPoint()
-      })
-      .catch(() => {
-        // Transient failure — leave the stale view in place.
-      })
-  }, [commands, loadErrorFor, refreshSyncPoint])
+        .catch((e: unknown) => {
+          if (seq !== fetchSeqRef.current) return
+          setLoading(false)
+          notification?.notify({
+            severity: Severity.Warning,
+            message: localize('perforceGraph.refreshFailed', 'Unable to refresh the graph: {0}', {
+              0: e instanceof Error ? e.message : String(e),
+            }),
+          })
+        })
+    },
+    [commands, loadErrorFor, refreshSyncPoint, notification],
+  )
 
   // A get started from the graph (row menu, force-get, the scope dialog) must
   // revalidate itself: a plain get rewrites have revisions without touching
@@ -1127,7 +1208,12 @@ export function PerforceGraphEditor({ input }: { input: IEditorInput }) {
     if (scope !== undefined) return start()
     const initialRepo = view.selectedRepo
     if (initialRepo) {
-      void commands.executeCommand(PerforceGraphCommands.setRepo, initialRepo).then(start)
+      void commands
+        .executeCommand(PerforceGraphCommands.setRepo, initialRepo)
+        .then(start, (e: unknown) => {
+          setError(e instanceof Error ? e.message : String(e))
+          setLoading(false)
+        })
       return
     }
     return start()
@@ -1146,10 +1232,32 @@ export function PerforceGraphEditor({ input }: { input: IEditorInput }) {
   useEffect(() => {
     if (firstQuery.current) {
       firstQuery.current = false
+      consumedLimitRef.current = limit
       return
     }
-    revalidate()
+    if (consumedLimitRef.current === limit) return
+    consumedLimitRef.current = limit
+    void revalidate()
   }, [limit, revalidate])
+
+  const loadMore = useCallback(() => {
+    if (loadMoreBusyRef.current) return
+    loadMoreBusyRef.current = true
+    setLoadMoreBusy(true)
+    const next = limit + PERFORCE_GRAPH_PAGE_SIZE
+    consumedLimitRef.current = next
+    setLimit(next)
+    const override = { ...queryRef.current, maxChanges: next }
+    void revalidate(override).finally(() => {
+      loadMoreBusyRef.current = false
+      setLoadMoreBusy(false)
+    })
+  }, [limit, revalidate])
+
+  const refresh = useCallback(() => {
+    setRefreshBusy(true)
+    void revalidate().finally(() => setRefreshBusy(false))
+  }, [revalidate])
 
   // Switching scope changes the entire result set, so do a full (loading) reload
   // rather than a silent revalidate. Skip the initial mount.
@@ -1164,13 +1272,37 @@ export function PerforceGraphEditor({ input }: { input: IEditorInput }) {
 
   const onSelectRepo = useCallback(
     (root: string) => {
+      revealingRef.current = false
+      fetchSeqRef.current++
+      loadingTokenRef.current++
+      haveSeqRef.current++
+      cancelSyncQueryClock()
+      setSyncPoint(null)
+      setQueriedEmpty(false)
+      pendingScrollRef.current = null
       setSelectedRepo(root)
+      retainBeforeReload()
+      setLoading(true)
+      setError(null)
+      const epoch = ++repoEpochRef.current
       void (async () => {
-        await commands.executeCommand(PerforceGraphCommands.setRepo, root)
+        const ok = await commands.executeCommand(PerforceGraphCommands.setRepo, root).then(
+          () => true,
+          (e: unknown) => {
+            if (epoch === repoEpochRef.current) {
+              setError(e instanceof Error ? e.message : String(e))
+            }
+            return false
+          },
+        )
+        if (!ok || epoch !== repoEpochRef.current) {
+          if (!ok && epoch === repoEpochRef.current) setLoading(false)
+          return
+        }
         load()
       })()
     },
-    [commands, load],
+    [cancelSyncQueryClock, commands, load, retainBeforeReload],
   )
 
   // Mirror the SCM-selected repo into the graph.
@@ -1237,23 +1369,86 @@ export function PerforceGraphEditor({ input }: { input: IEditorInput }) {
   // selection would steal the sidebar.
   const applySelection = useCallback(
     (next: string[]) => {
+      const cancelPending = (): void => {
+        for (const key of activePendingKeysRef.current) pendingActivity?.cancel(key)
+        activePendingKeysRef.current.clear()
+      }
+      const id = next[0]!
+      const startSelection = (runSeq: number): void => {
+        const task = async (signal: AbortSignal): Promise<void> => {
+          const payload = await fetchChangePayload(id)
+          if (signal.aborted || payload === null || runSeq !== graphSyncSeqRef.current) return
+          logger?.debug(`select → show commit changes ref=${payload.commitRef}`)
+          await commands.executeCommand(ShowCommitChangesAction.ID, payload)
+        }
+        const activityKey = `perforce-graph:change-changes:${id}`
+        activePendingKeysRef.current.add(activityKey)
+        commitChangesViewState.clear()
+        const running = pendingActivity
+          ? pendingActivity.run(
+              {
+                key: activityKey,
+                surfaces: [pendingItemSurface('perforceGraph', id), COMMIT_CHANGES_PANEL_SURFACE],
+                label: localize('perforceGraph.loadingChanges', 'Loading changes for #{0}…', {
+                  0: id,
+                }),
+                delayMs: 0,
+                escalateAfterMs: 1000,
+              },
+              task,
+            )
+          : task(new AbortController().signal)
+        void running.then(
+          () => {
+            activePendingKeysRef.current.delete(activityKey)
+          },
+          (error: unknown) => {
+            activePendingKeysRef.current.delete(activityKey)
+            if (isPendingActivityCancelled(error)) return
+            if (runSeq !== graphSyncSeqRef.current) return
+            const retry = (): void => {
+              setSelection(next)
+              const retrySeq = ++graphSyncSeqRef.current
+              cancelPending()
+              commitChangesViewState.clearError()
+              startSelection(retrySeq)
+            }
+            commitChangesViewState.fail({
+              message: error instanceof Error ? error.message : String(error),
+              retry,
+            })
+            if (notification) {
+              notifyActionError(
+                notification,
+                localize('perforceGraph.loadingChangesFailed', 'Unable to load change details'),
+                error,
+                retry,
+              )
+            }
+          },
+        )
+      }
       setSelection(next)
       const seq = ++graphSyncSeqRef.current
+      cancelPending()
+      commitChangesViewState.clearError()
       if (next.length === 0) return
-      const id = next[0]!
       if (id === PENDING_ID) {
         viewsService.openViewContainerForView(SCM_MAIN_VIEW_ID)
         viewDescriptorService.setViewCollapsed(SCM_MAIN_VIEW_ID, false)
         return
       }
-      void (async () => {
-        const payload = await fetchChangePayload(id)
-        if (payload === null || seq !== graphSyncSeqRef.current) return
-        logger?.debug(`select → show commit changes ref=${payload.commitRef}`)
-        await commands.executeCommand(ShowCommitChangesAction.ID, payload)
-      })()
+      startSelection(seq)
     },
-    [commands, viewsService, viewDescriptorService, fetchChangePayload, logger],
+    [
+      commands,
+      viewsService,
+      viewDescriptorService,
+      fetchChangePayload,
+      logger,
+      pendingActivity,
+      notification,
+    ],
   )
 
   // Click semantics on top of applySelection: a plain click shows the change's
@@ -1855,7 +2050,9 @@ export function PerforceGraphEditor({ input }: { input: IEditorInput }) {
         <button
           type="button"
           className={styles['toolIconBtn']}
-          onClick={() => load()}
+          onClick={refresh}
+          disabled={refreshBusy}
+          aria-busy={refreshBusy ? true : undefined}
           data-tooltip={localize('common.refresh', 'Refresh')}
           aria-label={localize('common.refresh', 'Refresh')}
         >
@@ -1993,9 +2190,16 @@ export function PerforceGraphEditor({ input }: { input: IEditorInput }) {
               <button
                 type="button"
                 className={styles['loadMoreBtn']}
-                onClick={() => setLimit((l) => l + PERFORCE_GRAPH_PAGE_SIZE)}
+                onClick={loadMore}
+                disabled={loadMoreBusy}
+                aria-busy={loadMoreBusy ? true : undefined}
+                data-testid="perforceGraph-loadMore"
               >
-                {localize('perforceGraph.loadMore', 'Load more changes')}
+                {loadMoreBusy ? (
+                  <Spinner size={12} />
+                ) : (
+                  localize('perforceGraph.loadMore', 'Load more changes')
+                )}
               </button>
             </div>
           )}

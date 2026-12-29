@@ -274,13 +274,27 @@ describe('getGraphFileDiffContent', () => {
     ).resolves.toEqual({ kind: 'unavailable', reason: 'p4 print failed' })
   })
 
-  it('does not open a diff for binary or oversized content', async () => {
-    const binary = fakeClient({ printRevisionForReview: vi.fn(async () => ({ kind: 'binary' })) })
-    await openGraphFileDiff(binary, REQ)
-    expect(mocks.executeCommand).not.toHaveBeenCalled()
-
-    const large = fakeClient({ printRevisionForReview: vi.fn(async () => ({ kind: 'too-large' })) })
-    await openGraphFileDiff(large, REQ)
-    expect(mocks.executeCommand).not.toHaveBeenCalled()
+  it('does not render a diff for binary or oversized content', async () => {
+    for (const kind of ['binary', 'too-large'] as const) {
+      mocks.executeCommand.mockClear()
+      const client = fakeClient({
+        printRevisionForReview: vi.fn(async () => ({ kind })),
+      })
+      await openGraphFileDiff(client, REQ)
+      expect(mocks.executeCommand).toHaveBeenNthCalledWith(
+        1,
+        '_workbench.openPendingDiff',
+        expect.objectContaining({ title: 'a.txt (#2 ↔ #3)' }),
+      )
+      expect(mocks.executeCommand).toHaveBeenNthCalledWith(
+        2,
+        '_workbench.closePendingDiff',
+        expect.objectContaining({ originalUri: expect.any(String) }),
+      )
+      expect(mocks.executeCommand).not.toHaveBeenCalledWith(
+        '_workbench.openDiff',
+        expect.anything(),
+      )
+    }
   })
 })

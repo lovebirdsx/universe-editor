@@ -60,6 +60,7 @@ import {
   isKeyupContextMenuSupplement,
   isHTMLElementLike,
   requestOwnerFrame,
+  Spinner,
   useHover,
   useDragHandle,
   useDropTarget,
@@ -67,6 +68,8 @@ import {
   type OwnerFrame,
 } from '@universe-editor/workbench-ui'
 import { useService, useObservable, useOptionalService } from '../useService.js'
+import { pendingTabSurface } from '../../services/pending/pendingActivityService.js'
+import { usePendingActivity } from '../pending/usePendingActivity.js'
 import { closeEditorWithConfirm } from '../../services/editor/closeEditorWithConfirm.js'
 import { cloneEditorInputForSplit } from '../../services/editor/cloneEditorInput.js'
 import { focusEditorInput, syncEditorFocusContext } from '../../services/editor/editorFocus.js'
@@ -376,6 +379,7 @@ const EditorTab = memo(function EditorTab({
 }) {
   const host = useOptionalService(IHostService)
   const isLinux = host?.platform === 'linux'
+  const tabPending = usePendingActivity(pendingTabSurface(input.id))
 
   const resource = input.resource
   const iconId = input.getIconId?.()
@@ -470,6 +474,7 @@ const EditorTab = memo(function EditorTab({
       }}
       role="tab"
       aria-selected={isActive}
+      aria-busy={tabPending ? true : undefined}
       data-editor-id={input.id}
       // Roving tabindex: only the active tab is a Tab stop (a stop per tab
       // would bury the editor behind the whole strip); the ContextMenu key
@@ -481,7 +486,8 @@ const EditorTab = memo(function EditorTab({
       {...dragHandleProps}
     >
       {input.isDirty && <span className={styles['dirtyDot']} />}
-      {iconId
+      {tabPending ? <Spinner size={14} className={styles['tabIcon'] ?? ''} /> : null}
+      {!tabPending && iconId
         ? (() => {
             const Icon = resolveAgentIcon(iconId)
             // Side-task tabs read [agent icon][branch icon][title]: the branch
@@ -511,7 +517,8 @@ const EditorTab = memo(function EditorTab({
               </>
             )
           })()
-        : showsFileIcon &&
+        : !tabPending &&
+          showsFileIcon &&
           iconResource && (
             <FileIcon
               resource={iconResource}

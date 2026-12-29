@@ -49,6 +49,7 @@ function renderItem(
   session: IAcpSession | undefined,
   messageId: string | undefined,
   selectionContexts?: Parameters<typeof UserMessageItem>[0]['selectionContexts'],
+  queued = false,
 ): {
   execute: ReturnType<typeof vi.fn>
   open: ReturnType<typeof vi.fn>
@@ -68,6 +69,7 @@ function renderItem(
         {...(session !== undefined ? { session } : {})}
         {...(messageId !== undefined ? { messageId } : {})}
         {...(selectionContexts !== undefined ? { selectionContexts } : {})}
+        {...(queued ? { queued } : {})}
       />
     </ServicesContext.Provider>,
   )
@@ -108,6 +110,16 @@ describe('UserMessageItem — rewind / fork actions', () => {
   it('renders no actions when the message has no messageId', () => {
     const { container } = renderItem(fakeSession({ rewind: true, fork: true }), undefined)
     expect(container.querySelector('[data-testid="acp-user-message-actions"]')).toBeNull()
+  })
+})
+
+describe('UserMessageItem — queued indicator', () => {
+  it('shows the waiting indicator only when the message is queued', () => {
+    const queued = renderItem(undefined, 'mid-1', undefined, true)
+    expect(queued.container.querySelector('[data-testid="acp-user-message-queued"]')).not.toBeNull()
+    cleanup()
+    const plain = renderItem(undefined, 'mid-1')
+    expect(plain.container.querySelector('[data-testid="acp-user-message-queued"]')).toBeNull()
   })
 })
 

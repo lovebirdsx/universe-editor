@@ -29,14 +29,19 @@ export const IRemoteConnectIntentService = createDecorator<IRemoteConnectIntentS
 export class RemoteConnectIntentService extends Disposable implements IRemoteConnectIntentService {
   declare readonly _serviceBrand: undefined
 
-  private readonly _authorities = new Set<string>()
+  private readonly _authorities = new Map<string, number>()
 
   begin(authority: string): void {
-    this._authorities.add(normalizeRemoteAuthority(authority))
+    const key = normalizeRemoteAuthority(authority)
+    this._authorities.set(key, (this._authorities.get(key) ?? 0) + 1)
   }
 
   end(authority: string): void {
-    this._authorities.delete(normalizeRemoteAuthority(authority))
+    const key = normalizeRemoteAuthority(authority)
+    const count = this._authorities.get(key)
+    if (count === undefined) return
+    if (count <= 1) this._authorities.delete(key)
+    else this._authorities.set(key, count - 1)
   }
 
   has(authority: string): boolean {

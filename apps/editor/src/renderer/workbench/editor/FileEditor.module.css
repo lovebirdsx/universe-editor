@@ -8,10 +8,20 @@
 }
 
 .fileEditor {
+  position: relative;
   width: 100%;
   flex: 1 1 0;
   min-width: 0;
   min-height: 0;
+  background: var(--vscode-editor-background, #1e1e1e);
+}
+
+.contentOverlay {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: flex;
+  align-items: stretch;
   background: var(--vscode-editor-background, #1e1e1e);
 }
 

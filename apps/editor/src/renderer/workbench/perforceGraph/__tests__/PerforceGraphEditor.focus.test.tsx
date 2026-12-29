@@ -5,7 +5,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { act, cleanup, render } from '@testing-library/react'
+import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import {
   Event,
   ICommandService,
@@ -54,12 +54,18 @@ function makeResult(): P4GraphLoadResult {
   }
 }
 
-function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
+function deferred<T>(): {
+  promise: Promise<T>
+  resolve: (value: T) => void
+  reject: (error: unknown) => void
+} {
   let resolve!: (value: T) => void
-  const promise = new Promise<T>((r) => {
-    resolve = r
+  let reject!: (error: unknown) => void
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res
+    reject = rej
   })
-  return { promise, resolve }
+  return { promise, resolve, reject }
 }
 
 function makeServices(executeCommand: ReturnType<typeof vi.fn>): InstantiationService {
@@ -95,13 +101,19 @@ function makeServices(executeCommand: ReturnType<typeof vi.fn>): InstantiationSe
   return new InstantiationService(services)
 }
 
-function renderEditor(options: { getChanges: () => Promise<P4GraphLoadResult> }) {
-  const executeCommand = vi.fn(async (id: string) => {
+function renderEditor(options: {
+  getChanges: () => Promise<P4GraphLoadResult>
+  repos?: readonly P4GraphRepoDto[]
+  setRepo?: (root: string) => Promise<unknown>
+}) {
+  const executeCommand = vi.fn(async (id: string, arg?: unknown) => {
     switch (id) {
       case PerforceGraphCommands.getChanges:
         return options.getChanges() as never
       case PerforceGraphCommands.getRepos:
-        return [REPO] as never
+        return (options.repos ?? [REPO]) as never
+      case PerforceGraphCommands.setRepo:
+        return options.setRepo ? ((await options.setRepo(arg as string)) as never) : undefined
       default:
         return undefined
     }
@@ -115,7 +127,7 @@ function renderEditor(options: { getChanges: () => Promise<P4GraphLoadResult> })
       </EditorGroupContext.Provider>
     </ServicesContext.Provider>,
   )
-  return { ...utils, input }
+  return { ...utils, input, executeCommand }
 }
 
 async function flush(): Promise<void> {
@@ -181,5 +193,76 @@ describe('PerforceGraphEditor focus routing', () => {
     await flush()
 
     expect(document.activeElement).toBe(scrollBody(container))
+  })
+
+  it('clears the loading spinner when a background revalidate supersedes the initial load', async () => {
+    const first = deferred<P4GraphLoadResult>()
+    const second = deferred<P4GraphLoadResult>()
+    let calls = 0
+    const { container } = renderEditor({
+      getChanges: () => (calls++ === 0 ? first.promise : second.promise),
+    })
+    await flush()
+    expect(container.textContent).toContain('Loading…')
+
+    // The initial page is still in flight. Refreshing starts a silent
+    // revalidate that owns the result from here on; when it lands it must also
+    // retire the loading state so the list is not stuck hidden behind it.
+    const refresh = container.querySelector<HTMLButtonElement>('button[aria-label="Refresh"]')!
+    fireEvent.click(refresh)
+    await flush()
+
+    act(() => second.resolve(makeResult()))
+    await flush()
+    expect(scrollBody(container)).not.toBeNull()
+    expect(container.textContent).not.toContain('Loading…')
+
+    // The superseded initial load landing last must not clobber anything.
+    act(() => first.resolve(makeResult()))
+    await flush()
+    expect(scrollBody(container)).not.toBeNull()
+    expect(container.textContent).not.toContain('Loading…')
+  })
+
+  it('clears the loading spinner when a superseding revalidate fails', async () => {
+    const first = deferred<P4GraphLoadResult>()
+    let calls = 0
+    const { container } = renderEditor({
+      getChanges: () =>
+        calls++ === 0 ? first.promise : Promise.reject(new Error('refresh failed')),
+    })
+    await flush()
+
+    const refresh = container.querySelector<HTMLButtonElement>('button[aria-label="Refresh"]')!
+    fireEvent.click(refresh)
+    await flush()
+
+    expect(container.textContent).not.toContain('Loading…')
+  })
+
+  it('clears loading and shows the error when setRepo fails on a repo switch', async () => {
+    const secondRepo: P4GraphRepoDto = { root: 'C:/ws/other', name: 'bob-ws' }
+    const { container, executeCommand } = renderEditor({
+      getChanges: () => Promise.resolve(makeResult()),
+      repos: [REPO, secondRepo],
+      setRepo: async () => {
+        throw new Error('setRepo exploded')
+      },
+    })
+    await flush()
+    const getChangesCallsBefore = executeCommand.mock.calls.filter(
+      (c) => c[0] === PerforceGraphCommands.getChanges,
+    ).length
+
+    const select = container.querySelector<HTMLSelectElement>('select')!
+    fireEvent.change(select, { target: { value: secondRepo.root } })
+    await flush()
+
+    expect(container.textContent).toContain('setRepo exploded')
+    expect(container.textContent).not.toContain('Loading…')
+    const getChangesCallsAfter = executeCommand.mock.calls.filter(
+      (c) => c[0] === PerforceGraphCommands.getChanges,
+    ).length
+    expect(getChangesCallsAfter).toBe(getChangesCallsBefore)
   })
 })

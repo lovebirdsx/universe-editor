@@ -23,7 +23,9 @@ import {
   localize,
 } from '@universe-editor/platform'
 import { useOptionalService, useService } from '../useService.js'
-import { ListMenu } from '@universe-editor/workbench-ui'
+import { LoadingPlaceholder, ListMenu } from '@universe-editor/workbench-ui'
+import { usePendingActivity } from '../pending/usePendingActivity.js'
+import { pendingPaneSurface } from '../../services/pending/pendingActivityService.js'
 import { renderMenuIcon } from '../icons/menuIcon.js'
 import type { monaco } from './monaco/MonacoLoader.js'
 import { MonacoLoader } from './monaco/MonacoLoader.js'
@@ -121,6 +123,7 @@ export function DiffEditor({ input }: { input: IEditorInput }) {
   const vimRef = useRef<VimAttachment | null>(null)
   const [monacoNs, setMonacoNs] = useState<typeof monaco | null>(null)
   const [contextMenuState, setContextMenuState] = useState<EditorContextMenuState | null>(null)
+  const panePending = usePendingActivity(pendingPaneSurface(diffInput.id))
 
   // Load Monaco on demand.
   useEffect(() => {
@@ -473,6 +476,11 @@ export function DiffEditor({ input }: { input: IEditorInput }) {
   return (
     <div className={styles['diffEditor']} data-testid="diff-editor">
       <div ref={containerRef} className={styles['monacoContainer']} />
+      {panePending ? (
+        <div className={styles['pendingOverlay']} data-testid="diff-pending">
+          <LoadingPlaceholder label={panePending.label} />
+        </div>
+      ) : null}
       {contextMenuState && (
         <ListMenu
           items={contextMenuState.entries}

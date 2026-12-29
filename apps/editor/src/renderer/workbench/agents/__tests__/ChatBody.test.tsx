@@ -45,6 +45,7 @@ import type {
   AcpPendingElicitation,
   AcpPendingPermission,
   AcpPlanEntry,
+  AcpRecoveryState,
   AcpSessionStatus,
   AcpToolCall,
   AcpUsage,
@@ -141,6 +142,8 @@ function makeSession(
     readOnly?: boolean
     dormant?: boolean
     status?: AcpSessionStatus
+    recoveryState?: AcpRecoveryState
+    queuedPromptMessageIds?: readonly string[]
     plan?: readonly AcpPlanEntry[]
     cwd?: string
     automation?: IAcpSession['automation']
@@ -160,6 +163,10 @@ function makeSession(
     plan: observableValue<readonly AcpPlanEntry[]>('t.plan', opts.plan ?? []),
     timeline: observableValue<readonly TimelineItem[]>('t.timeline', items),
     status: observableValue<AcpSessionStatus>('t.status', opts.status ?? 'idle'),
+    queuedPromptMessageIds: observableValue<ReadonlySet<string>>(
+      't.queued',
+      new Set(opts.queuedPromptMessageIds ?? []),
+    ),
     isDormant: observableValue<boolean>('t.dormant', opts.dormant ?? false),
     isReplayingHistory: observableValue<boolean>('t.replay', opts.isReplayingHistory ?? false),
     usage: observableValue<AcpUsage | undefined>('t.usage', undefined),
@@ -183,7 +190,7 @@ function makeSession(
       collapseMode.set(nextCollapseMode(collapseMode.get()), undefined)
     },
     presentPermission: () => {},
-    recoveryState: observableValue('t.recovery', undefined),
+    recoveryState: observableValue<AcpRecoveryState | undefined>('t.recovery', opts.recoveryState),
     cancelRecovery: () => {},
     retryRecovery: () => Promise.resolve(),
     sendPrompt: vi.fn().mockResolvedValue(undefined),
@@ -2421,6 +2428,70 @@ describe('ChatBody — empty session hint', () => {
     )
     expect(container.querySelector('[data-testid="acp-session-replaying"]')).toBeNull()
     expect(container.querySelector('[data-testid="acp-timeline"]')).not.toBeNull()
+  })
+})
+
+describe('ChatBody — connecting state and queued prompts', () => {
+  const userTurn = (id: string, messageId: string, text: string): TimelineItem => ({
+    kind: 'message',
+    id,
+    message: {
+      id,
+      role: 'user',
+      text,
+      blocks: [{ type: 'text', text }],
+      streaming: false,
+      messageId,
+    },
+  })
+
+  it('shows a connecting bar while the initial handshake is in flight', () => {
+    const { container } = renderChat(makeSession('s-connecting', [], { status: 'connecting' }))
+    const bar = container.querySelector('[data-testid="acp-session-connecting"]')
+    expect(bar).not.toBeNull()
+    expect(bar?.textContent).toContain('Connecting to agent')
+  })
+
+  it('leaves reconnect status to the recovery bar', () => {
+    const { container } = renderChat(
+      makeSession('s-recovering', [], {
+        status: 'connecting',
+        recoveryState: {
+          phase: 'reconnecting',
+          attempt: 1,
+          maxAttempts: 3,
+          reason: 'crash',
+        },
+      }),
+    )
+    expect(container.querySelector('[data-testid="acp-session-connecting"]')).toBeNull()
+    expect(container.querySelector('[data-testid="acp-recovery-bar"]')).not.toBeNull()
+  })
+
+  it('marks a queued follow-up prompt inside the timeline', () => {
+    const { container } = renderChat(
+      makeSession(
+        's-queued-followup',
+        [userTurn('u1', 'mid-1', 'first prompt'), userTurn('u2', 'mid-2', 'follow-up prompt')],
+        { status: 'connecting', queuedPromptMessageIds: ['mid-2'] },
+      ),
+    )
+    const indicators = container.querySelectorAll('[data-testid="acp-user-message-queued"]')
+    expect(indicators).toHaveLength(1)
+    expect(indicators[0]?.textContent).toContain('Waiting to send')
+    expect(indicators[0]?.closest('[data-testid="acp-user-bar"]')).toBeNull()
+  })
+
+  it('marks the pinned first prompt as queued while it waits for the connection', () => {
+    const { container } = renderChat(
+      makeSession('s-queued-first', [userTurn('u1', 'mid-1', 'first prompt')], {
+        status: 'connecting',
+        queuedPromptMessageIds: ['mid-1'],
+      }),
+    )
+    const indicator = container.querySelector('[data-testid="acp-user-message-queued"]')
+    expect(indicator).not.toBeNull()
+    expect(indicator?.closest('[data-testid="acp-user-bar"]')).not.toBeNull()
   })
 })
 

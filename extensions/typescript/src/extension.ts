@@ -14,6 +14,7 @@ import {
   window,
   workspace,
   FileType,
+  ProgressLocation,
   StatusBarAlignment,
   Uri as ApiUri,
   type CompletionContext,
@@ -289,7 +290,13 @@ export function activate(context: ExtensionContext): void {
     { dispose: () => client.dispose() },
     commands.registerCommand('typescript.restartTsServer', async () => {
       try {
-        await client.restart()
+        await window.withProgress(
+          {
+            location: ProgressLocation.Window,
+            title: localize('ts.restart.progress', 'Restarting TypeScript language server…'),
+          },
+          () => client.restart(),
+        )
       } catch (err) {
         logger.error(`restart failed: ${(err as Error).message}`)
         void window.showErrorMessage(

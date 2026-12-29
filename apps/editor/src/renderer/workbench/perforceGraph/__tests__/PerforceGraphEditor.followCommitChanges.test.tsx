@@ -8,10 +8,11 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, render } from '@testing-library/react'
+import { act, fireEvent, render } from '@testing-library/react'
 import {
   Event,
   ICommandService,
+  IProgressService,
   IStorageService,
   IViewDescriptorService,
   IViewsService,
@@ -30,8 +31,16 @@ import {
 import { IScmService } from '../../../services/extensions/ScmService.js'
 import { perforceGraphViewState } from '../../../services/perforceGraph/perforceGraphViewState.js'
 import { scmViewState } from '../../scm/scmViewState.js'
-import { commitChangesViewState } from '../../scm/commitChanges/viewState.js'
+import {
+  commitChangesViewState,
+  COMMIT_CHANGES_PANEL_SURFACE,
+} from '../../scm/commitChanges/viewState.js'
 import { _clearGraphPayloadCacheForTests } from '../../scm/commitChanges/graphPayloadCache.js'
+import {
+  IPendingActivityService,
+  PendingActivityService,
+  pendingItemSurface,
+} from '../../../services/pending/pendingActivityService.js'
 import { ServicesContext } from '../../useService.js'
 import { ShowCommitChangesAction } from '../../../actions/commitChangesActions.js'
 import { PerforceGraphEditor } from '../PerforceGraphEditor.js'
@@ -82,7 +91,17 @@ function existingPayload(commitRef: string, providerId = 'perforce'): ShowCommit
   }
 }
 
-function renderEditor() {
+function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>((r) => {
+    resolve = r
+  })
+  return { promise, resolve }
+}
+
+function renderEditor(overrides?: {
+  getChangeDetails?: (id: string) => Promise<P4GraphChangeDetailsDto | null>
+}) {
   const executeCommand = vi.fn(async (id: string, arg?: unknown) => {
     switch (id) {
       case PerforceGraphCommands.getChanges:
@@ -90,11 +109,17 @@ function renderEditor() {
       case PerforceGraphCommands.getRepos:
         return [REPO]
       case PerforceGraphCommands.getChangeDetails:
-        return makeDetails(arg as string)
+        return overrides?.getChangeDetails
+          ? overrides.getChangeDetails(arg as string)
+          : makeDetails(arg as string)
       default:
         return undefined
     }
   })
+  const pendingActivity = new PendingActivityService({
+    _serviceBrand: undefined,
+    withProgress: vi.fn(),
+  } as unknown as IProgressService)
   const services = new ServiceCollection()
   services.set(ICommandService, {
     _serviceBrand: undefined,
@@ -102,6 +127,7 @@ function renderEditor() {
     onWillExecuteCommand: Event.None,
     onDidExecuteCommand: Event.None,
   } as unknown as ICommandService)
+  services.set(IPendingActivityService, pendingActivity)
   services.set(IScmService, {
     _serviceBrand: undefined,
     sourceControls: observableValue('test.sourceControls', []),
@@ -129,7 +155,7 @@ function renderEditor() {
       <PerforceGraphEditor input={{} as never} />
     </ServicesContext.Provider>,
   )
-  return { executeCommand, ...utils }
+  return { executeCommand, pendingActivity, ...utils }
 }
 
 async function flush(): Promise<void> {
@@ -239,5 +265,59 @@ describe('PerforceGraphEditor reveal → Commit Changes follow', () => {
     // calls[0] is the open-time default selection; calls[1] is the follow.
     expect(calls).toHaveLength(2)
     expect((calls[1]![1] as Record<string, unknown>).commitRef).toBe('4519')
+  })
+
+  it('retries a failed selection with a fresh sequence and syncs selection', async () => {
+    let attempts = 0
+    const { container, executeCommand } = renderEditor({
+      getChangeDetails: async (id) => {
+        if (id === '4519' && attempts++ === 0) throw new Error('boom')
+        return makeDetails(id)
+      },
+    })
+    await flush()
+
+    fireEvent.click(container.querySelector('[data-id="4519"]')!)
+    await flush()
+    const retry = commitChangesViewState.error.get()?.retry
+    expect(retry).toBeTypeOf('function')
+    expect(perforceGraphViewState.selection).toEqual(['4519'])
+
+    fireEvent.click(container.querySelector('[data-id="4521"]')!)
+    await flush()
+    const callsBeforeRetry = bridgeCalls(executeCommand).length
+
+    act(() => retry!())
+    await flush()
+
+    expect(perforceGraphViewState.selection).toEqual(['4519'])
+    const calls = bridgeCalls(executeCommand)
+    expect(calls).toHaveLength(callsBeforeRetry + 1)
+    expect((calls[calls.length - 1]![1] as Record<string, unknown>).commitRef).toBe('4519')
+  })
+
+  it('cancels the pending activity and drops its result when deselecting', async () => {
+    const pendingDetails = deferred<P4GraphChangeDetailsDto>()
+    const { container, executeCommand, pendingActivity } = renderEditor({
+      getChangeDetails: (id) =>
+        id === '4519' ? pendingDetails.promise : Promise.resolve(makeDetails(id)),
+    })
+    await flush()
+
+    fireEvent.click(container.querySelector('[data-id="4519"]')!)
+    await flush()
+    expect(pendingActivity.getPending(COMMIT_CHANGES_PANEL_SURFACE)).toBeDefined()
+    expect(pendingActivity.getPending(pendingItemSurface('perforceGraph', '4519'))).toBeDefined()
+    const callsBeforeDeselect = bridgeCalls(executeCommand).length
+
+    fireEvent.click(container.querySelector('[data-id="4519"]')!)
+    await flush()
+    expect(perforceGraphViewState.selection).toEqual([])
+    expect(pendingActivity.getPending(COMMIT_CHANGES_PANEL_SURFACE)).toBeUndefined()
+    expect(pendingActivity.getPending(pendingItemSurface('perforceGraph', '4519'))).toBeUndefined()
+
+    pendingDetails.resolve(makeDetails('4519'))
+    await flush()
+    expect(bridgeCalls(executeCommand)).toHaveLength(callsBeforeDeselect)
   })
 })

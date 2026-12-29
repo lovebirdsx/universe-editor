@@ -12,12 +12,15 @@ import {
   IEditorGroupsService,
   IEditorService,
   IInstantiationService,
+  INotificationService,
   IWorkspaceService,
   KeybindingWeight,
   MenuId,
   REMOTE_SCHEME,
+  Severity,
   URI,
   absolutePathToWorkspaceUri,
+  localize,
   localize2,
   type EditorInput,
   type IEditorGroup,
@@ -36,6 +39,7 @@ import { openInLockAwareGroup } from '../services/editor/openInLockAwareGroup.js
 import { ensureSideGroup } from '../services/editor/openToSide.js'
 import { invocationOpenTarget, type TargetedOpen } from '../services/editor/openTarget.js'
 import {
+  findGroupContaining,
   openFreshInputWithTarget,
   openSingletonEditor,
   openTargetServicesFrom,
@@ -49,7 +53,84 @@ import {
   type ChangesReviewTarget,
 } from '../services/editor/ChangesReviewEditorInput.js'
 import { IWindowFocusService } from '../services/windows/windowFocusService.js'
+import {
+  IPendingActivityService,
+  pendingPaneSurface,
+  pendingTabSurface,
+} from '../services/pending/pendingActivityService.js'
 import { hasTabActionTarget, resolveTargetEditor } from './editorActionHelpers.js'
+
+function pendingKeyForDiffId(id: string): string {
+  return `diff-pending:${id}`
+}
+
+/** Matches {@link DiffEditorInput.id}: the modified side only becomes part of
+ *  the identity when it names a distinct file. */
+function diffInputId(original: URI, modified: URI | undefined): string {
+  if (modified !== undefined && modified.toString() !== original.toString()) {
+    return `diff:${original.toString()}↔${modified.toString()}`
+  }
+  return `diff:${original.toString()}`
+}
+
+interface PendingDiffState {
+  /** Placeholder input created by phase 1; undefined when an existing tab was
+   *  reused or the open targets another window. */
+  readonly created: DiffEditorInput | undefined
+  /** Group holding the placeholder or the reused tab. */
+  readonly groupId: number | undefined
+}
+
+const pendingDiffStates = new WeakMap<IEditorGroupsService, Map<string, PendingDiffState>>()
+
+function getPendingDiffState(
+  groups: IEditorGroupsService,
+  key: string,
+): PendingDiffState | undefined {
+  return pendingDiffStates.get(groups)?.get(key)
+}
+
+function setPendingDiffState(
+  groups: IEditorGroupsService,
+  key: string,
+  state: PendingDiffState,
+): void {
+  let states = pendingDiffStates.get(groups)
+  if (!states) {
+    states = new Map()
+    pendingDiffStates.set(groups, states)
+  }
+  states.set(key, state)
+}
+
+function deletePendingDiffState(groups: IEditorGroupsService, key: string): void {
+  const states = pendingDiffStates.get(groups)
+  if (!states) return
+  states.delete(key)
+  if (states.size === 0) pendingDiffStates.delete(groups)
+}
+
+function takePendingDiffState(
+  groups: IEditorGroupsService,
+  key: string,
+): PendingDiffState | undefined {
+  const states = pendingDiffStates.get(groups)
+  const state = states?.get(key)
+  if (state !== undefined) deletePendingDiffState(groups, key)
+  return state
+}
+
+/** Optional lookup: unit tests build minimal containers without renderer-only services. */
+function tryGetService<T>(
+  accessor: ServicesAccessor,
+  id: Parameters<ServicesAccessor['get']>[0],
+): T | undefined {
+  try {
+    return accessor.get(id) as T
+  } catch {
+    return undefined
+  }
+}
 
 export interface OpenDiffPayload {
   readonly title: string
@@ -61,6 +142,8 @@ export interface OpenDiffPayload {
    * workspace authority.
    */
   readonly originalUri: string
+  /** Right-hand URI for cross-file comparisons (Explorer Compare). */
+  readonly modifiedUri?: string
   /** Left-hand side content (e.g. the HEAD or staged version). */
   readonly original: string
   /** Right-hand side content (e.g. the working-tree version). */
@@ -145,6 +228,7 @@ export class OpenDiffAction extends Action2 {
     const groups = accessor.get(IEditorGroupsService)
     const folder = accessor.get(IWorkspaceService).current?.folder
     const inst = accessor.get(IInstantiationService)
+    const pending = tryGetService<IPendingActivityService>(accessor, IPendingActivityService)
     // Snapshot before any async fallback: the accessor dies at the first await,
     // but the new-window failure path reveals through it later.
     const focusContext: ActivateGroupFocusContext = {
@@ -152,11 +236,18 @@ export class OpenDiffAction extends Action2 {
       contextKeyService: accessor.get(IContextKeyService),
       windowFocus: accessor.get(IWindowFocusService),
     }
-    const explicitGroup =
-      payload.groupId !== undefined ? groups.getGroup(payload.groupId) : undefined
-    const targetGroup = resolveDiffTargetGroup(groups, payload.groupId)
     const resource = toWorkspaceResource(payload.originalUri, folder)
-    const id = `diff:${resource.toString()}`
+    const modifiedResource = payload.modifiedUri
+      ? toWorkspaceResource(payload.modifiedUri, folder)
+      : undefined
+    const id = diffInputId(resource, modifiedResource)
+    const pendingKey = pendingKeyForDiffId(id)
+    const state = getPendingDiffState(groups, pendingKey)
+    const stateGroup = state?.groupId !== undefined ? groups.getGroup(state.groupId) : undefined
+    const finishPending = (): void => {
+      deletePendingDiffState(groups, pendingKey)
+      pending?.end(pendingKey)
+    }
 
     const pinned = payload.pinned ?? false
     const preserveFocus = payload.preserveFocus ?? false
@@ -167,7 +258,7 @@ export class OpenDiffAction extends Action2 {
         resource,
         payload.original,
         payload.modified,
-        undefined,
+        modifiedResource,
         payload.openableUri ? toWorkspaceResource(payload.openableUri, folder) : undefined,
         payload.liveModified ?? false,
       )
@@ -176,6 +267,7 @@ export class OpenDiffAction extends Action2 {
       // Reuse an already-open diff for the same file: refresh its content in place
       // and re-activate, instead of opening a duplicate. Revealing an existing tab
       // stays in its group even when that group is locked.
+      const targetGroup = stateGroup ?? resolveDiffTargetGroup(groups, payload.groupId)
       const existing = targetGroup.editors.find((e) => e.id === id)
       if (existing instanceof DiffEditorInput) {
         // An external diff (SCM/git/timeline/p4) takes the tab over: its left
@@ -185,19 +277,25 @@ export class OpenDiffAction extends Action2 {
         existing.update(payload.original, payload.modified, payload.liveModified ?? false)
         // Double-click (pinned=true) promotes a preview tab to permanent.
         targetGroup.openEditor(existing, { activate: true, pinned, preserveFocus })
+        finishPending()
         if (!preserveFocus) revealExistingDiff(focusContext, targetGroup, existing)
         return
       }
 
       const input = createInput()
+      const explicitGroup =
+        payload.groupId !== undefined ? groups.getGroup(payload.groupId) : undefined
       // A brand-new diff respects the group lock: route to an unlocked group and
       // surface it (unless this is a focus-preserving preview).
       const group =
-        explicitGroup !== undefined && !explicitGroup.isLocked
-          ? explicitGroup
-          : groups.activeGroupForOpen
+        stateGroup !== undefined && !stateGroup.isLocked
+          ? stateGroup
+          : explicitGroup !== undefined && !explicitGroup.isLocked
+            ? explicitGroup
+            : groups.activeGroupForOpen
       // Single-click uses the preview slot; double-click opens a permanent tab.
       group.openEditor(input, { activate: true, pinned, preserveFocus })
+      finishPending()
       if (group !== targetGroup && !preserveFocus) groups.activateGroup(group)
     }
 
@@ -208,16 +306,20 @@ export class OpenDiffAction extends Action2 {
     }
 
     if (target === 'side') {
-      const side = ensureSideGroup(groups)
+      // The pending open already created/activated the side group (or found the
+      // reused tab there); reusing it prevents stacking a second side split.
+      const side = stateGroup ?? ensureSideGroup(groups)
       const existing = side.editors.find((e) => e.id === id)
       if (existing instanceof DiffEditorInput) {
         existing.setTracksSessionChanges(false)
         existing.update(payload.original, payload.modified, payload.liveModified ?? false)
+        finishPending()
         side.openEditor(existing, { activate: true, pinned, preserveFocus })
         if (!preserveFocus) revealExistingDiff(focusContext, side, existing)
         return
       }
       openInLockAwareGroup(groups, createInput(), { activate: true, pinned, preserveFocus }, side)
+      finishPending()
       return
     }
 
@@ -225,11 +327,160 @@ export class OpenDiffAction extends Action2 {
     const input = createInput()
     void openFreshInputWithTarget(services, input, target, { pinned, preserveFocus }).then(
       (result) => {
-        if (result.handled) return
+        if (result.handled) {
+          finishPending()
+          return
+        }
         if (!input.isDisposed) input.dispose()
         openDefault()
       },
     )
+  }
+}
+
+export interface OpenPendingDiffPayload {
+  readonly title: string
+  readonly originalUri: string
+  readonly modifiedUri?: string
+  readonly openableUri?: string
+  readonly pinned?: boolean
+  readonly preserveFocus?: boolean
+  readonly groupId?: number
+  readonly openTarget?: TargetedOpen
+  /** Overrides the default “Loading diff for …” label. */
+  readonly label?: string
+}
+
+/**
+ * Two-phase open for diffs whose content comes from a slow provider (git/p4):
+ * open the tab now with a pending placeholder, then fill it with
+ * `_workbench.openDiff` or close it with `_workbench.closePendingDiff`.
+ */
+export class OpenPendingDiffAction extends Action2 {
+  static readonly ID = '_workbench.openPendingDiff'
+
+  constructor() {
+    super({
+      id: OpenPendingDiffAction.ID,
+      title: localize2('action.diff.openPendingDiff', 'Open Pending Diff'),
+    })
+  }
+
+  override run(accessor: ServicesAccessor, payload: OpenPendingDiffPayload): void {
+    const groups = accessor.get(IEditorGroupsService)
+    const folder = accessor.get(IWorkspaceService).current?.folder
+    const inst = accessor.get(IInstantiationService)
+    const pending = tryGetService<IPendingActivityService>(accessor, IPendingActivityService)
+    const resource = toWorkspaceResource(payload.originalUri, folder)
+    const modified = payload.modifiedUri
+      ? toWorkspaceResource(payload.modifiedUri, folder)
+      : undefined
+    const id = diffInputId(resource, modified)
+    const openable = payload.openableUri
+      ? toWorkspaceResource(payload.openableUri, folder)
+      : undefined
+    const pinned = payload.pinned ?? false
+    const preserveFocus = payload.preserveFocus ?? false
+
+    const createInput = (): DiffEditorInput =>
+      inst.createInstance(DiffEditorInput, resource, '', '', modified, openable, false)
+
+    let created: DiffEditorInput | undefined
+    let groupId: number | undefined
+    if (payload.openTarget !== 'newWindow') {
+      if (payload.openTarget === 'side') {
+        const side = ensureSideGroup(groups)
+        const existing = side.editors.find((e) => e.id === id)
+        if (existing instanceof DiffEditorInput) {
+          side.openEditor(existing, { activate: true, pinned, preserveFocus })
+          groupId = side.id
+        } else {
+          const placeholder = createInput()
+          const opened = openInLockAwareGroup(
+            groups,
+            placeholder,
+            { activate: true, pinned, preserveFocus },
+            side,
+          )
+          if (opened === placeholder) created = placeholder
+          groupId = findGroupContaining(groups, opened)?.id
+        }
+      } else {
+        const targetGroup = resolveDiffTargetGroup(groups, payload.groupId)
+        const existing = targetGroup.editors.find((e) => e.id === id)
+        if (existing instanceof DiffEditorInput) {
+          targetGroup.openEditor(existing, { activate: true, pinned, preserveFocus })
+          groupId = targetGroup.id
+        } else {
+          const explicitGroup =
+            payload.groupId !== undefined ? groups.getGroup(payload.groupId) : undefined
+          const group =
+            explicitGroup !== undefined && !explicitGroup.isLocked
+              ? explicitGroup
+              : groups.activeGroupForOpen
+          const placeholder = createInput()
+          group.openEditor(placeholder, { activate: true, pinned, preserveFocus })
+          if (group.editors.includes(placeholder)) created = placeholder
+          groupId = findGroupContaining(groups, created ?? placeholder)?.id ?? group.id
+        }
+      }
+    }
+
+    setPendingDiffState(groups, pendingKeyForDiffId(id), { created, groupId })
+    pending?.begin({
+      key: pendingKeyForDiffId(id),
+      surfaces: [pendingTabSurface(id), pendingPaneSurface(id)],
+      label:
+        payload.label ?? localize('diff.loading', 'Loading diff for {0}…', { 0: payload.title }),
+      delayMs: 0,
+      escalateAfterMs: 1000,
+    })
+  }
+}
+
+export interface ClosePendingDiffPayload {
+  readonly originalUri: string
+  readonly modifiedUri?: string
+  readonly errorMessage?: string
+}
+
+/** Closes a pending diff tab opened by `_workbench.openPendingDiff` after a failed fetch. */
+export class ClosePendingDiffAction extends Action2 {
+  static readonly ID = '_workbench.closePendingDiff'
+
+  constructor() {
+    super({
+      id: ClosePendingDiffAction.ID,
+      title: localize2('action.diff.closePendingDiff', 'Close Pending Diff'),
+    })
+  }
+
+  override run(accessor: ServicesAccessor, payload: ClosePendingDiffPayload): void {
+    const groups = accessor.get(IEditorGroupsService)
+    const folder = accessor.get(IWorkspaceService).current?.folder
+    const pending = tryGetService<IPendingActivityService>(accessor, IPendingActivityService)
+    const notification = tryGetService<INotificationService>(accessor, INotificationService)
+    const resource = toWorkspaceResource(payload.originalUri, folder)
+    const modified = payload.modifiedUri
+      ? toWorkspaceResource(payload.modifiedUri, folder)
+      : undefined
+    const id = diffInputId(resource, modified)
+    const pendingKey = pendingKeyForDiffId(id)
+    const state = takePendingDiffState(groups, pendingKey)
+    // Only a placeholder created by phase 1 may be closed here; a reused tab
+    // belongs to the user (and a bare call without state closes nothing).
+    if (state?.created !== undefined) {
+      const group = findGroupContaining(groups, state.created)
+      if (group) group.closeEditor(state.created)
+    }
+    pending?.end(pendingKey)
+    if (payload.errorMessage) {
+      notification?.notify({
+        severity: Severity.Error,
+        message: payload.errorMessage,
+        sticky: true,
+      })
+    }
   }
 }
 

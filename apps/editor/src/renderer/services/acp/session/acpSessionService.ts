@@ -326,6 +326,8 @@ export interface IAcpSessionService {
   readonly sessions: IObservable<readonly IAcpSession[]>
   readonly activeSessionId: IObservable<string | undefined>
   readonly activeSession: IObservable<IAcpSession | undefined>
+  /** True while a `session/list` hydrate sweep (initial or manual refresh) is in flight. */
+  readonly hydrating?: IObservable<boolean>
   /** Fired after a session is removed from `sessions`. Carries the closed session id. */
   readonly onDidCloseSession: Event<string>
   /**
@@ -771,6 +773,9 @@ export class AcpSessionService
   private readonly _createProfiler = new AcpSessionCreateProfiler()
   readonly activeSessionId: IObservable<string | undefined> = this._sessionStore.activeSessionId
   readonly activeSession: IObservable<IAcpSession | undefined> = this._sessionStore.activeSession
+  private readonly _hydrating = observableValue<boolean>('acp.hydrating', false)
+  readonly hydrating: IObservable<boolean> = this._hydrating
+  private _hydrateTracked: Promise<void> | null = null
 
   private readonly _onDidCreate = this._register(new Emitter<IAcpSession>())
   readonly onDidCreate = this._onDidCreate.event
@@ -1116,11 +1121,23 @@ export class AcpSessionService
   }
 
   requestHydrateIfNeeded(): void {
-    this._coordinator.requestHydrate()
+    void this._trackHydrate(this._coordinator.requestHydrate())
   }
 
   refreshSessions(): Promise<void> {
-    return this._coordinator.refresh()
+    return this._trackHydrate(this._coordinator.refresh())
+  }
+
+  private _trackHydrate(promise: Promise<void>): Promise<void> {
+    this._hydrating.set(true, undefined)
+    const settled = promise.finally(() => {
+      if (this._hydrateTracked === settled) {
+        this._hydrateTracked = null
+        this._hydrating.set(false, undefined)
+      }
+    })
+    this._hydrateTracked = settled
+    return settled
   }
 
   getSessionCreateProfiles(): readonly SessionCreateProfile[] {

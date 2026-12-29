@@ -101,7 +101,12 @@ function autoRetryMessage(id: string, text = '继续'): TimelineItem {
   }
 }
 
-function makeSession(id: string, items: TimelineItem[], cwd?: string): IAcpSession {
+function makeSession(
+  id: string,
+  items: TimelineItem[],
+  cwd?: string,
+  queuedPromptMessageIds: readonly string[] = [],
+): IAcpSession {
   return {
     id,
     readOnly: false,
@@ -109,6 +114,10 @@ function makeSession(id: string, items: TimelineItem[], cwd?: string): IAcpSessi
     forkSupported: observableValue<boolean>(`fork:${id}`, false),
     rewindSupported: observableValue<boolean>(`rewind:${id}`, false),
     timeline: observableValue<readonly TimelineItem[]>(`tl:${id}`, items),
+    queuedPromptMessageIds: observableValue<ReadonlySet<string>>(
+      `queued:${id}`,
+      new Set(queuedPromptMessageIds),
+    ),
   } as unknown as IAcpSession
 }
 
@@ -231,6 +240,27 @@ describe('StickyUserMessageBar', () => {
       />,
     )
     expect(screen.queryByTestId('acp-session-cwd')).toBeNull()
+  })
+
+  it('shows the waiting indicator on the pinned message while its prompt is queued', () => {
+    const queuedItem: TimelineItem = {
+      kind: 'message',
+      id: 'u1',
+      message: {
+        id: 'u1',
+        role: 'user',
+        text: 'hello',
+        blocks: [{ type: 'text', text: 'hello' }],
+        streaming: false,
+        messageId: 'mid-1',
+      },
+    }
+    renderWithServices(
+      <StickyUserMessageBar
+        session={makeSession('s-queued', [queuedItem], undefined, ['mid-1'])}
+      />,
+    )
+    expect(screen.getByTestId('acp-user-message-queued').textContent).toContain('Waiting to send')
   })
 
   it('shows and reveals selection attachments for the pinned first message', () => {

@@ -120,6 +120,7 @@ import { ResurrectionCard } from './ResurrectionCard.js'
 import { roleIcon } from './timelineIcons.js'
 import { TimelineHiddenActivity } from './TimelineHiddenActivity.js'
 import { UserMessageItem } from './UserMessageItem.js'
+import { useQueuedPromptMessageIds } from './useQueuedPromptMessageIds.js'
 import { AgentChatContextMenu, type AgentChatContextMenuState } from './AgentChatContextMenu.js'
 import { StickyScrollOverlay } from './StickyScrollOverlay.js'
 import {
@@ -735,6 +736,7 @@ function ChatSessionBody({
             <>
               <PermissionCard session={session} />
               <ElicitationCard key={`elicitation:${session.id}`} session={session} />
+              <SessionConnectingBar key={`connecting:${session.id}`} session={session} />
               <RecoveryBar key={`recovery:${session.id}`} session={session} />
               <PromptInput
                 key={`prompt:${session.id}`}
@@ -765,6 +767,23 @@ function ChatSessionBody({
         </>
       )}
     </div>
+  )
+}
+
+function SessionConnectingBar({ session }: { session: IAcpSession }) {
+  const status = useObservable(session.status)
+  const recoveryState = useObservable(session.recoveryState)
+  const isReplayingHistory = useObservable(session.isReplayingHistory)
+  if (status !== 'connecting' || recoveryState !== undefined || isReplayingHistory) return null
+  return (
+    <section
+      className={styles['sessionConnectingBar']}
+      data-testid="acp-session-connecting"
+      role="status"
+    >
+      <Loader2 size={14} strokeWidth={1.75} className={styles['spin']} aria-hidden="true" />
+      <span>{localize('acp.session.connecting', 'Connecting to agent…')}</span>
+    </section>
   )
 }
 
@@ -808,6 +827,7 @@ function ChatScroll({
   const { store: mermaidStore, presentationKey } = useMermaidViewState(session.id)
   const timeline = useObservable(session.timeline)
   const status = useObservable(session.status)
+  const queuedPromptMessageIds = useQueuedPromptMessageIds(session)
   const isRunning = status === 'running'
   // Durable id once the agent issued one. The persisted scroll state is keyed by
   // it (not the per-instance local id) so a close → resume from the Sessions
@@ -2723,6 +2743,11 @@ function ChatScroll({
               const key = slotKey(item)
               const slotRunning = isRunning && item.kind === 'message' && item.message.streaming
               const slotActivitySuppressed = awaitingDecision && item.kind === 'toolCall'
+              const slotQueued =
+                item.kind === 'message' &&
+                item.message.role === 'user' &&
+                item.message.messageId !== undefined &&
+                queuedPromptMessageIds.has(item.message.messageId)
               return (
                 <div
                   key={key}
@@ -2748,6 +2773,7 @@ function ChatScroll({
                       session={session}
                       sessionRunning={slotRunning}
                       activitySuppressed={slotActivitySuppressed}
+                      queued={slotQueued}
                       isFocused={key === focusedKey}
                       focusedKey={focusedKey}
                       {...bookmarkProp(bookmarkedSlots, key)}
@@ -2770,6 +2796,11 @@ function ChatScroll({
               // start/stop no longer invalidates every memoized slot.
               const slotRunning = isRunning && item.kind === 'message' && item.message.streaming
               const slotActivitySuppressed = awaitingDecision && item.kind === 'toolCall'
+              const slotQueued =
+                item.kind === 'message' &&
+                item.message.role === 'user' &&
+                item.message.messageId !== undefined &&
+                queuedPromptMessageIds.has(item.message.messageId)
               return (
                 <MermaidViewStateScope
                   key={key}
@@ -2782,6 +2813,7 @@ function ChatScroll({
                     session={session}
                     sessionRunning={slotRunning}
                     activitySuppressed={slotActivitySuppressed}
+                    queued={slotQueued}
                     isFocused={key === focusedKey}
                     focusedKey={focusedKey}
                     {...bookmarkProp(bookmarkedSlots, key)}
@@ -2886,6 +2918,7 @@ const TimelineSlot = memo(function TimelineSlot({
   session,
   sessionRunning,
   activitySuppressed,
+  queued,
   isFocused,
   bookmark,
   exploreResultKey,
@@ -2902,6 +2935,8 @@ const TimelineSlot = memo(function TimelineSlot({
   /** A permission / elicitation prompt owns the footer; sub-agent cards drop
    *  their activity line so it never competes with the decision. */
   activitySuppressed: boolean
+  /** True for a user prompt still waiting in the connection's pre-attach queue. */
+  queued: boolean
   isFocused: boolean
   bookmark?: number
   /** Slot key + report path of the synthetic Explore result linked to this
@@ -2994,6 +3029,7 @@ const TimelineSlot = memo(function TimelineSlot({
               blocks={m.blocks}
               contentKey={`msg:${key}`}
               session={session}
+              queued={queued}
               {...(m.messageId !== undefined ? { messageId: m.messageId } : {})}
               {...(m.selectionContexts !== undefined
                 ? { selectionContexts: m.selectionContexts }

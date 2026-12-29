@@ -1385,38 +1385,69 @@ export class Repository {
     }
     const usesBaseline = this._usesBaseline(scmGroupId)
     const staged = !usesBaseline && scmGroupId === 'index'
-    const head = await gitExec(['show', this._baselineSpec(rel, scmGroupId)], this.root, this._log)
-    let modified: string | undefined
-    if (staged) {
-      const index = await gitExec(['show', `:0:${rel}`], this.root, this._log)
-      modified = index.exitCode === 0 ? index.stdout : undefined
-    } else {
-      try {
-        modified = await readFile(absPath, 'utf8')
-      } catch {
-        modified = undefined // deleted in the working tree
-      }
-    }
-    // No baseline and the file is on disk: a new/untracked file. There is no
-    // left side to diff, so open the source file instead of a blank-left diff.
-    if (!staged && head.exitCode !== 0 && modified !== undefined) {
-      await this._openSourceFile(absPath, pinned, preserveFocus, openTarget, editorGroupId)
-      return
-    }
-    const original = head.exitCode === 0 ? head.stdout : ''
     const title = this._changeTitle(absPath, staged, usesBaseline)
-    await commands.executeCommand('_workbench.openDiff', {
-      title,
-      originalUri: pathToFileURL(absPath).href,
-      original,
-      modified: modified ?? '',
-      pinned,
-      preserveFocus,
-      openableUri: pathToFileURL(absPath).href,
-      liveModified: !staged,
-      ...(editorGroupId !== undefined ? { groupId: editorGroupId } : {}),
-      ...(openTarget ? { openTarget } : {}),
-    })
+    const originalUri = pathToFileURL(absPath).href
+    const openPending = (): Promise<unknown> =>
+      commands.executeCommand('_workbench.openPendingDiff', {
+        title,
+        originalUri,
+        pinned,
+        preserveFocus,
+        openableUri: originalUri,
+        label: `Fetching changes for ${basename(absPath)}…`,
+        ...(editorGroupId !== undefined ? { groupId: editorGroupId } : {}),
+        ...(openTarget ? { openTarget } : {}),
+      })
+    const closePending = (errorMessage?: string): Promise<unknown> =>
+      commands.executeCommand('_workbench.closePendingDiff', {
+        originalUri,
+        ...(errorMessage !== undefined ? { errorMessage } : {}),
+      })
+    await openPending()
+    try {
+      const head = await gitExec(
+        ['show', this._baselineSpec(rel, scmGroupId)],
+        this.root,
+        this._log,
+      )
+      let modified: string | undefined
+      if (staged) {
+        const index = await gitExec(['show', `:0:${rel}`], this.root, this._log)
+        modified = index.exitCode === 0 ? index.stdout : undefined
+      } else {
+        try {
+          modified = await readFile(absPath, 'utf8')
+        } catch {
+          modified = undefined // deleted in the working tree
+        }
+      }
+      // No baseline and the file is on disk: a new/untracked file. There is no
+      // left side to diff, so open the source file instead of a blank-left diff.
+      if (!staged && head.exitCode !== 0 && modified !== undefined) {
+        await closePending()
+        await this._openSourceFile(absPath, pinned, preserveFocus, openTarget, editorGroupId)
+        return
+      }
+      const original = head.exitCode === 0 ? head.stdout : ''
+      await commands.executeCommand('_workbench.openDiff', {
+        title,
+        originalUri,
+        original,
+        modified: modified ?? '',
+        pinned,
+        preserveFocus,
+        openableUri: originalUri,
+        liveModified: !staged,
+        ...(editorGroupId !== undefined ? { groupId: editorGroupId } : {}),
+        ...(openTarget ? { openTarget } : {}),
+      })
+    } catch (error) {
+      await closePending(
+        `Failed to open changes for ${basename(absPath)}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      )
+    }
   }
 
   /** Tab title for a change diff: which comparison the right side is against. */

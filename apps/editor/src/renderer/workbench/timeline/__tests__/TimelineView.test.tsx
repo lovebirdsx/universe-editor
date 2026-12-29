@@ -23,7 +23,11 @@ import {
   URI,
   type IEditorInput,
 } from '@universe-editor/platform'
-import type { ITimelineDto, ITimelineItemDto } from '@universe-editor/extensions-common'
+import type {
+  ITimelineDto,
+  ITimelineItemDto,
+  ITimelineOptionsDto,
+} from '@universe-editor/extensions-common'
 import { ServicesContext } from '../../useService.js'
 import { IEditorViewTargetService } from '../../../services/editor/EditorViewTargetService.js'
 import { FileEditorInput } from '../../../services/editor/FileEditorInput.js'
@@ -95,7 +99,11 @@ function setup(items: ITimelineItemDto[]) {
     pinnedUri,
     followUri: vi.fn(),
     getTimeline: vi.fn(
-      async (): Promise<ITimelineDto> => ({ source: provider.id, items: [...items] }),
+      async (
+        _handle: number,
+        _target: URI,
+        _options?: ITimelineOptionsDto,
+      ): Promise<ITimelineDto> => ({ source: provider.id, items: [...items] }),
     ),
   }
   const executeCommand = vi.fn()
@@ -290,6 +298,84 @@ describe('TimelineView — targeted opens', () => {
     expect(executeCommand).toHaveBeenCalledWith(item.command!.command, item.command!.arguments![0])
   })
 })
+
+describe('TimelineView — load more across target switches', () => {
+  it('lets the new target load more while the old page request is still pending', async () => {
+    const OTHER_URI = URI.file('/repo/other.txt')
+    const oldItem: ITimelineItemDto = {
+      ...makeGitCommitItem(),
+      handle: 'git-history|a',
+      id: 'a',
+      label: 'old commit',
+    }
+    const newItem: ITimelineItemDto = {
+      ...makeGitCommitItem(),
+      handle: 'git-history|b',
+      id: 'b',
+      label: 'new commit',
+    }
+    const newNextItem: ITimelineItemDto = {
+      ...makeGitCommitItem(),
+      handle: 'git-history|b2',
+      id: 'b2',
+      label: 'next page commit',
+    }
+    const { instantiation, timelineService } = setup([oldItem])
+    const oldMore = deferred<ITimelineDto>()
+    const newMore = deferred<ITimelineDto>()
+    timelineService.getTimeline.mockImplementation(async (_handle, target, options) => {
+      const isNewTarget = target.toString() === OTHER_URI.toString()
+      if (!isNewTarget) {
+        if (options?.cursor === 'a1') return oldMore.promise
+        return { source: 'git-history', items: [oldItem], cursor: 'a1' }
+      }
+      if (options?.cursor === 'b1') return newMore.promise
+      return { source: 'git-history', items: [newItem], cursor: 'b1' }
+    })
+
+    await renderView(instantiation)
+    act(() => fireEvent.click(screen.getByText('Load more')))
+    expect(timelineService.getTimeline).toHaveBeenLastCalledWith(
+      1,
+      FILE_URI,
+      expect.objectContaining({ cursor: 'a1' }),
+    )
+    expect(screen.queryByText('Load more')).toBeNull()
+
+    // Switch files while the old load-more request is still in flight.
+    act(() => timelineService.uri.set(OTHER_URI, undefined))
+    await act(async () => {})
+
+    expect(screen.getByText('new commit')).toBeTruthy()
+    expect(screen.getByText('Load more')).toBeTruthy()
+    act(() => fireEvent.click(screen.getByText('Load more')))
+    expect(timelineService.getTimeline).toHaveBeenLastCalledWith(
+      1,
+      OTHER_URI,
+      expect.objectContaining({ cursor: 'b1' }),
+    )
+
+    // The superseded request settling must not clear the new request's busy state.
+    await act(async () => {
+      oldMore.resolve({ source: 'git-history', items: [oldItem] })
+    })
+    expect(screen.queryByText('Load more')).toBeNull()
+
+    await act(async () => {
+      newMore.resolve({ source: 'git-history', items: [newNextItem] })
+    })
+    expect(screen.getByText('next page commit')).toBeTruthy()
+    expect(screen.getByText('new commit')).toBeTruthy()
+  })
+})
+
+function deferred<T>(): { readonly promise: Promise<T>; resolve(value: T): void } {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>((r) => {
+    resolve = r
+  })
+  return { promise, resolve }
+}
 
 describe('TimelineView — context menu', () => {
   function register(id: string, title: string): void {

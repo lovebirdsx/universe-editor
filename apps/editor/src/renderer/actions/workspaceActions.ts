@@ -15,7 +15,6 @@ import {
   IWindowsService,
   IWorkspaceService,
   MenuId,
-  ProgressLocation,
   REMOTE_SCHEME,
   Severity,
   ShutdownReason,
@@ -28,6 +27,8 @@ import {
   type ServicesAccessor,
 } from '@universe-editor/platform'
 import { REMOTE_MARKER, workspaceFullLabel } from '../services/workspace/workspaceLabel.js'
+import { openFolderWithProgress } from '../services/workspace/openFolderWithProgress.js'
+import { IRemoteConnectIntentService } from '../services/remote/RemoteConnectIntentService.js'
 
 export class OpenFolderAction extends Action2 {
   static readonly ID = 'workbench.action.files.openFolder'
@@ -48,6 +49,7 @@ export class OpenFolderAction extends Action2 {
     const progress = accessor.get(IProgressService)
     const fileDialog = accessor.get(IFileDialogService)
     const windowsService = accessor.get(IWindowsService)
+    const connectIntents = accessor.get(IRemoteConnectIntentService)
 
     const keyMods: IKeyMods = { ctrl: false, alt: false }
     const folder = (
@@ -67,14 +69,7 @@ export class OpenFolderAction extends Action2 {
       return
     }
     if (await lifecycle.confirmBeforeShutdown(ShutdownReason.SwitchWorkspace)) return
-    await progress.withProgress(
-      {
-        location: ProgressLocation.Window,
-        title: localize('progress.openFolder', 'Opening folder…'),
-        source: 'workspace',
-      },
-      () => workspace.openFolder(folder),
-    )
+    await openFolderWithProgress({ progress, workspace, connectIntents }, folder)
   }
 }
 
@@ -164,6 +159,7 @@ export class OpenRecentAction extends Action2 {
     const quickInput = accessor.get(IQuickInputService)
     const progress = accessor.get(IProgressService)
     const windowsService = accessor.get(IWindowsService)
+    const connectIntents = accessor.get(IRemoteConnectIntentService)
     const recent = workspace.recent
     if (recent.length === 0) return
 
@@ -214,13 +210,10 @@ export class OpenRecentAction extends Action2 {
     }
     // Same-window switch: confirm before interrupting any running session.
     if (await lifecycle.confirmBeforeShutdown(ShutdownReason.SwitchWorkspace)) return
-    await progress.withProgress(
-      {
-        location: ProgressLocation.Window,
-        title: localize('progress.openRecent', 'Opening {name}…', { name: target.name }),
-        source: 'workspace',
-      },
-      () => workspace.openFolder(target.folder),
+    await openFolderWithProgress(
+      { progress, workspace, connectIntents },
+      target.folder,
+      localize('progress.openRecent', 'Opening {name}…', { name: target.name }),
     )
   }
 }
@@ -266,8 +259,8 @@ export class RemoveRecentWorkspaceAction extends Action2 {
 /**
  * Open a recent workspace in the CURRENT window. Driven by the Remote Explorer
  * recent-row plain click / context menu (the folder URI is passed as a string
- * arg). Deliberately mirrors the row click's semantics: direct
- * IWorkspaceService.openFolder without a confirm/progress wrapper.
+ * arg). Mirrors the row click's semantics: open without a confirm prompt, while
+ * still showing the shared open-folder progress / remote connect intent.
  */
 export class OpenWorkspaceInCurrentWindowAction extends Action2 {
   static readonly ID = 'workbench.action.openWorkspaceInCurrentWindow'
@@ -283,7 +276,9 @@ export class OpenWorkspaceInCurrentWindowAction extends Action2 {
   override async run(accessor: ServicesAccessor, folderArg?: string): Promise<void> {
     if (folderArg === undefined || folderArg.trim() === '') return
     const workspace = accessor.get(IWorkspaceService)
-    await workspace.openFolder(URI.parse(folderArg))
+    const progress = accessor.get(IProgressService)
+    const connectIntents = accessor.get(IRemoteConnectIntentService)
+    await openFolderWithProgress({ progress, workspace, connectIntents }, URI.parse(folderArg))
   }
 }
 

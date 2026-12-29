@@ -9,6 +9,7 @@
 
 import { useEffect, useState } from 'react'
 import { localize, URI, type EditorInput, type IEditorInput } from '@universe-editor/platform'
+import { LoadingPlaceholder } from '@universe-editor/workbench-ui'
 import {
   customEditorActivationEvent,
   type IWebviewDiffContextDto,
@@ -144,7 +145,11 @@ export function CustomEditorHost({ input }: { input: IEditorInput }) {
         </div>
       ) : panel ? (
         <WebviewElement key={panel.panelHandle} panel={panel} />
-      ) : null}
+      ) : (
+        <LoadingPlaceholder
+          label={localize('customEditor.opening', 'Opening {0}…', { 0: input.label })}
+        />
+      )}
     </div>
   )
 }

@@ -15,6 +15,8 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { localize } from '@universe-editor/platform'
+import { ErrorPlaceholder, LoadingPlaceholder } from '@universe-editor/workbench-ui'
 import {
   dirname,
   IConfigurationService,
@@ -48,6 +50,8 @@ export function HtmlPreviewEditor({ input }: { input: IEditorInput }) {
   // A cache-buster bumped on save / external change so the iframe reloads.
   const [reloadToken, setReloadToken] = useState(0)
   const [ready, setReady] = useState(false)
+  const [loadError, setLoadError] = useState<string | undefined>(undefined)
+  const [retryNonce, setRetryNonce] = useState(0)
   const [fontCss, setFontCss] = useState<string | undefined>(() =>
     buildHtmlPreviewFontCss(readHtmlPreviewFontSettings(configService)),
   )
@@ -62,19 +66,26 @@ export function HtmlPreviewEditor({ input }: { input: IEditorInput }) {
   // page's own relative assets).
   useEffect(() => {
     let cancelled = false
+    setLoadError(undefined)
     // 本机路径，不随远端工作区变化：universe-app 协议只服务本机文件。
     const roots = [dirname(sourceUri.fsPath), workspaceFolder?.fsPath].filter(
       (p): p is string => typeof p === 'string' && p.length > 0,
     )
     const grant = async (): Promise<void> => {
-      if (resourceAccess && roots.length > 0) await resourceAccess.allowRoots(roots)
-      if (!cancelled) setReady(true)
+      try {
+        if (resourceAccess && roots.length > 0) await resourceAccess.allowRoots(roots)
+        if (!cancelled) setReady(true)
+      } catch (error) {
+        if (cancelled) return
+        setReady(false)
+        setLoadError(error instanceof Error ? error.message : String(error))
+      }
     }
     void grant()
     return () => {
       cancelled = true
     }
-  }, [resourceAccess, sourceUri, workspaceFolder])
+  }, [resourceAccess, sourceUri, workspaceFolder, retryNonce])
 
   // Reload the preview when the underlying file changes on disk (a save from the
   // source editor, or an external edit). We also bump when the live Monaco model
@@ -140,6 +151,15 @@ export function HtmlPreviewEditor({ input }: { input: IEditorInput }) {
       data-testid="html-preview"
       data-vim-surface="webview"
     >
+      {loadError !== undefined ? (
+        <ErrorPlaceholder
+          title={localize('htmlPreview.openFailed', 'Unable to open preview')}
+          detail={loadError}
+          onRetry={() => setRetryNonce((n) => n + 1)}
+        />
+      ) : src === undefined && !ready ? (
+        <LoadingPlaceholder label={localize('htmlPreview.opening', 'Opening preview…')} />
+      ) : null}
       {src !== undefined && (
         <iframe
           ref={iframeRef}

@@ -4544,10 +4544,14 @@ describe('AcpSessionService — startup timeout', () => {
     const queued = s.sendPrompt('do the thing')
     // The user's message surfaces immediately regardless of connection state.
     expect(s.messages.get().some((m) => m.role === 'user' && m.text === 'do the thing')).toBe(true)
+    const queuedUser = s.messages.get().find((m) => m.role === 'user' && m.text === 'do the thing')
+    expect(queuedUser?.messageId).toBeDefined()
+    expect(s.queuedPromptMessageIds?.get().has(queuedUser!.messageId!)).toBe(true)
     await s.whenConnected()
     // The queued prompt promise settles (the prior implementation could leave it
     // pending forever); the connection failure is visible as an [error] message.
     await expect(queued).resolves.toBeUndefined()
+    expect(s.queuedPromptMessageIds?.get().size).toBe(0)
     expect(s.status.get()).toBe('errored')
     expect(s.messages.get().some((m) => m.text.startsWith('[error]'))).toBe(true)
     // The queued prompt was never dispatched onto a dead connection.
@@ -6784,8 +6788,12 @@ describe('AcpSessionService — first-prompt-derived title protection', () => {
       const session = await svc.createSession()
       // Prompt before the handshake completes — title/flag are buffered.
       const sent = session.sendPrompt('queued first prompt')
+      const queuedUser = session.messages.get().find((m) => m.role === 'user')
+      expect(queuedUser?.messageId).toBeDefined()
+      expect(session.queuedPromptMessageIds?.get().has(queuedUser!.messageId!)).toBe(true)
       await session.whenConnected()
       await sent
+      expect(session.queuedPromptMessageIds?.get().size).toBe(0)
       await new Promise((r) => setTimeout(r, 0))
 
       const sid = session.sessionIdOnAgent.get()!

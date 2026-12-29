@@ -68,6 +68,7 @@ import {
   createKeyboardContextMenuEvent,
   isKeyboardContextMenu,
   refreshKeyboardTooltip,
+  Spinner,
   writeClipboardText,
   useVimSurfaceKeymap,
   vimSurfaceKeyFor,
@@ -115,7 +116,18 @@ import {
   ShowCommitChangesAction,
 } from '../../actions/commitChangesActions.js'
 import { createCommitChangesFollower } from '../scm/commitChanges/graphFollow.js'
+import {
+  commitChangesViewState,
+  COMMIT_CHANGES_PANEL_SURFACE,
+} from '../scm/commitChanges/viewState.js'
 import { getOrBuildGraphPayload } from '../scm/commitChanges/graphPayloadCache.js'
+import {
+  IPendingActivityService,
+  isPendingActivityCancelled,
+  notifyActionError,
+  pendingItemSurface,
+} from '../../services/pending/pendingActivityService.js'
+import { usePendingActivity } from '../pending/usePendingActivity.js'
 import { buildCommitPayload, buildComparePayload } from './commitChangesPayload.js'
 import {
   GitGraphContextMenu,
@@ -493,12 +505,14 @@ const CommitRow = memo(function CommitRow({
   onOverflowMenu: (entries: RefEntry[], e: MouseEvent) => void
   onMessageHover: (hash: string) => void
 }) {
+  const pending = usePendingActivity(pendingItemSurface('gitGraph', commit.hash))
   return (
     <div
       className={`${styles['row']} ${selected ? styles['rowSelected'] : ''}`}
       style={{ height: ROW_HEIGHT, ...rowStyle }}
       role="option"
       aria-selected={selected}
+      aria-busy={pending !== undefined ? true : undefined}
       aria-posinset={index + 1}
       aria-setsize={total}
       data-hash={commit.hash}
@@ -530,7 +544,13 @@ const CommitRow = memo(function CommitRow({
       <span className={styles['author']}>{commit.author}</span>
       <span className={styles['date']}>{formatDate(commit.date)}</span>
       <span className={styles['hash']}>
-        {commit.hash === UNCOMMITTED_HASH ? '' : shortHash(commit.hash)}
+        {pending !== undefined ? (
+          <Spinner size={10} />
+        ) : commit.hash === UNCOMMITTED_HASH ? (
+          ''
+        ) : (
+          shortHash(commit.hash)
+        )}
       </span>
     </div>
   )
@@ -543,6 +563,7 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
   const notification = useService(INotificationService)
   // Optional so unit tests without a progress binding still render the editor.
   const progressService = useOptionalService(IProgressService)
+  const pendingActivity = useOptionalService(IPendingActivityService)
   const quickInput = useOptionalService(IQuickInputService)
   const loggerService = useOptionalService(ILoggerService)
   const logger = useMemo(
@@ -587,6 +608,9 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
   )
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(() => gitGraphViewState.result === null)
+  const [loadMoreBusy, setLoadMoreBusy] = useState(false)
+  const loadMoreBusyRef = useRef(false)
+  const [refreshBusy, setRefreshBusy] = useState(false)
   const [menu, setMenu] = useState<GitGraphMenuState | null>(null)
 
   // Selected commit(s): one hash to show in the Commit Changes view, two to compare.
@@ -599,6 +623,10 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
   // Latest-wins sequence shared by the click bridge and the silent follow: the
   // most recent dispatch supersedes anything still in flight.
   const graphSyncSeqRef = useRef(0)
+  // Pending-activity keys started by graph selections (click bridge + silent
+  // follow) so deselecting / picking the uncommitted node can abort them and
+  // clear their row spinner + panel skeleton immediately.
+  const activePendingKeysRef = useRef<Set<string>>(new Set())
 
   // View options, paging limit, column widths and repo selection. Each mirrors a
   // field in the module-level store so it survives the tab being unmounted.
@@ -907,7 +935,10 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
           setError(e instanceof Error ? e.message : String(e))
       })
       .finally(() => {
-        if (!cancelled && loadingToken === loadingTokenRef.current) setLoading(false)
+        if (!cancelled && loadingToken === loadingTokenRef.current) {
+          setLoading(false)
+          setRefreshBusy(false)
+        }
       })
     return () => {
       cancelled = true
@@ -1022,8 +1053,42 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
         build: fetchCommitPayload,
         apply: (payload) => commands.executeCommand(ShowCommitChangesAction.ID, payload),
         seq: graphSyncSeqRef,
+        ...(pendingActivity !== undefined
+          ? {
+              pendingActivity,
+              pendingSpec: (hash: string) => ({
+                key: `git-graph:follow:${hash}`,
+                surfaces: [pendingItemSurface('gitGraph', hash), COMMIT_CHANGES_PANEL_SURFACE],
+                label: localize('gitGraph.loadingCommitChanges', 'Loading changes for {0}…', {
+                  0: shortHash(hash),
+                }),
+                delayMs: 0,
+                escalateAfterMs: 1000,
+              }),
+            }
+          : {}),
+        onError: (error, retry) => {
+          commitChangesViewState.fail({
+            message: error instanceof Error ? error.message : String(error),
+            retry,
+          })
+          notifyActionError(
+            notification,
+            localize('gitGraph.loadingCommitChangesFailed', 'Unable to load commit changes'),
+            error,
+            retry,
+          )
+        },
       }),
-    [commands, fetchCommitPayload],
+    [commands, fetchCommitPayload, pendingActivity, notification],
+  )
+
+  const followSelectionCommit = useCallback(
+    (hash: string) => {
+      activePendingKeysRef.current.add(`git-graph:follow:${hash}`)
+      followCommitChanges(hash)
+    },
+    [followCommitChanges],
   )
 
   // Navigate requests come from links, blame, timeline and selection restore.
@@ -1070,7 +1135,7 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
           if (!switchingRepo && current?.commits.some((c) => c.hash === hash)) {
             setSearchQuery('')
             setSelection([hash])
-            followCommitChanges(hash)
+            followSelectionCommit(hash)
             pendingScrollRef.current = hash
             scrollPendingReveal()
             return
@@ -1138,7 +1203,7 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
           loadModeRef.current = 'paged'
           setSearchQuery('')
           setSelection([hash])
-          followCommitChanges(hash)
+          followSelectionCommit(hash)
           pendingScrollRef.current = hash
           scrollPendingReveal()
         } catch (e) {
@@ -1161,7 +1226,7 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
       cancelLoadAllCommits,
       commands,
       discoverEffectiveRepoRoot,
-      followCommitChanges,
+      followSelectionCommit,
       makeQuery,
       repoKey,
       repos,
@@ -1186,10 +1251,10 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
     if (!result.commits.some((c) => c.hash === hash)) return
     pendingStreamRevealRef.current = null
     setSelection([hash])
-    followCommitChanges(hash)
+    followSelectionCommit(hash)
     pendingScrollRef.current = hash
     scrollPendingReveal()
-  }, [result, followCommitChanges, scrollPendingReveal])
+  }, [result, followSelectionCommit, scrollPendingReveal])
 
   // A stream that ends without producing the queued commit leaves the request
   // dangling; a later unrelated result must not suddenly select it.
@@ -1239,30 +1304,30 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
   // Background reload: refresh data in place without the loading flicker, keeping
   // the current selection when its commit still exists. Used by auto-refresh and
   // when re-activating a cached tab (stale-while-revalidate).
-  const revalidate = useCallback(() => {
+  const revalidate = useCallback((): Promise<void> => {
     // A reveal in progress drives its own paging; a mid-flight auto-refresh
     // would clobber the intermediate result and filter out the target.
-    if (revealingRef.current) return
+    if (revealingRef.current) return Promise.resolve()
     // The Load all stream owns the list while it runs; a fetch landing now would
     // replace the partial stream with a 500-commit page.
     if (streamActiveRef.current) {
       pendingRefreshRef.current = pendingRefreshRef.current ?? 'revalidate'
-      return
+      return Promise.resolve()
     }
     // The auto-refresh subscription (useGitGraphAutoRefresh) reacts to the SCM
     // provider appearing, which the git extension does BEFORE registering the
     // git-graph commands — querying here would warn "command not found" and drop
     // the refresh.
-    if (!CommandsRegistry.getCommand(GitGraphCommands.getCommits)) return
+    if (!CommandsRegistry.getCommand(GitGraphCommands.getCommits)) return Promise.resolve()
     // Auto-refresh can fire while bootstrap is still resolving the persisted
     // filter; querying now would install an unfiltered result that races the
     // restore. The initial-load effect runs once bootstrap is ready.
-    if (!branchBootstrapReadyRef.current) return
+    if (!branchBootstrapReadyRef.current) return Promise.resolve()
     const seq = ++fetchSeqRef.current
     // After a Load all, only the newest page is refetched and spliced onto the
     // already-loaded tail; re-running the full query would throw the history away.
     const shallow = loadModeRef.current !== 'paged'
-    void (async () => {
+    return (async () => {
       const reload = await reloadBranches()
       if (seq !== fetchSeqRef.current) return
       if (revealingRef.current) return
@@ -1283,7 +1348,17 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
         : queryRef.current
       const r = await commands
         .executeCommand<GitGraphLoadResult>(GitGraphCommands.getCommits, query)
-        .catch(() => null)
+        .catch((e: unknown) => {
+          if (seq === fetchSeqRef.current) {
+            notification.notify({
+              severity: Severity.Warning,
+              message: localize('gitGraph.refreshFailed', 'Unable to refresh the graph: {0}', {
+                0: e instanceof Error ? e.message : String(e),
+              }),
+            })
+          }
+          return null
+        })
       if (!r || seq !== fetchSeqRef.current) return
       setError(null)
       const previous = resultRef.current
@@ -1312,7 +1387,7 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
           : nextSelection
       })
     })()
-  }, [commands, reloadBranches, resetPagedLimit])
+  }, [commands, reloadBranches, resetPagedLimit, notification])
 
   // Toolbar ↺: paged mode keeps the original full reload (it resets paging);
   // full/partial mode refreshes only the first page and keeps the loaded tail.
@@ -1324,14 +1399,33 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
       return
     }
     if (!branchBootstrapReadyRef.current) return
+    setRefreshBusy(true)
     if (loadModeRef.current === 'paged') {
       void reloadBranches()
         .catch(() => undefined)
-        .then(() => load())
+        .then(() => {
+          load()
+        })
     } else {
-      revalidate()
+      void revalidate().finally(() => setRefreshBusy(false))
     }
   }, [load, revalidate, reloadBranches])
+
+  const loadMore = useCallback(() => {
+    if (loadMoreBusyRef.current) return
+    loadMoreBusyRef.current = true
+    setLoadMoreBusy(true)
+    const next = limitRef.current + GIT_GRAPH_PAGE_SIZE
+    limitRef.current = next
+    // Mark the new query tuple as consumed so the option-change effect doesn't
+    // fire a duplicate revalidate for the same limit bump.
+    lastQueryKeyRef.current = `${settingsRef.current.order}|${settingsRef.current.includeRemotes}|${next}`
+    setLimit(next)
+    void revalidate().finally(() => {
+      loadMoreBusyRef.current = false
+      setLoadMoreBusy(false)
+    })
+  }, [revalidate])
 
   useEffect(() => {
     if (streamActive) return
@@ -1545,6 +1639,9 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
       setLoadMode('paged')
       loadModeRef.current = 'paged'
       setSelectedRepo(root)
+      retainBeforeReload()
+      setLoading(true)
+      setError(null)
       currentRepoRootRef.current = root
       branchesLoadedRef.current = false
       branchesRef.current = []
@@ -1588,6 +1685,7 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
       load,
       makeQuery,
       repoKey,
+      retainBeforeReload,
       updateBranchFilter,
     ],
   )
@@ -1718,36 +1816,101 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
   // the user is viewing.
   const applySelection = useCallback(
     (next: string[]) => {
+      const cancelPending = (): void => {
+        for (const key of activePendingKeysRef.current) pendingActivity?.cancel(key)
+        activePendingKeysRef.current.clear()
+      }
+      const startSelection = (runSeq: number): void => {
+        const task = async (signal: AbortSignal): Promise<void> => {
+          let payload: ShowCommitChangesPayload | null
+          if (next.length === 2) {
+            const repoRoot = await discoverEffectiveRepoRoot()
+            if (!repoRoot) return
+            const from = next[0]!
+            const to = next[1]!
+            payload = await getOrBuildGraphPayload(`git\n${repoRoot}\n${from}..${to}`, async () => {
+              const files = await commands.executeCommand<GitGraphFileChangeDto[]>(
+                GitGraphCommands.compareCommits,
+                from,
+                to,
+              )
+              return files ? buildComparePayload(repoRoot, from, to, files) : null
+            })
+          } else {
+            payload = await fetchCommitPayload(next[0]!)
+          }
+          if (signal.aborted || payload === null || runSeq !== graphSyncSeqRef.current) return
+          logger?.debug(`select → show commit changes ref=${payload.commitRef}`)
+          await commands.executeCommand(ShowCommitChangesAction.ID, payload)
+        }
+        const label =
+          next.length === 2
+            ? localize('gitGraph.loadingComparison', 'Loading changes between {0} and {1}…', {
+                0: shortHash(next[0]!),
+                1: shortHash(next[1]!),
+              })
+            : localize('gitGraph.loadingCommitChanges', 'Loading changes for {0}…', {
+                0: shortHash(next[0]!),
+              })
+        const activityKey = `git-graph:commit-changes:${next.join('..')}`
+        activePendingKeysRef.current.add(activityKey)
+        commitChangesViewState.clear()
+        const running = pendingActivity
+          ? pendingActivity.run(
+              {
+                key: activityKey,
+                surfaces: [
+                  ...next
+                    .filter((hash) => hash !== UNCOMMITTED_HASH)
+                    .map((hash) => pendingItemSurface('gitGraph', hash)),
+                  COMMIT_CHANGES_PANEL_SURFACE,
+                ],
+                label,
+                delayMs: 0,
+                escalateAfterMs: 1000,
+              },
+              task,
+            )
+          : task(new AbortController().signal)
+        void running.then(
+          () => {
+            activePendingKeysRef.current.delete(activityKey)
+          },
+          (error: unknown) => {
+            activePendingKeysRef.current.delete(activityKey)
+            if (isPendingActivityCancelled(error)) return
+            if (runSeq !== graphSyncSeqRef.current) return
+            const retry = (): void => {
+              setSelection(next)
+              const retrySeq = ++graphSyncSeqRef.current
+              cancelPending()
+              commitChangesViewState.clearError()
+              startSelection(retrySeq)
+            }
+            commitChangesViewState.fail({
+              message: error instanceof Error ? error.message : String(error),
+              retry,
+            })
+            notifyActionError(
+              notification,
+              localize('gitGraph.loadingCommitChangesFailed', 'Unable to load commit changes'),
+              error,
+              retry,
+            )
+          },
+        )
+      }
       setSelection(next)
       const seq = ++graphSyncSeqRef.current
+      cancelPending()
+      commitChangesViewState.clearError()
       if (next.length === 0) return
       if (next[0] === UNCOMMITTED_HASH) {
         viewsService.openViewContainerForView(SCM_MAIN_VIEW_ID)
         viewDescriptorService.setViewCollapsed(SCM_MAIN_VIEW_ID, false)
         return
       }
-      void (async () => {
-        let payload: ShowCommitChangesPayload | null
-        if (next.length === 2) {
-          const repoRoot = await discoverEffectiveRepoRoot()
-          if (!repoRoot) return
-          const from = next[0]!
-          const to = next[1]!
-          payload = await getOrBuildGraphPayload(`git\n${repoRoot}\n${from}..${to}`, async () => {
-            const files = await commands.executeCommand<GitGraphFileChangeDto[]>(
-              GitGraphCommands.compareCommits,
-              from,
-              to,
-            )
-            return files ? buildComparePayload(repoRoot, from, to, files) : null
-          })
-        } else {
-          payload = await fetchCommitPayload(next[0]!)
-        }
-        if (payload === null || seq !== graphSyncSeqRef.current) return
-        logger?.debug(`select → show commit changes ref=${payload.commitRef}`)
-        await commands.executeCommand(ShowCommitChangesAction.ID, payload)
-      })()
+      startSelection(seq)
     },
     [
       commands,
@@ -1756,6 +1919,8 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
       discoverEffectiveRepoRoot,
       fetchCommitPayload,
       logger,
+      pendingActivity,
+      notification,
     ],
   )
 
@@ -3317,6 +3482,8 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
           type="button"
           className={styles['toolBtn']}
           onClick={refresh}
+          disabled={refreshBusy}
+          aria-busy={refreshBusy ? true : undefined}
           data-tooltip={localize('common.refresh', 'Refresh')}
           aria-label={localize('common.refresh', 'Refresh')}
         >
@@ -3531,10 +3698,16 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
                 <button
                   type="button"
                   className={styles['loadMoreBtn']}
-                  onClick={() => setLimit((l) => l + GIT_GRAPH_PAGE_SIZE)}
+                  onClick={loadMore}
+                  disabled={loadMoreBusy}
+                  aria-busy={loadMoreBusy ? true : undefined}
                   data-testid="gitGraph-loadMore"
                 >
-                  {localize('gitGraph.loadMore', 'Load more commits')}
+                  {loadMoreBusy ? (
+                    <Spinner size={12} />
+                  ) : (
+                    localize('gitGraph.loadMore', 'Load more commits')
+                  )}
                 </button>
               )}
               {showLoadAll && (

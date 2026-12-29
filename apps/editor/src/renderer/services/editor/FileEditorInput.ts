@@ -145,7 +145,7 @@ export class FileEditorInput extends EditorInput {
 
   private async _resolveModel(): Promise<monaco.editor.ITextModel> {
     const hadPendingDirtyContent = this._pendingDirtyContent !== undefined
-    const text = await this.resolve().catch(() => '')
+    const text = await this.resolve()
     if (this.isDisposed) throw new Error('FileEditorInput is disposed')
     const model = MonacoModelRegistry.acquire(this._resource, text)
     this._modelRefAcquired = true

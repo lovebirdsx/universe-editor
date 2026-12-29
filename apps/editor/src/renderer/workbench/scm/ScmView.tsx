@@ -28,6 +28,7 @@ import {
 } from 'react'
 import {
   ICommandService,
+  INotificationService,
   IStorageService,
   autorun,
   CommandsRegistry,
@@ -76,7 +77,14 @@ import {
   scmTargetedOpenArgs,
 } from '../../services/scm/scmRowCommands.js'
 import type { ScmResourceArg } from '../../services/scm/scmResourceArg.js'
-import { useService, useObservable } from '../useService.js'
+import { useOptionalService, useService, useObservable } from '../useService.js'
+import {
+  IPendingActivityService,
+  isPendingActivityCancelled,
+  notifyActionError,
+  pendingItemSurface,
+} from '../../services/pending/pendingActivityService.js'
+import { usePendingActivity } from '../pending/usePendingActivity.js'
 import { useViewFocusable } from '../useViewFocusable.js'
 import { useRemoteAuthority } from '../useRemoteAuthority.js'
 import {
@@ -488,7 +496,10 @@ const ScmFileRow = memo(function ScmFileRow({
   getSelectedResources: () => readonly ScmResourceArg[]
 }) {
   const commandService = useService(ICommandService)
+  const notification = useOptionalService(INotificationService)
+  const pendingActivity = useOptionalService(IPendingActivityService)
   const resource = node.resource
+  const rowPending = usePendingActivity(pendingItemSurface('scm', resource.resourceUri))
   const authority = useRemoteAuthority()
   const uri = useMemo(
     () => fsPathToWorkspaceUri(resource.resourceUri, authority),
@@ -539,7 +550,29 @@ const ScmFileRow = memo(function ScmFileRow({
       selected.length > 1 && selected.some((s) => s.resourceUri === resource.resourceUri)
         ? selected
         : [primary]
-    void commandService.executeCommand(command, primary, selection)
+    const action = rowActions.find((a) => a.command === command)
+    const title = action?.title ?? command
+    const execute = (): Promise<unknown> =>
+      commandService.executeCommand(command, primary, selection)
+    if (pendingActivity) {
+      void pendingActivity
+        .run(
+          {
+            key: `scm-action:${resource.resourceUri}:${command}`,
+            surfaces: [pendingItemSurface('scm', resource.resourceUri)],
+            label: title,
+            delayMs: 0,
+            escalateAfterMs: 1000,
+          },
+          execute,
+        )
+        .catch((error) => {
+          if (isPendingActivityCancelled(error) || !notification) return
+          notifyActionError(notification, title, error)
+        })
+      return
+    }
+    void execute().catch(() => undefined)
   }
   // Right-click opens the full menu (every group, not just the inline actions), so
   // provider commands living in non-inline groups (e.g. p4's "Move to Changelist")
@@ -571,6 +604,7 @@ const ScmFileRow = memo(function ScmFileRow({
       data-row-key={node.id}
       role="treeitem"
       aria-selected={isSelected}
+      aria-busy={rowPending !== undefined ? true : undefined}
       className={rowClassName(styles['resource'] ?? '', isSelected, isFocused)}
       style={
         rowStyle ? { paddingLeft: indentPadding, ...rowStyle } : { paddingLeft: indentPadding }
@@ -606,6 +640,7 @@ const ScmFileRow = memo(function ScmFileRow({
           <ActionButton
             key={a.id}
             action={a}
+            busy={rowPending !== undefined}
             onRun={(e) => {
               e.stopPropagation()
               run(a.command)

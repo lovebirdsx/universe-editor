@@ -39,6 +39,16 @@ describe('RemoteConnectIntentService', () => {
     service.dispose()
   })
 
+  it('tracks nested begin/end for the same authority', () => {
+    const service = new RemoteConnectIntentService()
+    service.begin('host-a')
+    service.begin('host-a')
+    service.end('host-a')
+    expect(service.has('host-a')).toBe(true)
+    service.end('host-a')
+    expect(service.has('host-a')).toBe(false)
+  })
+
   it('tracks authorities independently', () => {
     const service = new RemoteConnectIntentService()
     service.begin('alpha')

@@ -45,6 +45,8 @@ import { AgentChatContextMenu, type AgentChatContextMenuState } from './AgentCha
 import { SessionCwdPill } from './SessionCwdPill.js'
 import { itemSlotKey } from './stickyScroll.js'
 import { isUserAuthoredTurn } from './timelineCollapse.js'
+import { QueuedPromptIndicator } from './QueuedPromptIndicator.js'
+import { useQueuedPromptMessageIds } from './useQueuedPromptMessageIds.js'
 import type { WidgetHandle } from './ChatBody.js'
 import styles from './agents.module.css'
 
@@ -79,6 +81,7 @@ export function StickyUserMessageBar({
   rootRef?: MutableRefObject<HTMLUListElement | null>
 }) {
   const timeline = useObservable(session.timeline)
+  const queuedPromptMessageIds = useQueuedPromptMessageIds(session)
   const [menu, setMenu] = useState<AgentChatContextMenuState | null>(null)
   const commandService = useService(ICommandService)
   const contextKeyService = useService(IContextKeyService)
@@ -117,6 +120,7 @@ export function StickyUserMessageBar({
   if (!item) return null
 
   const message = item.message
+  const queued = message.messageId !== undefined && queuedPromptMessageIds.has(message.messageId)
 
   const toggle = (): void => {
     const handle = handleRef?.current
@@ -223,6 +227,7 @@ export function StickyUserMessageBar({
             onReveal={revealSelection}
           />
           <MessageContent blocks={message.blocks} variant={richMarkdown ? 'markdown' : 'plain'} />
+          {queued && <QueuedPromptIndicator />}
         </div>
       </CollapsibleSlot>
       {menu && (

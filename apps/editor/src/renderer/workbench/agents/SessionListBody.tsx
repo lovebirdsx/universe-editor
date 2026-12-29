@@ -22,6 +22,7 @@ import {
 import {
   localize,
   derived,
+  observableValue,
   IDialogService,
   IConfigurationService,
   IWorkspaceService,
@@ -48,6 +49,7 @@ import {
   Button,
   IconButton,
   Input,
+  LoadingPlaceholder,
   fuzzyMatchField,
   isKeyboardContextMenu,
   isKeyupContextMenuSupplement,
@@ -140,6 +142,7 @@ function filterSessions(
 }
 
 const FALLBACK_RATE = 7.2
+const NEVER_HYDRATING = observableValue<boolean>('acp.hydratingFallback', false)
 
 const HISTORY_SCOPE_KEY = 'acp.sessions.historyScope'
 
@@ -576,6 +579,7 @@ export function SessionListBody({
   // feeds the optimistic pending rows below.
   const sessions = useObservable(service.sessions)
   const activeId = useObservable(service.activeSessionId)
+  const hydrating = useObservable(service.hydrating ?? NEVER_HYDRATING)
 
   const [menu, setMenu] = useState<SessionRowContextMenuState | null>(null)
 
@@ -989,6 +993,9 @@ export function SessionListBody({
   }
 
   if (merged.length === 0) {
+    if (hydrating) {
+      return <LoadingPlaceholder label={localize('acp.sessions.loading', 'Loading sessions…')} />
+    }
     if (hideEmptyState) return null
     return (
       <div className={styles['emptyChat']} data-testid="acp-sessions-empty">

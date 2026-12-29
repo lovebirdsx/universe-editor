@@ -238,7 +238,7 @@ AI 服务三层：platform 契约（`IAiModelService` / `IAiModelProvider` / `Ai
 
 ## 编辑器输入三件套
 
-**`FileEditorInput`**（input 描述）/ **`MonacoModelRegistry`**（URI → Monaco `ITextModel`，多分屏共享）/ **`FileEditorRegistry`**（`FileEditorInput` → 挂载的 editor 实例）。打开：`editorService.openEditor(new FileEditorInput(uri))` → 挂载 → 注册进 `FileEditorRegistry`。
+**`FileEditorInput`**（input 描述）/ **`MonacoModelRegistry`**（URI → Monaco `ITextModel`，多分屏共享）/ **`FileEditorRegistry`**（`FileEditorInput` → 挂载的 editor 实例）。
 
 ## 测试边界
 
@@ -254,3 +254,4 @@ AI 服务三层：platform 契约（`IAiModelService` / `IAiModelProvider` / `Ai
 
 - 对标 vscode 的功能保持默认按键和 command id 一致；用户可见文本走 `localize()`（改文案先读 [shared/i18n](src/shared/i18n/CLAUDE.md)）。
 - 全局 Vim 分发 / surface 接入：[docs/development/vim-mode.md](../../docs/development/vim-mode.md)。
+- 前台等待反馈约定：[foreground-feedback.md](../../docs/development/foreground-feedback.md)。

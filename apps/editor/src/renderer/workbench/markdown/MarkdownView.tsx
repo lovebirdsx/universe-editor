@@ -14,6 +14,7 @@ import {
   memo,
   useContext,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -21,6 +22,9 @@ import {
   type ReactNode,
 } from 'react'
 import { IConfigurationService, IWorkspaceService, URI } from '@universe-editor/platform'
+import { Spinner } from '@universe-editor/workbench-ui'
+import { pendingLinkSurface } from '../../services/pending/pendingActivityService.js'
+import { usePendingActivity } from '../pending/usePendingActivity.js'
 import type { MermaidSubgraphView } from '@universe-editor/mermaid-runtime'
 import { IResourceAccessService } from '../../../shared/ipc/resourceAccessService.js'
 import {
@@ -917,6 +921,8 @@ function SafeLink({
   children: ReactNode
 }) {
   const openFileLink = useContext(FileLinkContext)
+  const linkId = useId()
+  const linkPending = usePendingActivity(pendingLinkSurface('markdown', linkId))
   const scrollToAnchor = useContext(AnchorScrollContext)
   const openDocLink = useContext(DocLinkContext)
   const linkHandler = useContext(LinkHandlerContext)
@@ -958,6 +964,7 @@ function SafeLink({
         openFolderInCurrentWindow,
         ...(fragment !== undefined ? { fragment } : {}),
         ...(label !== undefined ? { label } : {}),
+        linkId,
       })
       return
     }
@@ -972,6 +979,7 @@ function SafeLink({
           openFolderInCurrentWindow,
           ...(fileTarget.fragment !== undefined ? { fragment: fileTarget.fragment } : {}),
           ...(label !== undefined ? { label } : {}),
+          linkId,
         })
       }
       return
@@ -1014,11 +1022,13 @@ function SafeLink({
       }
       rel="noopener noreferrer"
       className={styles['mdLink']}
+      aria-busy={linkPending ? true : undefined}
       {...(description !== undefined && description.length > 0
         ? { 'data-link-description': description }
         : {})}
     >
       <InsideLinkContext.Provider value={true}>{children}</InsideLinkContext.Provider>
+      {linkPending ? <Spinner size={10} /> : null}
     </a>
   )
 }
@@ -1040,18 +1050,20 @@ function FilePathLink({
   const openFileLink = useContext(FileLinkContext)
   const insideLink = useContext(InsideLinkContext)
   const handlerOwnsLinks = useContext(LinkHandlerContext) !== undefined
+  const linkId = useId()
+  const linkPending = usePendingActivity(pendingLinkSurface('markdown', linkId))
   // Inside another anchor the outer link already owns the click; a nested <a>
   // would be invalid HTML, so render as plain text. Same when a link handler owns
   // resolution: it decides what is clickable, not the renderer.
   if (insideLink || handlerOwnsLinks) return <Fragment>{full}</Fragment>
   const onClick = (e: React.MouseEvent<HTMLAnchorElement>): void => {
     e.preventDefault()
-    openFileLink(path, line, col, endLine, { target: resolveOpenTarget(e) })
+    openFileLink(path, line, col, endLine, { target: resolveOpenTarget(e), linkId })
   }
   const onKeyDown = (e: React.KeyboardEvent<HTMLAnchorElement>): void => {
     if (!isOpenTargetEnter(e)) return
     e.preventDefault()
-    openFileLink(path, line, col, endLine, { target: resolveOpenTarget(e) })
+    openFileLink(path, line, col, endLine, { target: resolveOpenTarget(e), linkId })
   }
   return (
     <a
@@ -1059,9 +1071,11 @@ function FilePathLink({
       onClick={onClick}
       onKeyDown={onKeyDown}
       className={styles['mdLink']}
+      aria-busy={linkPending ? true : undefined}
       data-testid="md-filepath"
     >
       {full}
+      {linkPending ? <Spinner size={10} /> : null}
     </a>
   )
 }

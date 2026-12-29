@@ -1,10 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  CancellationTokenSource,
   IEditorResolverService,
+  IProgressService,
   InstantiationService,
   ServiceCollection,
   URI,
   runWithInvocationModifiers,
+  type CancellationToken,
 } from '@universe-editor/platform'
 import { IExtensionHostClientService } from '../../services/extensions/ExtensionHostClientService.js'
 import { FindMarkdownFileReferencesAction } from '../markdownFileReferencesActions.js'
@@ -50,6 +53,18 @@ async function runAction(
       } as never,
     ],
     [IEditorResolverService, { openEditor } as never],
+    [
+      IProgressService,
+      {
+        withProgress: async <R>(
+          _options: unknown,
+          task: (
+            progress: { report(value: unknown): void },
+            token: CancellationToken,
+          ) => Promise<R>,
+        ): Promise<R> => task({ report: () => undefined }, new CancellationTokenSource().token),
+      } as never,
+    ],
   )
   const inst = new InstantiationService(services)
   const invoke = (): Promise<void> =>

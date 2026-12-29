@@ -9,11 +9,11 @@
 
 import {
   Action2,
+  ICommandService,
   IDialogService,
   IEditorResolverService,
   IEditorService,
   IFileService,
-  IInstantiationService,
   localize,
   localize2,
   type EditorInput,
@@ -22,7 +22,6 @@ import {
 } from '@universe-editor/platform'
 import { IExplorerTreeService } from '../services/explorer/ExplorerTreeService.js'
 import { ICompareService } from '../services/explorer/CompareService.js'
-import { DiffEditorInput } from '../services/editor/DiffEditorInput.js'
 import { WebviewDiffInput } from '../services/editor/WebviewDiffInput.js'
 import { confirmOpenFile } from '../services/editor/largeFileGuard.js'
 import { invocationOpenTarget } from '../services/editor/openTarget.js'
@@ -55,7 +54,7 @@ async function openFileDiff(accessor: ServicesAccessor, left: URI, right: URI): 
   const dialog = accessor.get(IDialogService)
   const editorService = accessor.get(IEditorService)
   const editorResolver = accessor.get(IEditorResolverService)
-  const inst = accessor.get(IInstantiationService)
+  const commands = accessor.get(ICommandService)
   const openTarget = invocationOpenTarget()
   const targetServices = openTarget === 'default' ? undefined : openTargetServicesFrom(accessor)
   const openInput = async (createInput: () => EditorInput): Promise<void> => {
@@ -73,7 +72,24 @@ async function openFileDiff(accessor: ServicesAccessor, left: URI, right: URI): 
   if (!(await confirmOpenFile(left, fileService, dialog, editorResolver))) return
   if (!(await confirmOpenFile(right, fileService, dialog, editorResolver))) return
 
+  const title = `${basenameOf(left)} ↔ ${basenameOf(right)}`
   const custom = editorResolver.resolveEditors(right)[0]
+  const openTargetField = openTarget === 'default' ? {} : { openTarget }
+  await commands.executeCommand('_workbench.openPendingDiff', {
+    title,
+    originalUri: left.toString(),
+    modifiedUri: right.toString(),
+    openableUri: right.toString(),
+    pinned: true,
+    label: `Comparing ${basenameOf(left)} and ${basenameOf(right)}…`,
+    ...openTargetField,
+  })
+  const closePending = (errorMessage?: string): Promise<unknown> =>
+    commands.executeCommand('_workbench.closePendingDiff', {
+      originalUri: left.toString(),
+      modifiedUri: right.toString(),
+      ...(errorMessage !== undefined ? { errorMessage } : {}),
+    })
   try {
     if (custom?.info.supportsDiff && custom.info.viewType) {
       const viewType = custom.info.viewType
@@ -81,16 +97,9 @@ async function openFileDiff(accessor: ServicesAccessor, left: URI, right: URI): 
         fileService.readFile(left),
         fileService.readFile(right),
       ])
+      await closePending()
       await openInput(
-        () =>
-          new WebviewDiffInput(
-            viewType,
-            left,
-            right,
-            leftBytes,
-            rightBytes,
-            `${basenameOf(left)} ↔ ${basenameOf(right)}`,
-          ),
+        () => new WebviewDiffInput(viewType, left, right, leftBytes, rightBytes, title),
       )
       return
     }
@@ -98,15 +107,22 @@ async function openFileDiff(accessor: ServicesAccessor, left: URI, right: URI): 
       fileService.readFileText(left),
       fileService.readFileText(right),
     ])
-    await openInput(() =>
-      inst.createInstance(DiffEditorInput, left, leftText, rightText, right, undefined, false),
-    )
-  } catch (err) {
-    await dialog.confirm({
-      message: localize('dialog.file.compare.error', 'Failed to compare'),
-      detail: err instanceof Error ? err.message : String(err),
-      type: 'error',
+    await commands.executeCommand('_workbench.openDiff', {
+      title,
+      originalUri: left.toString(),
+      modifiedUri: right.toString(),
+      original: leftText,
+      modified: rightText,
+      pinned: true,
+      openableUri: right.toString(),
+      ...openTargetField,
     })
+  } catch (err) {
+    await closePending(
+      `${localize('dialog.file.compare.error', 'Failed to compare')}: ${
+        err instanceof Error ? err.message : String(err)
+      }`,
+    )
   }
 }
 

@@ -847,6 +847,7 @@ export class AcpSession extends Disposable implements IAcpSession {
   readonly plan: ISettableObservable<readonly AcpPlanEntry[]>
   readonly timeline: ISettableObservable<readonly TimelineItem[]>
   readonly status: ISettableObservable<AcpSessionStatus>
+  readonly queuedPromptMessageIds: ISettableObservable<ReadonlySet<string>>
   readonly isReplayingHistory: ISettableObservable<boolean>
   readonly usage: ISettableObservable<AcpUsage | undefined>
   readonly pendingPermission: ISettableObservable<AcpPendingPermission | undefined>
@@ -1397,6 +1398,10 @@ export class AcpSession extends Disposable implements IAcpSession {
     this.plan = observableValue<readonly AcpPlanEntry[]>(`acp.session.plan.${id}`, [])
     this.timeline = observableValue<readonly TimelineItem[]>(`acp.session.timeline.${id}`, [])
     this.status = observableValue<AcpSessionStatus>(`acp.session.status.${id}`, 'connecting')
+    this.queuedPromptMessageIds = observableValue<ReadonlySet<string>>(
+      `acp.session.queuedPromptMessageIds.${id}`,
+      new Set(),
+    )
     this.isReplayingHistory = observableValue<boolean>(
       `acp.session.isReplayingHistory.${id}`,
       false,
@@ -1604,6 +1609,7 @@ export class AcpSession extends Disposable implements IAcpSession {
    */
   failConnection(message: string): void {
     if (!this._connection.fail(message)) return
+    this._clearQueuedPromptMessageIds()
     this._resetBackgroundActivity()
     if (this.status.get() === 'connecting') {
       this._appendMessage('agent', `[error] ${message}`)
@@ -2192,11 +2198,26 @@ export class AcpSession extends Disposable implements IAcpSession {
 
   private _flushQueuedPrompts(queued: readonly QueuedPrompt[]): void {
     for (const q of queued) {
+      this._setPromptQueued(q.messageId, false)
       this._dispatchPrompt(q.text, q.refs, q.contexts, q.images, q.files, q.messageId).then(
         q.resolve,
         q.reject,
       )
     }
+  }
+
+  private _setPromptQueued(messageId: string, queued: boolean): void {
+    const current = this.queuedPromptMessageIds.get()
+    if (current.has(messageId) === queued) return
+    const next = new Set(current)
+    if (queued) next.add(messageId)
+    else next.delete(messageId)
+    this.queuedPromptMessageIds.set(next, undefined)
+  }
+
+  private _clearQueuedPromptMessageIds(): void {
+    if (this.queuedPromptMessageIds.get().size === 0) return
+    this.queuedPromptMessageIds.set(new Set(), undefined)
   }
 
   get configOptions(): IObservable<readonly SessionConfigOption[]> {
@@ -2406,6 +2427,7 @@ export class AcpSession extends Disposable implements IAcpSession {
     // Still connecting — buffer the prompt; the returned promise settles when it
     // is eventually dispatched (on connect) or rejected (on connection failure).
     if (!this._connection.isSettled) {
+      this._setPromptQueued(messageId, true)
       try {
         await this._connection.enqueue(
           text,
@@ -2420,6 +2442,8 @@ export class AcpSession extends Disposable implements IAcpSession {
         // failure is already surfaced as an [error] timeline message by
         // failConnection; swallow here so fire-and-forget callers (PromptInput)
         // don't see an unhandled rejection.
+      } finally {
+        this._setPromptQueued(messageId, false)
       }
       return
     }
@@ -3525,6 +3549,7 @@ export class AcpSession extends Disposable implements IAcpSession {
     // — a session closed mid-connect never reaches attach/fail, so settle the
     // connection here to avoid a hang.
     this._connection.close()
+    this._clearQueuedPromptMessageIds()
     this._abortAllInFlight()
     this._cancelPending()
     this._messages = []

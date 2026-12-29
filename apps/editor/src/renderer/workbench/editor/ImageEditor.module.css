@@ -42,6 +42,15 @@
   cursor: grabbing;
 }
 
+.imageLoadingOverlay {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: flex;
+  align-items: stretch;
+  background: var(--vscode-editor-background, #1e1e1e);
+}
+
 /* pre-load fallback keeps the bitmap inside the padded viewport; after load the
    inline width/height pin the fit size, and the transform applies zoom/pan. */
 .imageContent {

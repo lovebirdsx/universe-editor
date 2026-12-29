@@ -5,9 +5,11 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  CancellationToken,
   CommandsRegistry,
   ICommandService,
   INotificationService,
+  IProgressService,
   InstantiationService,
   ServiceCollection,
   Severity,
@@ -15,6 +17,7 @@ import {
   type IDisposable,
   type ICommandService as ICommandServiceType,
   type INotificationService as INotificationServiceType,
+  type IProgressService as IProgressServiceType,
 } from '@universe-editor/platform'
 import { IExtensionHostClientService } from '../../services/extensions/ExtensionHostClientService.js'
 import { RestartExtensionHostAction } from '../extensionsActions.js'
@@ -48,6 +51,11 @@ function setup(refreshExtensions = vi.fn(async () => {})) {
     _serviceBrand: undefined,
     executeCommand,
   } as unknown as ICommandServiceType)
+  services.set(IProgressService, {
+    _serviceBrand: undefined,
+    withProgress: async (_options: unknown, task: (...args: never[]) => Promise<unknown>) =>
+      task({ report() {} } as never, CancellationToken.None as never),
+  } as unknown as IProgressServiceType)
   return { inst: new InstantiationService(services), notify, executeCommand, refreshExtensions }
 }
 
@@ -80,16 +88,21 @@ describe('RestartExtensionHostAction', () => {
     expect(options.actions?.map((a) => a.label)).toEqual(['Reload Window'])
   })
 
-  it('does not offer Reload Window when the restart throws', async () => {
+  it('surfaces a retryable error when the restart throws', async () => {
     disposables.push(registerAction2(RestartExtensionHostAction))
     const refreshExtensions = vi.fn(async () => {
       throw new Error('boom')
     })
     const { inst, notify } = setup(refreshExtensions)
 
-    await expect(execute(inst)).rejects.toThrow('boom')
+    await execute(inst)
 
-    expect(notify).not.toHaveBeenCalled()
+    expect(notify).toHaveBeenCalledOnce()
+    const options = notify.mock.calls[0]![0]
+    expect(options.severity).toBe(Severity.Error)
+    expect(options.message).toContain('Failed to restart the extension host')
+    expect(options.message).toContain('boom')
+    expect(options.actions?.map((a) => a.label)).toEqual(['Retry'])
   })
 
   it('runs the Reload Window command from the notification action', async () => {

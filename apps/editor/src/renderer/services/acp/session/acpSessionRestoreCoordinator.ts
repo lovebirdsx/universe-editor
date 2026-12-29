@@ -183,9 +183,9 @@ export class AcpSessionRestoreCoordinator extends Disposable {
    * UI. Idempotent per cwd; concurrent calls dedupe onto the same in-flight
    * promise. Fire-and-forget by design.
    */
-  requestHydrate(): void {
-    if (this._hydrateInFlight) return
-    void this._kickHydrate(false)
+  requestHydrate(): Promise<void> {
+    if (this._hydrateInFlight) return this._hydrateInFlight
+    return this._kickHydrate(false)
   }
 
   /**

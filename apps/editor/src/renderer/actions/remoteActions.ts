@@ -48,6 +48,7 @@ import {
 import { IRemoteConnectIntentService } from '../services/remote/RemoteConnectIntentService.js'
 import { IRemoteExplorerService } from '../services/remote/RemoteExplorerService.js'
 import { currentRemoteAuthority } from '../services/remote/windowRemoteAuthority.js'
+import { openFolderWithProgress } from '../services/workspace/openFolderWithProgress.js'
 
 const CATEGORY = localize2('command.category.remoteSsh', 'Remote-SSH')
 const WSL_CATEGORY = localize2('command.category.wsl', 'WSL')
@@ -126,7 +127,7 @@ async function selectAndOpenRemoteFolder(
   authority: string,
   env: RemoteEnvironmentDto,
 ): Promise<void> {
-  const { fileDialog, workspace, lifecycle, progress } = services
+  const { fileDialog, lifecycle } = services
 
   const folder = (
     await fileDialog.showOpenDialog({
@@ -139,14 +140,7 @@ async function selectAndOpenRemoteFolder(
   )?.[0]
   if (!folder) return
   if (await lifecycle.confirmBeforeShutdown(ShutdownReason.SwitchWorkspace)) return
-  await progress.withProgress(
-    {
-      location: ProgressLocation.Window,
-      title: localize('progress.openFolder', 'Opening folder…'),
-      source: 'workspace',
-    },
-    () => workspace.openFolder(folder),
-  )
+  await openFolderWithProgress(services, folder)
 }
 
 /** Connect (progress-wrapped, error → notification) then pick and open a remote folder. */
@@ -479,6 +473,8 @@ export class ResumeConnectionAction extends Action2 {
     const remoteStatus = accessor.get(IRemoteStatusService)
     const notification = accessor.get(INotificationService)
     const quickInput = accessor.get(IQuickInputService)
+    const progress = accessor.get(IProgressService)
+    const connectIntents = accessor.get(IRemoteConnectIntentService)
 
     let authority: string | undefined = authorityArg
     if (authority === undefined) {
@@ -499,8 +495,17 @@ export class ResumeConnectionAction extends Action2 {
       if (!authority) return
     }
 
+    const intentKey = normalizeRemoteAuthority(authority)
+    connectIntents.begin(intentKey)
     try {
-      await remoteStatus.connect(authority)
+      await progress.withProgress(
+        {
+          location: ProgressLocation.Window,
+          title: localize('remote.progress.connect', 'Connecting to {authority}…', { authority }),
+          source: 'remote',
+        },
+        () => remoteStatus.connect(authority),
+      )
     } catch (err) {
       notification.notify({
         severity: Severity.Error,
@@ -513,6 +518,8 @@ export class ResumeConnectionAction extends Action2 {
           },
         ),
       })
+    } finally {
+      connectIntents.end(intentKey)
     }
   }
 }

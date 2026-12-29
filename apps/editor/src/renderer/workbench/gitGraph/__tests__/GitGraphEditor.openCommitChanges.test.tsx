@@ -8,12 +8,14 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render } from '@testing-library/react'
+import { act, fireEvent, render } from '@testing-library/react'
 import {
   CommandsRegistry,
   Event,
   ICommandService,
   IDialogService,
+  INotificationService,
+  IProgressService,
   IStorageService,
   IViewDescriptorService,
   IViewsService,
@@ -34,6 +36,15 @@ import { IScmService } from '../../../services/extensions/ScmService.js'
 import { gitGraphViewState } from '../../../services/gitGraph/gitGraphViewState.js'
 import { scmViewState } from '../../scm/scmViewState.js'
 import { _clearGraphPayloadCacheForTests } from '../../scm/commitChanges/graphPayloadCache.js'
+import {
+  commitChangesViewState,
+  COMMIT_CHANGES_PANEL_SURFACE,
+} from '../../scm/commitChanges/viewState.js'
+import {
+  IPendingActivityService,
+  PendingActivityService,
+  pendingItemSurface,
+} from '../../../services/pending/pendingActivityService.js'
 import { ServicesContext } from '../../useService.js'
 import { ShowCommitChangesAction } from '../../../actions/commitChangesActions.js'
 import { GitGraphEditor } from '../GitGraphEditor.js'
@@ -92,6 +103,14 @@ function makeResult(withUncommitted = false): GitGraphLoadResult {
   }
 }
 
+function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>((r) => {
+    resolve = r
+  })
+  return { promise, resolve }
+}
+
 function renderEditor(
   withUncommitted = false,
   overrides: {
@@ -117,6 +136,10 @@ function renderEditor(
   const openViewContainer = vi.fn()
   const openViewContainerForView = vi.fn(() => 'workbench.view.scm')
   const setViewCollapsed = vi.fn()
+  const pendingActivity = new PendingActivityService({
+    _serviceBrand: undefined,
+    withProgress: vi.fn(),
+  } as unknown as IProgressService)
   const services = new ServiceCollection()
   services.set(ICommandService, {
     _serviceBrand: undefined,
@@ -124,6 +147,11 @@ function renderEditor(
     onWillExecuteCommand: Event.None,
     onDidExecuteCommand: Event.None,
   } as unknown as ICommandService)
+  services.set(INotificationService, {
+    _serviceBrand: undefined,
+    notify: vi.fn(),
+  } as unknown as INotificationService)
+  services.set(IPendingActivityService, pendingActivity)
   services.set(IScmService, {
     _serviceBrand: undefined,
     sourceControls: observableValue('test.sourceControls', []),
@@ -157,7 +185,14 @@ function renderEditor(
       <GitGraphEditor input={{} as never} />
     </ServicesContext.Provider>,
   )
-  return { executeCommand, openViewContainer, openViewContainerForView, setViewCollapsed, ...utils }
+  return {
+    executeCommand,
+    openViewContainer,
+    openViewContainerForView,
+    setViewCollapsed,
+    pendingActivity,
+    ...utils,
+  }
 }
 
 async function flush(): Promise<void> {
@@ -185,6 +220,7 @@ afterEach(() => {
   gitGraphViewState.repos = []
   gitGraphViewState.selectedRepo = null
   scmViewState.setSelectedRepo(undefined)
+  commitChangesViewState._resetForTests()
   _clearGraphPayloadCacheForTests()
   vi.clearAllMocks()
 })
@@ -286,6 +322,62 @@ describe('GitGraphEditor commit click → Commit Changes view', () => {
     expect(setViewCollapsed).toHaveBeenCalledWith('workbench.view.scm.main', false)
     // Only the open-time default selection bridged; the uncommitted node never does.
     expect(bridgeCalls(executeCommand)).toHaveLength(1)
+  })
+
+  it('retrying a failed selection after picking another commit uses a fresh sequence and syncs selection', async () => {
+    let attempts = 0
+    const { container, executeCommand } = renderEditor(false, {
+      getCommitDetails: async (hash) => {
+        if (hash === HASH_B && attempts++ === 0) throw new Error('boom')
+        return makeDetails(hash)
+      },
+    })
+    await flush()
+
+    fireEvent.click(container.querySelector(`[data-hash="${HASH_B}"]`)!)
+    await flush()
+    const retry = commitChangesViewState.error.get()?.retry
+    expect(retry).toBeTypeOf('function')
+    expect(gitGraphViewState.selection).toEqual([HASH_B])
+
+    // The user moves on before pressing the old notification's Retry.
+    fireEvent.click(container.querySelector(`[data-hash="${HASH_A}"]`)!)
+    await flush()
+    const callsBeforeRetry = bridgeCalls(executeCommand).length
+
+    act(() => retry!())
+    await flush()
+
+    expect(gitGraphViewState.selection).toEqual([HASH_B])
+    const calls = bridgeCalls(executeCommand)
+    expect(calls).toHaveLength(callsBeforeRetry + 1)
+    expect((calls[calls.length - 1]![1] as Record<string, unknown>).commitRef).toBe(HASH_B)
+  })
+
+  it('cancels the pending activity and drops its result when deselecting', async () => {
+    const pendingDetails = deferred<GitGraphCommitDetailsDto>()
+    const { container, executeCommand, pendingActivity } = renderEditor(false, {
+      getCommitDetails: (hash) =>
+        hash === HASH_B ? pendingDetails.promise : Promise.resolve(makeDetails(hash)),
+    })
+    await flush()
+
+    fireEvent.click(container.querySelector(`[data-hash="${HASH_B}"]`)!)
+    await flush()
+    expect(pendingActivity.getPending(COMMIT_CHANGES_PANEL_SURFACE)).toBeDefined()
+    expect(pendingActivity.getPending(pendingItemSurface('gitGraph', HASH_B))).toBeDefined()
+    const callsBeforeDeselect = bridgeCalls(executeCommand).length
+
+    fireEvent.click(container.querySelector(`[data-hash="${HASH_B}"]`)!)
+    await flush()
+    expect(gitGraphViewState.selection).toEqual([])
+    expect(pendingActivity.getPending(COMMIT_CHANGES_PANEL_SURFACE)).toBeUndefined()
+    expect(pendingActivity.getPending(pendingItemSurface('gitGraph', HASH_B))).toBeUndefined()
+
+    // The cancelled fetch resolving later must not land over the cleared state.
+    pendingDetails.resolve(makeDetails(HASH_B))
+    await flush()
+    expect(bridgeCalls(executeCommand)).toHaveLength(callsBeforeDeselect)
   })
 })
 

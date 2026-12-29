@@ -25,7 +25,12 @@ import type {
   CommitChangesFileEntry,
   ShowCommitChangesPayload,
 } from '@universe-editor/extensions-common'
-import type { ITreeActivateModifiers } from '@universe-editor/workbench-ui'
+import {
+  ErrorPlaceholder,
+  LoadingPlaceholder,
+  Skeleton,
+  type ITreeActivateModifiers,
+} from '@universe-editor/workbench-ui'
 import { useObservable, useService } from '../../useService.js'
 import { useRemoteAuthority } from '../../useRemoteAuthority.js'
 import { COMMIT_CHANGES_VIEW_ID } from '../../../actions/commitChangesActions.js'
@@ -39,7 +44,12 @@ import {
 } from '../../changesTree/ChangesTree.js'
 import type { ChangesTreeItem } from '../../changesTree/buildSnapshot.js'
 import sharedStyles from '../../changesTree/ChangesTree.module.css'
-import { commitChangesViewState, COMMIT_CHANGES_VIEW_MODE_STORAGE_KEY } from './viewState.js'
+import {
+  commitChangesViewState,
+  COMMIT_CHANGES_PANEL_SURFACE,
+  COMMIT_CHANGES_VIEW_MODE_STORAGE_KEY,
+} from './viewState.js'
+import { usePendingActivity } from '../../pending/usePendingActivity.js'
 import styles from './CommitChangesView.module.css'
 
 function basename(path: string): string {
@@ -219,6 +229,8 @@ function CommitChangesContent({ payload }: { payload: ShowCommitChangesPayload }
 export function CommitChangesView() {
   const storage = useService(IStorageService)
   const payload = useObservable(commitChangesViewState.payload)
+  const error = useObservable(commitChangesViewState.error)
+  const pending = usePendingActivity(COMMIT_CHANGES_PANEL_SURFACE)
   const tick = useObservable(commitChangesViewState.tick)
 
   // CommitChangesView owns the IStorageService dependency, so it loads the
@@ -250,12 +262,25 @@ export function CommitChangesView() {
   return (
     <div className={styles['view']} tabIndex={-1} data-testid="commitChanges-view">
       {payload === null ? (
-        <div className={styles['empty']}>
-          {localize(
-            'commitChanges.empty',
-            'Select a commit from Blame, Timeline or Graph to view its changes.',
-          )}
-        </div>
+        error !== null ? (
+          <ErrorPlaceholder
+            title={localize('commitChanges.loadFailed', 'Unable to load commit changes')}
+            detail={error.message}
+            {...(error.retry !== undefined ? { onRetry: error.retry } : {})}
+          />
+        ) : pending !== undefined ? (
+          <div className={styles['pending']} data-testid="commitChanges-pending">
+            <LoadingPlaceholder label={pending.label} inline />
+            <Skeleton rows={5} />
+          </div>
+        ) : (
+          <div className={styles['empty']}>
+            {localize(
+              'commitChanges.empty',
+              'Select a commit from Blame, Timeline or Graph to view its changes.',
+            )}
+          </div>
+        )
       ) : (
         // Remount per show(): resets the collapsed set and re-triggers reveal
         // even when the same commit is shown twice in a row.

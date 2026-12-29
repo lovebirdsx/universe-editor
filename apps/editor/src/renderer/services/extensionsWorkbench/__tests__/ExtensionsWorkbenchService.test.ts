@@ -5,6 +5,7 @@ import type {
   IDialogService,
   IHostService,
   INotificationService,
+  IProgressService,
   IStorageService,
   IWorkspaceService,
 } from '@universe-editor/platform'
@@ -138,6 +139,11 @@ function makeMocks() {
   const host = {
     getVersionInfo: vi.fn(async () => ({ version: '0.13.0' })),
   } as unknown as IHostService
+  const progress = {
+    withProgress: vi.fn(async (_options: unknown, task: (...args: never[]) => Promise<unknown>) =>
+      task({ report() {} } as never, undefined as never),
+    ),
+  } as unknown as IProgressService
   return {
     management,
     gallery,
@@ -148,6 +154,7 @@ function makeMocks() {
     hostClient,
     workspace,
     host,
+    progress,
     onDidChangeExtensions,
     onDidChangeEnablement,
     onDidActivationError,
@@ -167,6 +174,7 @@ function makeService(mocks: ReturnType<typeof makeMocks>): ExtensionsWorkbenchSe
     mocks.hostClient,
     mocks.workspace,
     mocks.host,
+    mocks.progress,
   )
 }
 

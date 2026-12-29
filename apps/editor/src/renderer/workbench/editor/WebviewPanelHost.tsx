@@ -18,7 +18,8 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { useEffect } from 'react'
-import type { IEditorInput } from '@universe-editor/platform'
+import { localize, type IEditorInput } from '@universe-editor/platform'
+import { LoadingPlaceholder } from '@universe-editor/workbench-ui'
 import { useService } from '../useService.js'
 import { IWebviewService } from '../../services/extensions/WebviewService.js'
 import { WebviewPanelInput } from '../../services/editor/WebviewPanelInput.js'
@@ -44,5 +45,11 @@ export function WebviewPanelHost({ input }: { input: IEditorInput }) {
     WebviewFocusRegistry.requestFocus(panelInput.viewType, panelInput.focusResource, group?.id)
   }, [panelInput, group?.id, group, activationId])
 
-  return panel ? <WebviewElement key={panel.panelHandle} panel={panel} /> : null
+  return panel ? (
+    <WebviewElement key={panel.panelHandle} panel={panel} />
+  ) : (
+    <LoadingPlaceholder
+      label={localize('webviewPanel.opening', 'Opening {0}…', { 0: input.label })}
+    />
+  )
 }

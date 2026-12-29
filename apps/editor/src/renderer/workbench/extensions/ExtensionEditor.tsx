@@ -13,7 +13,13 @@
 
 import { useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react'
 import { IEditorGroupsService, type IEditorInput, localize } from '@universe-editor/platform'
-import { Button, Spinner, cx } from '@universe-editor/workbench-ui'
+import {
+  Button,
+  ErrorPlaceholder,
+  LoadingPlaceholder,
+  Spinner,
+  cx,
+} from '@universe-editor/workbench-ui'
 import { useService } from '../useService.js'
 import {
   IExtensionsWorkbenchService,
@@ -268,17 +274,39 @@ function ReadmePanel({
   service: IExtensionsWorkbenchService
 }) {
   const [readme, setReadme] = useState<string | undefined>(undefined)
+  const [error, setError] = useState<string | null>(null)
+  const [retryNonce, setRetryNonce] = useState(0)
   useEffect(() => {
     let alive = true
-    void service.getReadme(entry).then((text) => {
-      if (alive) setReadme(text)
-    })
+    setReadme(undefined)
+    setError(null)
+    void service.getReadme(entry).then(
+      (text) => {
+        if (alive) setReadme(text)
+      },
+      (err: unknown) => {
+        if (alive) setError(err instanceof Error ? err.message : String(err))
+      },
+    )
     return () => {
       alive = false
     }
-  }, [entry, service])
+  }, [entry, service, retryNonce])
 
-  if (readme === undefined) return <Spinner size={16} />
+  if (error !== null) {
+    return (
+      <ErrorPlaceholder
+        title={localize('extensions.detail.readmeFailed', 'Unable to load details')}
+        detail={error}
+        onRetry={() => setRetryNonce((n) => n + 1)}
+      />
+    )
+  }
+  if (readme === undefined) {
+    return (
+      <LoadingPlaceholder label={localize('extensions.detail.loadingReadme', 'Loading details…')} />
+    )
+  }
   if (!readme.trim()) {
     return (
       <div className={styles.empty}>

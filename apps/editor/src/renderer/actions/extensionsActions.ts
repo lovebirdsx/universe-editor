@@ -12,7 +12,9 @@ import {
   IFileDialogService,
   ILayoutService,
   INotificationService,
+  IProgressService,
   IQuickInputService,
+  ProgressLocation,
   Severity,
   localize,
   localize2,
@@ -20,6 +22,7 @@ import {
   type ServicesAccessor,
 } from '@universe-editor/platform'
 import { IExtensionManagementService } from '../../shared/ipc/extensionManagementService.js'
+import { notifyActionError } from '../services/pending/pendingActivityService.js'
 import {
   IExtensionEnablementService,
   EnablementState,
@@ -67,6 +70,7 @@ export class InstallExtensionFromVsixAction extends Action2 {
     const fileDialog = accessor.get(IFileDialogService)
     const management = accessor.get(IExtensionManagementService)
     const notification = accessor.get(INotificationService)
+    const progress = accessor.get(IProgressService)
 
     const picked = (
       await fileDialog.showOpenDialog({
@@ -92,7 +96,17 @@ export class InstallExtensionFromVsixAction extends Action2 {
     }
 
     try {
-      const local = await management.installVSIX(vsixPath)
+      const file = vsixPath.split(/[\\/]/).pop() || vsixPath
+      const local = await progress.withProgress(
+        {
+          location: ProgressLocation.Window,
+          title: localize('action.extensions.installFromVSIX.progress', 'Installing {file}…', {
+            file,
+          }),
+          source: 'extensions',
+        },
+        () => management.installVSIX(vsixPath),
+      )
       notification.notify({
         severity: Severity.Info,
         message: localize(
@@ -252,11 +266,29 @@ export class RestartExtensionHostAction extends Action2 {
     const client = accessor.get(IExtensionHostClientService)
     const notifications = accessor.get(INotificationService)
     const commands = accessor.get(ICommandService)
+    const progress = accessor.get(IProgressService)
     // refreshExtensions() is the public restart primitive (stop → start →
     // re-translate → replay activation), shared with crash / trust-revocation /
     // enablement restarts. This command is its fourth, manual entry — useful to
     // every user (a wedged extension self-service), not only ext-dev.
-    await client.refreshExtensions()
+    try {
+      await progress.withProgress(
+        {
+          location: ProgressLocation.Window,
+          title: localize('progress.restartExtensionHost', 'Restarting extension host…'),
+          source: 'extensions',
+        },
+        () => client.refreshExtensions(),
+      )
+    } catch (err) {
+      notifyActionError(
+        notifications,
+        localize('action.extensions.restartHost.failed', 'Failed to restart the extension host'),
+        err,
+        () => void commands.executeCommand(RestartExtensionHostAction.ID),
+      )
+      return
+    }
     // A host restart fixes extension code, but renderer-held state that the host
     // seeded (context keys, decorations, panels) only resets with the window. Offer
     // the follow-up instead of reloading for the user: a reload discards unsaved

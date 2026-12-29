@@ -5,6 +5,7 @@
 
 import { registerAction2 } from '@universe-editor/platform'
 import {
+  ClosePendingDiffAction,
   ChangesReviewNextChangeAction,
   ChangesReviewPreviousChangeAction,
   GoToNextDifferenceAction,
@@ -12,6 +13,7 @@ import {
   OpenChangesReviewAction,
   OpenDiffAction,
   OpenDiffSourceFileAction,
+  OpenPendingDiffAction,
   OpenScmGroupReviewAction,
   OpenTextSnapshotAction,
   OpenWebviewDiffAction,
@@ -890,6 +892,8 @@ registerAction2(ShowJsonSchemaAction)
 
 // Diff (internal, invoked by the extension host)
 registerAction2(OpenDiffAction)
+registerAction2(OpenPendingDiffAction)
+registerAction2(ClosePendingDiffAction)
 registerAction2(OpenTextSnapshotAction)
 registerAction2(OpenWebviewDiffAction)
 registerAction2(ShowCommitChangesAction)

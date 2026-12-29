@@ -742,6 +742,15 @@ export interface IAcpSession {
   readonly timeline: IObservable<readonly TimelineItem[]>
   readonly status: IObservable<AcpSessionStatus>
   /**
+   * Client-generated messageIds of user prompts accepted while the connection
+   * was not ready yet (initial handshake / hot reconnect). A messageId leaves
+   * the set as soon as its prompt starts dispatching, or when the prompt is
+   * dropped because the connection failed or closed. Optional on the interface
+   * so test stubs written before it existed still type-check; a missing
+   * observable reads as "nothing queued".
+   */
+  readonly queuedPromptMessageIds?: IObservable<ReadonlySet<string>>
+  /**
    * True while the session is asleep: the idle reaper
    * (`acp.idleProcessTimeoutMs`) stopped the agent process to free memory, which
    * sealed {@link status} to `'closed'` while leaving the session object — and

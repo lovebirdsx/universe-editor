@@ -14,7 +14,7 @@
 
 import type { CSSProperties, MouseEvent, ReactNode } from 'react'
 import { ChevronDown } from 'lucide-react'
-import { cx } from '@universe-editor/workbench-ui'
+import { cx, Spinner } from '@universe-editor/workbench-ui'
 import type { RemoteConnectionStateDto } from '../../../shared/ipc/remoteStatusService.js'
 import { dotStateOf } from './remoteRowActions.js'
 import styles from './RemoteExplorer.module.css'
@@ -75,6 +75,8 @@ export interface RemoteRowProps {
   readonly ariaExpanded?: boolean | undefined
   /** Inert placeholder rows (the empty-state hint) opt out of the pointer affordance. */
   readonly inert?: boolean
+  /** A row action is running for this target/recent entry. */
+  readonly busy?: boolean | undefined
 }
 
 export function RemoteRow({
@@ -97,6 +99,7 @@ export function RemoteRow({
   style,
   ariaExpanded,
   inert,
+  busy,
 }: RemoteRowProps) {
   return (
     <div
@@ -112,6 +115,7 @@ export function RemoteRow({
       role="treeitem"
       {...(ariaExpanded !== undefined ? { 'aria-expanded': ariaExpanded } : {})}
       aria-selected={selected === true}
+      aria-busy={busy === true ? true : undefined}
       onClick={onClick}
       onContextMenu={onContextMenu}
     >
@@ -156,6 +160,11 @@ export function RemoteRow({
           )}
         >
           {description}
+        </span>
+      )}
+      {busy === true && (
+        <span className={styles['rowBusy']} data-testid="remote-row-busy">
+          <Spinner size={12} />
         </span>
       )}
       {actions !== undefined && (

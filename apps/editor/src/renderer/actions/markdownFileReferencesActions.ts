@@ -12,8 +12,11 @@
 import {
   Action2,
   IEditorResolverService,
+  IProgressService,
   MenuId,
+  ProgressLocation,
   URI,
+  localize,
   localize2,
   type ServicesAccessor,
 } from '@universe-editor/platform'
@@ -67,13 +70,26 @@ export class FindMarkdownFileReferencesAction extends Action2 {
 
     const client = accessor.get(IExtensionHostClientService)
     const resolver = accessor.get(IEditorResolverService)
+    const progressService = accessor.get(IProgressService)
     const openTarget = invocationOpenTarget()
     const targetServices =
       openTarget === 'default' ? undefined : { ...openTargetServicesFrom(accessor), resolver }
-    await client.activateByEvent('onLanguage:markdown')
-    const locations = (await client.executeContributedCommand(MARKDOWN_FILE_REFERENCES_COMMAND, [
-      target.toString(),
-    ])) as Location[] | undefined
+    const fileName = target.path.slice(target.path.lastIndexOf('/') + 1)
+    const locations = await progressService.withProgress(
+      {
+        location: ProgressLocation.Window,
+        title: localize('markdown.findingReferences', 'Finding references to {0}…', {
+          0: fileName,
+        }),
+        delay: 150,
+      },
+      async () => {
+        await client.activateByEvent('onLanguage:markdown')
+        return (await client.executeContributedCommand(MARKDOWN_FILE_REFERENCES_COMMAND, [
+          target.toString(),
+        ])) as Location[] | undefined
+      },
+    )
     if (!locations || locations.length === 0) return
 
     // Open the target so a code editor anchors the peek (VSCode opens it too).

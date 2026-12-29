@@ -53,6 +53,10 @@ import {
   OpenWorkspaceInVSCodeAction,
   RemoveRecentWorkspaceAction,
 } from '../workspaceActions.js'
+import {
+  IRemoteConnectIntentService,
+  RemoteConnectIntentService,
+} from '../../services/remote/RemoteConnectIntentService.js'
 
 interface WorkspaceStub extends IWorkspaceServiceType {
   readonly openCalls: URI[]
@@ -234,6 +238,7 @@ function runCommand(
   const services = new ServiceCollection()
   services.set(IWorkspaceService, workspace)
   services.set(IProgressService, makeProgressStub())
+  services.set(IRemoteConnectIntentService, new RemoteConnectIntentService())
   services.set(IWindowsService, windows)
   services.set(IFileDialogService, fileDialog)
   services.set(ILifecycleService, new LifecycleService())
@@ -454,6 +459,8 @@ describe('workspaceActions', () => {
     const windows = makeWindowsStub()
     const services = new ServiceCollection()
     services.set(IWorkspaceService, ws)
+    services.set(IProgressService, makeProgressStub())
+    services.set(IRemoteConnectIntentService, new RemoteConnectIntentService())
     services.set(IWindowsService, windows)
     const inst = new InstantiationService(services)
     await inst.invokeFunction(async (accessor) => {
@@ -490,6 +497,8 @@ describe('workspaceActions', () => {
     const windows = makeWindowsStub()
     const services = new ServiceCollection()
     services.set(IWorkspaceService, ws)
+    services.set(IProgressService, makeProgressStub())
+    services.set(IRemoteConnectIntentService, new RemoteConnectIntentService())
     services.set(IWindowsService, windows)
     const inst = new InstantiationService(services)
     await inst.invokeFunction(async (accessor) => {

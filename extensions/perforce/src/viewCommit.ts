@@ -174,20 +174,43 @@ export async function openGraphFileDiff(
   req: P4GraphFileDiffRequest,
   options?: { pinned?: boolean; preserveFocus?: boolean; openTarget?: 'side' | 'newWindow' },
 ): Promise<void> {
-  const content = await getGraphFileDiffContent(target, req)
-  // Binary / oversized / unreadable content has no text diff to show.
-  if (content.kind !== 'text') return
   const { left, right } = fileDiffRevs(req.depotFile, req.status, req.rev)
   const leftLabel = left ? left.slice(left.indexOf('#')) : '∅'
   const rightLabel = right ? right.slice(right.indexOf('#')) : '∅'
-  await commands.executeCommand('_workbench.openDiff', {
-    title: `${basename(displayPath(req.depotFile))} (${leftLabel} ↔ ${rightLabel})`,
-    originalUri: pathToFileURL(displayPath(req.depotFile)).href,
-    original: content.baseline,
-    modified: content.current,
+  const title = `${basename(displayPath(req.depotFile))} (${leftLabel} ↔ ${rightLabel})`
+  const originalUri = pathToFileURL(displayPath(req.depotFile)).href
+  await commands.executeCommand('_workbench.openPendingDiff', {
+    title,
+    originalUri,
     pinned: options?.pinned ?? false,
     preserveFocus: options?.preserveFocus ?? false,
+    label: `Fetching ${basename(displayPath(req.depotFile))} from Perforce…`,
     ...(req.localPath ? { openableUri: pathToFileURL(req.localPath).href } : {}),
     ...(options?.openTarget ? { openTarget: options.openTarget } : {}),
   })
+  try {
+    const content = await getGraphFileDiffContent(target, req)
+    // Binary / oversized / unreadable content has no text diff to show.
+    if (content.kind !== 'text') {
+      await commands.executeCommand('_workbench.closePendingDiff', { originalUri })
+      return
+    }
+    await commands.executeCommand('_workbench.openDiff', {
+      title,
+      originalUri,
+      original: content.baseline,
+      modified: content.current,
+      pinned: options?.pinned ?? false,
+      preserveFocus: options?.preserveFocus ?? false,
+      ...(req.localPath ? { openableUri: pathToFileURL(req.localPath).href } : {}),
+      ...(options?.openTarget ? { openTarget: options.openTarget } : {}),
+    })
+  } catch (error) {
+    await commands.executeCommand('_workbench.closePendingDiff', {
+      originalUri,
+      errorMessage: `Failed to open diff for ${basename(displayPath(req.depotFile))}: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    })
+  }
 }

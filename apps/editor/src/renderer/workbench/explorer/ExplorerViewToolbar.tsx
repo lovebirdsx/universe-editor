@@ -1,14 +1,24 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { ChevronsDownUp, FilePlus, FolderPlus, RefreshCw } from 'lucide-react'
-import { ICommandService, localize, markAsSingleton } from '@universe-editor/platform'
-import { useService } from '../useService.js'
+import {
+  ICommandService,
+  INotificationService,
+  localize,
+  markAsSingleton,
+  Severity,
+} from '@universe-editor/platform'
+import { Spinner } from '@universe-editor/workbench-ui'
+import { useOptionalService, useService } from '../useService.js'
 import { IExplorerTreeService } from '../../services/explorer/ExplorerTreeService.js'
 import styles from './ExplorerViewToolbar.module.css'
 
 export function ExplorerViewToolbar() {
   const tree = useService(IExplorerTreeService)
   const commandService = useService(ICommandService)
+  const notification = useOptionalService(INotificationService)
   const [hasRoot, setHasRoot] = useState(() => tree.root !== null)
+  const [refreshing, setRefreshing] = useState(false)
+  const refreshingRef = useRef(false)
 
   useEffect(() => {
     const d = markAsSingleton(tree.onDidChangeStructure(() => setHasRoot(tree.root !== null)))
@@ -41,14 +51,35 @@ export function ExplorerViewToolbar() {
         type="button"
         className={styles['toolbarBtn']}
         data-tooltip={localize('explorer.refresh', 'Refresh Explorer')}
-        disabled={!hasRoot}
+        disabled={!hasRoot || refreshing}
+        aria-busy={refreshing ? true : undefined}
         onClick={() => {
           const root = tree.root
+          if (!root || refreshingRef.current) return
+          refreshingRef.current = true
+          setRefreshing(true)
           // 递归重读：外部新增的嵌套目录（已展开子目录内）在监听漏报时也能刷新出来，保留展开状态。
-          if (root) void tree.refresh(root, true)
+          void tree
+            .refresh(root, true)
+            .catch((error: unknown) => {
+              notification?.notify({
+                severity: Severity.Error,
+                message: localize('explorer.refreshFailed', 'Unable to refresh Explorer: {0}', {
+                  0: error instanceof Error ? error.message : String(error),
+                }),
+              })
+            })
+            .finally(() => {
+              refreshingRef.current = false
+              setRefreshing(false)
+            })
         }}
       >
-        <RefreshCw size={14} strokeWidth={1.75} aria-hidden="true" />
+        {refreshing ? (
+          <Spinner size={12} />
+        ) : (
+          <RefreshCw size={14} strokeWidth={1.75} aria-hidden="true" />
+        )}
       </button>
       <button
         type="button"

@@ -9,6 +9,7 @@ const ZH_CN: Readonly<Record<string, string>> = {
   'ts.oom.notification':
     'TypeScript 语言服务内存不足（上限 {limitMb} MB）。请在设置中调大 "js/ts.tsserver.maxMemory"。',
   'ts.btn.openLog': '打开 TypeScript 日志',
+  'ts.restart.progress': '正在重启 TypeScript 语言服务…',
   'ts.restart.failed': '重启 TypeScript 语言服务失败：{message}',
   'ts.fileReferences.unsupported':
     '查找文件引用需要 typescript-language-server；当前使用的是 tsgo，暂不支持该命令。',

@@ -319,6 +319,15 @@
   flex-direction: column;
 }
 
+.userMessageQueued {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 0 0;
+  color: var(--vscode-agent-messageRoleForeground, #888);
+  font-size: calc(var(--agent-font-size, 12px) * 0.833);
+}
+
 /* User-prompt text under MessageContent variant="plain": verbatim rendering
    (no markdown), wrapping like the terminal-output precedent in this file. */
 .plainTextBlock {
@@ -2841,6 +2850,18 @@
   background: var(--vscode-agent-messageBackground, #2a2a2a);
   padding: 5px 12px;
   font-size: calc(var(--agent-font-size, 12px) * 0.857);
+}
+
+.sessionConnectingBar {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border-top: 1px solid var(--vscode-workbench-border, #333);
+  background: var(--vscode-agent-messageBackground, #2a2a2a);
+  padding: 5px 12px;
+  font-size: calc(var(--agent-font-size, 12px) * 0.857);
+  color: var(--vscode-agent-messageRoleForeground, #aaa);
 }
 
 .recoveryBar[data-phase='exhausted'] {

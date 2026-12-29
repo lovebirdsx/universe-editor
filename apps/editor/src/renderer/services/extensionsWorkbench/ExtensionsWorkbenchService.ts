@@ -15,8 +15,10 @@ import {
   IDialogService,
   IHostService,
   INotificationService,
+  IProgressService,
   IStorageService,
   IWorkspaceService,
+  ProgressLocation,
   REMOTE_SCHEME,
   Severity,
   StorageScope,
@@ -327,6 +329,7 @@ export class ExtensionsWorkbenchService extends Disposable implements IExtension
     @IExtensionHostClientService private readonly _hostClient: IExtensionHostClientService,
     @IWorkspaceService private readonly _workspace: IWorkspaceService,
     @IHostService private readonly _host: IHostService,
+    @IProgressService private readonly _progress: IProgressService,
   ) {
     super()
     // Authority must follow the workspace (it hydrates async after startup) —
@@ -421,30 +424,42 @@ export class ExtensionsWorkbenchService extends Disposable implements IExtension
   async refreshInstalled(): Promise<void> {
     const seq = ++this._refreshSeq
     const authority = this._authority
-    const [installed, builtin, dev, remoteInstalled] = await Promise.all([
-      this._management.getInstalled(),
-      this._management.listBuiltinExtensions(),
-      this._management.listDevExtensions(),
-      authority !== undefined
-        ? this._management.getInstalled(authority).catch(() => this._remoteInstalled)
-        : Promise.resolve([] as ILocalExtension[]),
-    ])
-    if (seq !== this._refreshSeq) return // a newer refresh superseded this one
-    this._installed = installed
-    this._builtin = builtin
-    // Dev extensions are local-only paths the remote host never loads; showing
-    // them in a remote workspace would claim an extension that isn't active.
-    this._dev = authority !== undefined ? [] : dev
-    this._remoteInstalled = remoteInstalled
-    this._remoteGalleryPrefetch =
-      authority !== undefined ? this._prefetchRemoteGallery(installed) : undefined
-    // Resolve enablement for every id in one pass so entry mapping stays sync.
-    const ids = [...builtin, ...remoteInstalled, ...installed].map((e) => e.identifier)
-    const states = await Promise.all(ids.map((id) => this._enablement.getEnablementState(id)))
-    if (seq !== this._refreshSeq) return
-    this._enablementStates = new Map(ids.map((id, i) => [id, states[i]!]))
-    this._prunePendingUpdates()
-    this._onDidChange.fire()
+    try {
+      const [installed, builtin, dev, remoteInstalled] = await Promise.all([
+        this._management.getInstalled(),
+        this._management.listBuiltinExtensions(),
+        this._management.listDevExtensions(),
+        authority !== undefined
+          ? this._management.getInstalled(authority).catch(() => this._remoteInstalled)
+          : Promise.resolve([] as ILocalExtension[]),
+      ])
+      if (seq !== this._refreshSeq) return // a newer refresh superseded this one
+      this._installed = installed
+      this._builtin = builtin
+      // Dev extensions are local-only paths the remote host never loads; showing
+      // them in a remote workspace would claim an extension that isn't active.
+      this._dev = authority !== undefined ? [] : dev
+      this._remoteInstalled = remoteInstalled
+      this._remoteGalleryPrefetch =
+        authority !== undefined ? this._prefetchRemoteGallery(installed) : undefined
+      // Resolve enablement for every id in one pass so entry mapping stays sync.
+      const ids = [...builtin, ...remoteInstalled, ...installed].map((e) => e.identifier)
+      const states = await Promise.all(ids.map((id) => this._enablement.getEnablementState(id)))
+      if (seq !== this._refreshSeq) return
+      this._enablementStates = new Map(ids.map((id, i) => [id, states[i]!]))
+      this._prunePendingUpdates()
+      this._onDidChange.fire()
+    } catch (err) {
+      if (seq !== this._refreshSeq) return
+      this._notification.notify({
+        severity: Severity.Error,
+        message: localize(
+          'extensions.refreshInstalled.failed',
+          'Failed to refresh installed extensions: {error}',
+          { error: err instanceof Error ? err.message : String(err) },
+        ),
+      })
+    }
   }
 
   async setEnablement(entry: IExtensionEntry, state: EnablementState): Promise<void> {
@@ -469,6 +484,15 @@ export class ExtensionsWorkbenchService extends Disposable implements IExtension
       const result = await this._gallery.query({ text: trimmed, ...options })
       if (seq !== this._searchSeq) return // a newer search superseded this one
       this._results = [...result.extensions]
+    } catch (err) {
+      if (seq === this._searchSeq) {
+        this._notification.notify({
+          severity: Severity.Error,
+          message: localize('extensions.search.failed', 'Failed to search extensions: {error}', {
+            error: err instanceof Error ? err.message : String(err),
+          }),
+        })
+      }
     } finally {
       if (seq === this._searchSeq) {
         this._searching = false
@@ -486,6 +510,17 @@ export class ExtensionsWorkbenchService extends Disposable implements IExtension
       const result = await this._gallery.query({ sortBy: GallerySortBy.InstallCount })
       if (seq !== this._searchSeq) return // a newer query superseded this one
       this._results = [...result.extensions]
+    } catch (err) {
+      if (seq === this._searchSeq) {
+        this._notification.notify({
+          severity: Severity.Error,
+          message: localize(
+            'extensions.loadFeatured.failed',
+            'Failed to load extensions: {error}',
+            { error: err instanceof Error ? err.message : String(err) },
+          ),
+        })
+      }
     } finally {
       if (seq === this._searchSeq) {
         this._searching = false
@@ -496,7 +531,15 @@ export class ExtensionsWorkbenchService extends Disposable implements IExtension
 
   async installVSIX(vsixPath: string): Promise<void> {
     try {
-      const local = await this._management.installVSIX(vsixPath, this._authority)
+      const file = vsixPath.split(/[\\/]/).pop() || vsixPath
+      const local = await this._progress.withProgress(
+        {
+          location: ProgressLocation.Window,
+          title: localize('extensions.installVsix.progress', 'Installing {file}…', { file }),
+          source: 'extensions',
+        },
+        () => this._management.installVSIX(vsixPath, this._authority),
+      )
       this._notification.notify({
         severity: Severity.Info,
         message: localize('extensions.installVsix.done', 'Installed "{name}" ({version}).', {

@@ -33,6 +33,7 @@ import {
 } from '@universe-editor/platform'
 import {
   createZoomControlButtons,
+  LoadingPlaceholder,
   useZoomPan,
   useZoomViewKeyboard,
   ZoomControls,
@@ -44,7 +45,14 @@ import { ImageEditorFocusRegistry } from '../../services/editor/ImageEditorFocus
 import { ImageEditorViewStateCache } from '../../services/editor/ImageEditorViewStateCache.js'
 import { EditorGroupContext } from './EditorGroupContext.js'
 import { isEditorActivationPreservingFocus } from './editorTabsFocus.js'
-import { useService } from '../useService.js'
+import { useOptionalService, useService } from '../useService.js'
+import {
+  IPendingActivityService,
+  isPendingActivityCancelled,
+  pendingPaneSurface,
+  pendingTabSurface,
+} from '../../services/pending/pendingActivityService.js'
+import { usePendingActivity } from '../pending/usePendingActivity.js'
 import {
   computeImageFitScale,
   imageZoomPercent,
@@ -73,6 +81,7 @@ export function ImageEditor({ input }: { input: IEditorInput }) {
   const src = fileUriToImageUrl(resource)
 
   const fileService = useService(IFileService)
+  const pendingActivity = useOptionalService(IPendingActivityService)
   const statusBarService = useService(IStatusBarService)
   const groupsService = useService(IEditorGroupsService)
   const editorResolverService = useService(IEditorResolverService)
@@ -97,6 +106,7 @@ export function ImageEditor({ input }: { input: IEditorInput }) {
   // entity). Both show the failure UI, but only the former can claim the file is
   // gone — and the latter is the far more common cause of "cannot display".
   const [statFailed, setStatFailed] = useState(false)
+  const panePending = usePendingActivity(pendingPaneSurface(imageInput.id))
 
   const activeGroup = groupsService.activeGroup
   const isActive = activeGroup === group && activeGroup.activeEditor === imageInput
@@ -158,15 +168,26 @@ export function ImageEditor({ input }: { input: IEditorInput }) {
     setError(false)
     setStatFailed(false)
     let cancelled = false
-    void fileService
-      .stat(resource)
+    const statPromise = pendingActivity
+      ? pendingActivity.run(
+          {
+            key: `image-open:${imageInput.id}`,
+            surfaces: [pendingTabSurface(imageInput.id), pendingPaneSurface(imageInput.id)],
+            label: localize('image.opening', 'Opening {0}…', { 0: imageInput.getName() }),
+            delayMs: 0,
+            escalateAfterMs: 1000,
+          },
+          () => fileService.stat(resource),
+        )
+      : fileService.stat(resource)
+    void statPromise
       .then((stat) => {
         if (cancelled) return
         setByteSize(stat.size)
         setAvailable(true)
       })
-      .catch(() => {
-        if (cancelled) return
+      .catch((error) => {
+        if (cancelled || isPendingActivityCancelled(error)) return
         setAvailable(false)
         setStatFailed(true)
         setError(true)
@@ -174,7 +195,7 @@ export function ImageEditor({ input }: { input: IEditorInput }) {
     return () => {
       cancelled = true
     }
-  }, [fileService, resetZoom, resource])
+  }, [fileService, resetZoom, resource, pendingActivity, imageInput.id, imageInput])
 
   // Switching tabs unmounts this view; remember the transform so returning to
   // the tab restores it instead of refitting.
@@ -371,6 +392,16 @@ export function ImageEditor({ input }: { input: IEditorInput }) {
               transform: `translate(${zoom.transform.x}px, ${zoom.transform.y}px) scale(${zoom.transform.scale})`,
             }}
           />
+        ) : null}
+        {!error && (available === null || (available === true && natural === null)) ? (
+          <div className={styles['imageLoadingOverlay']} data-testid="image-loading">
+            <LoadingPlaceholder
+              label={
+                panePending?.label ??
+                localize('image.opening', 'Opening {0}…', { 0: imageInput.getName() })
+              }
+            />
+          </div>
         ) : null}
       </div>
       {available === true && !error ? (

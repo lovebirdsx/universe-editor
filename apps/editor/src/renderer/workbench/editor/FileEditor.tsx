@@ -16,7 +16,9 @@ import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { IDisposable, IEditorInput } from '@universe-editor/platform'
 import {
   cancelOwnerFrame,
+  ErrorPlaceholder,
   isKeyupContextMenuSupplement,
+  LoadingPlaceholder,
   requestOwnerFrame,
   type OwnerFrame,
 } from '@universe-editor/workbench-ui'
@@ -58,6 +60,13 @@ import { EditorContextMenu } from './EditorContextMenu.js'
 import { clampRevealScrollTop } from './previewScrollMap.js'
 import { EditorViewStateCache } from '../../services/editor/EditorViewStateCache.js'
 import { recordPerfPhase } from '../../services/performance/perfPhases.js'
+import {
+  IPendingActivityService,
+  isPendingActivityCancelled,
+  pendingPaneSurface,
+  pendingTabSurface,
+} from '../../services/pending/pendingActivityService.js'
+import { usePendingActivity } from '../pending/usePendingActivity.js'
 import { FileEditorInput } from '../../services/editor/FileEditorInput.js'
 import { FileEditorRegistry } from '../../services/editor/FileEditorRegistry.js'
 import { IRecentEditsTracker } from '../../services/ai/RecentEditsTracker.js'
@@ -156,6 +165,7 @@ export function FileEditor({ input }: { input: IEditorInput }) {
   const vimInputMethodService = useService(IVimInputMethodService)
   const recentEditsTracker = useService(IRecentEditsTracker)
   const dirtyDiffNavigation = useOptionalService(IDirtyDiffNavigationService)
+  const pendingActivity = useOptionalService(IPendingActivityService)
   const group = useContext(EditorGroupContext)
   const containerRef = useRef<HTMLDivElement | null>(null)
   const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | null>(null)
@@ -173,6 +183,9 @@ export function FileEditor({ input }: { input: IEditorInput }) {
     knownSurfaceKeysRef.current.clear()
   }
   const [monacoNs, setMonacoNs] = useState<typeof monaco | null>(null)
+  const [loadError, setLoadError] = useState<string | undefined>(undefined)
+  const [retryNonce, setRetryNonce] = useState(0)
+  const panePending = usePendingActivity(pendingPaneSurface(fileInput.id))
   const [contextMenu, setContextMenu] = useState<{
     x: number
     y: number
@@ -515,6 +528,7 @@ export function FileEditor({ input }: { input: IEditorInput }) {
   // focusing between setModel and Monaco's render forces a wasted full relayout.
   useLayoutEffect(() => {
     fileInputRef.current = fileInput
+    setLoadError(undefined)
     knownSurfaceKeysRef.current.add(editorVimSurfaceKey(group?.id, fileInput.id))
     if (!monacoNs) return
     let cancelled = false
@@ -698,7 +712,23 @@ export function FileEditor({ input }: { input: IEditorInput }) {
         modelRaf = requestOwnerFrame(containerRef.current, () => applyModel(cachedModel))
       })
     } else {
-      void fileInput.resolveModel().then(applyModel, () => {})
+      const label = localize('editor.openingFile', 'Opening {0}…', { 0: fileInput.getName() })
+      const modelPromise = pendingActivity
+        ? pendingActivity.run(
+            {
+              key: `file-open:${fileInput.id}`,
+              surfaces: [pendingTabSurface(fileInput.id), pendingPaneSurface(fileInput.id)],
+              label,
+              delayMs: 0,
+              escalateAfterMs: 1000,
+            },
+            () => fileInput.resolveModel(),
+          )
+        : fileInput.resolveModel()
+      void modelPromise.then(applyModel, (error) => {
+        if (cancelled || isPendingActivityCancelled(error)) return
+        setLoadError(error instanceof Error ? error.message : String(error))
+      })
     }
 
     return () => {
@@ -724,6 +754,8 @@ export function FileEditor({ input }: { input: IEditorInput }) {
     configService,
     recentEditsTracker,
     vimModeService,
+    pendingActivity,
+    retryNonce,
   ])
 
   useEffect(() => {
@@ -756,7 +788,24 @@ export function FileEditor({ input }: { input: IEditorInput }) {
   return (
     <div className={styles['fileEditorRoot']}>
       <Breadcrumbs input={fileInput} />
-      <div ref={containerRef} className={styles['fileEditor']} data-testid="file-editor" />
+      <div ref={containerRef} className={styles['fileEditor']} data-testid="file-editor">
+        {panePending ? (
+          <div className={styles['contentOverlay']}>
+            <LoadingPlaceholder label={panePending.label} />
+          </div>
+        ) : null}
+        {loadError ? (
+          <div className={styles['contentOverlay']}>
+            <ErrorPlaceholder
+              title={localize('editor.openFileFailed', 'Unable to open {0}', {
+                0: fileInput.getName(),
+              })}
+              detail={loadError}
+              onRetry={() => setRetryNonce((n) => n + 1)}
+            />
+          </div>
+        ) : null}
+      </div>
       {contextMenu && editorRef.current && (
         <EditorContextMenu
           x={contextMenu.x}

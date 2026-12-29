@@ -25,15 +25,19 @@ import {
 import {
   ChangesReviewNextChangeAction,
   ChangesReviewPreviousChangeAction,
+  ClosePendingDiffAction,
   GoToNextDifferenceAction,
   GoToPreviousDifferenceAction,
   OpenChangesReviewAction,
   OpenDiffAction,
   OpenDiffSourceFileAction,
+  OpenPendingDiffAction,
   OpenScmGroupReviewAction,
   OpenTextSnapshotAction,
   OpenWebviewDiffAction,
+  type ClosePendingDiffPayload,
   type OpenDiffPayload,
+  type OpenPendingDiffPayload,
   type OpenTextSnapshotPayload,
 } from '../diffActions.js'
 import {
@@ -53,6 +57,10 @@ import {
   type OpenEditorInNewWindowOptions,
   type OpenEditorInNewWindowResult,
 } from '../../services/windows/auxiliaryEditorWindowService.js'
+import {
+  IPendingActivityService,
+  type PendingActivitySpec,
+} from '../../services/pending/pendingActivityService.js'
 
 vi.mock('../../services/editor/editorFocus.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../services/editor/editorFocus.js')>()),
@@ -99,9 +107,33 @@ function makeWorkspaceService(folder?: URI): IWorkspaceServiceType {
   } as IWorkspaceServiceType
 }
 
+class FakePendingActivityService {
+  declare readonly _serviceBrand: undefined
+  readonly onDidChange = new Emitter<string>().event
+  readonly begins: PendingActivitySpec[] = []
+  readonly ended: string[] = []
+
+  getPending(): undefined {
+    return undefined
+  }
+
+  run(): never {
+    throw new Error('not used')
+  }
+
+  begin(spec: PendingActivitySpec): void {
+    this.begins.push(spec)
+  }
+
+  end(key: string): void {
+    this.ended.push(key)
+  }
+}
+
 function buildServices(
   groups: EditorGroupsService,
   folder?: URI,
+  pending?: FakePendingActivityService,
 ): InstantiationService & { aux: FakeAuxiliaryEditorWindowService; focus: FakeWindowFocusService } {
   const services = new ServiceCollection()
   services.set(IEditorGroupsService, groups)
@@ -115,6 +147,7 @@ function buildServices(
   } as never)
   const aux = new FakeAuxiliaryEditorWindowService(groups)
   services.set(IAuxiliaryEditorWindowService, aux as never)
+  if (pending) services.set(IPendingActivityService, pending as unknown as IPendingActivityService)
   const inst = new InstantiationService(services)
   services.set(IInstantiationService, inst)
   return Object.assign(inst, { aux, focus })
@@ -503,6 +536,254 @@ describe('OpenDiffAction — targeted opens', () => {
     expect(groups.count).toBe(2)
     const side = groups.groups[1]!
     expect(side.editors[0]).toBeInstanceOf(WebviewDiffInput)
+  })
+})
+
+describe('two-phase diff opens', () => {
+  const disposables: Array<{ dispose(): void }> = []
+  const left = URI.file('/ws/a.txt')
+  const right = URI.file('/ws/b.txt')
+  const crossFileId = `diff:${left.toString()}↔${right.toString()}`
+  const crossPendingKey = `diff-pending:${crossFileId}`
+
+  function runOpenPendingDiff(
+    inst: InstantiationService,
+    p: Partial<OpenPendingDiffPayload>,
+    singleFile = false,
+  ): void {
+    const cmd = CommandsRegistry.getCommand(OpenPendingDiffAction.ID)!
+    inst.invokeFunction((accessor) =>
+      cmd.handler(accessor, {
+        title: 'a.txt ↔ b.txt',
+        originalUri: left.toString(),
+        ...(singleFile ? {} : { modifiedUri: right.toString() }),
+        pinned: true,
+        ...p,
+      }),
+    )
+  }
+
+  function runClosePendingDiff(
+    inst: InstantiationService,
+    p: Partial<ClosePendingDiffPayload>,
+  ): void {
+    const cmd = CommandsRegistry.getCommand(ClosePendingDiffAction.ID)!
+    inst.invokeFunction((accessor) => cmd.handler(accessor, { originalUri: left.toString(), ...p }))
+  }
+
+  beforeEach(() => {
+    disposables.push(
+      registerAction2(OpenDiffAction),
+      registerAction2(OpenPendingDiffAction),
+      registerAction2(ClosePendingDiffAction),
+    )
+  })
+
+  afterEach(() => {
+    while (disposables.length > 0) disposables.pop()?.dispose()
+    DiffEditorRegistry._resetForTests()
+  })
+
+  it('uses the cross-file identity for the pending surface and the filled tab', () => {
+    const groups = new EditorGroupsService()
+    const pending = new FakePendingActivityService()
+    const inst = buildServices(groups, undefined, pending)
+
+    runOpenPendingDiff(inst, {})
+
+    expect(pending.begins).toHaveLength(1)
+    expect(pending.begins[0]?.key).toBe(crossPendingKey)
+    expect(pending.begins[0]?.surfaces).toEqual([`tab:${crossFileId}`, `pane:${crossFileId}`])
+    expect(groups.activeGroup.editors.map((e) => e.id)).toEqual([crossFileId])
+
+    runOpenDiff(
+      inst,
+      payload({
+        originalUri: left.toString(),
+        modifiedUri: right.toString(),
+        original: 'A',
+        modified: 'B',
+      }),
+    )
+
+    expect(groups.activeGroup.editors).toHaveLength(1)
+    const diff = groups.activeGroup.editors[0] as DiffEditorInput
+    expect(diff.id).toBe(crossFileId)
+    expect(diff.originalContent).toBe('A')
+    expect(diff.modifiedContent).toBe('B')
+    expect(pending.ended).toContain(crossPendingKey)
+  })
+
+  it('closes only the cross-file placeholder, leaving a same-file diff open', () => {
+    const groups = new EditorGroupsService()
+    const pending = new FakePendingActivityService()
+    const inst = buildServices(groups, undefined, pending)
+    runOpenDiff(inst, payload({ pinned: true }))
+    const singleFile = groups.activeGroup.editors[0]
+
+    runOpenPendingDiff(inst, {})
+    expect(groups.activeGroup.editors).toHaveLength(2)
+
+    runClosePendingDiff(inst, { modifiedUri: right.toString(), errorMessage: 'failed' })
+
+    expect(groups.activeGroup.editors).toEqual([singleFile])
+    expect(pending.ended).toContain(crossPendingKey)
+  })
+
+  it('closes the placeholder created by phase 1 on failure', () => {
+    const groups = new EditorGroupsService()
+    const pending = new FakePendingActivityService()
+    const inst = buildServices(groups, undefined, pending)
+
+    runOpenPendingDiff(inst, {})
+    expect(groups.activeGroup.editors).toHaveLength(1)
+
+    runClosePendingDiff(inst, { modifiedUri: right.toString(), errorMessage: 'failed' })
+
+    expect(groups.activeGroup.editors).toHaveLength(0)
+    expect(pending.ended).toContain(crossPendingKey)
+  })
+
+  it('side two-phase open reuses the placeholder group instead of creating another split', () => {
+    const groups = new EditorGroupsService()
+    const pending = new FakePendingActivityService()
+    const inst = buildServices(groups, undefined, pending)
+    const active = groups.activeGroup
+
+    runOpenPendingDiff(inst, { openTarget: 'side' })
+    expect(groups.count).toBe(2)
+    const side = groups.groups.find((g) => g !== active)!
+    expect(side.editors).toHaveLength(1)
+    const placeholder = side.editors[0] as DiffEditorInput
+
+    runOpenDiff(
+      inst,
+      payload({
+        originalUri: left.toString(),
+        modifiedUri: right.toString(),
+        original: 'A',
+        modified: 'B',
+        openTarget: 'side',
+      }),
+    )
+
+    expect(groups.count).toBe(2)
+    expect(side.editors).toEqual([placeholder])
+    expect(placeholder.modifiedContent).toBe('B')
+    expect(pending.ended).toContain(crossPendingKey)
+  })
+
+  it('side pending open does not reuse an existing tab from another group', () => {
+    const groups = new EditorGroupsService()
+    const pending = new FakePendingActivityService()
+    const inst = buildServices(groups, undefined, pending)
+    const active = groups.activeGroup
+
+    runOpenDiff(
+      inst,
+      payload({
+        originalUri: left.toString(),
+        modifiedUri: right.toString(),
+        original: 'A',
+        modified: 'B',
+        pinned: true,
+      }),
+    )
+    const existing = active.editors[0]
+
+    runOpenPendingDiff(inst, { openTarget: 'side' })
+
+    expect(groups.count).toBe(2)
+    const side = groups.groups.find((g) => g !== active)!
+    expect(active.editors).toEqual([existing])
+    expect(side.editors).toHaveLength(1)
+    expect(side.editors[0]).not.toBe(existing)
+
+    runOpenDiff(
+      inst,
+      payload({
+        originalUri: left.toString(),
+        modifiedUri: right.toString(),
+        original: 'A2',
+        modified: 'B2',
+        openTarget: 'side',
+      }),
+    )
+
+    expect(groups.count).toBe(2)
+    expect(side.editors).toHaveLength(1)
+    expect((side.editors[0] as DiffEditorInput).modifiedContent).toBe('B2')
+    expect((existing as DiffEditorInput).modifiedContent).toBe('B')
+  })
+
+  it('does not close a reused existing diff when phase 2 fails', () => {
+    const groups = new EditorGroupsService()
+    const pending = new FakePendingActivityService()
+    const inst = buildServices(groups, undefined, pending)
+    runOpenDiff(inst, payload({ pinned: true, modified: 'live-edit' }))
+    const existing = groups.activeGroup.editors[0]
+
+    runOpenPendingDiff(inst, {}, true)
+    expect(groups.activeGroup.editors).toEqual([existing])
+
+    runClosePendingDiff(inst, { errorMessage: 'failed' })
+
+    expect(groups.activeGroup.editors).toEqual([existing])
+    expect(pending.ended).toContain(`diff-pending:diff:${left.toString()}`)
+  })
+
+  it('updates a reused existing diff in place on phase 2', () => {
+    const groups = new EditorGroupsService()
+    const pending = new FakePendingActivityService()
+    const inst = buildServices(groups, undefined, pending)
+    runOpenDiff(inst, payload({ pinned: true, modified: 'old' }))
+    const existing = groups.activeGroup.editors[0] as DiffEditorInput
+
+    runOpenPendingDiff(inst, {}, true)
+    runOpenDiff(inst, payload({ modified: 'new' }))
+
+    expect(groups.activeGroup.editors).toEqual([existing])
+    expect(existing.modifiedContent).toBe('new')
+    expect(pending.ended).toContain(`diff-pending:diff:${left.toString()}`)
+  })
+
+  it('closes nothing without a pending open state', () => {
+    const groups = new EditorGroupsService()
+    const pending = new FakePendingActivityService()
+    const inst = buildServices(groups, undefined, pending)
+    runOpenDiff(inst, payload({ pinned: true }))
+    const existing = groups.activeGroup.editors[0]
+
+    runClosePendingDiff(inst, {})
+
+    expect(groups.activeGroup.editors).toEqual([existing])
+  })
+
+  it('newWindow pending open creates no placeholder tab and clears state on openDiff', async () => {
+    const groups = new EditorGroupsService()
+    const pending = new FakePendingActivityService()
+    const inst = buildServices(groups, undefined, pending)
+
+    runOpenPendingDiff(inst, { openTarget: 'newWindow' })
+
+    expect(groups.count).toBe(1)
+    expect(groups.activeGroup.editors).toHaveLength(0)
+    expect(pending.begins).toHaveLength(1)
+
+    runOpenDiff(
+      inst,
+      payload({
+        originalUri: left.toString(),
+        modifiedUri: right.toString(),
+        openTarget: 'newWindow',
+        pinned: true,
+      }),
+    )
+
+    await vi.waitFor(() => expect(pending.ended).toContain(crossPendingKey))
+    expect(inst.aux.calls).toHaveLength(1)
+    expect(groups.activeGroup.editors).toHaveLength(0)
+    expect(groups.count).toBe(1)
   })
 })
 

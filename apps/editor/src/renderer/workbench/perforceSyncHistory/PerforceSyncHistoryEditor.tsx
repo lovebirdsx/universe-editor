@@ -38,7 +38,9 @@ import {
 } from '@universe-editor/extensions-common'
 import {
   Button,
+  LoadingPlaceholder,
   Sash,
+  Spinner,
   useFlatListNavigation,
   useScrollRestore,
   type IFlatListRowProps,
@@ -94,6 +96,7 @@ export function PerforceSyncHistoryEditor(_props: { input: IEditorInput }) {
   const [loaded, setLoaded] = useState(state.loaded)
   const [selectedId, setSelectedId] = useState<string | null>(state.selectedId)
   const [unavailable, setUnavailable] = useState(false)
+  const [loading, setLoading] = useState(!state.loaded)
   const [listWidth, setListWidth] = useState<number | null>(state.listWidth)
 
   const listRef = useRef<HTMLUListElement | null>(null)
@@ -113,6 +116,7 @@ export function PerforceSyncHistoryEditor(_props: { input: IEditorInput }) {
       // Written at dispatch, so a reload dispatched later (a poke) reads the size
       // the user asked for rather than the one before their "Load more".
       state.limit = limit
+      setLoading(true)
       try {
         const page = await commands.executeCommand<P4SyncHistoryLoadResult>(
           PerforceSyncHistoryCommands.getRuns,
@@ -153,6 +157,8 @@ export function PerforceSyncHistoryEditor(_props: { input: IEditorInput }) {
         // too old to know this id). The page states that instead of showing an
         // empty history, which would read as "you never synced anything".
         if (seq === state.loadSeq) setUnavailable(true)
+      } finally {
+        if (seq === state.loadSeq) setLoading(false)
       }
     },
     [commands, state],
@@ -299,6 +305,8 @@ export function PerforceSyncHistoryEditor(_props: { input: IEditorInput }) {
             size="sm"
             data-testid="perforce-sync-history-refresh"
             onClick={refresh}
+            disabled={loading}
+            aria-busy={loading ? true : undefined}
           >
             {localize('perforceSyncHistory.refresh', 'Refresh')}
           </Button>
@@ -324,6 +332,8 @@ export function PerforceSyncHistoryEditor(_props: { input: IEditorInput }) {
           size="sm"
           data-testid="perforce-sync-history-refresh"
           onClick={refresh}
+          disabled={loading}
+          aria-busy={loading ? true : undefined}
         >
           {localize('perforceSyncHistory.refresh', 'Refresh')}
         </Button>
@@ -350,12 +360,17 @@ export function PerforceSyncHistoryEditor(_props: { input: IEditorInput }) {
                 data-testid="perforce-sync-history-empty"
                 role="presentation"
               >
-                {loaded
-                  ? localize(
-                      'perforceSyncHistory.none',
-                      'No sync runs recorded yet. Get the latest revision from the Explorer, the status bar chip or the Perforce Graph and it will show up here.',
-                    )
-                  : localize('perforceSyncHistory.loading', 'Loading…')}
+                {loaded ? (
+                  localize(
+                    'perforceSyncHistory.none',
+                    'No sync runs recorded yet. Get the latest revision from the Explorer, the status bar chip or the Perforce Graph and it will show up here.',
+                  )
+                ) : (
+                  <LoadingPlaceholder
+                    label={localize('perforceSyncHistory.loading', 'Loading…')}
+                    inline
+                  />
+                )}
               </li>
             )}
             {runs.map((run, index) => (
@@ -377,9 +392,17 @@ export function PerforceSyncHistoryEditor(_props: { input: IEditorInput }) {
               // than repeating the request — the price of `state.limit` advancing
               // at dispatch, which is what keeps a poke-driven reload from
               // shrinking the page (see `load`).
-              onClick={() => void load(state.limit + SYNC_HISTORY_PAGE_SIZE)}
+              onClick={() => {
+                if (!loading) void load(state.limit + SYNC_HISTORY_PAGE_SIZE)
+              }}
+              disabled={loading}
+              aria-busy={loading ? true : undefined}
             >
-              {localize('perforceSyncHistory.loadMore', 'Load more')}
+              {loading ? (
+                <Spinner size={12} />
+              ) : (
+                localize('perforceSyncHistory.loadMore', 'Load more')
+              )}
             </button>
           )}
         </div>

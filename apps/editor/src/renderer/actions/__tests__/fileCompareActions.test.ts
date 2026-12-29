@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   CommandsRegistry,
   Emitter,
+  ICommandService,
   IDialogService,
   IEditorResolverService,
   IEditorService,
@@ -111,6 +112,11 @@ interface Captured {
   input: DiffEditorInput | WebviewDiffInput | null
 }
 
+interface CommandCall {
+  command: string
+  arg: unknown
+}
+
 function fakeEditorService(captured: Captured): IEditorService {
   return {
     openEditor: vi.fn((input: unknown) => {
@@ -119,12 +125,23 @@ function fakeEditorService(captured: Captured): IEditorService {
   } as unknown as IEditorService
 }
 
+function fakeCommandService(calls: CommandCall[]): ICommandService {
+  return {
+    _serviceBrand: undefined,
+    executeCommand: vi.fn(async (command: string, arg?: unknown) => {
+      calls.push({ command, arg })
+      return undefined
+    }),
+  } as unknown as ICommandService
+}
+
 function buildServices(opts: {
   explorer: Explorer
   compare: ICompareService
   files?: IFileService
   captured?: Captured
   resolver?: IEditorResolverService
+  commands?: CommandCall[]
 }): InstantiationService {
   const services = new ServiceCollection()
   services.set(IExplorerTreeService, opts.explorer)
@@ -133,6 +150,7 @@ function buildServices(opts: {
   services.set(IDialogService, fakeDialogService())
   services.set(IEditorService, fakeEditorService(opts.captured ?? { input: null }))
   services.set(IEditorResolverService, opts.resolver ?? fakeEditorResolver())
+  services.set(ICommandService, fakeCommandService(opts.commands ?? []))
   return new InstantiationService(services)
 }
 
@@ -167,21 +185,31 @@ describe('fileCompareActions', () => {
     const right = URI.file('/ws/b.ts')
     const compare = fakeCompareService(left)
     const captured: Captured = { input: null }
+    const commands: CommandCall[] = []
     const inst = buildServices({
       explorer: fakeExplorer(),
       compare,
       files: fakeFileService({ [left.toString()]: 'A', [right.toString()]: 'B' }),
       captured,
+      commands,
     })
     const cmd = CommandsRegistry.getCommand(CompareWithSelectedAction.ID)!
     await inst.invokeFunction((accessor) => cmd.handler(accessor, { target: right }))
 
-    expect(captured.input).toBeInstanceOf(DiffEditorInput)
-    const diff = captured.input as DiffEditorInput
-    expect(diff.originalUri.toString()).toBe(left.toString())
-    expect(diff.modifiedUri.toString()).toBe(right.toString())
-    expect(diff.originalContent).toBe('A')
-    expect(diff.modifiedContent).toBe('B')
+    expect(captured.input).toBeNull()
+    expect(commands.find((c) => c.command === '_workbench.openPendingDiff')?.arg).toMatchObject({
+      originalUri: left.toString(),
+      modifiedUri: right.toString(),
+      openableUri: right.toString(),
+      pinned: true,
+    })
+    expect(commands.find((c) => c.command === '_workbench.openDiff')?.arg).toMatchObject({
+      originalUri: left.toString(),
+      modifiedUri: right.toString(),
+      original: 'A',
+      modified: 'B',
+      pinned: true,
+    })
   })
 
   it('Compare with Selected does nothing without a remembered file', async () => {
@@ -207,19 +235,23 @@ describe('fileCompareActions', () => {
     const a = URI.file('/ws/a.ts')
     const b = URI.file('/ws/b.ts')
     const captured: Captured = { input: null }
+    const commands: CommandCall[] = []
     const inst = buildServices({
       explorer: fakeExplorer([a, b]),
       compare: fakeCompareService(),
       files: fakeFileService({ [a.toString()]: 'A', [b.toString()]: 'B' }),
       captured,
+      commands,
     })
     const cmd = CommandsRegistry.getCommand(CompareSelectedAction.ID)!
     await inst.invokeFunction((accessor) => cmd.handler(accessor))
 
-    expect(captured.input).toBeInstanceOf(DiffEditorInput)
-    const diff = captured.input as DiffEditorInput
-    expect(diff.originalUri.toString()).toBe(a.toString())
-    expect(diff.modifiedUri.toString()).toBe(b.toString())
+    expect(commands.find((c) => c.command === '_workbench.openDiff')?.arg).toMatchObject({
+      originalUri: a.toString(),
+      modifiedUri: b.toString(),
+      original: 'A',
+      modified: 'B',
+    })
   })
 
   it('Compare with Selected renders a webview diff when the target resolves to a diff-capable custom editor', async () => {
@@ -227,12 +259,14 @@ describe('fileCompareActions', () => {
     const right = URI.file('/ws/b.xlsx')
     const compare = fakeCompareService(left)
     const captured: Captured = { input: null }
+    const commands: CommandCall[] = []
     const inst = buildServices({
       explorer: fakeExplorer(),
       compare,
       files: fakeFileService({ [left.toString()]: 'A', [right.toString()]: 'B' }),
       captured,
       resolver: fakeEditorResolver({ viewType: 'universe.excel', supportsDiff: true }),
+      commands,
     })
     const cmd = CommandsRegistry.getCommand(CompareWithSelectedAction.ID)!
     await inst.invokeFunction((accessor) => cmd.handler(accessor, { target: right }))
@@ -244,6 +278,10 @@ describe('fileCompareActions', () => {
     expect(diff.rightUri.toString()).toBe(right.toString())
     expect(new TextDecoder().decode(diff.left)).toBe('A')
     expect(new TextDecoder().decode(diff.right)).toBe('B')
+    expect(commands.find((c) => c.command === '_workbench.closePendingDiff')?.arg).toMatchObject({
+      originalUri: left.toString(),
+      modifiedUri: right.toString(),
+    })
   })
 
   it('Compare with Selected falls back to text diff when the custom editor does not support diff', async () => {
@@ -251,17 +289,22 @@ describe('fileCompareActions', () => {
     const right = URI.file('/ws/b.xlsx')
     const compare = fakeCompareService(left)
     const captured: Captured = { input: null }
+    const commands: CommandCall[] = []
     const inst = buildServices({
       explorer: fakeExplorer(),
       compare,
       files: fakeFileService({ [left.toString()]: 'A', [right.toString()]: 'B' }),
       captured,
       resolver: fakeEditorResolver({ viewType: 'universe.excel', supportsDiff: false }),
+      commands,
     })
     const cmd = CommandsRegistry.getCommand(CompareWithSelectedAction.ID)!
     await inst.invokeFunction((accessor) => cmd.handler(accessor, { target: right }))
 
-    expect(captured.input).toBeInstanceOf(DiffEditorInput)
+    expect(commands.find((c) => c.command === '_workbench.openDiff')?.arg).toMatchObject({
+      originalUri: left.toString(),
+      modifiedUri: right.toString(),
+    })
   })
 
   it('Compare Selected does nothing unless exactly two files are selected', async () => {
@@ -276,15 +319,17 @@ describe('fileCompareActions', () => {
     expect(captured.input).toBeNull()
   })
 
-  it('opens the diff through the targeted-open helper under Ctrl', async () => {
+  it('passes the side open target with both diff commands under Ctrl', async () => {
     const left = URI.file('/ws/a.ts')
     const right = URI.file('/ws/b.ts')
     const captured: Captured = { input: null }
+    const commands: CommandCall[] = []
     const inst = buildServices({
       explorer: fakeExplorer(),
       compare: fakeCompareService(left),
       files: fakeFileService({ [left.toString()]: 'A', [right.toString()]: 'B' }),
       captured,
+      commands,
     })
     const cmd = CommandsRegistry.getCommand(CompareWithSelectedAction.ID)!
 
@@ -292,26 +337,30 @@ describe('fileCompareActions', () => {
       inst.invokeFunction((accessor) => cmd.handler(accessor, { target: right })),
     )
 
-    expect(captured.input).toBeNull()
-    expect(openWithTargetMocks.openTargetServicesFrom).toHaveBeenCalledOnce()
-    expect(openWithTargetMocks.openFreshInputWithTarget).toHaveBeenCalledOnce()
-    const [services, input, target, options] =
-      openWithTargetMocks.openFreshInputWithTarget.mock.calls[0]!
-    expect(services).toEqual({ marker: 'services' })
-    expect(input).toBeInstanceOf(DiffEditorInput)
-    expect(target).toBe('side')
-    expect(options).toEqual({ pinned: true })
+    expect(openWithTargetMocks.openFreshInputWithTarget).not.toHaveBeenCalled()
+    expect(commands.find((c) => c.command === '_workbench.openPendingDiff')?.arg).toMatchObject({
+      originalUri: left.toString(),
+      modifiedUri: right.toString(),
+      openTarget: 'side',
+    })
+    expect(commands.find((c) => c.command === '_workbench.openDiff')?.arg).toMatchObject({
+      originalUri: left.toString(),
+      modifiedUri: right.toString(),
+      openTarget: 'side',
+    })
   })
 
-  it('opens the diff in a new window under Alt', async () => {
+  it('passes the newWindow open target with both diff commands under Alt', async () => {
     const left = URI.file('/ws/a.ts')
     const right = URI.file('/ws/b.ts')
     const captured: Captured = { input: null }
+    const commands: CommandCall[] = []
     const inst = buildServices({
       explorer: fakeExplorer(),
       compare: fakeCompareService(left),
       files: fakeFileService({ [left.toString()]: 'A', [right.toString()]: 'B' }),
       captured,
+      commands,
     })
     const cmd = CommandsRegistry.getCommand(CompareWithSelectedAction.ID)!
 
@@ -319,10 +368,77 @@ describe('fileCompareActions', () => {
       inst.invokeFunction((accessor) => cmd.handler(accessor, { target: right })),
     )
 
-    expect(captured.input).toBeNull()
-    const [, input, target, options] = openWithTargetMocks.openFreshInputWithTarget.mock.calls[0]!
-    expect(input).toBeInstanceOf(DiffEditorInput)
-    expect(target).toBe('newWindow')
-    expect(options).toEqual({ pinned: true })
+    expect(openWithTargetMocks.openFreshInputWithTarget).not.toHaveBeenCalled()
+    expect(commands.find((c) => c.command === '_workbench.openPendingDiff')?.arg).toMatchObject({
+      originalUri: left.toString(),
+      modifiedUri: right.toString(),
+      openTarget: 'newWindow',
+    })
+    expect(commands.find((c) => c.command === '_workbench.openDiff')?.arg).toMatchObject({
+      originalUri: left.toString(),
+      modifiedUri: right.toString(),
+      openTarget: 'newWindow',
+    })
+  })
+
+  it('keeps the webview diff branch on the targeted-open helper under Ctrl', async () => {
+    const left = URI.file('/ws/a.xlsx')
+    const right = URI.file('/ws/b.xlsx')
+    const captured: Captured = { input: null }
+    const commands: CommandCall[] = []
+    const inst = buildServices({
+      explorer: fakeExplorer(),
+      compare: fakeCompareService(left),
+      files: fakeFileService({ [left.toString()]: 'A', [right.toString()]: 'B' }),
+      captured,
+      resolver: fakeEditorResolver({ viewType: 'universe.excel', supportsDiff: true }),
+      commands,
+    })
+    const cmd = CommandsRegistry.getCommand(CompareWithSelectedAction.ID)!
+
+    await runWithInvocationModifiers({ ctrlKey: true }, () =>
+      inst.invokeFunction((accessor) => cmd.handler(accessor, { target: right })),
+    )
+
+    expect(openWithTargetMocks.openFreshInputWithTarget).toHaveBeenCalledOnce()
+    const [, input, target] = openWithTargetMocks.openFreshInputWithTarget.mock.calls[0]!
+    expect(input).toBeInstanceOf(WebviewDiffInput)
+    expect(target).toBe('side')
+    expect(commands.find((c) => c.command === '_workbench.openPendingDiff')?.arg).toMatchObject({
+      modifiedUri: right.toString(),
+      openTarget: 'side',
+    })
+    expect(commands.find((c) => c.command === '_workbench.closePendingDiff')?.arg).toMatchObject({
+      originalUri: left.toString(),
+      modifiedUri: right.toString(),
+    })
+  })
+
+  it('closes the pending cross-file diff with the modified URI on failure', async () => {
+    const left = URI.file('/ws/a.ts')
+    const right = URI.file('/ws/b.ts')
+    const commands: CommandCall[] = []
+    const failingFiles = {
+      readFileText: vi.fn(async () => {
+        throw new Error('boom')
+      }),
+      readFile: vi.fn(async () => new Uint8Array()),
+      stat: vi.fn(async () => ({ isFile: true, size: 10 })),
+    } as unknown as IFileService
+    const inst = buildServices({
+      explorer: fakeExplorer(),
+      compare: fakeCompareService(left),
+      files: failingFiles,
+      commands,
+    })
+    const cmd = CommandsRegistry.getCommand(CompareWithSelectedAction.ID)!
+
+    await inst.invokeFunction((accessor) => cmd.handler(accessor, { target: right }))
+
+    expect(commands.find((c) => c.command === '_workbench.closePendingDiff')?.arg).toMatchObject({
+      originalUri: left.toString(),
+      modifiedUri: right.toString(),
+      errorMessage: expect.stringContaining('boom'),
+    })
   })
 })

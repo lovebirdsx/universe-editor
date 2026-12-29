@@ -32,6 +32,7 @@ import {
 } from './contentOverflow.js'
 import { SelectionContextChips, useSelectionContextReveal } from './SelectionContextChips.js'
 import { useAcpRichMarkdownEnabled } from './richPrompt/useAcpRichMarkdownEnabled.js'
+import { QueuedPromptIndicator } from './QueuedPromptIndicator.js'
 import styles from './agents.module.css'
 
 export const UserMessageItem = memo(function UserMessageItem({
@@ -40,12 +41,14 @@ export const UserMessageItem = memo(function UserMessageItem({
   session,
   messageId,
   selectionContexts,
+  queued = false,
 }: {
   blocks: readonly ContentBlock[]
   contentKey?: string
   session?: IAcpSession
   messageId?: string
   selectionContexts?: readonly SelectionContext[]
+  queued?: boolean
 }) {
   const revealSelection = useSelectionContextReveal()
   const config = useOptionalService(IConfigurationService)
@@ -114,6 +117,7 @@ export const UserMessageItem = memo(function UserMessageItem({
             <MessageContent blocks={blocks} variant={richMarkdown ? 'markdown' : 'plain'} />
           </div>
         </div>
+        {queued && <QueuedPromptIndicator />}
         {session !== undefined && messageId !== undefined && (
           <UserMessageActions session={session} messageId={messageId} />
         )}
