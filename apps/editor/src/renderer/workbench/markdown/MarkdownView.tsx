@@ -22,7 +22,7 @@ import {
   type ReactNode,
 } from 'react'
 import { IConfigurationService, IWorkspaceService, URI } from '@universe-editor/platform'
-import { Spinner } from '@universe-editor/workbench-ui'
+import { isElementLike, Spinner } from '@universe-editor/workbench-ui'
 import { pendingLinkSurface } from '../../services/pending/pendingActivityService.js'
 import { usePendingActivity } from '../pending/usePendingActivity.js'
 import type { MermaidSubgraphView } from '@universe-editor/mermaid-runtime'
@@ -84,6 +84,13 @@ import {
   useMermaidViewStateScope,
 } from './mermaidViewStateContext.js'
 import styles from './markdown.module.css'
+
+// Chromium on Windows withholds click for an Alt+click on an <a href> that
+// activates an inactive window; cancelling mousedown default restores click.
+function handleMarkdownMouseDown(e: React.MouseEvent<HTMLDivElement>): void {
+  if (e.button !== 0 || !e.altKey) return
+  if (isElementLike(e.target) && e.target.closest('a[href]') !== null) e.preventDefault()
+}
 
 interface MarkdownViewProps {
   readonly text: string
@@ -306,6 +313,7 @@ export function MarkdownView({
                                   : styles['markdown']
                               }
                               {...(testId !== undefined ? { 'data-testid': testId } : {})}
+                              onMouseDown={handleMarkdownMouseDown}
                               onContextMenu={onContextMenu}
                             >
                               {streaming ? (

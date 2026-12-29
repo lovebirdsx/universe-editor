@@ -1231,3 +1231,58 @@ describe('MarkdownView file link locations', () => {
     expect(setSelection).not.toHaveBeenCalled()
   })
 })
+
+describe('MarkdownView link activation mousedown', () => {
+  // Chromium drops the click for an Alt+click on an <a href> that activates an
+  // inactive window; cancelling mousedown restores click delivery.
+  it('cancels the default of Alt+left mousedown on every link kind', () => {
+    renderMarkdown(
+      '[external](https://example.com) and src/bare.ts and `src/inline.ts`\n\n```\nsrc/codeblock.ts\n```\n',
+    )
+    const links = [
+      screen.getByRole('link', { name: 'external' }),
+      ...screen.getAllByTestId('md-filepath'),
+      screen.getByTestId('md-codeblock-filepath'),
+    ]
+    expect(links).toHaveLength(4)
+    for (const link of links) {
+      const altDown = new MouseEvent('mousedown', {
+        bubbles: true,
+        cancelable: true,
+        button: 0,
+        altKey: true,
+      })
+      link.dispatchEvent(altDown)
+      expect(altDown.defaultPrevented).toBe(true)
+    }
+  })
+
+  it('leaves plain, non-left, and non-link mousedown alone', () => {
+    const { container } = renderMarkdown('[external](https://example.com) and prose')
+    const link = screen.getByRole('link', { name: 'external' })
+
+    const plainDown = new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 })
+    link.dispatchEvent(plainDown)
+    expect(plainDown.defaultPrevented).toBe(false)
+
+    const rightAltDown = new MouseEvent('mousedown', {
+      bubbles: true,
+      cancelable: true,
+      button: 2,
+      altKey: true,
+    })
+    link.dispatchEvent(rightAltDown)
+    expect(rightAltDown.defaultPrevented).toBe(false)
+
+    const prose = container.querySelector('p')
+    expect(prose).not.toBeNull()
+    const proseAltDown = new MouseEvent('mousedown', {
+      bubbles: true,
+      cancelable: true,
+      button: 0,
+      altKey: true,
+    })
+    prose!.dispatchEvent(proseAltDown)
+    expect(proseAltDown.defaultPrevented).toBe(false)
+  })
+})
