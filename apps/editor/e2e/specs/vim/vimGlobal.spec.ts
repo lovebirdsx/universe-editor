@@ -15,6 +15,7 @@ import { basename, join } from 'node:path'
 import { test, expect } from '../../fixtures/sharedApp.js'
 import { mkTempDir } from '@universe-editor/e2e-harness'
 import {
+  closeVimQuickPick,
   focusExplorerTree,
   openTextEditor,
   selectedTreeRow,
@@ -116,8 +117,7 @@ test.describe('@p0 vim global', () => {
     await expect(workbench.quickInput.input).toHaveValue('>vim')
     await expect.poll(() => workbench.getContextKey<boolean>('quickInputVisible')).toBe(true)
 
-    await page.keyboard.press('Escape')
-    await workbench.quickInput.waitForHidden()
+    await closeVimQuickPick(page, workbench)
   })
 
   test('<leader>e focuses the Explorer from another Vim surface', async ({ page, workbench }) => {
@@ -299,8 +299,7 @@ test.describe('@p0 vim global', () => {
     await expect(workbench.quickInput.input).toHaveValue('@')
     await expect.poll(() => workbench.getContextKey<boolean>('quickInputVisible')).toBe(true)
 
-    await page.keyboard.press('Escape')
-    await workbench.quickInput.waitForHidden()
+    await closeVimQuickPick(page, workbench)
   })
 
   test('<leader>O focuses the outline from editor and list surfaces', async ({

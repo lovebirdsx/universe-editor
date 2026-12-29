@@ -13,6 +13,7 @@
 import type { Page } from '@playwright/test'
 import { test, expect } from '../../fixtures/sharedApp.js'
 import {
+  closeVimQuickPick,
   cursor,
   expectStableFor,
   feedbackText,
@@ -300,8 +301,7 @@ test.describe('vim interaction', () => {
       /^Editor( \(current\))? · /,
     )
 
-    await page.keyboard.press('Escape')
-    await workbench.quickInput.waitForHidden()
+    await closeVimQuickPick(page, workbench)
   })
 
   test('idle Escape in editor Normal hands focus to the editor tab strip @p1', async ({

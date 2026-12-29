@@ -8,6 +8,7 @@
 
 import { test, expect } from '../../fixtures/sharedApp.js'
 import {
+  closeVimQuickPick,
   cursor,
   openTextEditor,
   setText,
@@ -136,8 +137,7 @@ test.describe('@p1 vim flash', () => {
     await expect(workbench.quickInput.input).toBeFocused()
     await expect(page.locator('.vim-flash-label')).toHaveCount(0)
 
-    await page.keyboard.press('Escape')
-    await workbench.quickInput.waitForHidden()
+    await closeVimQuickPick(page, workbench)
   })
 
   test('vim.flash.find.jumpToFirst=false keeps the cursor until a label is picked', async ({

@@ -13,7 +13,13 @@ import { join } from 'node:path'
 import type { Page } from '@playwright/test'
 import { test, expect } from '../../fixtures/sharedApp.js'
 import { mkTempDir } from '@universe-editor/e2e-harness'
-import { feedbackText, setVimConfig, setVimEnabled, statusText } from '../../pages/vimHelpers.js'
+import {
+  closeVimQuickPick,
+  feedbackText,
+  setVimConfig,
+  setVimEnabled,
+  statusText,
+} from '../../pages/vimHelpers.js'
 
 const ROOT = '[data-testid="image-editor"]'
 const CONTENT = '[data-testid="image-content"]'
@@ -184,8 +190,7 @@ test.describe('@p1 vim workbench fallback', () => {
     await page.keyboard.press('Space')
     await page.keyboard.press('p')
     await workbench.quickInput.waitForVisible()
-    await page.keyboard.press('Escape')
-    await workbench.quickInput.waitForHidden()
+    await closeVimQuickPick(page, workbench)
   })
 
   test('disabling vim.surfaces.fallback restores the pass-through', async ({ page, workbench }) => {

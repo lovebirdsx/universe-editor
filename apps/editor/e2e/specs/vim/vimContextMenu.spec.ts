@@ -13,7 +13,13 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { mkTempDir } from '@universe-editor/e2e-harness'
 import { test, expect } from '../../fixtures/sharedApp.js'
-import { openTextEditor, setVimEnabled, statusText, text } from '../../pages/vimHelpers.js'
+import {
+  closeVimQuickPick,
+  openTextEditor,
+  setVimEnabled,
+  statusText,
+  text,
+} from '../../pages/vimHelpers.js'
 
 const MENU_LABEL = /Show All Commands|显示所有命令/
 const SORT_ASC = /Sort Selected Lines: Ascending|按升序排序所选行/
@@ -64,8 +70,7 @@ test.describe('@p1 vim editor context menu', () => {
       await expect(menu).toHaveCount(0)
       await workbench.quickInput.waitForVisible()
       await expect.poll(() => text(page)).toBe(BODY)
-      await page.keyboard.press('Escape')
-      await workbench.quickInput.waitForHidden()
+      await closeVimQuickPick(page, workbench)
       await expect.poll(() => statusText(page)).toBe('NORMAL')
       await expect.poll(() => workbench.getContextKey<boolean>('editorTextFocus')).toBe(true)
     })

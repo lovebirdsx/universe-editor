@@ -10,6 +10,7 @@
 import { test, expect } from '../../fixtures/sharedApp.js'
 import type { Page } from '@playwright/test'
 import {
+  closeVimQuickPick,
   feedbackText,
   focusExplorerTree,
   openTextEditor,
@@ -50,8 +51,7 @@ test.describe('@p0 vim empty editor area', () => {
     await page.keyboard.press('p')
     await workbench.quickInput.waitForVisible()
     await expect(workbench.quickInput.input).toBeFocused()
-    await page.keyboard.press('Escape')
-    await workbench.quickInput.waitForHidden()
+    await closeVimQuickPick(page, workbench)
   })
 
   test('closing editors while the Explorer is focused does not steal focus', async ({

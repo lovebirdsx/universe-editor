@@ -6,7 +6,7 @@
  *  imports what it uses.
  *--------------------------------------------------------------------------------------------*/
 
-import type { Page } from '@playwright/test'
+import type { Locator, Page } from '@playwright/test'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect } from '@playwright/test'
@@ -40,6 +40,20 @@ export async function setVimPromptDefaultMode(
   mode: 'normal' | 'insert',
 ): Promise<void> {
   await setVimConfig(page, 'vim.prompt.defaultMode', mode)
+}
+
+/**
+ * Dismiss a Vim-managed Quick Pick the way the dual state defines: Escape leaves
+ * FILTER for BROWSE, then a second Escape closes the panel.
+ */
+export async function closeVimQuickPick(
+  page: Page,
+  workbench: { quickInput: { dialog: Locator; waitForHidden(): Promise<void> } },
+): Promise<void> {
+  await page.keyboard.press('Escape')
+  await expect(workbench.quickInput.dialog).toHaveAttribute('data-navigation', 'browse')
+  await page.keyboard.press('Escape')
+  await workbench.quickInput.waitForHidden()
 }
 
 /** Icon of the Vim mode status-bar entry (`vim-normal` / `vim-insert` / ...), undefined when Vim is off. */
