@@ -204,6 +204,50 @@ describe('VimImeCoordinator', () => {
     h.coordinator.dispose()
   })
 
+  it('never claims English for a Quick Pick surface in filter or browse', async () => {
+    const h = harness()
+    const quickPick = 'quickPick' as VimSurfaceKind
+    h.activate(quickPick, 'insert')
+    await h.settle()
+    expect(h.inputMethod.switchToEnglish).not.toHaveBeenCalled()
+
+    h.setMode('quickPick:1', 'normal')
+    await h.settle()
+    expect(h.inputMethod.switchToEnglish).not.toHaveBeenCalled()
+    expect(h.inputMethod.restore).not.toHaveBeenCalled()
+    h.coordinator.dispose()
+  })
+
+  it('releases its list hold when focus moves into a Quick Pick surface', async () => {
+    const h = harness()
+    h.activate('list')
+    await h.settle()
+    expect(h.inputMethod.switchToEnglish).toHaveBeenCalledTimes(1)
+
+    h.activate('quickPick' as VimSurfaceKind, 'insert')
+    await h.settle()
+    expect(h.inputMethod.restore).toHaveBeenCalledTimes(1)
+
+    h.setMode('quickPick:1', 'normal')
+    await h.settle()
+    expect(h.inputMethod.switchToEnglish).toHaveBeenCalledTimes(1)
+    h.coordinator.dispose()
+  })
+
+  it('does not release or claim an English lock owned by the Quick Pick override', async () => {
+    const h = harness()
+    requestInputMethod({}, h.inputMethod, 'english')
+    await h.settle()
+    expect(h.inputMethod.switchToEnglish).toHaveBeenCalledTimes(1)
+
+    h.activate('quickPick' as VimSurfaceKind, 'normal')
+    h.setMode('quickPick:1', 'insert')
+    await h.settle()
+    expect(h.inputMethod.restore).not.toHaveBeenCalled()
+    expect(h.inputMethod.switchToEnglish).toHaveBeenCalledTimes(1)
+    h.coordinator.dispose()
+  })
+
   it('switches English for a coordinator-managed editor surface in Normal', async () => {
     const h = harness()
     h.activate('editor', 'normal', { coordinatorManagesInputMethod: true })

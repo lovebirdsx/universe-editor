@@ -95,6 +95,7 @@ const CHEAT_SHEET_KINDS: readonly VimSurfaceKind[] = [
   'list',
   'menu',
   'overlay',
+  'quickPick',
   'tabs',
   'activityBar',
   'viewContainerTabs',

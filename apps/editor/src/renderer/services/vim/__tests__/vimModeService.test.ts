@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ContextKeyService } from '@universe-editor/platform'
 import type { IVimKeymapEntry } from '@universe-editor/workbench-ui'
 import { VimModeService } from '../vimModeService.js'
+import { quickPickVimKeymap } from '../vimSurfaceKeymaps.js'
 
 interface FakeConfig {
   values: Record<string, unknown>
@@ -299,6 +300,30 @@ describe('VimModeService', () => {
     service.setSurfaceSubMode('normal', 'terminal:1')
     expect(status.records[0]?.entry).toMatchObject({ text: 'NORMAL' })
     expect(context.get('vimVisualMode')).toBe(false)
+  })
+
+  it('shows Quick Pick filter / browse labels and keeps the existing context keys', () => {
+    const { service, status, context } = create()
+    service.activateSurface({
+      surfaceKey: 'quickPick:1',
+      kind: 'quickPick',
+      id: 'quickPick:1',
+      defaultMode: 'insert',
+    })
+    expect(status.records[0]?.entry).toMatchObject({ text: 'FILTER', icon: 'vim-insert' })
+    expect(status.records[0]?.entry['tooltip']).toContain('Quick Pick')
+    expect(status.records[0]?.entry['tooltip']).toContain('filter')
+    expect(context.get('vimMode')).toBe('insert')
+    expect(context.get('vimNormalMode')).toBe(false)
+    expect(context.get('vimSurface')).toBe('quickPick')
+
+    service.setMode('quickPick:1', 'normal')
+    expect(status.records[0]?.entry).toMatchObject({ text: 'BROWSE', icon: 'vim-normal' })
+    expect(status.records[0]?.entry['tooltip']).toContain('Quick Pick')
+    expect(status.records[0]?.entry['tooltip']).toContain('brows')
+    expect(context.get('vimMode')).toBe('normal')
+    expect(context.get('vimNormalMode')).toBe(true)
+    expect(context.get('vimSurface')).toBe('quickPick')
   })
 
   it('shows pending keys in a second entry, preferring the editor core', () => {
@@ -814,6 +839,18 @@ describe('VimModeService', () => {
     expect(service.isSurfaceEnabled('editorArea')).toBe(false)
   })
 
+  it('follows vim.surfaces.lists for the Quick Pick surface', () => {
+    const { service, config } = create({ 'vim.enabled': true })
+    expect(service.isSurfaceEnabled('quickPick')).toBe(true)
+    config.set('vim.surfaces.lists', false)
+    config.fire('vim.surfaces.lists')
+    expect(service.isSurfaceEnabled('quickPick')).toBe(false)
+    expect(service.isSurfaceEnabled('list')).toBe(false)
+    config.set('vim.surfaces.lists', true)
+    config.fire('vim.surfaces.lists')
+    expect(service.isSurfaceEnabled('quickPick')).toBe(true)
+  })
+
   it('has its own switch for the workbench fallback', () => {
     const { service, config } = create({ 'vim.enabled': true })
     expect(service.isSurfaceEnabled('fallback')).toBe(true)
@@ -856,6 +893,53 @@ describe('VimModeService', () => {
       const { service } = create()
       expect(service.getEffectiveKeymap('list', [])).toBe(service.getEffectiveKeymap('list'))
     })
+
+    it('isolates the Quick Pick keymap from generic tables, leader and app chords', () => {
+      const { service } = create({
+        'vim.enabled': true,
+        'vim.keymap': [
+          { id: 'quickPick.focusDown', keys: ['n'] },
+          { keys: ['<leader>', 'z'], command: 'user.leader', surfaces: ['quickPick'] },
+          { keys: ['x'], command: 'user.listOnly', surfaces: ['list'] },
+          { id: 'quickPick.close.q', command: '-' },
+        ],
+      })
+      const merged = service.getEffectiveKeymap('quickPick', quickPickVimKeymap)
+      expect(
+        merged.every(
+          (entry) =>
+            entry.id.startsWith('quickPick.') ||
+            entry.id === 'user.leader' ||
+            entry.id.startsWith('user.'),
+        ),
+      ).toBe(true)
+      expect(merged.find((entry) => entry.id === 'quickPick.focusDown')).toMatchObject({
+        keys: ['n'],
+        command: 'list.focusDown',
+        scope: 'surface',
+      })
+      expect(merged.some((entry) => entry.id === 'quickPick.close.q')).toBe(false)
+      expect(merged.some((entry) => entry.command === 'user.listOnly')).toBe(false)
+      expect(merged.find((entry) => entry.command === 'user.leader')?.keys).toEqual(['space', 'z'])
+      // No generic list / menu / overlay keys, leader chords or global navigation.
+      for (const id of ['list.focusLeft', 'list.contextMenu', 'leader.quickOpen', 'nav.back']) {
+        expect(
+          merged.some((entry) => entry.id === id),
+          id,
+        ).toBe(false)
+      }
+      expect(merged.some((entry) => entry.keys[0] === 'ctrl+o')).toBe(false)
+      // Other kinds keep their full merged table.
+      const list = service.getEffectiveKeymap('list')
+      expect(list.some((entry) => entry.id === 'list.focusDown')).toBe(true)
+      expect(list.some((entry) => entry.id === 'leader.quickOpen')).toBe(true)
+      expect(list.some((entry) => entry.id === 'nav.back')).toBe(true)
+    })
+
+    it('returns no generic defaults for Quick Pick without a surface keymap', () => {
+      const { service } = create()
+      expect(service.getEffectiveKeymap('quickPick')).toEqual([])
+    })
   })
 
   describe('vim.keymap problems', () => {
@@ -894,6 +978,17 @@ describe('VimModeService', () => {
         ],
       })
       expect(service.getUserKeymap()).toHaveLength(2)
+    })
+
+    it('accepts quickPick in vim.keymap surfaces', () => {
+      const { service } = create({
+        'vim.enabled': true,
+        'vim.keymap': [{ id: 'user.qp', keys: ['x'], command: 'user.qp', surfaces: ['quickPick'] }],
+      })
+      expect(service.getUserKeymapIssues()).toEqual([])
+      expect(service.getUserKeymap().find((item) => item.id === 'user.qp')?.surfaces).toEqual([
+        'quickPick',
+      ])
     })
   })
 

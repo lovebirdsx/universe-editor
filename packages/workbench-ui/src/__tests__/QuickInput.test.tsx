@@ -9,6 +9,10 @@ import { act, cleanup, createEvent, fireEvent, render, screen } from '@testing-l
 import { QuickInputPanel, QuickPickPanel } from '../feedback/quickInput/QuickInputPanel.js'
 import { BUSY_BAR_DELAY_MS } from '../feedback/quickInput/QuickInputProgress.js'
 import type { QuickPickState } from '../feedback/quickInput/quickInputViewModel.js'
+import type {
+  QuickInputNavigationHandle,
+  QuickInputNavigationOptions,
+} from '../feedback/quickInput/quickInputNavigation.js'
 import {
   IQuickInputButton,
   type IQuickPickItem,
@@ -2828,6 +2832,378 @@ describe('QuickPickPanel owner document', () => {
 
     fireEvent.keyUp(document, { key: 'Control' })
     expect(onAccept).not.toHaveBeenCalled()
+  })
+})
+
+describe('QuickPickPanel navigation handle', () => {
+  const navigationOptions: QuickInputNavigationOptions = {
+    filterLabel: 'Filter',
+    browseLabel: 'Browse',
+    filterHint: 'Type to filter',
+    browseHint: 'Navigate the list',
+  }
+
+  const groupedItems: QuickPickInput<IQuickPickItem>[] = [
+    { type: 'separator', id: 'sep.a', label: 'Group A' },
+    { id: 'row.a', label: 'Alpha' },
+    { id: 'row.b', label: 'Bravo' },
+    { type: 'separator', id: 'sep.b', label: 'Group B' },
+    { id: 'row.c', label: 'Charlie' },
+    { id: 'row.d', label: 'Delta' },
+  ]
+
+  const multiItems: IQuickPickItem[] = [
+    { id: 'multi.a', label: 'Alpha' },
+    { id: 'multi.b', label: 'Bravo' },
+  ]
+
+  function renderWithNavigation(
+    stateExtra: Partial<QuickPickState> = {},
+    onClose = vi.fn(),
+    navigation: QuickInputNavigationOptions | undefined = navigationOptions,
+  ) {
+    let handle: QuickInputNavigationHandle | null = null
+    const onNavigationHandle = vi.fn((h: QuickInputNavigationHandle | null) => {
+      handle = h
+    })
+    const view = render(
+      <QuickPickPanel
+        state={makeState({ prefix: undefined, ...stateExtra })}
+        onClose={onClose}
+        navigation={navigation}
+        onNavigationHandle={onNavigationHandle}
+      />,
+    )
+    return {
+      ...view,
+      onClose,
+      onNavigationHandle,
+      handle: () => {
+        if (!handle) throw new Error('navigation handle was not published')
+        return handle
+      },
+    }
+  }
+
+  const field = () => screen.getByTestId('quick-input-field') as HTMLInputElement
+  const selectedText = () =>
+    screen.getAllByRole('option').find((option) => option.getAttribute('aria-selected') === 'true')
+      ?.textContent
+
+  it('publishes the handle while navigation is enabled and clears it on unmount/navigation off', () => {
+    const { handle, onNavigationHandle, unmount } = renderWithNavigation()
+    const published = handle()
+    expect(onNavigationHandle).toHaveBeenLastCalledWith(published)
+    expect(published.getElement()).toBe(screen.getByTestId('quick-input'))
+    expect(published.getPageSize()).toBe(8)
+    unmount()
+    expect(onNavigationHandle).toHaveBeenLastCalledWith(null)
+
+    cleanup()
+    const state = makeState({ prefix: undefined })
+    const offHandle = vi.fn()
+    const { rerender } = render(
+      <QuickPickPanel
+        state={state}
+        onClose={() => undefined}
+        navigation={navigationOptions}
+        onNavigationHandle={offHandle}
+      />,
+    )
+    expect(offHandle).toHaveBeenLastCalledWith(expect.any(Object))
+    rerender(
+      <QuickPickPanel state={state} onClose={() => undefined} onNavigationHandle={offHandle} />,
+    )
+    expect(offHandle).toHaveBeenLastCalledWith(null)
+  })
+
+  it('does not publish a handle or render navigation chrome without options', () => {
+    const onNavigationHandle = vi.fn()
+    const { container } = render(
+      <QuickPickPanel
+        state={makeState({ prefix: undefined })}
+        onClose={() => undefined}
+        onNavigationHandle={onNavigationHandle}
+      />,
+    )
+    expect(onNavigationHandle).not.toHaveBeenCalled()
+    expect(screen.queryByTestId('quick-input-navigation-label')).toBeNull()
+    expect(screen.queryByTestId('quick-input-navigation-hint')).toBeNull()
+    expect(container.querySelector('[data-navigation]')).toBeNull()
+  })
+
+  it('renders the badge/hint and switches read-only appearance with setNavigating', () => {
+    const { handle } = renderWithNavigation()
+    const root = screen.getByTestId('quick-input')
+    const input = field()
+    const label = () => screen.getByTestId('quick-input-navigation-label').textContent
+    const hint = () => screen.getByTestId('quick-input-navigation-hint').textContent
+
+    expect(root.getAttribute('data-navigation')).toBe('filter')
+    expect(label()).toBe('Filter')
+    expect(hint()).toBe('Type to filter')
+    expect(input.readOnly).toBe(false)
+    expect(handle().isNavigating()).toBe(false)
+
+    act(() => handle().setNavigating(true))
+    expect(handle().isNavigating()).toBe(true)
+    expect(root.getAttribute('data-navigation')).toBe('browse')
+    expect(input.readOnly).toBe(true)
+    expect(label()).toBe('Browse')
+    expect(hint()).toBe('Navigate the list')
+    expect(document.activeElement).toBe(input)
+
+    input.blur()
+    expect(document.activeElement).not.toBe(input)
+    act(() => handle().setNavigating(false))
+    expect(handle().isNavigating()).toBe(false)
+    expect(root.getAttribute('data-navigation')).toBe('filter')
+    expect(input.readOnly).toBe(false)
+    expect(label()).toBe('Filter')
+    expect(hint()).toBe('Type to filter')
+    expect(document.activeElement).toBe(input)
+  })
+
+  it('hides the hint when the current mode has none', () => {
+    renderWithNavigation({}, vi.fn(), { filterLabel: 'F', browseLabel: 'B' })
+    expect(screen.getByTestId('quick-input-navigation-label').textContent).toBe('F')
+    expect(screen.queryByTestId('quick-input-navigation-hint')).toBeNull()
+  })
+
+  it('counts/indexes selectable rows across separators and clamps moves without wrapping', () => {
+    const { handle } = renderWithNavigation({ items: groupedItems })
+    expect(handle().getSelectableCount()).toBe(4)
+    expect(handle().getPageSize()).toBe(8)
+    expect(handle().getActiveIndex()).toBe(0)
+
+    act(() => handle().setActiveIndex(2))
+    expect(handle().getActiveIndex()).toBe(2)
+    expect(selectedText()).toContain('Charlie')
+
+    act(() => handle().setActiveIndex(99))
+    expect(handle().getActiveIndex()).toBe(3)
+    expect(selectedText()).toContain('Delta')
+
+    act(() => handle().setActiveIndex(-5))
+    expect(handle().getActiveIndex()).toBe(0)
+    expect(selectedText()).toContain('Alpha')
+
+    act(() => {
+      handle().moveActive(1)
+      handle().moveActive(1)
+    })
+    expect(handle().getActiveIndex()).toBe(2)
+    expect(selectedText()).toContain('Charlie')
+
+    act(() => handle().moveActive(10))
+    expect(handle().getActiveIndex()).toBe(3)
+    act(() => handle().moveActive(1))
+    expect(handle().getActiveIndex()).toBe(3)
+    expect(selectedText()).toContain('Delta')
+
+    act(() => handle().moveActive(-10))
+    expect(handle().getActiveIndex()).toBe(0)
+    expect(selectedText()).toContain('Alpha')
+  })
+
+  it('filters live for count/active index/accept without waiting for the deferred list', () => {
+    const onAccept = vi.fn()
+    const { handle } = renderWithNavigation({
+      items: focusGroupCommands,
+      filterMode: 'word',
+      onAccept,
+    })
+    expect(handle().getSelectableCount()).toBe(focusGroupCommands.length)
+
+    fireEvent.change(field(), { target: { value: 'focus ri' } })
+    expect(handle().getSelectableCount()).toBe(1)
+    expect(handle().getActiveIndex()).toBe(0)
+
+    act(() => handle().accept())
+    expect(onAccept).toHaveBeenCalledWith([focusGroupCommands[4]], { ctrl: false, alt: false })
+  })
+
+  it('accept matches native Enter for single select and honours keepOpenOnAccept', () => {
+    const nativeAccept = vi.fn()
+    const nativeClose = vi.fn()
+    const native = renderWithNavigation({ onAccept: nativeAccept }, nativeClose)
+    fireEvent.keyDown(field(), { key: 'Enter' })
+    expect(nativeAccept).toHaveBeenCalledWith([items[0]], { ctrl: false, alt: false })
+    expect(nativeClose).toHaveBeenCalledOnce()
+    native.unmount()
+
+    const handleAccept = vi.fn()
+    const handleClose = vi.fn()
+    const viaHandle = renderWithNavigation({ onAccept: handleAccept }, handleClose)
+    act(() => viaHandle.handle().accept())
+    expect(handleAccept).toHaveBeenCalledWith([items[0]], { ctrl: false, alt: false })
+    expect(handleClose).toHaveBeenCalledOnce()
+    viaHandle.unmount()
+
+    const keepAccept = vi.fn()
+    const keepClose = vi.fn()
+    const kept = renderWithNavigation({ onAccept: keepAccept, keepOpenOnAccept: true }, keepClose)
+    act(() => kept.handle().accept())
+    expect(keepAccept).toHaveBeenCalledOnce()
+    expect(keepClose).not.toHaveBeenCalled()
+  })
+
+  it('accept confirms the checked set like Enter, guards empty sets, and keeps open on request', () => {
+    const onOk = vi.fn()
+    const onAccept = vi.fn()
+    const onClose = vi.fn()
+    const first = renderWithNavigation(
+      {
+        items: multiItems,
+        canSelectMany: true,
+        selectedItems: [multiItems[0]!],
+        okLabel: 'Apply',
+        onOk,
+        onAccept,
+      },
+      onClose,
+    )
+    act(() => first.handle().setNavigating(true))
+    act(() => first.handle().accept())
+    expect(onOk).toHaveBeenCalledWith({ ctrl: false, alt: false })
+    expect(onAccept).not.toHaveBeenCalled()
+    expect(onClose).toHaveBeenCalledOnce()
+    first.unmount()
+
+    const emptyOk = vi.fn()
+    const emptyClose = vi.fn()
+    const empty = renderWithNavigation(
+      {
+        items: multiItems,
+        canSelectMany: true,
+        selectedItems: [],
+        okLabel: 'Apply',
+        onOk: emptyOk,
+      },
+      emptyClose,
+    )
+    act(() => empty.handle().accept())
+    expect(emptyOk).not.toHaveBeenCalled()
+    expect(emptyClose).not.toHaveBeenCalled()
+    empty.unmount()
+
+    const keepOk = vi.fn()
+    const keepClose = vi.fn()
+    const kept = renderWithNavigation(
+      {
+        items: multiItems,
+        canSelectMany: true,
+        selectedItems: [multiItems[0]!],
+        okLabel: 'Apply',
+        keepOpenOnAccept: true,
+        onOk: keepOk,
+      },
+      keepClose,
+    )
+    act(() => kept.handle().accept())
+    expect(keepOk).toHaveBeenCalledWith({ ctrl: false, alt: false })
+    expect(keepClose).not.toHaveBeenCalled()
+  })
+
+  it('swallows printable/unhandled keys synchronously after setNavigating(true)', () => {
+    const onValueChange = vi.fn()
+    const { handle } = renderWithNavigation({ onValueChange })
+    const input = field()
+    const event = createEvent.keyDown(input, { key: 'a' })
+    act(() => {
+      handle().setNavigating(true)
+      fireEvent(input, event)
+    })
+    expect(event.defaultPrevented).toBe(true)
+    expect(input.value).toBe('')
+    expect(onValueChange).not.toHaveBeenCalled()
+
+    const backspace = createEvent.keyDown(input, { key: 'Backspace' })
+    fireEvent(input, backspace)
+    expect(backspace.defaultPrevented).toBe(true)
+
+    fireEvent.change(input, { target: { value: 'a' } })
+    expect(input.value).toBe('')
+    expect(onValueChange).not.toHaveBeenCalled()
+  })
+
+  it('returns -1 when nothing is selectable and ignores index changes', () => {
+    const onAccept = vi.fn()
+    const onClose = vi.fn()
+    const { handle } = renderWithNavigation({ items: [], onAccept }, onClose)
+    expect(handle().getSelectableCount()).toBe(0)
+    expect(handle().getActiveIndex()).toBe(-1)
+
+    act(() => {
+      handle().setActiveIndex(2)
+      handle().moveActive(1)
+    })
+    expect(handle().getActiveIndex()).toBe(-1)
+    act(() => handle().accept())
+    expect(onAccept).not.toHaveBeenCalled()
+    expect(onClose).not.toHaveBeenCalled()
+  })
+
+  it('accept honours the row chosen through the handle', () => {
+    const onAccept = vi.fn()
+    const onClose = vi.fn()
+    const { handle } = renderWithNavigation({ onAccept }, onClose)
+    act(() => handle().setActiveIndex(1))
+    act(() => handle().accept())
+    expect(onAccept).toHaveBeenCalledWith([items[1]], { ctrl: false, alt: false })
+    expect(onClose).toHaveBeenCalledOnce()
+  })
+
+  it('keeps Space multi-select, Delete, arrows and Ctrl+J/K working in navigation mode', () => {
+    const onSelectionChange = vi.fn()
+    const onItemRemove = vi.fn()
+    const { handle } = renderWithNavigation({
+      items: multiItems,
+      canSelectMany: true,
+      selectedItems: [],
+      onSelectionChange,
+      onItemRemove,
+    })
+    act(() => handle().setNavigating(true))
+
+    const space = createEvent.keyDown(field(), { key: ' ' })
+    fireEvent(field(), space)
+    expect(space.defaultPrevented).toBe(true)
+    expect(onSelectionChange).toHaveBeenCalledWith([multiItems[0]])
+
+    const ctrlJ = createEvent.keyDown(field(), { key: 'j', ctrlKey: true })
+    fireEvent(field(), ctrlJ)
+    expect(ctrlJ.defaultPrevented).toBe(true)
+    expect(handle().getActiveIndex()).toBe(1)
+
+    fireEvent.keyDown(field(), { key: 'ArrowUp' })
+    expect(handle().getActiveIndex()).toBe(0)
+
+    fireEvent.keyDown(field(), { key: 'Delete' })
+    expect(onItemRemove).toHaveBeenCalledWith(multiItems[0])
+  })
+
+  it('lets Tab cycle in a locked quick-navigate picker while navigating', () => {
+    const { handle } = renderWithNavigation({
+      quickNavigate: { modifier: 'ctrl', initialSelectionIndex: 0 },
+    })
+    act(() => handle().setNavigating(true))
+    const tab = createEvent.keyDown(field(), { key: 'Tab' })
+    fireEvent(field(), tab)
+    expect(tab.defaultPrevented).toBe(true)
+    expect(selectedText()).toContain('Go to Line')
+  })
+
+  it('restores normal typing after setNavigating(false)', () => {
+    const { handle } = renderWithNavigation()
+    act(() => handle().setNavigating(true))
+    act(() => handle().setNavigating(false))
+    const event = createEvent.keyDown(field(), { key: 'a' })
+    fireEvent(field(), event)
+    expect(event.defaultPrevented).toBe(false)
+
+    fireEvent.change(field(), { target: { value: 'line' } })
+    expect(screen.getAllByRole('option')).toHaveLength(1)
   })
 })
 

@@ -80,6 +80,34 @@ describe('vimSurfaceRegistry', () => {
     expect(getActiveVimSurface(document)?.surfaceKey).toBe('menu:1')
   })
 
+  it('claims a focused Quick Pick surface through its editable filter input', () => {
+    const panel = element()
+    const input = document.createElement('input')
+    panel.appendChild(input)
+    registerVimSurface(surface('quickPick', panel, 'quickPick:1'))
+    input.focus()
+    expect(getActiveVimSurface(document)?.surfaceKey).toBe('quickPick:1')
+    expect(getActiveVimSurface(document)?.surface.kind).toBe('quickPick')
+  })
+
+  it('ranks Quick Pick below menus and above lists', () => {
+    const listEl = element()
+    const quickPickEl = element()
+    quickPickEl.remove()
+    listEl.appendChild(quickPickEl)
+    registerVimSurface({ ...surface('list', listEl, 'list:1', 'list-surface'), focus: 'within' })
+    registerVimSurface(surface('quickPick', quickPickEl, 'quickPick:1'))
+    const menuRegistration = registerVimSurface(surface('menu', element(), 'menu:1'))
+
+    // Focus on the panel itself (a non-editable node inside the list) keeps both
+    // the list and Quick Pick candidates, so the priority decides.
+    quickPickEl.focus()
+    expect(getActiveVimSurface(document)?.surfaceKey).toBe('menu:1')
+
+    menuRegistration.dispose()
+    expect(getActiveVimSurface(document)?.surfaceKey).toBe('quickPick:1')
+  })
+
   it('prefers an overlay over a list that contains it', () => {
     const listEl = element()
     const overlayEl = element()

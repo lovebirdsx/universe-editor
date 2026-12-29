@@ -34,6 +34,9 @@ import {
   onDidRemoveWorkbenchDocument,
   workbenchDocumentOrMain,
 } from '../windows/workbenchDocuments.js'
+// Side-effect: keeps the Quick Pick Vim controller's registerSingleton in the
+// bootstrap descriptor table through services/index.ts -> QuickInputService.
+import './quickPickVimService.js'
 
 export type { QuickPickState }
 
@@ -44,6 +47,7 @@ export class QuickInputService extends Disposable implements IQuickInputService 
   readonly onDidChangeState: Event<QuickPickState | null> = this._onDidChangeState.event
 
   private _currentState: QuickPickState | null = null
+  private _currentSessionId = 0
   private _currentDocument: Document | undefined
   private _currentOnHide: (() => void) | undefined
   /**
@@ -82,6 +86,11 @@ export class QuickInputService extends Disposable implements IQuickInputService 
     return this._currentState
   }
 
+  /** Increments whenever a panel opens after having none; same-panel updates keep it. */
+  get currentSessionId(): number {
+    return this._currentSessionId
+  }
+
   /** Document the visible panel belongs to; captured when it opens. */
   get currentDocument(): Document | undefined {
     return this._currentDocument
@@ -89,6 +98,7 @@ export class QuickInputService extends Disposable implements IQuickInputService 
 
   private _setState(state: QuickPickState | null, ownerDocument?: Document): void {
     if (state !== null && this._currentState === null) {
+      this._currentSessionId++
       // `pick()`/`input()` capture the owner before their storage await so a
       // window switch during that await cannot move the panel. Resolve it again
       // here: a window that closed meanwhile must fall back to the main one

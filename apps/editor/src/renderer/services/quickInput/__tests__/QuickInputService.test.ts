@@ -294,6 +294,83 @@ describe('QuickInputService — onDidChangeState', () => {
   })
 })
 
+describe('QuickInputService — currentSessionId', () => {
+  it('increments when a panel opens from no panel and stays stable across panel updates', () => {
+    const { svc } = createService()
+    const initial = svc.currentSessionId
+    const qp = svc.createQuickPick()
+
+    qp.show()
+    const first = svc.currentSessionId
+    expect(first).toBe(initial + 1)
+
+    qp.items = [{ id: 'a', label: 'A' }]
+    qp.placeholder = 'Search…'
+    qp.busy = true
+    qp.value = 'x'
+    expect(svc.currentSessionId).toBe(first)
+
+    // Re-showing the same panel is a state push, not a new session.
+    qp.show()
+    expect(svc.currentSessionId).toBe(first)
+
+    qp.dispose()
+  })
+
+  it('increments again after hide and reopen', () => {
+    const { svc } = createService()
+    const qp = svc.createQuickPick()
+    qp.show()
+    const first = svc.currentSessionId
+
+    qp.hide()
+    qp.show()
+    expect(svc.currentSessionId).toBe(first + 1)
+
+    svc.hide()
+    qp.show()
+    expect(svc.currentSessionId).toBe(first + 2)
+
+    qp.dispose()
+  })
+
+  it('increments when a new picker displaces the current one', () => {
+    const { svc } = createService()
+    const first = svc.createQuickPick()
+    first.show()
+    const id1 = svc.currentSessionId
+
+    const second = svc.createQuickPick()
+    second.show()
+    const id2 = svc.currentSessionId
+    expect(id2).toBe(id1 + 1)
+
+    second.hide()
+    const input = svc.input()
+    const id3 = svc.currentSessionId
+    expect(id3).toBe(id2 + 1)
+
+    svc.hide()
+    void input
+    second.dispose()
+    first.dispose()
+  })
+
+  it('increments for pick() and ignores repeated hide() when already hidden', async () => {
+    const { svc } = createService()
+    const before = svc.currentSessionId
+    const pending = svc.pick([{ id: 'a', label: 'A' }])
+    expect(svc.currentSessionId).toBe(before + 1)
+
+    svc.hide()
+    await expect(pending).resolves.toBeUndefined()
+    expect(svc.currentSessionId).toBe(before + 1)
+
+    svc.hide()
+    expect(svc.currentSessionId).toBe(before + 1)
+  })
+})
+
 describe('QuickInputService — document origin', () => {
   it('hides the panel when the window it was opened in closes', async () => {
     const doc = { name: 'aux' } as unknown as Document

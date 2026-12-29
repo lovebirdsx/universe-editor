@@ -5,16 +5,18 @@
  *  icon resolvers.
  *--------------------------------------------------------------------------------------------*/
 
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { IQuickInputService, markAsSingleton } from '@universe-editor/platform'
+import { IQuickInputService, localize, markAsSingleton } from '@universe-editor/platform'
 import {
   FocusScopeOverlay,
   OwnerDocumentProvider,
   QuickInputPanel,
   useBackdropDismiss,
+  type QuickInputNavigationHandle,
+  type QuickInputNavigationOptions,
 } from '@universe-editor/workbench-ui'
-import { useService } from '../useService.js'
+import { useOptionalService, useService } from '../useService.js'
 import { getActiveWorkbenchDocument } from '../../services/windows/workbenchDocuments.js'
 import { resolveAgentIcon, resolveKnownAgentIcon } from '../agents/agentIcon.js'
 import { resolveSessionStatusIcon } from '../agents/sessionStatusIcon.js'
@@ -26,6 +28,7 @@ import {
   QuickInputService,
   type QuickPickState,
 } from '../../services/quickInput/QuickInputService.js'
+import { IQuickPickVimService } from '../../services/quickInput/quickPickVimService.js'
 import styles from './QuickInput.module.css'
 
 function resolveFallbackIcon(iconId: string) {
@@ -36,14 +39,74 @@ function resolveFallbackIcon(iconId: string) {
 /** Portal that renders Quick Pick / Input Box over the entire workbench. */
 export function QuickInputPortal() {
   const quickInputService = useService(IQuickInputService)
+  const quickPickVim = useOptionalService(IQuickPickVimService)
   const svc = quickInputService as QuickInputService
   const [panelState, setPanelState] = useState<QuickPickState | null>(svc.currentState)
+  const [, setVimRevision] = useState(0)
+  const activeSessionId = panelState === null ? undefined : svc.currentSessionId
+  const handleRef = useRef<{ sessionId: number; handle: QuickInputNavigationHandle } | null>(null)
 
   useEffect(() => {
     const d = markAsSingleton(svc.onDidChangeState((s) => setPanelState(s)))
     setPanelState(svc.currentState)
     return () => d.dispose()
   }, [svc])
+
+  // Config changes (vim.enabled / vim.surfaces.lists) can add or drop the
+  // navigation chrome without a new picker state; re-render when that flips.
+  useEffect(() => {
+    if (quickPickVim === undefined) return undefined
+    const d = markAsSingleton(quickPickVim.onDidChangeActive(() => setVimRevision((n) => n + 1)))
+    return () => d.dispose()
+  }, [quickPickVim])
+
+  const managed =
+    quickPickVim !== undefined && panelState !== null && quickPickVim.isEnabledFor(panelState)
+
+  const onNavigationHandle = useCallback(
+    (handle: QuickInputNavigationHandle | null) => {
+      if (quickPickVim === undefined || activeSessionId === undefined) return
+      if (handle === null) {
+        if (handleRef.current?.sessionId === activeSessionId) handleRef.current = null
+        quickPickVim.attachPanel(activeSessionId, null)
+        return
+      }
+      if (!managed) return
+      handleRef.current = { sessionId: activeSessionId, handle }
+      quickPickVim.attachPanel(activeSessionId, handle)
+    },
+    [quickPickVim, activeSessionId, managed],
+  )
+
+  // Re-attach when the session changes while the portal stays mounted; cleanup
+  // uses the captured session so an old panel cannot clear the new one.
+  useEffect(() => {
+    if (quickPickVim === undefined || activeSessionId === undefined) return undefined
+    const attached = handleRef.current
+    if (attached?.sessionId === activeSessionId) {
+      quickPickVim.attachPanel(activeSessionId, attached.handle)
+    }
+    return () => {
+      quickPickVim.attachPanel(activeSessionId, null)
+      if (handleRef.current?.sessionId === activeSessionId) handleRef.current = null
+    }
+  }, [quickPickVim, activeSessionId])
+
+  const navigation = useMemo<QuickInputNavigationOptions>(
+    () => ({
+      filterLabel: localize('quickInput.vim.filterLabel', 'FILTER'),
+      browseLabel: localize('quickInput.vim.browseLabel', 'BROWSE'),
+      filterHint: localize(
+        'quickInput.vim.filterHint',
+        'Esc browse · Enter accept · Ctrl+J/K select',
+      ),
+      browseHint: localize(
+        'quickInput.vim.browseHint',
+        'j/k select · i filter · Enter accept · Esc close',
+      ),
+    }),
+    [],
+  )
 
   const close = () => {
     // A renderer dialog stacks above the picker (e.g. a delete confirmation
@@ -77,7 +140,10 @@ export function QuickInputPortal() {
       >
         <div className={styles['overlay']} data-testid="quick-input-overlay" {...backdropHandlers}>
           <QuickInputPanel
+            key={activeSessionId}
             state={panelState}
+            navigation={managed ? navigation : undefined}
+            onNavigationHandle={onNavigationHandle}
             onClose={close}
             targetDocument={targetDocument}
             renderIcon={(id, size, className) => {

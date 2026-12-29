@@ -92,6 +92,8 @@ function useDocumentEscape(
     if (!visible || !onEscape || !doc) return
     const handler = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return
+      // Escape during an IME composition cancels the candidate, not the overlay.
+      if (e.isComposing || e.keyCode === 229) return
       // Floating UI popups (Select, ContextMenu…) render in a body-level portal
       // outside this scope and register their own document listener after ours,
       // so Escape aimed at an open popup must not also close the overlay. A

@@ -257,6 +257,8 @@ const SURFACE_TOGGLE_NAMES: readonly SurfaceToggleName[] = [
 const TOGGLE_BY_KIND: Readonly<Record<VimSurfaceKind, SurfaceToggleName | undefined>> = {
   list: 'lists',
   reader: 'lists',
+  // Quick Pick reuses the list switch; no separate setting.
+  quickPick: 'lists',
   menu: 'menus',
   overlay: 'overlays',
   tabs: 'tabs',
@@ -623,8 +625,12 @@ export class VimModeService extends Disposable implements IVimModeService {
   /**
    * Editor-only keys generated from settings. `Ctrl+D` stays Vim's half-page
    * scroll unless the user opts in; a user mapping on the same stroke still wins.
+   * Quick Pick is isolated: its effective keymap is only the surface's own
+   * declared entries (plus matching user entries), never the shared defaults,
+   * leader or app-wide navigation chords, so unmapped keys reach the panel.
    */
   private baseEntriesFor(kind: VimSurfaceKind): readonly IVimKeymapEntry[] {
+    if (kind === 'quickPick') return []
     if (kind !== 'editor' || this._multiCursorCtrlD !== 'addNext') return BASE_ENTRIES
     return [...BASE_ENTRIES, VIM_CTRL_D_ADD_NEXT_ENTRY]
   }
@@ -836,6 +842,7 @@ export class VimModeService extends Disposable implements IVimModeService {
         ? EDITOR_MODE_LABELS[this.getSurfaceSubMode(surface.surfaceKey)]
         : 'NORMAL'
     }
+    if (surface.kind === 'quickPick') return mode === 'insert' ? 'FILTER' : 'BROWSE'
     if (surface.kind === 'editor') {
       return EDITOR_MODE_LABELS[this.getEditorSubMode(surface.surfaceKey)]
     }
@@ -850,6 +857,11 @@ export class VimModeService extends Disposable implements IVimModeService {
           : localize('vim.status.visual', 'Vim: Visual (click to toggle)')
       }
       return localize('vim.status.terminalNormal', 'Vim: Normal (terminal, click to toggle)')
+    }
+    if (surface.kind === 'quickPick') {
+      return mode === 'insert'
+        ? localize('vim.status.quickPickFilter', 'Vim: Quick Pick filtering (click to toggle)')
+        : localize('vim.status.quickPickBrowse', 'Vim: Quick Pick browsing (click to toggle)')
     }
     if (surface.kind === 'editor') {
       switch (this.getEditorSubMode(surface.surfaceKey)) {

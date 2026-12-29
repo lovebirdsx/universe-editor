@@ -33,6 +33,10 @@ import { ctrlNavigationDirection, ctrlNavigationKey } from '../../keybinding/ctr
 import { fuzzyScore, wordMatchField } from '../../text/fuzzyMatch.js'
 import { isAltRemoveShortcut, isQuickNavigateRemoveShortcut } from './removeShortcut.js'
 import type { QuickPickState } from './quickInputViewModel.js'
+import type {
+  QuickInputNavigationHandle,
+  QuickInputNavigationOptions,
+} from './quickInputNavigation.js'
 import { QuickInputProgress } from './QuickInputProgress.js'
 import styles from './QuickInput.module.css'
 
@@ -55,6 +59,9 @@ export interface QuickInputPanelProps {
    * 测量都必须跟随它，而不是主文档。
    */
   targetDocument?: Document | undefined
+  /** 由宿主传入的导航模式文案与提示；传入即启用导航能力并发布 handle。 */
+  navigation?: QuickInputNavigationOptions | undefined
+  onNavigationHandle?: ((handle: QuickInputNavigationHandle | null) => void) | undefined
 }
 
 function wordItemMatches(
@@ -165,6 +172,61 @@ function fuzzyFilterAndSort(
   flushSection()
 
   return result
+}
+
+const PAGE_SIZE = 8
+
+function selectableIndicesOf(items: readonly QuickPickInput<IQuickPickItem>[]): number[] {
+  const indices: number[] = []
+  for (let i = 0; i < items.length; i++) {
+    if (isSelectable(items[i])) indices.push(i)
+  }
+  return indices
+}
+
+/**
+ * Keys the panel still owns while navigation mode is active: everything with a
+ * modifier (copy, remove shortcuts, Ctrl+J/K…), the list-navigation keys, and
+ * Space when it toggles a multi-select row. Everything else must be swallowed —
+ * `readOnly` only lands on the next render, so a printable key that slips
+ * through would still be typed into the input before React commits.
+ */
+function isNavigationAllowedKey(
+  e: Pick<KeyboardEvent<HTMLInputElement>, 'key' | 'ctrlKey' | 'altKey' | 'metaKey'>,
+  canSelectMany: boolean,
+  filterExternally: boolean,
+): boolean {
+  if (e.ctrlKey || e.altKey || e.metaKey) return true
+  switch (e.key) {
+    case 'Tab':
+    case 'Enter':
+    case 'ArrowUp':
+    case 'ArrowDown':
+    case 'ArrowLeft':
+    case 'ArrowRight':
+    case 'PageUp':
+    case 'PageDown':
+    case 'Delete':
+      return true
+    case ' ':
+      return canSelectMany && !filterExternally
+    default:
+      return false
+  }
+}
+
+interface EnterConfirmContext {
+  readonly focusedIdx: number
+  readonly list: readonly QuickPickInput<IQuickPickItem>[]
+  readonly listIsCurrent: boolean
+  readonly getLiveList: () => readonly QuickPickInput<IQuickPickItem>[]
+}
+
+interface LiveFilterContext {
+  readonly list: readonly QuickPickInput<IQuickPickItem>[]
+  readonly filterText: string
+  readonly options: DisplayListOptions
+  readonly baseItems: readonly QuickPickInput<IQuickPickItem>[]
 }
 
 function isSelectable(item: QuickPickInput<IQuickPickItem> | undefined): item is IQuickPickItem {
@@ -525,12 +587,32 @@ export function QuickPickPanel({
   renderStatusIcon,
   renderTitleButton,
   targetDocument,
+  navigation,
+  onNavigationHandle,
 }: QuickInputPanelProps) {
   const doc = targetDocument ?? (typeof document !== 'undefined' ? document : undefined)
+  const containerRef = useRef<HTMLDivElement>(null)
   const prefix = state.prefix ?? ''
-  const [query, setQuery] = useState(state.value ?? prefix)
+  const prefixRef = useRef(prefix)
+  prefixRef.current = prefix
+  const [query, setQueryState] = useState(state.value ?? prefix)
+  const queryRef = useRef(query)
+  const liveCursorQueryRef = useRef<string | null>(null)
+  const setQuery = useCallback((value: string) => {
+    if (queryRef.current !== value) liveCursorQueryRef.current = null
+    queryRef.current = value
+    setQueryState(value)
+  }, [])
   const quickNavigate = state.quickNavigate
-  const [focusedIdx, setFocusedIdx] = useState(quickNavigate?.initialSelectionIndex ?? 0)
+  const [focusedIdx, setFocusedIdxState] = useState(quickNavigate?.initialSelectionIndex ?? 0)
+  const focusedIdxRef = useRef(focusedIdx)
+  const setFocusedIdx = useCallback((next: number | ((prev: number) => number)) => {
+    const value = typeof next === 'function' ? next(focusedIdxRef.current) : next
+    focusedIdxRef.current = value
+    setFocusedIdxState(value)
+  }, [])
+  const [navigating, setNavigatingState] = useState(false)
+  const navigatingRef = useRef(false)
   // Quick navigate opens locked: the modifier is still held, so the field is read-only
   // until Enter hands it over. Tracked by identity rather than a boolean because a new
   // `pick()` mints a fresh `quickNavigate` object: should a host ever swap one picker
@@ -645,7 +727,7 @@ export function QuickPickPanel({
   // text.
   useEffect(() => {
     if (composingRef.current) return
-    if (state.value !== undefined && state.value !== query) setQuery(state.value)
+    if (state.value !== undefined && state.value !== queryRef.current) setQuery(state.value)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state.value])
 
@@ -710,10 +792,35 @@ export function QuickPickPanel({
     [prefixMissing, filterExternally, filterMode, matchOnDescription, matchOnDetail, mruKey],
   )
 
+  const baseItemsRef = useRef(baseItems)
+  baseItemsRef.current = baseItems
+  const displayListOptionsRef = useRef(displayListOptions)
+  displayListOptionsRef.current = displayListOptions
+
   const sortedFiltered = useMemo(
     () => buildDisplayList(baseItems, deferredFilterText, displayListOptions),
     [baseItems, deferredFilterText, displayListOptions],
   )
+
+  // The imperative handle must be able to re-filter against the *live* query,
+  // bypassing useDeferredValue's stale render.
+  const deriveLiveContext = useCallback((queryText: string): LiveFilterContext => {
+    const livePrefix = prefixRef.current
+    const prefixMissing = livePrefix.length > 0 && !queryText.startsWith(livePrefix)
+    const liveFilterText =
+      livePrefix.length > 0 ? (prefixMissing ? '' : queryText.slice(livePrefix.length)) : queryText
+    const options: DisplayListOptions = {
+      ...displayListOptionsRef.current,
+      prefixMissing,
+    }
+    const base = baseItemsRef.current
+    return {
+      list: buildDisplayList(base, liveFilterText, options),
+      filterText: liveFilterText,
+      options,
+      baseItems: base,
+    }
+  }, [])
 
   const ITEM_HEIGHT = compact ? 24 : 32
   const SEPARATOR_HEIGHT = compact ? 26 : 30
@@ -780,6 +887,13 @@ export function QuickPickPanel({
       setFocusedIdx((idx) => normalizeSelectableIndex(sortedFiltered, idx))
       return
     }
+    // A deferred filter commit landing while browsing must not yank a cursor the
+    // host already moved through the navigation handle; keep it if it still maps
+    // onto a selectable row, otherwise snap off a separator/out-of-range slot.
+    if (navigatingRef.current) {
+      setFocusedIdx((idx) => (idx < 0 ? idx : normalizeSelectableIndex(sortedFiltered, idx)))
+      return
+    }
     // Host-managed selection (simple file dialog): don't auto-highlight the first
     // row. Focus is placed only by the activeItems effect below or by user
     // arrow/mouse, so Enter on a trailing-separator path falls through to onOk
@@ -789,7 +903,7 @@ export function QuickPickPanel({
       return
     }
     setFocusedIdx(firstSelectableIndex(sortedFiltered))
-  }, [deferredFilterText, quickNavigate, sortedFiltered, autoFocusFirstItem])
+  }, [deferredFilterText, quickNavigate, sortedFiltered, autoFocusFirstItem, setFocusedIdx])
 
   // Host-driven focus: when the host sets activeItems (path autocomplete /
   // directory navigation), move focus to the first matching item by id. Runs
@@ -815,7 +929,7 @@ export function QuickPickPanel({
     if (targetId === undefined) return
     const idx = sortedFiltered.findIndex((item) => !isSeparator(item) && item.id === targetId)
     if (idx >= 0) setFocusedIdx(idx)
-  }, [activeItems, sortedFiltered, autoFocusFirstItem, quickNavigate])
+  }, [activeItems, sortedFiltered, autoFocusFirstItem, quickNavigate, setFocusedIdx])
 
   useEffect(() => {
     // Removal commit: `focusedIdx` has not been reconciled yet, so the checks
@@ -869,6 +983,69 @@ export function QuickPickPanel({
     },
     [state, onClose],
   )
+
+  // Shared by the native Enter key and the navigation handle's accept():
+  // multi-select confirms the whole checked set, single select accepts the
+  // focused row (re-filtering against the live text when the list lags).
+  const confirmEnter = (mods: IKeyMods, ctx: EnterConfirmContext): void => {
+    // Locally-filtered multi-select (the perforce force-get picker): Enter
+    // confirms the WHOLE checked set, same as the OK button — there is no
+    // "accept the focused row" concept, the checked set IS the answer. The
+    // file dialog (filterExternally) is exempt: there Enter toggles the focused
+    // row's checkbox / navigates, and only its OK button confirms the set.
+    if (canSelectMany && !filterExternally) {
+      // Mirror the OK button's disabled guard: confirming an empty set is a
+      // no-op the user almost certainly didn't intend (a force sync over zero
+      // files). Esc still cancels.
+      if (selectedItems.length === 0) return
+      state.onOk?.(mods)
+      // The `onOk` contract only fires the event — the consumer owns the
+      // lifecycle — but nothing on the multi-select confirm path ever hides
+      // the panel (`_pickMany.done` only disposes, which does not hide). So
+      // mirror `accept()`'s "confirm closes the panel" here, gated on the
+      // same keepOpenOnAccept flag.
+      if (!state.keepOpenOnAccept) onClose()
+      return
+    }
+    // The rendered list lags the input by design (useDeferredValue): typing then
+    // hitting Enter before the low-priority re-render commits would accept a row
+    // filtered by a STALE query (word mode sorts alphabetically, so e.g. "Focus
+    // Next Group" could accept "Focus Above Group" matched by just "Focus").
+    // Re-run the pipeline synchronously against the live text in that window and
+    // accept its best match — same outcome the settled render would offer.
+    //
+    // The cursor lags one commit further than the list does: the deferred render
+    // commits the shrunk list first, and only the reconcile effect after it pulls
+    // `focusedIdx` back into range. An Enter landing in between reads a cursor past
+    // the end of the list and accepts nothing at all — no accept, no onOk, and the
+    // panel just sits there (the session switcher: filter, press Enter, nothing
+    // happens). So an out-of-range cursor is one more stale input for the live
+    // re-run, not a "nothing is selectable" answer.
+    let liveBestMatch: QuickPickInput<IQuickPickItem> | undefined
+    let liveBestComputed = false
+    const getLiveBestMatch = (): QuickPickInput<IQuickPickItem> | undefined => {
+      if (!liveBestComputed) {
+        const latest = ctx.getLiveList()
+        liveBestMatch = latest[firstSelectableIndex(latest)]
+        liveBestComputed = true
+      }
+      return liveBestMatch
+    }
+    const cursorInRange = ctx.focusedIdx < ctx.list.length
+    let acceptItem =
+      ctx.listIsCurrent && cursorInRange ? ctx.list[ctx.focusedIdx] : getLiveBestMatch()
+    // A host-driven list swap commits before the reconcile effect moves the
+    // cursor, so an in-range index can still point at a now-separator row (text
+    // search always renders `[file separator, ...matches]`) — same silent no-op.
+    // Autofocus pickers accept the live best match; the file dialog keeps its
+    // onOk path (autoFocusFirstItem=false, including its `focusedIdx === -1`
+    // "no highlight" sentinel).
+    if (!isSelectable(acceptItem) && autoFocusFirstItem) acceptItem = getLiveBestMatch()
+    if (isSelectable(acceptItem)) accept([acceptItem], mods)
+    // No selectable item (e.g. an empty directory in the file dialog): fall back
+    // to the host's OK handler so a trailing-separator path can still be opened.
+    else state.onOk?.(mods)
+  }
 
   const hideRemovedItem = useCallback((id: string) => {
     setRemovedIds((prev) => {
@@ -949,13 +1126,17 @@ export function QuickPickPanel({
     return () => host.removeEventListener('keyup', onKeyUp)
   }, [locked, quickNavigate, targetDocument])
 
-  const PAGE_SIZE = 8
-
   const handleKey = (e: KeyboardEvent<HTMLInputElement>) => {
     // While an IME composition is active, Enter / arrows belong to the IME (e.g.
     // confirming a candidate). Handling them here — and calling preventDefault —
     // fights the composition and duplicates the committed text. Defer to the IME.
     if (e.nativeEvent.isComposing) return
+    // Read the ref, not React state: the host flips navigation mode synchronously
+    // and the very next keydown can arrive before the readOnly re-render lands.
+    if (navigatingRef.current && !isNavigationAllowedKey(e, canSelectMany, filterExternally)) {
+      e.preventDefault()
+      return
+    }
     const len = sortedFiltered.length
     if (locked) {
       // Enter hands the field over to the user instead of accepting, so a still-held
@@ -1099,66 +1280,149 @@ export function QuickPickPanel({
       // receives focus after the panel closes (typically the Monaco editor), which
       // would otherwise cause an unwanted newline insertion.
       e.preventDefault()
-      // Locally-filtered multi-select (the perforce force-get picker): Enter
-      // confirms the WHOLE checked set, same as the OK button — there is no
-      // "accept the focused row" concept, the checked set IS the answer. The
-      // file dialog (filterExternally) is exempt: there Enter toggles the focused
-      // row's checkbox / navigates, and only its OK button confirms the set.
-      if (canSelectMany && !filterExternally) {
-        // Mirror the OK button's disabled guard: confirming an empty set is a
-        // no-op the user almost certainly didn't intend (a force sync over zero
-        // files). Esc still cancels.
-        if (selectedItems.length === 0) return
-        state.onOk?.({ ctrl: e.ctrlKey, alt: e.altKey })
-        // The `onOk` contract only fires the event — the consumer owns the
-        // lifecycle — but nothing on the multi-select confirm path ever hides
-        // the panel (`_pickMany.done` only disposes, which does not hide). So
-        // mirror `accept()`'s "confirm closes the panel" here, gated on the
-        // same keepOpenOnAccept flag.
-        if (!state.keepOpenOnAccept) onClose()
-        return
-      }
-      // The rendered list lags the input by design (useDeferredValue): typing then
-      // hitting Enter before the low-priority re-render commits would accept a row
-      // filtered by a STALE query (word mode sorts alphabetically, so e.g. "Focus
-      // Next Group" could accept "Focus Above Group" matched by just "Focus").
-      // Re-run the pipeline synchronously against the live text in that window and
-      // accept its best match — same outcome the settled render would offer.
-      //
-      // The cursor lags one commit further than the list does: the deferred render
-      // commits the shrunk list first, and only the reconcile effect after it pulls
-      // `focusedIdx` back into range. An Enter landing in between reads a cursor past
-      // the end of the list and accepts nothing at all — no accept, no onOk, and the
-      // panel just sits there (the session switcher: filter, press Enter, nothing
-      // happens). So an out-of-range cursor is one more stale input for the live
-      // re-run, not a "nothing is selectable" answer.
-      const cursorInRange = focusedIdx < sortedFiltered.length
-      const listIsCurrent = !filtersLocally || deferredFilterText === filterText
-      const liveBestMatch = (): QuickPickInput<IQuickPickItem> | undefined => {
-        const latest = buildDisplayList(baseItems, filterText, displayListOptions)
-        return latest[firstSelectableIndex(latest)]
-      }
-      let acceptItem = listIsCurrent && cursorInRange ? sortedFiltered[focusedIdx] : liveBestMatch()
-      // A host-driven list swap commits before the reconcile effect moves the
-      // cursor, so an in-range index can still point at a now-separator row (text
-      // search always renders `[file separator, ...matches]`) — same silent no-op.
-      // Autofocus pickers accept the live best match; the file dialog keeps its
-      // onOk path (autoFocusFirstItem=false, including its `focusedIdx === -1`
-      // "no highlight" sentinel).
-      if (!isSelectable(acceptItem) && autoFocusFirstItem) acceptItem = liveBestMatch()
-      if (isSelectable(acceptItem)) accept([acceptItem], { ctrl: e.ctrlKey, alt: e.altKey })
-      // No selectable item (e.g. an empty directory in the file dialog): fall back
-      // to the host's OK handler so a trailing-separator path can still be opened.
-      else state.onOk?.({ ctrl: e.ctrlKey, alt: e.altKey })
+      confirmEnter(
+        { ctrl: e.ctrlKey, alt: e.altKey },
+        {
+          focusedIdx: focusedIdxRef.current,
+          list: sortedFiltered,
+          listIsCurrent: !filtersLocally || deferredFilterText === filterText,
+          getLiveList: () => buildDisplayList(baseItems, filterText, displayListOptions),
+        },
+      )
     }
   }
 
+  const navigationImplRef = useRef<QuickInputNavigationHandle | null>(null)
+  const isFocusedIndexCurrent = (live: LiveFilterContext): boolean =>
+    liveCursorQueryRef.current === queryRef.current ||
+    !filtersLocally ||
+    (deferredFilterText === filterText && live.filterText === filterText)
+  const liveActiveOffset = (selectable: readonly number[], useFocused: boolean): number => {
+    if (selectable.length === 0) return -1
+    const focused = focusedIdxRef.current
+    if (focused < 0) return -1
+    // Stale cursor after a live-filter change: the next settled render snaps it
+    // to the best match, so report/continue from the first selectable row.
+    if (!useFocused) return 0
+    const direct = selectable.indexOf(focused)
+    return direct >= 0 ? direct : 0
+  }
+  const setLiveActiveIndex = (target: number): void => {
+    liveCursorQueryRef.current = queryRef.current
+    setFocusedIdx(target)
+  }
+  const navigationImpl: QuickInputNavigationHandle = {
+    setNavigating: (active: boolean) => {
+      navigatingRef.current = active
+      setNavigatingState(active)
+      inputRef.current?.focus()
+    },
+    isNavigating: () => navigatingRef.current,
+    getElement: () => containerRef.current,
+    getSelectableCount: () => {
+      const { list } = deriveLiveContext(queryRef.current)
+      let count = 0
+      for (const item of list) {
+        if (isSelectable(item)) count++
+      }
+      return count
+    },
+    getActiveIndex: () => {
+      const live = deriveLiveContext(queryRef.current)
+      const selectable = selectableIndicesOf(live.list)
+      return liveActiveOffset(selectable, isFocusedIndexCurrent(live))
+    },
+    setActiveIndex: (index: number) => {
+      const selectable = selectableIndicesOf(deriveLiveContext(queryRef.current).list)
+      if (selectable.length === 0) return
+      const numeric = Number.isFinite(index) ? Math.trunc(index) : 0
+      const clamped = Math.min(Math.max(numeric, 0), selectable.length - 1)
+      const target = selectable[clamped]
+      if (target !== undefined) setLiveActiveIndex(target)
+    },
+    getPageSize: () => PAGE_SIZE,
+    moveActive: (delta: number) => {
+      const live = deriveLiveContext(queryRef.current)
+      const selectable = selectableIndicesOf(live.list)
+      if (selectable.length === 0) return
+      const step = Number.isFinite(delta) ? Math.trunc(delta) : 0
+      if (step === 0) return
+      const current = liveActiveOffset(selectable, isFocusedIndexCurrent(live))
+      if (current < 0) {
+        const target = step > 0 ? selectable[0] : selectable[selectable.length - 1]
+        if (target !== undefined) setLiveActiveIndex(target)
+        return
+      }
+      const next = Math.min(Math.max(current + step, 0), selectable.length - 1)
+      const target = selectable[next]
+      if (target !== undefined) setLiveActiveIndex(target)
+    },
+    focusInput: () => inputRef.current?.focus(),
+    accept: () => {
+      const live = deriveLiveContext(queryRef.current)
+      const listIsCurrent = isFocusedIndexCurrent(live)
+      confirmEnter(
+        { ctrl: false, alt: false },
+        {
+          focusedIdx: focusedIdxRef.current,
+          list: live.list,
+          listIsCurrent,
+          getLiveList: () => live.list,
+        },
+      )
+    },
+    close: () => onClose(),
+  }
+  navigationImplRef.current = navigationImpl
+
+  const navigationHandleRef = useRef<QuickInputNavigationHandle | null>(null)
+  if (navigationHandleRef.current === null) {
+    navigationHandleRef.current = {
+      setNavigating: (active) => navigationImplRef.current?.setNavigating(active),
+      isNavigating: () => navigationImplRef.current?.isNavigating() ?? false,
+      getElement: () => navigationImplRef.current?.getElement() ?? null,
+      getSelectableCount: () => navigationImplRef.current?.getSelectableCount() ?? 0,
+      getActiveIndex: () => navigationImplRef.current?.getActiveIndex() ?? -1,
+      setActiveIndex: (index) => navigationImplRef.current?.setActiveIndex(index),
+      getPageSize: () => navigationImplRef.current?.getPageSize() ?? PAGE_SIZE,
+      moveActive: (delta) => navigationImplRef.current?.moveActive(delta),
+      focusInput: () => navigationImplRef.current?.focusInput(),
+      accept: () => navigationImplRef.current?.accept(),
+      close: () => navigationImplRef.current?.close(),
+    }
+  }
+
+  const navigationEnabled = navigation !== undefined
+  const onNavigationHandleRef = useRef(onNavigationHandle)
+  onNavigationHandleRef.current = onNavigationHandle
+  useEffect(() => {
+    if (!navigationEnabled) {
+      navigatingRef.current = false
+      setNavigatingState(false)
+      return
+    }
+    const handle = navigationHandleRef.current
+    if (handle) onNavigationHandleRef.current?.(handle)
+    return () => {
+      onNavigationHandleRef.current?.(null)
+    }
+  }, [navigationEnabled])
+
+  const navigationHint =
+    navigation === undefined
+      ? undefined
+      : navigating
+        ? navigation.browseHint
+        : navigation.filterHint
+
   return (
     <div
+      ref={containerRef}
       className={styles['container']}
       role="dialog"
       aria-modal
       data-testid="quick-input"
+      data-navigation={navigation !== undefined ? (navigating ? 'browse' : 'filter') : undefined}
       {...(containerWidth !== undefined ? { style: { width: containerWidth } } : {})}
     >
       {state.title !== undefined && state.title !== '' && (
@@ -1167,11 +1431,16 @@ export function QuickPickPanel({
         </div>
       )}
       <div className={styles['inputRow']}>
+        {navigation !== undefined && (
+          <span className={styles['navigationLabel']} data-testid="quick-input-navigation-label">
+            {navigating ? navigation.browseLabel : navigation.filterLabel}
+          </span>
+        )}
         <input
           ref={inputRef}
-          className={`${styles['input']} ${locked ? styles['inputLocked'] : ''}`}
+          className={`${styles['input']} ${locked || navigating ? styles['inputLocked'] : ''}`}
           value={query}
-          readOnly={locked}
+          readOnly={locked || navigating}
           onCompositionStart={() => {
             composingRef.current = true
           }}
@@ -1184,6 +1453,9 @@ export function QuickPickPanel({
             state.onValueChange?.(value)
           }}
           onChange={(e) => {
+            // Navigating is read-only even before the re-render lands; drop any
+            // change event (e.g. an IME commit racing the keydown gate).
+            if (navigatingRef.current) return
             const value = e.target.value
             setQuery(value)
             // Defer reporting until composition ends; reporting mid-composition
@@ -1447,6 +1719,11 @@ export function QuickPickPanel({
           )}
         </div>
       )}
+      {navigationHint !== undefined && navigationHint !== '' && (
+        <div className={styles['navigationHint']} data-testid="quick-input-navigation-hint">
+          {navigationHint}
+        </div>
+      )}
     </div>
   )
 }
@@ -1521,6 +1798,8 @@ export function QuickInputPanel({
   renderStatusIcon,
   renderTitleButton,
   targetDocument,
+  navigation,
+  onNavigationHandle,
 }: QuickInputPanelProps) {
   return state.type === 'pick' ? (
     <QuickPickPanel
@@ -1530,6 +1809,8 @@ export function QuickInputPanel({
       renderStatusIcon={renderStatusIcon}
       renderTitleButton={renderTitleButton}
       targetDocument={targetDocument}
+      navigation={navigation}
+      onNavigationHandle={onNavigationHandle}
     />
   ) : (
     <InputPanel state={state} onClose={onClose} />

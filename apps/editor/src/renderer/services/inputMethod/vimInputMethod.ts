@@ -43,6 +43,20 @@ let borrowSession: {
   readonly previousPreserveUserChoice: boolean
 } | null = null
 
+interface EnglishOverrideSnapshot {
+  readonly state: InputMethodState
+  readonly owner: VimInputMethodOwner | null
+  readonly suspender: VimInputMethodOwner | null
+  readonly preserveUserChoice: boolean
+}
+
+/**
+ * Temporary English locks layered on top of the base owner state (Quick Pick
+ * browse). Each owner captures the state underneath so releasing restores it
+ * verbatim without touching the borrow session or main's suspension policy.
+ */
+const englishOverrides = new Map<VimInputMethodOwner, EnglishOverrideSnapshot>()
+
 /**
  * Ask main for `desired` on behalf of `owner`. `english` takes the window-wide
  * ownership (a surface gaining focus replaces the previous holder); `native` is
@@ -186,6 +200,83 @@ export function returnInputMethod(
 }
 
 /**
+ * Force English on top of whatever the owner model is currently doing (Quick
+ * Pick browse). Unlike {@link requestInputMethod} this is an explicit override
+ * layer: it snapshots the base state (owner, suspension, preserveUserChoice)
+ * and holds the English lock. Nested overrides are supported; the same owner
+ * calling twice keeps its original snapshot. Release with
+ * {@link releaseEnglishOverride}.
+ */
+export function acquireEnglishOverride(
+  owner: VimInputMethodOwner,
+  service: IVimInputMethodService,
+): void {
+  if (englishOverrides.has(owner)) return
+  englishOverrides.set(owner, {
+    state: inputMethodState,
+    owner: englishOwner,
+    suspender: suspendedBy,
+    preserveUserChoice: suspendedPreserveUserChoice,
+  })
+  requestInputMethod(owner, service, 'english')
+}
+
+/**
+ * Remove the override held by `owner`, restoring the base state captured by
+ * {@link acquireEnglishOverride}. A borrowed picker underneath stays borrowed
+ * (with its suspended session and preserveUserChoice policy untouched); a base
+ * with no English goes back to native. No-op when `owner` holds no override.
+ */
+export function releaseEnglishOverride(
+  owner: VimInputMethodOwner,
+  service: IVimInputMethodService,
+): void {
+  const snapshot = englishOverrides.get(owner)
+  if (snapshot === undefined) return
+  englishOverrides.delete(owner)
+  if (snapshot.state === 'suspended' && snapshot.suspender !== null) {
+    const suspender = snapshot.suspender
+    const preserveUserChoice = snapshot.preserveUserChoice
+    inputMethodState = 'suspended'
+    englishOwner = null
+    suspendedBy = suspender
+    suspendedPreserveUserChoice = preserveUserChoice
+    // Main was holding English for the override; hand it back to the suspended
+    // session without restoring the saved method or losing its policy. Checking
+    // only the state lets a same-tick borrow return hand the suspension to the
+    // original surface (terminal/flash) before this queued call runs.
+    inputMethodChain = inputMethodChain
+      .then(async () => {
+        if (inputMethodState !== 'suspended') return
+        if (preserveUserChoice) await service.suspend({ preserveUserChoice: true })
+        else await service.suspend()
+      })
+      .catch((error: unknown) => {
+        console.debug('[vim] input method suspend failed; restoring', error)
+        if (inputMethodState !== 'suspended') return
+        inputMethodState = 'native'
+        suspendedBy = null
+        suspendedPreserveUserChoice = false
+        inputMethodChain = inputMethodChain
+          .then(async () => {
+            await service.restore()
+          })
+          .catch((restoreError: unknown) => {
+            console.debug('[vim] input method restore failed', restoreError)
+          })
+      })
+    return
+  }
+  if (snapshot.state === 'english' && snapshot.owner !== null) {
+    // The base surface was already holding English; give ownership back without
+    // another switch (requestInputMethod only sends IPC on a state transition).
+    requestInputMethod(snapshot.owner, service, 'english')
+    return
+  }
+  requestInputMethod(owner, service, 'native')
+}
+
+/**
  * Re-check that the OS input method is still English while `owner` (or any
  * current owner when `owner` is `null`) holds it. Used when an in-IME toggle
  * such as a bare `Shift` tap or a stray Normal-mode `compositionstart` flips
@@ -268,4 +359,5 @@ export function resetVimInputMethodForTests(): void {
   inputMethodChain = Promise.resolve()
   borrowers.clear()
   borrowSession = null
+  englishOverrides.clear()
 }

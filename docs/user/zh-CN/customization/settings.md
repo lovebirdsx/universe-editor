@@ -158,6 +158,7 @@
 - 只覆盖带筛选列表的 picker；重命名、提交信息等自由文本输入框保持原输入法。
 - 切到英文后**不锁定**：按 `Shift` 仍可切回中文，编辑器不会拉回。
 - 关闭 Quick Pick 后恢复打开前的输入法；若打开前 Vim Normal 正持有英文，则仍回到英文。
+- Vim 开启时，筛选型 Quick Pick 有 FILTER（默认输入）与 BROWSE（`Esc` 进入的只读浏览）两态：FILTER 沿用上面的借用语义；BROWSE 会临时**强制英文**，即使本设置为 `false` 或之前在 FILTER 手切过中文也会切回英文。窗口失焦时释放英文，回焦且仍在 BROWSE 时重新切英文；回到 FILTER 只撤销强制并恢复借用策略；关闭 Quick Pick 仍按打开前的输入法恢复。详见[快捷键速查表 · Quick Pick](../reference/editor-shortcuts.md#quick-pick命令面板--筛选列表)。
 - 仅 Windows 生效。
 
 ## 自动保存

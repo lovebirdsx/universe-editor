@@ -124,6 +124,7 @@ describe('ShowVimCheatSheetAction', () => {
       'list',
       'menu',
       'overlay',
+      'quickPick',
       'tabs',
       'activityBar',
       'viewContainerTabs',

@@ -30,6 +30,7 @@ const SURFACE_ORDER: readonly VimSurfaceKind[] = [
   'list',
   'menu',
   'overlay',
+  'quickPick',
   'tabs',
   'activityBar',
   'viewContainerTabs',
@@ -50,6 +51,8 @@ export function vimSurfaceLabel(kind: VimSurfaceKind): string {
       return localize('vim.cheatSheet.surface.menu', 'Menus')
     case 'overlay':
       return localize('vim.cheatSheet.surface.overlay', 'Popups and Pickers')
+    case 'quickPick':
+      return localize('vim.cheatSheet.surface.quickPick', 'Quick Pick')
     case 'tabs':
       return localize('vim.cheatSheet.surface.tabs', 'Editor Tabs')
     case 'activityBar':

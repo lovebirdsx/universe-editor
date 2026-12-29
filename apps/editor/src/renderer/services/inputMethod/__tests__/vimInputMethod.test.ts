@@ -4,8 +4,10 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  acquireEnglishOverride,
   borrowInputMethod,
   reassertInputMethod,
+  releaseEnglishOverride,
   releaseInputMethod,
   requestInputMethod,
   resetVimInputMethodForTests,
@@ -480,5 +482,146 @@ describe('vimInputMethod', () => {
     returnInputMethod(second, service)
     await flush()
     expect(service.restore).toHaveBeenCalledTimes(1)
+  })
+
+  describe('temporary English override', () => {
+    it('forces English from native and restores native on release', async () => {
+      const service = createService()
+      const override = {}
+      acquireEnglishOverride(override, service)
+      await flush()
+      expect(service.switchToEnglish).toHaveBeenCalledTimes(1)
+      expect(service.suspend).not.toHaveBeenCalled()
+
+      // Unlike borrow, the override is a lock: re-assert works while active.
+      reassertInputMethod(null, service)
+      await flush()
+      expect(service.switchToEnglish).toHaveBeenCalledTimes(2)
+
+      releaseEnglishOverride(override, service)
+      await flush()
+      expect(service.restore).toHaveBeenCalledTimes(1)
+    })
+
+    it('is idempotent per owner and ignores unknown releases', async () => {
+      const service = createService()
+      const override = {}
+      acquireEnglishOverride(override, service)
+      acquireEnglishOverride(override, service)
+      await flush()
+      expect(service.switchToEnglish).toHaveBeenCalledTimes(1)
+
+      releaseEnglishOverride(override, service)
+      releaseEnglishOverride(override, service)
+      await flush()
+      expect(service.restore).toHaveBeenCalledTimes(1)
+    })
+
+    it('restores a borrowed picker suspension without touching borrow state', async () => {
+      const service = createService()
+      const picker = {}
+      const override = {}
+      borrowInputMethod(picker, service)
+      await flush()
+      expect(service.switchToEnglish).toHaveBeenCalledTimes(1)
+      expect(service.suspend).toHaveBeenCalledTimes(1)
+
+      acquireEnglishOverride(override, service)
+      await flush()
+      expect(service.switchToEnglish).toHaveBeenCalledTimes(2)
+
+      releaseEnglishOverride(override, service)
+      await flush()
+      expect(service.suspend).toHaveBeenCalledTimes(2)
+      expect(service.restore).not.toHaveBeenCalled()
+
+      // Back in the borrowed (suspended) state: Shift is not pulled back, and
+      // closing the picker still restores the method active before it opened.
+      reassertInputMethod(null, service)
+      await flush()
+      expect(service.switchToEnglish).toHaveBeenCalledTimes(2)
+
+      returnInputMethod(picker, service)
+      await flush()
+      expect(service.restore).toHaveBeenCalledTimes(1)
+    })
+
+    it('preserves the suspension owner and preserveUserChoice policy on release', async () => {
+      const service = createService()
+      const terminal = {}
+      const picker = {}
+      const override = {}
+      requestInputMethod(terminal, service, 'english')
+      await flush()
+      suspendInputMethod(terminal, service, { preserveUserChoice: true })
+      await flush()
+
+      borrowInputMethod(picker, service)
+      await flush()
+      expect(service.suspend).toHaveBeenLastCalledWith({ preserveUserChoice: true })
+
+      acquireEnglishOverride(override, service)
+      await flush()
+      releaseEnglishOverride(override, service)
+      await flush()
+      expect(service.suspend).toHaveBeenLastCalledWith({ preserveUserChoice: true })
+      expect(service.restore).not.toHaveBeenCalled()
+
+      // Returning the borrow hands the original terminal suspension back, so
+      // releasing it still follows the preserved policy in main.
+      returnInputMethod(picker, service)
+      await flush()
+      expect(service.restore).not.toHaveBeenCalled()
+      releaseInputMethod(terminal, service)
+      await flush()
+      expect(service.restore).toHaveBeenCalledTimes(1)
+    })
+
+    it('gives English ownership back to a surface that held it before the override', async () => {
+      const service = createService()
+      const editor = {}
+      const override = {}
+      requestInputMethod(editor, service, 'english')
+      await flush()
+      expect(service.switchToEnglish).toHaveBeenCalledTimes(1)
+
+      acquireEnglishOverride(override, service)
+      await flush()
+      expect(service.switchToEnglish).toHaveBeenCalledTimes(1)
+
+      releaseEnglishOverride(override, service)
+      await flush()
+      expect(service.switchToEnglish).toHaveBeenCalledTimes(1)
+      expect(service.restore).not.toHaveBeenCalled()
+
+      // Ownership is back on the editor, so its own release still restores.
+      releaseInputMethod(editor, service)
+      await flush()
+      expect(service.restore).toHaveBeenCalledTimes(1)
+    })
+
+    it('supports nested overrides and returns to the outer snapshot', async () => {
+      const service = createService()
+      const outer = {}
+      const inner = {}
+      acquireEnglishOverride(outer, service)
+      await flush()
+      acquireEnglishOverride(inner, service)
+      await flush()
+      expect(service.switchToEnglish).toHaveBeenCalledTimes(1)
+
+      releaseEnglishOverride(inner, service)
+      await flush()
+      expect(service.restore).not.toHaveBeenCalled()
+
+      // The outer override still holds the lock, so a re-assert works.
+      reassertInputMethod(null, service)
+      await flush()
+      expect(service.switchToEnglish).toHaveBeenCalledTimes(2)
+
+      releaseEnglishOverride(outer, service)
+      await flush()
+      expect(service.restore).toHaveBeenCalledTimes(1)
+    })
   })
 })

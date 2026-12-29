@@ -175,6 +175,10 @@ export class VimImeCoordinator extends Disposable {
     if (!this._windowFocused()) return 'native'
     const surface = this._vim.activeSurface
     if (surface === undefined || !this._vim.isSurfaceEnabled(surface.kind)) return 'native'
+    // Quick Pick owns its IME for both filter (borrow) and browse (forced
+    // English overlay). Never claim it here; returning native releases any hold
+    // this coordinator took on the way into the picker.
+    if ((surface.kind as string) === 'quickPick') return 'native'
     const mode = this._vim.getMode(surface.surfaceKey, surface.defaultMode)
     // Terminals decide for themselves while they are in Normal mode.
     if (surface.kind === 'terminal') return mode === 'terminal-normal' ? 'leave' : 'native'

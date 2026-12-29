@@ -8,13 +8,14 @@
  *
  *  Order matters and mirrors the plan:
  *    defaultPrevented / IME / chord → pass
- *    vim.enabled off / webview / dialog / quick input → pass
- *    resolve surface (menu > overlay > list/reader > terminal > editor > chrome >
- *    empty editor area > workbench fallback; the fallback reports itself
+ *    vim.enabled off / webview / modifier-only → pass
+ *    resolve surface (menu > quickPick/overlay > list/reader > terminal > editor >
+ *    chrome > empty editor area > workbench fallback; the fallback reports itself
  *    inactive while focus is in a webview or on a native control)
+ *    quick input visible → only the quickPick surface continues, the rest pass
  *    surface switched off in settings → pass
  *    insert → only Esc / Ctrl+[; terminal insert → pass
- *    user binding (weight ≥ User, not reserved) → yield
+ *    user binding (weight ≥ User, not reserved; never for quickPick) → yield
  *    sequence engine → command | pass | swallow
  *--------------------------------------------------------------------------------------------*/
 
@@ -68,6 +69,9 @@ export const WHICH_KEY_DELAY_MS = 300
 
 // The workbench fallback (`fallback`) deliberately stays out: its unmapped keys
 // must reach the host's own handler (the image preview's local zoom keys).
+// Quick Pick (`quickPick`) is out for the same reason: its panel owns Space, Tab,
+// Delete, arrows and friends, so unmapped keys pass through regardless of
+// `vim.passThroughUnmappedKeys`.
 const PRINTABLE_SWALLOW_KINDS: ReadonlySet<VimSurfaceKind> = new Set([
   'list',
   'menu',
@@ -281,7 +285,6 @@ export class VimDispatcher {
     const vim = this._options.vimModeService
     if (!vim.getEnabled()) return false
     if (isWebviewFocus(doc)) return false
-    if (this._options.contextKeyService.get('quickInputVisible') === true) return false
 
     // Caps Lock flips letter casing in `event.key`; the token/keymap layers
     // normalize it back. Track the lock state so the status bar can explain
@@ -303,6 +306,13 @@ export class VimDispatcher {
     if (active === undefined) return false
     const { surface, surfaceKey } = active
     const kind = surface.kind
+    // Quick Input panels own the keyboard while visible, and only the picker's
+    // own Vim surface may dispatch there; every other surface keeps yielding.
+    // Checked after resolving the surface so a non-quickPick surface never
+    // activates itself while the panel covers it.
+    if (kind !== 'quickPick' && this._options.contextKeyService.get('quickInputVisible') === true) {
+      return false
+    }
     if (!vim.isSurfaceEnabled(kind)) return false
 
     // The flash prompt and the Vim search box live inside the editor DOM but
@@ -344,7 +354,8 @@ export class VimDispatcher {
     if (mode === 'insert') {
       // Only editors reach Insert in practice (terminals were handled above).
       // Ctrl+[ is Esc as in Vim, on editors too: the core leaves Insert instead
-      // of Monaco outdenting the line.
+      // of Monaco outdenting the line. Quick Pick leaves Insert for browse
+      // without closing or touching the query; every other key types there.
       if (token !== 'escape' && token !== 'ctrl+[') return false
       // Keep checking the dialog here: opening the settings modal while an
       // editor is in Insert mode must still leave Escape to the dialog.
@@ -359,11 +370,12 @@ export class VimDispatcher {
       return true
     }
 
-    // Editor and terminal own editable DOM by design (Monaco's textarea, the
-    // xterm textarea); menus keep virtual focus and have no text input, so a
-    // lingering editor textarea behind an open menu must not steal its keys.
+    // Editor, terminal and Quick Pick own editable DOM by design (Monaco's
+    // textarea, the xterm textarea, the Quick Pick filter input kept focused and
+    // read-only while browsing); menus keep virtual focus and have no text input,
+    // so a lingering editor textarea behind an open menu must not steal its keys.
     // Everything else yields so an inline search box types.
-    if (kind !== 'editor' && kind !== 'terminal' && kind !== 'menu') {
+    if (kind !== 'editor' && kind !== 'terminal' && kind !== 'menu' && kind !== 'quickPick') {
       const activeElement = doc.activeElement
       if (activeElement !== null && isEditableElement(activeElement)) {
         if (debug?.enabled) debug.append(formatVimPassThrough(trace, 'editable target'))
@@ -379,9 +391,11 @@ export class VimDispatcher {
     // /?/leader by default) and while a sequence is in flight: the second
     // stroke of `<leader>X` belongs to the leader command even if the user
     // bound `X` globally, otherwise the engine would stay pending forever.
+    // Quick Pick never yields: the picker only knows Escape as its own cancel
+    // key, so letting a User binding grab a mapped browse key would drop it.
     const sequencePending = active.sequence.isPending
     const reserved = this.isReserved(token)
-    if (!reserved && !sequencePending) {
+    if (kind !== 'quickPick' && !reserved && !sequencePending) {
       const keyString = buildKeyString(event)
       const context = getEditorKeybindingContext(this._options.contextKeyService, event.target)
       if (KeybindingsRegistry.hasBindingAtOrAbove(keyString, KeybindingWeight.User, context)) {
@@ -633,6 +647,8 @@ export class VimDispatcher {
     trace: VimTrace,
     debug: IKeyboardDebugService | undefined,
   ): boolean {
+    // Quick Pick never swallows unmapped keys (it is absent from
+    // PRINTABLE_SWALLOW_KINDS), so Space / Tab / arrows reach the panel.
     if (this._options.vimModeService.getPassThroughUnmappedKeys()) return false
     if (!PRINTABLE_SWALLOW_KINDS.has(kind)) return false
     if (token.length !== 1 || event.ctrlKey || event.altKey || event.metaKey) return false

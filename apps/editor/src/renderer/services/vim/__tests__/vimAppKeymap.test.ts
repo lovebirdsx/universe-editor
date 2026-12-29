@@ -17,7 +17,11 @@ import {
   type VimSurfaceKind,
 } from '@universe-editor/workbench-ui'
 import { VIM_APP_KEYMAP } from '../vimAppKeymap.js'
-import { CHAT_CARD_VIM_SURFACE_KEYMAP, VIM_SURFACE_KEYMAPS } from '../vimSurfaceKeymaps.js'
+import {
+  CHAT_CARD_VIM_SURFACE_KEYMAP,
+  VIM_SURFACE_KEYMAPS,
+  quickPickVimKeymap,
+} from '../vimSurfaceKeymaps.js'
 import { entryAppliesTo } from '../vimKeymapMerge.js'
 
 function entriesFor(kind: VimSurfaceKind, keys: readonly string[]): IVimKeymapEntry[] {
@@ -239,6 +243,35 @@ describe('VIM_APP_KEYMAP', () => {
       ...VIM_SURFACE_KEYMAPS,
     ])
     expect(missing).toEqual([])
+  })
+
+  it('keeps the Quick Pick keymap explicit, unique and free of leader chords', () => {
+    const ids = quickPickVimKeymap.map((entry) => entry.id)
+    expect(new Set(ids).size).toBe(ids.length)
+    expect(ids.every((id) => id.startsWith('quickPick.'))).toBe(true)
+    expect(
+      quickPickVimKeymap.every(
+        (entry) =>
+          entry.surfaces?.length === 1 &&
+          entry.surfaces[0] === 'quickPick' &&
+          entry.keys.every((key) => key !== '<leader>' && key !== 'space'),
+      ),
+    ).toBe(true)
+    const mappings = quickPickVimKeymap.map((entry) => `${entry.keys.join(' ')}=${entry.command}`)
+    expect(mappings).toEqual([
+      'j=list.focusDown',
+      'k=list.focusUp',
+      'g g=list.focusFirst',
+      'G=list.focusLast',
+      'ctrl+d=list.pageDown',
+      'ctrl+u=list.pageUp',
+      'enter=list.activate',
+      'i=list.find',
+      'a=list.find',
+      '/=list.find',
+      'q=workbench.action.closeQuickInput',
+      'escape=workbench.action.closeQuickInput',
+    ])
   })
 })
 

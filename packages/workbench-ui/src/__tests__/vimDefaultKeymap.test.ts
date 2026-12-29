@@ -101,6 +101,26 @@ describe('VIM_DEFAULT_KEYMAP', () => {
     expect(commandFor('menu', ['ctrl+e'])).toBeUndefined()
     expect(commandFor('menu', ['ctrl+y'])).toBeUndefined()
   })
+
+  it('leaves Quick Pick out of the generic table (its surface keymap is isolated)', () => {
+    const keys = [
+      ['j'],
+      ['k'],
+      ['h'],
+      ['l'],
+      ['g', 'g'],
+      ['G'],
+      ['ctrl+d'],
+      ['ctrl+u'],
+      ['enter'],
+      ['/'],
+      ['escape'],
+      ['q'],
+    ]
+    for (const sequence of keys) {
+      expect(commandFor('quickPick', sequence), sequence.join(' ')).toBeUndefined()
+    }
+  })
 })
 
 describe('VIM_DEFAULT_KEYMAP layering', () => {

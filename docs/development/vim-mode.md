@@ -6,7 +6,7 @@
 
 Vim 模式是**工作台级**能力，不在 Monaco 内注册原生命令，也不依赖扩展。所有第一方界面以「surface」接入同一套状态与分发：
 
-- `vim.enabled` 是总开关；`vim.surfaces.*`（`lists` / `menus` / `overlays` / `tabs` / `activityBar` / `terminalNormalMode` / `editor` / `fallback`）按界面组关闭。`lists` 同时管 `list` 与 `reader`（Markdown 预览、文档中心、Trigger 报告、发行说明、扩展详情 README、AI 聊天）。
+- `vim.enabled` 是总开关；`vim.surfaces.*`（`lists` / `menus` / `overlays` / `tabs` / `activityBar` / `terminalNormalMode` / `editor` / `fallback`）按界面组关闭。`lists` 同时管 `list`、`reader`（Markdown 预览、文档中心、Trigger 报告、发行说明、扩展详情 README、AI 聊天）与筛选型 Quick Pick（`quickPick`，无单独开关）。
 - 工作台 surface（列表 / 菜单 / 标签栏 / 终端…）的 Normal 键映射为**命令 id**，经 `ICommandService.executeCommand` 执行，因此命令面板、用户键位与扩展看到的是同一套命令。
 - **编辑器文本是例外**：裸键由编辑器 Vim 内核（reducer + controller）直接处理，不进键位表；只有 leader 与已开始的序列走工作台序列引擎。
 - 唯一入口是 `packages/workbench-ui/src/keybinding/ctrlNavigationRegistry.ts` 的 window-capture 监听；各 surface 只注册声明，不自行安装监听。
@@ -17,7 +17,7 @@ Vim 模式是**工作台级**能力，不在 Monaco 内注册原生命令，也�
 
 | 文件 | 职责 |
 | --- | --- |
-| `vim/vimTypes.ts` | surface kind（含 `reader`）/ mode、`IVimKeymapEntry`（含 `scope: 'surface'`）、`IVimSurfaceRegistration`（含自带 `keymap`）、`IVimSurfaceActions`、`vimKeyToken()`、`describeInvalidVimToken()`（`vim.keymap` 的 token 校验） |
+| `vim/vimTypes.ts` | surface kind（含 `reader` / `quickPick`）/ mode、`IVimKeymapEntry`（含 `scope: 'surface'`）、`IVimSurfaceRegistration`（含自带 `keymap`）、`IVimSurfaceActions`、`vimKeyToken()`、`describeInvalidVimToken()`（`vim.keymap` 的 token 校验） |
 | `vim/vimSequence.ts` | 纯序列引擎：计数、多段前缀、`Esc` 取消、歧义前缀延迟执行；无计时器 |
 | `vim/vimSurfaceRegistry.ts` | surface 注册表、`useVimSurface` / `registerVimSurface` / `getActiveVimSurface`、每 surface 一个序列引擎；`useVimSurfaceKeymap` / `registerVimSurfaceKeymap`（按 surface id 挂 sidecar 键位） |
 | `vim/vimSurfaceId.ts` | `useVimSurfaceKey`（稳定 / 自动 surfaceKey）、`vimSurfaceKeyFor(kind, id)` |
@@ -32,17 +32,17 @@ Vim 模式是**工作台级**能力，不在 Monaco 内注册原生命令，也�
 | --- | --- |
 | `services/vim/vimAppKeymap.ts` | **应用键位表**：全局导航（`Ctrl+O/I` → `goBack/goForward`，`surfaces` 含 `editor` 在内的全部 Normal surface，菜单 / 浮层除外；编辑器位置与 view 焦点共享一条跳转栈，见[焦点位置与导航历史](#焦点位置与导航历史)）、leader 链（含 `<leader>?` 速查表、`<leader>w` 的 `h/j/k/l` 走 `workbench.action.navigate*`：先组间、到边缘再跨 part、再按屏幕方位进入该方向的辅助窗口（回主窗口时按 Part 方位落到最近的侧栏/视图）、`H/J/K/L` 标签迁移、`s/v` 拆分、`c` 关闭组）、编辑器 leader 别名（`surfaces: ['editor']`）、终端 Normal、Chat 时间线（`when: acpChatFocused`）、对比编辑器 `]c`/`[c`、编辑器 / 列表的 `Alt+J`/`Alt+K` 单和弦。键位的命令 id 一律写这里或 workbench-ui 通用表 |
 | `services/vim/vimCoreKeymap.ts` | 编辑器内核 bracket 命令目录：`]d` `[d` `]c` `[c` 的 id / keys / command 单一真相。`workbench/editor/vim/vimKeymap.ts` 据此生成前缀表，`vimModeService` 据此注册可被 `vim.keymap` 覆盖的 id |
-| `services/vim/vimSurfaceKeymaps.ts` | 只有某个视图自己认的键（设置页 / 快捷键编辑器 / Git 与 Perforce 图谱的 `/`），配合 `useVimSurfaceKeymap`；同时是 `vim.keymap` 校验用的「已知内置 id」目录 |
+| `services/vim/vimSurfaceKeymaps.ts` | 只有某个视图自己认的键（设置页 / 快捷键编辑器 / Git 与 Perforce 图谱的 `/`），配合 `useVimSurfaceKeymap`；`quickPickVimKeymap`（Quick Pick browse：`j/k/gg/G/Ctrl+d/Ctrl+u/Enter/i/a///q/Esc`）随 `quickPick` surface 自带；同时是 `vim.keymap` 校验用的「已知内置 id」目录 |
 | `services/vim/vimKeymapMerge.ts` | 纯函数：`parseUserKeymap`（解析 + 校验 `vim.keymap`，新增条目与内置同键时给出改用 `id` 覆盖的告警）、`mergeVimKeymap`（通用表 + 应用表 + surface 自带 + 用户覆盖 / 追加 / 解绑 → 某 kind 的有效键位）、`resolveUserEditorEntries`（解析面向编辑器内核的用户条目：仅 `surfaces` 含 `editor` 的普通键序列，按 id 覆盖继承字段、解绑，过滤 leader / 修饰键开头的条目） |
 | `services/vim/vimKeymapRuntime.ts` | 工作台 dispatcher 与编辑器 controller 共用的运行时语义：`matchesWhen` / `entriesWithActiveWhen`（`when` 表达式动态求值，异常视为不生效并只告警一次）、`mergeCommandArgs`（`args` 与键入计数合并：`count` = operatorCount × count，真有数字才带 `hasCount: true`） |
-| `services/vim/vimModeService.ts` | 配置读取、per-surface 模式记忆、编辑器 Visual 子模式、context key（`vim*`）、状态栏条目（模式文字 + pending / Unsupported 反馈）、有效 keymap 缓存、保留集、which-key 状态；`getUserKeymapIssues()` 合并解析问题与各编辑器 controller 上报的内核编译问题（`setEditorKeymapIssues` / `clearEditorKeymapIssues`，按 owner 去重） |
+| `services/vim/vimModeService.ts` | 配置读取、per-surface 模式记忆、编辑器 Visual 子模式、context key（`vim*`）、状态栏条目（模式文字 + pending / Unsupported 反馈；`quickPick` 的 insert/normal 显示 `FILTER` / `BROWSE`）、有效 keymap 缓存、保留集、which-key 状态；`baseEntriesFor('quickPick')` 返回空表（键位隔离，只见 surface 自带 + 用户条目）；`getUserKeymapIssues()` 合并解析问题与各编辑器 controller 上报的内核编译问题（`setEditorKeymapIssues` / `clearEditorKeymapIssues`，按 owner 去重） |
 | `services/vim/vimKeyFormat.ts` | token → 显示文字（`space`→`<Space>`、`ctrl+d`→`<C-d>`），供状态栏 / which-key / 速查表 |
 | `services/vim/vimCheatSheet.ts` / `vimCommandTitle.ts` | 速查表的分组与行格式化（纯函数）；命令 id → 展示标题 |
 | `workbench/vim/vimDispatcher.ts` | 纯决策类：这一击是否归 Vim、归哪个 surface、执行哪条命令；计时器、which-key 调度（工作台引擎与编辑器内核共用同一浮层、延迟与归属） |
 | `workbench/vim/useVimDispatcher.ts` | 把 dispatcher 装成 provider，按 Document 隔离并维护 focus 事件 |
 | `workbench/vim/useWorkbenchVimFallback.ts` | 兜底注册工厂 + 在 `#root` 注册 `fallback` surface（leader-only、不计数、动态让行给 webview 与原生控件）；展开的 Mermaid 全屏复用同一工厂注册在自身 panel |
 | `workbench/vim/vimWhichKeyItems.ts` / `VimWhichKey.tsx` | which-key 的候选计算（纯函数）与浮层（`Workbench.tsx` 挂载，pointer-events none，不抢键） |
-| `workbench/vim/vimImeCoordinator.ts` | 非编辑器 / 非终端 surface 的输入法自动切换（Normal→英文，离开归还）；跟踪所有工作台窗口的焦点（窗口失焦释放、回焦重新声明，多窗口）；由 `VimModeContribution` 创建 |
+| `workbench/vim/vimImeCoordinator.ts` | 非编辑器 / 非终端 surface 的输入法自动切换（Normal→英文，离开归还）；`quickPick` 一律返回 native（不接管、并释放自己先前的持有）；跟踪所有工作台窗口的焦点（窗口失焦释放、回焦重新声明，多窗口）；由 `VimModeContribution` 创建 |
 | `workbench/vim/webviewFocus.ts` | `isWebviewFocus` / `isWebviewElement`：dispatcher 与 `webviewFocus` context key 共用的 webview 判定 |
 | `workbench/vim/vimDebugFormat.ts` | Keyboard Shortcuts Troubleshooting 的 Vim trace 格式 |
 | `actions/vimActions.ts` | `workbench.action.toggleVimMode`（归「Vim」分类）、`workbench.action.vim.showActiveKeymap`、`workbench.action.vim.showKeymapCheatSheet`（无默认快捷键，`<leader>?` 走 Vim 键位表） |
@@ -82,7 +82,9 @@ Vim 模式是**工作台级**能力，不在 Monaco 内注册原生命令，也�
 | `flash/flashPrompt.ts` | pattern 输入浮层（Monaco overlay widget + 真实 `<input>`，IME 组合守卫）；文本焦点离开 Monaco，控制器自然放行输入 |
 | `flash/flashHost.ts` | 多编辑器 overlay 生命周期、可见性过滤（同 document / `isConnected` / 有尺寸）、滚动与 layout 防抖重排、pick 时聚焦目标编辑器 |
 | `flash/flashSession.ts` | 会话状态机：pattern / label 两阶段，label 阶段冻结目标；jump / remote / search 由 prompt 或搜索框驱动，find / word 直接捕获标签键；`start()` 在总开关或对应模式开关关闭时返回 false，find / word 另在目标少于 2 个时返回 false，让调用方回退原行为。find 会话在 `vim.flash.find.jumpToFirst` 下置 `autoJumped`：光标已由 controller 移到第一处，未输入标签时非标签前缀键 `cancelForKeyboard()` 后返回 false，交给 reducer 执行；落地后 `dropLandedTarget()` 移除该处目标并按剩余数量重新生成标签 |
-| `services/inputMethod/vimInputMethod.ts` | **应用级**输入法归属（owner 模型）：`requestInputMethod(owner, service, desired)` 只在状态迁移时发 IPC 并串行化；`releaseInputMethod(owner, service)` 仅当前持有英文的 owner 才生效；`suspendInputMethod(owner, service, { preserveUserChoice })` 挂起英文（策略随挂起会话保存，恢复时由主进程判定）；`borrowInputMethod` / `returnInputMethod` 供筛选型 Quick Pick 借用英文并在关闭时归还（并原样保留被接管会话的 `preserveUserChoice`）。编辑器 controller / 终端 Normal / `VimImeCoordinator` / Quick Input contribution 共用 |
+| `services/quickInput/quickPickVimService.ts` | 筛选型 Quick Pick 的 Vim 双态控制器：按纳入 / 排除条件维护 `quickPick:${sessionId}` surface（`kind: 'quickPick'`，默认 `insert`=FILTER，`normal`=BROWSE，`coordinatorManagesInputMethod: false`），把模式投影到面板 navigation handle，执行 `quickPickVimKeymap` 的 `list.*` / 关闭命令，会话结束 `forgetSurface` 并恢复上一个 active surface；订阅 `vim.enabled` / `vim.surfaces.lists` 变化重算 |
+| `workbench/quickinput/QuickInput.tsx` | Quick Input portal：挂载 `QuickInputPanel` 时把 navigation handle（按 `sessionId` 绑定）交给 `IQuickPickVimService.attachPanel`；面板始终携带 FILTER/BROWSE 标签与提示文案（是否真的可浏览由控制器决定） |
+| `services/inputMethod/vimInputMethod.ts` | **应用级**输入法归属（owner 模型）：`requestInputMethod(owner, service, desired)` 只在状态迁移时发 IPC 并串行化；`releaseInputMethod(owner, service)` 仅当前持有英文的 owner 才生效；`suspendInputMethod(owner, service, { preserveUserChoice })` 挂起英文（策略随挂起会话保存，恢复时由主进程判定）；`borrowInputMethod` / `returnInputMethod` 供筛选型 Quick Pick 借用英文并在关闭时归还（并原样保留被接管会话的 `preserveUserChoice`）；`acquireEnglishOverride` / `releaseEnglishOverride` 在基础状态之上叠加可快照恢复的临时英文覆盖（Quick Pick browse），不改写借用会话。编辑器 controller / 终端 Normal / `VimImeCoordinator` / Quick Input contribution 共用 |
 | `vimKeyUtils.ts` | `isFunctionKeyName` / `accumulateCount` / `consumeEvent` / `toVimKeyInput`（含 AltGr / Option 产生的字符）/ `scrollViewportPayload` / `pageScrollPayload`，编辑器与 Output 共用 |
 | `vimKeyHelp.ts` | 速查表里的编辑器键位说明——**从上面的注册表派生**（motion / operator / 文本对象 / 前缀表 / 简单命令 / Visual 键），加键位自动出现在速查表；`EXTRA_ROWS` 只放 reducer 内联处理的键（`.` `v` `"x` `r`…）。描述用英文，`vim.keyHelp.<slug>` 本地化；`describeVimKeyHelp()` 同时供 which-key 使用 |
 | `vimUserKeymap.ts` | 内核用户映射的上下文模型与匹配：`VimCoreUserMapping`（含 mode / prefix / lastKey / `contextKey`）、`vimCoreContextPath(state)` 由 reducer 状态推导待定选择上下文（`g`/`z`/`[`/`]`、操作符待定及其子前缀、`i`/`a` 文本对象、`ys` target/object；字符参数态与 Insert 返回 null）、`vimCoreContextKey(mode, path)`、`findVimCoreUserMapping` |
@@ -107,24 +109,26 @@ Vim 模式是**工作台级**能力，不在 Monaco 内注册原生命令，也�
 1. dispatcher 已 dispose / `defaultPrevented` / IME → 放行。
 2. `vim.enabled` 关闭 → 放行。
 3. Webview（`isWebviewFocus`：`activeElement` 是 `IFRAME`，或在 `[data-vim-surface="webview"]` 内）→ 放行。
-4. `quickInputVisible` 为真 → 放行。
-5. 单独的修饰键（`Shift/Control/Alt/Meta`）→ 放行，且**不打断**待定序列。
-6. `getActiveVimSurface(doc)` 解析当前 surface；无 surface 或 `isSurfaceEnabled(kind)` 为假 → 放行。
-7. 编辑器 surface 且 `acpPromptPopupVisible` 为真 → 放行（session 输入框的 slash / mention / context / history 浮层由全局 suggestion 命令接管 `Up` / `Down` / `Tab` / `Enter` / `Esc`；放在 Insert 与内核之前，Normal 也不会吞掉这些键）。限定 editor kind——浮层只属于 prompt 输入框。
-8. 读取该 surface 的模式并上报 `IVimModeService.activateSurface`（写 context key、状态栏）。
-9. 终端且模式不是 `terminal-normal` → 放行（终端默认 Insert，按键属于 shell；**必须在 editable guard 之前**，xterm 的 textarea 是 editable）。
-10. Insert：只认 `Esc` 与 `Ctrl+[`（编辑器上也一样，内核离开 Insert，不会落到 Monaco 的「减少缩进」）。存在不属于当前 surface 的 `[data-renderer-dialog]` 时放行（设置对话框的 `Esc` 归对话框；dialog 自己注册的 surface 例外）；编辑器交给内核 `handleStroke`，其它 surface 写回 `normal` 并消费。其余键放行。
-11. 非 editor / terminal / menu 的 surface：焦点在可编辑元素上 → 放行（搜索框、行内输入框保留按键）。菜单只有虚拟焦点、没有文本输入，底层编辑器 textarea 仍可能残留 DOM 焦点，因此 `menu` 必须豁免此守卫，否则所有右键菜单都不响应 Vim 键。
-12. 存在不属于当前 surface 的 `[data-renderer-dialog]` → 放行（`hasForeignRendererDialog`：仅当焦点所在 dialog 与 `surface.getElement()` 最近的 dialog 相同才放行给该 surface；设置对话框 / QuickInput / 其它对话框一律让行。这个查询每个 Normal 击键都跑，所以放在已确认要出手之后）。
-13. **User 让行**：非保留键、且**没有待定序列**时，`KeybindingsRegistry.hasBindingAtOrAbove(key, KeybindingWeight.User, ctx)` 为真 → 放行，并写 trace。待定序列中的第二击不让行，否则引擎会一直 pending。
-14. 编辑器：`token === leader`、该 surface 已有待定序列、或 token 是编辑器可见的**修饰键条目**首键（`Ctrl+O`）→ 共享序列引擎（`dispatchEditorSequence`，引擎对未匹配的 token 返回 false 交回内核）；其余 Normal 键交给 `handleStroke`。修饰键条目先经 `actions.takeCount()` 取走内核已敲的计数（`3<C-o>`，喂成引擎计数）；返回 undefined（Visual / Insert / 无文本焦点）则仍交内核。`isAwaitingCharArg` 为真时三者都不截。
-15. 其它 surface：`setEntries(getEffectiveKeymap(kind, active.keymap))` 后喂 token → `cancel` / `pending` / `execute` / `none`。`pending` 时更新状态栏 pending 文字、安排 which-key；`execute` 时 `runMatches`，若 `replay` 则同一 token 再喂一次；`none` 时按 `vim.passThroughUnmappedKeys` 与 surface kind 决定吞键（并 `reportUnsupportedKey`）或放行。
+4. 上报 Caps Lock 状态；单独的修饰键（`Shift/Control/Alt/Meta/CapsLock`）→ 放行，且**不打断**待定序列。
+5. `getActiveVimSurface(doc)` 解析当前 surface；无 surface → 放行。
+6. `quickInputVisible` 为真且 `surface.kind !== 'quickPick'` → 放行。放在解析 surface 之后，避免 Quick Input 遮挡时把底层 surface 误激活；只有 picker 自己的 `quickPick` surface 能继续分发。
+7. `isSurfaceEnabled(kind)` 为假 → 放行（`quickPick` 随 `vim.surfaces.lists`）。
+8. `isVimTextInputFocused()`（flash pattern 框 / 编辑器 Vim 搜索框）→ 放行，输入框按普通文本打字。
+9. 编辑器 surface 且 `acpPromptPopupVisible` 为真 → 放行（session 输入框的 slash / mention / context / history 浮层由全局 suggestion 命令接管 `Up` / `Down` / `Tab` / `Enter` / `Esc`；放在 Insert 与内核之前，Normal 也不会吞掉这些键）。限定 editor kind——浮层只属于 prompt 输入框。
+10. 读取该 surface 的模式并上报 `IVimModeService.activateSurface`（写 context key、状态栏）。
+11. 终端且模式不是 `terminal-normal` → 仅 `Esc` / `Ctrl+[` 可能生效（foreign renderer dialog 存在则放行，否则 `enterNormalOnEscape`）；其余放行（终端默认 Insert，按键属于 shell；**必须在 editable guard 之前**，xterm 的 textarea 是 editable）。
+12. Insert：只认 `Esc` 与 `Ctrl+[`（编辑器上也一样，内核离开 Insert，不会落到 Monaco 的「减少缩进」）。存在不属于当前 surface 的 `[data-renderer-dialog]` 时放行（设置对话框的 `Esc` 归对话框；dialog 自己注册的 surface 例外）；编辑器交给内核 `handleStroke`，其它 surface（目前即 `quickPick`）写回 `normal`（FILTER→BROWSE）并消费，不关闭面板也不改 query。其余键放行。
+13. 非 editor / terminal / menu / quickPick 的 surface：焦点在可编辑元素上 → 放行（搜索框、行内输入框保留按键）。`quickPick` 的筛选输入框在 browse 下仍保持 DOM 焦点且只读，必须豁免；`menu` 只有虚拟焦点、没有文本输入，底层编辑器 textarea 仍可能残留 DOM 焦点，因此 `menu` 也豁免，否则所有右键菜单都不响应 Vim 键。
+14. 存在不属于当前 surface 的 `[data-renderer-dialog]` → 放行（`hasForeignRendererDialog`：仅当焦点所在 dialog 与 `surface.getElement()` 最近的 dialog 相同才放行给该 surface；设置对话框 / QuickInput / 其它对话框一律让行。这个查询每个 Normal 击键都跑，所以放在已确认要出手之后）。
+15. **User 让行**：非保留键、且**没有待定序列**时，`KeybindingsRegistry.hasBindingAtOrAbove(key, KeybindingWeight.User, ctx)` 为真 → 放行，并写 trace。待定序列中的第二击不让行，否则引擎会一直 pending；**`quickPick` 永不让行**——picker 只把 `Esc` 当取消键，用户绑定抢走映射的 browse 键会让该键失灵。
+16. 编辑器 / 终端：`token === leader`、该 surface 已有待定序列、或 token 是编辑器可见的**修饰键条目**首键（`Ctrl+O`）→ 共享序列引擎（`dispatchEditorSequence`，引擎对未匹配的 token 返回 false 交回内核）；其余 Normal 键交给 `handleStroke` / 终端内核。修饰键条目先经 `actions.takeCount()` 取走内核已敲的计数（`3<C-o>`，喂成引擎计数）；返回 undefined（Visual / Insert / 无文本焦点）则仍交内核。`isAwaitingCharArg` 为真时三者都不截。
+17. 其它 surface（含 `quickPick`）：`setEntries(getEffectiveKeymap(kind, active.keymap))` 后喂 token → `cancel` / `pending` / `execute` / `none`。`pending` 时更新状态栏 pending 文字、安排 which-key；`execute` 时 `runMatches`，若 `replay` 则同一 token 再喂一次；`none` 时按 `vim.passThroughUnmappedKeys` 与 surface kind 决定吞键（并 `reportUnsupportedKey`）或放行。`quickPick` **不在** `PRINTABLE_SWALLOW_KINDS` 里，未映射键始终透传给面板（`vim.passThroughUnmappedKeys` 不改变这一点）。
 
-步骤 14 / 15 喂给序列引擎的条目先经 `entriesWithActiveWhen` 过滤掉 `when` 不成立的：它们既不会执行，也不会成为 pending 前缀（例如非对比编辑器里的 `]c` 不会让 `]` 进入 pending，`]` 直接交回编辑器内核）。
+步骤 16 / 17 喂给序列引擎的条目先经 `entriesWithActiveWhen` 过滤掉 `when` 不成立的：它们既不会执行，也不会成为 pending 前缀（例如非对比编辑器里的 `]c` 不会让 `]` 进入 pending，`]` 直接交回编辑器内核）。
 
 `runMatches` 的候选排序：surface 自己声明的（`scope: 'surface'`）> 带 `when` > 通用默认；取第一条 `when` 成立的。全部不成立时消费并提示 `Unsupported`，不执行。
 
-surface 仲裁优先级（`vimSurfaceRegistry.ts` 的 `KIND_PRIORITY`）：`menu(8) > overlay(7) > list(6) = reader(6) > terminal(5) > editor(4) > tabs/activityBar/viewContainerTabs(3) > editorArea(2) > fallback(1)`。同 kind 取嵌套更深者，再取后挂载者。菜单以虚拟焦点工作，注册后**始终 active**，因此零行菜单必须用 `enabled: false` 卸下。`editorArea` 是空编辑组的兜底 surface（有 active editor 时 `enabled: false`）。
+surface 仲裁优先级（`vimSurfaceRegistry.ts` 的 `KIND_PRIORITY`）：`menu(8) > quickPick(7) = overlay(7) > list(6) = reader(6) > terminal(5) > editor(4) > tabs/activityBar/viewContainerTabs(3) > editorArea(2) > fallback(1)`。同 kind 取嵌套更深者，再取后挂载者。菜单以虚拟焦点工作，注册后**始终 active**，因此零行菜单必须用 `enabled: false` 卸下。`quickPick` 在 `allowEditableFocus` 白名单里（筛选输入框在 browse 下保持焦点）；与 `overlay` 同级，叠加时按嵌套 / 后挂载仲裁。`editorArea` 是空编辑组的兜底 surface（有 active editor 时 `enabled: false`）。
 
 `fallback(1)` 是兜底优先级：`#root` 上的工作台兜底与展开的 Mermaid 全屏（注册在自身 panel 上，见[工作台兜底 surface](#工作台兜底-surfacefallback)）都用 `fallback` kind，优先级低于所有真实 surface，认 leader 和弦与显式声明 `fallback` 的导航键（`Ctrl+O/I`），未映射键与数字一律透传。
 
@@ -175,12 +179,12 @@ useVimSurface({
 | 字段 | 说明 |
 | --- | --- |
 | `id` | 诊断 / context key / sidecar 键位匹配用的 id；常与 surfaceKey 相同 |
-| `kind` | `editor` / `editorArea` / `list` / `reader` / `menu` / `overlay` / `tabs` / `activityBar` / `viewContainerTabs` / `terminal` / `webview` / `fallback` |
+| `kind` | `editor` / `editorArea` / `list` / `reader` / `quickPick` / `menu` / `overlay` / `tabs` / `activityBar` / `viewContainerTabs` / `terminal` / `webview` / `fallback` |
 | `getElement` | 在**击键时**读取宿主元素；callback ref 后挂载也能生效 |
 | `focus` | `self`（默认给 list/tabs/activityBar/viewContainerTabs）要求容器自身是 `activeElement`；`within` 接受后代焦点 |
 | `getSurfaceKey` | 在击键时解析实例键，用于模式记忆与 trace |
 | `enabled` | 为 `false` 时保持注册但不参与仲裁（菜单零行、关闭的标题栏、link hints 期间的 reader / 聊天列表） |
-| `defaultMode` | `normal` / `insert` / `terminal-normal`；无记忆时的初始值 |
+| `defaultMode` | `normal` / `insert` / `terminal-normal`；无记忆时的初始值（`quickPick` 以 `insert` 起步，展示为 FILTER；`normal` 展示为 BROWSE） |
 | `allowCounts` | 默认 `true`；`false` 时引擎不把 `1`–`9` 当 count 前缀，数字直接走条目匹配（供 `fallback` 透传给局部键盘） |
 | `actions` | 可选操作集合；未实现的命令会静默 no-op（但仍被消费） |
 | `keymap` | 只有这个 surface 认的键（见下）。**数组引用必须稳定**（模块常量或 `useMemo`），否则有效键位缓存每击重建 |
@@ -212,12 +216,34 @@ AI 会话时间线默认是 `list:chat:<sessionId>` surface（整卡焦点导航
 - **右键菜单保活**：`m` / `Shift+F10` / `ContextMenu` 通过 `onRequestContextMenu` 打开 `MenuId.AcpChatContext`；控制器在 `notifyContextMenuOpened` 时快照 `Range`，菜单焦点切换清空 Selection 后的微任务 / 下一帧重新写回，使 `Copy`、`New Side Task`、`Quote Selection to Input` 稳定读到选中文本（`_agentShared.ts` 的 `readChatSelectionText` 再以 `getCardVimSelectedText()` 兜底）。
 - **入口命令**：`workbench.action.agent.cardVimNormal` / `cardVimJump` / `cardVimVisual` / `cardVimVisualLine`（`actions/agentCardVimActions.ts`），键位在 `services/vim/vimSurfaceKeymaps.ts` 的 `CHAT_CARD_VIM_SURFACE_KEYMAP` 以 per-surface 键位登记（`n` 直接进入 Normal、不启 Flash；`s` 复用 Flash、`v` / `V` 进入 Visual）；`quoteSelectionToInput` 挂 `ACP_COPY_GROUP`，`when: acpChatHasSelection && !acpChatReadOnly`。
 
+### Quick Pick surface（`quickPick:${sessionId}`）
+
+筛选型 Quick Pick 在 `vim.enabled` 与 `vim.surfaces.lists` 开启时由 `services/quickInput/quickPickVimService.ts` 纳入 Vim 双态：`filter` = insert（默认，状态栏 `FILTER`），`browse` = normal（状态栏 `BROWSE`）。其余 Quick Input（自由文本、quick-navigate、宿主过滤）保持原样，Vim 不介入。
+
+- **纳入 / 排除**（`QuickPickVimService._shouldInclude`）：仅 `state.type === 'pick'` 且 `quickNavigate === undefined` 且 `filterExternally !== true` 且 `vim.getEnabled()` 且 `vim.isSurfaceEnabled('quickPick')`（即 `vim.surfaces.lists`）。
+  - `type: 'input'` 的自由文本框（输入框 / prompt）不纳入，按键照常输入。
+  - `quickNavigate`（如 `Ctrl+Tab` 最近编辑器切换器）不纳入：保留「按住修饰键锁定、松开接受 / `Esc` 取消」手势，不被 Vim 切到 browse。
+  - `filterExternally === true` 的宿主过滤 picker 不纳入（过滤与列表由宿主提供）：`SimpleFileDialog`、`WorkspaceSymbolQuickAccessProvider`、`QuickTextSearchService`，以及**打开工作区时的文件 Quick Open**（`FileQuickAccessProvider._provideWorkspace` 设 `filterExternally = true`）；无工作区的最近文件列表（`_provideRecentOnly`）与命令面板 `CommandsQuickAccessProvider` 不设该标记，仍纳入。多选 picker（`canSelectMany`）照常纳入。
+  - `vim.enabled` / `vim.surfaces.lists` 在会话期间变化会立即重算：关闭时结束会话、恢复原 surface 并让出（面板同时撤掉导航标签/提示与只读）；重新开启时若 picker 仍打开，以新的 FILTER 会话重新纳入。没有独立配置项。导航外观只随纳入状态渲染：排除的 picker 与 Vim 关闭时面板不显示 `FILTER` / `BROWSE` 标签和底部 Vim 提示。
+- **会话与 surfaceKey**：新 picker 打开（`currentState` 从 `null` 变为非空）时 `QuickInputService.currentSessionId` 递增，surfaceKey 为 `quickPick:${sessionId}`；同一面板内的状态更新（选项变化、查询、多选勾选、多步更新）复用同一 session。关闭或 session 替换时 `forgetSurface(key)`、注销 surface、面板 handle `setNavigating(false)`、`browsing` 归 false，并恢复打开前的 active surface（`previous`）。模式**不跨会话**：每次打开都从 `insert`（FILTER）开始。注册为 `kind: 'quickPick'`、`defaultMode: 'insert'`、`coordinatorManagesInputMethod: false`、自带 `quickPickVimKeymap`。
+- **FILTER（insert）**：筛选输入框保持焦点，普通打印键、IME 组合与面板键都按原逻辑过滤或操作列表（可正常输入中文）。`Esc` / `Ctrl+[` 只切到 `normal`（BROWSE），不关闭面板、不改 query；回车仍由面板自己的 Enter 逻辑接受。
+- **BROWSE（normal）**：输入框继续持有 DOM 焦点但 `readOnly`（`QuickInputPanel` 的 `navigating` 状态），面板显示 `BROWSE` 标签与 browse 提示。`quickPickVimKeymap` 声明：
+  - `j` / `k` → `list.focusDown` / `list.focusUp`；`gg` / `G` → 首 / 末项；`Ctrl+d` / `Ctrl+u` → 下 / 上一页（`list.pageDown` / `list.pageUp`）。计数（如 `3j`、`2G`）由共享序列引擎交给 surface actions 的 `move` / `first` / `last` / `page`。
+  - `Enter` → `list.activate`（navigation handle 的 `accept()`）：与原生 Enter 共用 `confirmEnter`——单选取当前高亮行；多选确认已勾选集合，空选 no-op；`keepOpenOnAccept` 时不关闭面板。
+  - `i` / `a` / `/` → `list.find`：切回 `insert`（FILTER），输入框保持焦点可继续输入，query 保留。
+  - `q` / `Esc` → `workbench.action.closeQuickInput`：关闭 picker（filter 的 `Esc` 进 browse，browse 的 `Esc` 才关闭）。
+- **键位隔离与透传**：`vimModeService.baseEntriesFor('quickPick')` 返回空表，有效键位只有 surface 自带条目加匹配的用户 `vim.keymap` 条目——不继承通用 `list.*` 默认表、leader、应用导航和弦（`Ctrl+O/I` 等）。`quickPick` 不在 `PRINTABLE_SWALLOW_KINDS`，未映射键（`Space`、`Tab`、方向键、`PageUp/PageDown`、`Delete`、带修饰键的组合等）恒透传给面板，不吞键也不报 `Unsupported`（不受 `vim.passThroughUnmappedKeys` 影响）；User 级快捷键也不拦（分发顺序第 15 步）。`vim.keymap` 可按 `id` 覆盖 / 解绑这些 `quickPick.*` 条目。
+- **面板自身键**：browse 下 `isNavigationAllowedKey` 放行带修饰键的键、`Tab`、`Enter`、方向键、`PageUp/PageDown`、`Delete`，以及多选时的 `Space`（勾选当前行）；其余可打印键被面板吞掉，保证 `readOnly` 渲染落地前的瞬时按键不会写进筛选框。
+- **状态栏 / 速查表**：状态栏模式文字为 `FILTER` / `BROWSE`，tooltip 为「Quick Pick filtering / browsing」；速查表在 Quick Pick 分组列出键位。
+- **IME**：filter 沿用筛选型 picker 的英文借用（受 `quickInput.autoSwitchInputMethod` 控制，可 Shift 手切中文）；browse 在借用之上叠加临时英文覆盖，仅在窗口聚焦时持有（失焦释放、回焦且仍 browse 时重新取得）；退出 browse 只撤覆盖回到借用策略，关闭 picker 先释放覆盖再归还借用（见[输入法](#输入法)）。`VimImeCoordinator` 不对 `quickPick` 接管或请求英文。
+- **边界**：`type: 'input'`、`filterExternally`、`quickNavigate` 排除；同一 session 内的多步 / 选项更新保持模式，关闭后重新打开（新 session）从 FILTER 开始；`keepOpenOnAccept` 的接受不关闭面板，模式保持，由宿主决定后续关闭或更新；filterExternally 过滤型 picker 即使多选也不纳入。
+
 ### 新增 surface 的步骤
 
 1. **选 kind**：能复用 `list` / `menu` / `overlay` / `reader` 就不要新增 kind。新增 kind 需要同时改 `VimSurfaceKind` + `VIM_SURFACE_KINDS`、`KIND_PRIORITY`、`defaultFocus`、`vimModeService.ts` 的 `TOGGLE_BY_KIND`（`Record` 穷举，编译器会提醒；以及是否暴露 `vim.surfaces.*` 开关与 `VIM_SERVICE_CONFIG_KEYS`）、速查表的 `SURFACE_ORDER` / `vimSurfaceLabel`。
 2. **定 surfaceKey**：有稳定视图 id 用 `useVimSurfaceKey(kind, id)`；实例级用 `useVimSurfaceKey(kind)`（自动键）。关闭 / 销毁后需要重新从默认模式开始时才调用 `vimModeService.forgetSurface(key)`。
 3. **实现 actions**：只实现该 surface 真正支持的操作；纵向 / 横向索引型优先用 `createIndexListVimActions` / `createStripVimActions`。`left/right` 在树里表示折叠 / 展开进子级，在标签栏表示前后切换，在浮层由宿主定义。
-4. **注册**：`useVimSurface` 的 `focus` 按「容器是否自己持有 tabIndex」选择；可编辑控件要留在里面的列表用 `within`。仲裁对非 editor / terminal surface 默认拒绝 editable 焦点，dispatcher 的 editable guard 是第二道防线。
+4. **注册**：`useVimSurface` 的 `focus` 按「容器是否自己持有 tabIndex」选择；可编辑控件要留在里面的列表用 `within`。仲裁对非 editor / terminal / quickPick surface 默认拒绝 editable 焦点，dispatcher 的 editable guard 是第二道防线（`quickPick` 的筛选框在 browse 下保持只读焦点，两处都豁免）。
 5. **补键位**，按「谁认这个键」选落点：
    - 所有同 kind surface 通用 → `workbench-ui/vimDefaultKeymap.ts`（只写 `list.*` / `surface.*`）；
    - 要调用工作台命令（leader、`:`、聚焦某 view）→ `vimAppKeymap.ts`；
@@ -453,6 +479,7 @@ KeybindingsRegistry.hasBindingAtOrAbove(
 | 空白编辑区（Welcome 回退） | `editorArea:${groupId}`（`editorAreaSurfaceKey`）；`useEditorAreaVim` 挂在 `editor-group-body`，仅该组没有 active editor 时启用；复用 `vim.surfaces.editor` 开关 |
 | Agent 输入框（prompt） | `prompt:${sessionId}`（`promptVimSurfaceKey`）；`kind: 'editor'`、默认取 `vim.prompt.defaultMode`（出厂 `normal`），卸载时 forget（重新打开按该默认值开始）；同 session 的两个分屏共享模式记忆 |
 | 终端 | `terminal:${terminalId}`；默认 `insert`，终端在 panel / editor 间移动不重建键 |
+| 筛选型 Quick Pick | `quickPick:${sessionId}`（`QuickInputService.currentSessionId`，每次打开自增）；`kind: 'quickPick'`，默认 `insert`=FILTER、`normal`=BROWSE，关闭即 forget，模式不跨会话 |
 | 列表 / 树 / 图谱 | `list:${viewId}`；无 id 时 `list:auto:<n>` |
 | Monaco 引用 peek 树 | `list:peek-tree`（每文档一个，元素按焦点动态解析） |
 | AI 聊天时间线 | `chat:${sessionId}`（`kind: 'list'`；`f` / `F` 走 per-surface 键位） |
@@ -490,16 +517,24 @@ suspendInputMethod(owner, service)          // 为 Vim 自有的文本输入临�
 releaseInputMethod(owner, service)          // 仅当 owner 正持有英文时才归还
 borrowInputMethod(owner, service)           // Quick Pick 借用英文：先持有再 suspend
 returnInputMethod(owner, service)           // 最后一个 borrower 归还打开前的状态
+acquireEnglishOverride(owner, service)      // Quick Pick browse：快照基础状态后临时强制英文
+releaseEnglishOverride(owner, service)      // 撤销覆盖，按快照恢复基础状态（不碰借用会话）
 ```
 
 - `english` 会把窗口级所有权交给调用方（后到者替换前任持有者）；`native` 只有在「调用方持有英文」或「无人持有」时才生效，所以从没切过英文的 surface 无法撤销别人的切换。
 - 只在 `english` ↔ `native` 迁移时发 IPC，调用串行化（快速 `Esc` → `i` 不会乱序）；`switchToEnglish` 失败会退回 `native` 状态，下次击键重试。
+- **临时英文覆盖**（`acquireEnglishOverride` / `releaseEnglishOverride`）：用于在基础 owner 策略之上临时强制英文（Quick Pick browse），不直接改写 `englishOwner` 语义之外的借用 / 挂起会话。`acquire` 以 owner 为键快照当前 `{ state, owner, suspender, preserveUserChoice }`（同 owner 重复调用幂等，不同 owner 可嵌套），再 `requestInputMethod(owner, service, 'english')` 取得英文锁。`release` 删除快照后按快照恢复：快照为别人的 `suspended`（带 suspender）时恢复 renderer 的挂起字段（`englishOwner = null`、`suspendedBy = suspender`、原 `preserveUserChoice`）并串行补发 `service.suspend()` / `suspend({ preserveUserChoice: true })`，把 main 从英文交回挂起（成功守卫只看当前是否仍为 `suspended`，因此同 tick 内借用归还把挂起交还 terminal / flash 后仍会送达并保留策略）；快照是别的 owner 持英文时把所有权交还该 owner（状态未变则无额外 IPC / 切换）；其余（无英文 / 无挂起）回退 `native`。失败时降级 `native` 并排队 `restore`。覆盖不触碰 `borrowSession` / `borrowers`；`resetVimInputMethodForTests()` 同时清空覆盖表。
 - **锁定期间外部切走自动拉回**：主进程 `VimInputMethodMainService.trackWindow` 在主窗口与辅助窗口上监听 `WM_INPUTLANGCHANGE`（`0x0051`）；`englishHeld` 为真且窗口聚焦时，`Win+Space` / `Alt+Shift` / 语言栏切走输入法会立即重发切回英文（500ms 窗口内最多重试 3 次以防外部工具死循环互抢）；切回前把用户手选的布局记入 `saved`，Insert 恢复的就是它。切换 / 恢复的目标一律取当前前台窗口（仅信任本进程的窗口，否则回退到上次操作的窗口），`saved` 里的 hwnd 已失效或指向旧窗口时重定向到正在使用的窗口；恢复失败不清 `saved`，下次再试。对于不触发 `WM_INPUTLANGCHANGE` 的同布局中英切换，`VimImeCoordinator` 观察裸 `Shift` 点按释放调 `reassertInputMethod`，编辑器 controller 另在 Normal / Visual 下监听 `onDidCompositionStart` / `onDidCompositionEnd` 撤销意外上屏文本、恢复选区并重申英文。
 - **flash pattern 框挂起英文锁**（`vim.flash.englishInputMethod`，默认开，属于 `vim.autoSwitchInputMethod` 的子行为）：`s` / 操作符后 `r` 的 pattern 框是 Normal 下的真实 `<input>`，聚焦时 Monaco 文本区失焦。若不处理，`syncInputMethod` 的失焦分支会 `release` → main `restore()` 把进入 Normal 前的输入法（常为中文）切进框里；关闭框回到 Normal 后 `switchToEnglish()` 又会把框内手选的布局写进 `saved`，下次 `s` 继续中文。现在失焦且 `flash.inputFocused()` 时改调 `suspendInputMethod`：renderer 状态 `english → suspended` 并让出 owner；main 的 `suspend()` 尽力重申英文后置 `suspended`、清 `englishHeld` / `activeHwnd`，**保留 `saved`**；框内可手动切 IME，`reassertInputMethod` 在 suspended 下是 no-op。焦点回到 Normal 时 `requestInputMethod('english')` 走 resume——`switchToEnglish()` 见 `suspended` 调 `reassertEnglish(api, false)`，只重申英文、不把框内选择写回 `saved`。框被点走（prompt 失焦取消、未把焦点还给编辑器）时 `flashSession` 的 `onDismiss` 让 controller `releaseInputMethod` 归还，编辑器销毁同理；`suspend` IPC 失败且状态仍是 suspended 时回退 native 并补发 `restore()`。关闭该设置恢复旧行为（失焦即 `restore`）；修改只影响之后打开的框。
 - **终端聚焦一次性切换**（`terminal.integrated.autoSwitchInputMethodOnFocus`，默认**关闭**，仅 Windows，与 `vim.autoSwitchInputMethod` 独立）：终端 Insert 模式下每次聚焦（打开面板 / 点进终端 / Alt+Tab 回来）由 `TerminalNormalModeController` 的 `_focusSwitchArmed` / `_focusSwitchApplied` 驱动。应用时依次调用 `requestInputMethod('english')` + `suspendInputMethod(..., { preserveUserChoice: true })`——**不能只调 `switchToEnglish()`**，否则会持续持有并把用户手切的布局拉回。`suspend` 让出 owner 但保留 restore 目标，因此用户可以手动切回中文；同一焦点内的普通 `syncInputMethod()` 在 `applied` 后直接返回，不重复请求也不 release。搜索框聚焦时 `isSearchFocused()` 让分支走 release，关闭搜索后重新武装并切一次。进入 Normal 会清掉 armed/applied；退出 Normal（`i` / `a` / `q`）会在 `setMode(insert)` **之前**重新武装，让 `setMode` 同步触发的 `syncInputMethod()` 再执行一次 `requestInputMethod('english') + suspendInputMethod(..., { preserveUserChoice: true })`（不锁定；只受本设置控制，`vim.autoSwitchInputMethod` 只决定 Normal 期间是否持有英文，不参与这次一次性切换）。re-arm 必须早于 `setMode`，否则 mode 订阅会先走 release/restore。失焦 / detach 才 release。
 - **`preserveUserChoice` 条件恢复**（主进程判定）：策略随 `suspend(options)` 记入 `VimInputMethodSharedState`（`suspendedPreserveUserChoice`），延迟回放的 `applyDesired` 也保留各窗口最近一次 `suspend` 策略，因此 renderer 的 release、blur 的 `doRestore(true)`、`applyDesired` 回放、其它 owner 的 native 请求共用同一套判定。挂起期间 `WM_INPUTLANGCHANGE` 观察到非强制英文布局会置 `manualChangeWhileSuspended` 并记下手选的 `manualLayoutHkl`（覆盖切走又切回；layout 模式下 `PostMessageW` 异步未生效用带时间窗的 `englishSwitchPending` 防止误判为手选，过期后不再信任；用户手切后迟到的英文请求会在恢复时被手选布局压回）。`doRestore` 遇到 `preserveUserChoice` 时先检查 OS 当前状态是否仍是强制英文：layout 看 `GetKeyboardLayout` 是否仍为 en-US；conversion 看当前布局是否等于 `saved.layoutHkl` 且 `ImmGetConversionStatus` 的 `IME_CMODE_NATIVE` 位为 0。若用户已手切（标记为真或当前已非强制英文且无 pending 切换）则跳过恢复并清掉 `saved` / 策略 / 标记，保留用户选择；未变化则照常恢复；读取 OS 状态失败时保守恢复。重新持有英文（进入 Normal / Quick Pick 接管）若结束了手切过的 `preserveUserChoice` 挂起，会把手选布局采纳为新的 `saved`（手选最终是英文则清空 `saved`）；`doSuspend` 在 `saved` 为空时（首次切换失败或延迟回放）也会记录当前输入法作为恢复基线，同一挂起会话重复回放不会重置手选跟踪或把布局拉回英文。Normal 锁定路径、flash 框与 Quick Pick 默认仍为无条件恢复；Quick Pick 借用接管已有挂起时原样保留该策略。conversion 模式下同布局内 `Shift` 切走又切回不触发 `WM_INPUTLANGCHANGE`，只能按恢复时最终状态判断。
 - owner 是任意对象（controller / coordinator 实例本身），测试里用 `resetVimInputMethodForTests()` 清理模块级状态。
-- **Quick Pick 借用英文**：筛选型 picker（`type: 'pick'`，含路径输入）打开时由 `QuickInputImeContribution` 以 borrower 身份 `borrowInputMethod`：先确保英文，再 `suspend` 释放锁；若打开前已有别的 surface 处于 suspended（flash 框 / 终端 Insert 一次性切英文），借用会**接管这次挂起**，使原 surface 的失焦 release 不会在 picker 打开期间恢复中文；关闭时 `returnInputMethod` 把挂起交还给原 surface，打开前有 Vim owner 就归还英文，否则恢复打开前输入法。`type: 'input'` 的自由文本不参与。借用期间可按 Shift 切中文，Vim 的 reassert 不会拉回；设置 `quickInput.autoSwitchInputMethod`（默认开，仅 Windows）。
+- **Quick Pick 借用与 browse 强制英文**：筛选型 picker（`type: 'pick'`，含路径输入）由 `QuickInputImeContribution` **唯一**负责（`VimImeCoordinator` 不接管 `quickPick`），统一维护无 picker / filter / browse 三态：
+  - **基础借用**：picker 打开（`state.type === 'pick'`）且 `quickInput.autoSwitchInputMethod !== false`（默认开，仅 Windows）时 `borrowInputMethod`：先确保英文，再 `suspend` 释放锁，可按 Shift 手切中文，Vim 的 reassert 不拉回；若打开前已有别的 surface 处于 suspended（flash 框 / 终端 Insert 一次性切英文），借用会**接管这次挂起**并原样保留其 `preserveUserChoice`，原 surface 的失焦 release 不会在 picker 打开期间恢复中文。`type: 'input'` 自由文本不参与；排除型 picker（`quickNavigate` / `filterExternally`）沿用原借用行为、不进入 browse。
+  - **browse 覆盖**：`IQuickPickVimService.isBrowsing()` 且窗口聚焦时叠加 `acquireEnglishOverride`，即使 `quickInput.autoSwitchInputMethod` 关闭或 filter 中手切过中文也强制英文。覆盖期间基础借用的建立 / 归还（含设置开关变化）推迟到覆盖撤下之后，不在 browse 中 suspend / 抢回英文。
+  - **退出 browse 回 filter**：只 `releaseEnglishOverride`，回到基础借用策略——仍应借用则维持借用 / 挂起，不强制英文、不恢复到打开前；若此时设置为关或 picker 已不在 pick 状态，再按基础层归还借用。
+  - **窗口失焦 / 回焦**：失焦时释放 browse 覆盖，面板模式仍是 browse；回焦且仍 browse 时重新取得。
+  - **关闭 picker（任意模式）**：先 `releaseEnglishOverride` 再 `returnInputMethod`；打开前有 Vim owner 就归还英文，否则恢复打开前输入法，或把挂起交还给原 suspended surface（原 `preserveUserChoice` 保留；同 tick 内覆盖释放的 `suspend` 与归还合并，最终按打开前状态恢复）。dispose 同理。设置 `quickInput.autoSwitchInputMethod`（默认开，仅 Windows）只控制 filter 基础借用，browse 覆盖不受其关闭影响。
 - **多窗口仲裁**：`VimInputMethodSharedState` 共享 `saved/englishHeld/suspended/activeHwnd`、每个窗口服务的 `desired`、`focusedOwner` 和串行链。只有聚焦窗口应用 desired，后台窗口只登记；`trackWindow` 的 focus/blur 负责在窗口切换时重新应用。应用整体失焦时恢复用户基线但**保留 `saved`**，否则挂起中的 surface 回焦后会丢失要恢复的输入法。这样 A 窗口留下的英文不会粘住期望中文的 B，A 的中文也不会污染期望英文的 B。
 
 三方各管各的：
@@ -508,9 +543,10 @@ returnInputMethod(owner, service)           // 最后一个 borrower 归还打�
 | --- | --- |
 | 编辑器 controller | 文本聚焦且非 Insert → english；Insert / 关闭 → native；**没有文本焦点的编辑器从不 request**，只在 `syncInputMethod` 里 `release`，所以后台分屏 / 后台编辑器响应配置变化或被销毁时不会把焦点编辑器的英文抢回中文。flash pattern 框打开且 `vim.flash.englishInputMethod` 开启时，失焦分支改为 `suspend`（见上） |
 | 终端 controller | `terminal-normal` 且有焦点 → english；退出 Normal（`i` / `a` / `q`）重新执行一次性 english + suspend（不锁定，带 `preserveUserChoice`），失焦 / detach → release；Insert 聚焦时一次性 english + suspend（同一 Insert 会话内不重复）；reparent 后重新挂载若焦点仍在则继续持有 / 重新切一次 |
-| `VimImeCoordinator` | 其余 surface（列表 / 树 / 菜单 / 标签栏，以及声明 `coordinatorManagesInputMethod` 的 Output 面板）：活跃且 Normal → english，离开后只归还**自己拿过的**；内部文本输入（Output 查找框）聚焦时让回 native；跟踪所有工作台 document（主窗口 + 辅助窗口）的焦点，全部失焦时释放（Alt+Tab 到别的应用不带着英文走），回焦时重新声明 |
+| `QuickInputImeContribution` | 筛选型 Quick Pick（`type: 'pick'`）：按 `quickInput.autoSwitchInputMethod` 做基础英文借用（可手切中文）；Vim browse 时在借用之上叠加 `acquireEnglishOverride` 强制英文（仅窗口聚焦；失焦释放、回焦重取），退出 browse 只撤覆盖，关闭 picker 先释放覆盖再归还借用；`type: 'input'` 不参与。 |
+| `VimImeCoordinator` | 其余 surface（列表 / 树 / 菜单 / 标签栏，以及声明 `coordinatorManagesInputMethod` 的 Output 面板）：活跃且 Normal → english，离开后只归还**自己拿过的**；内部文本输入（Output 查找框）聚焦时让回 native；跟踪所有工作台 document（主窗口 + 辅助窗口）的焦点，全部失焦时释放（Alt+Tab 到别的应用不带着英文走），回焦时重新声明。**`quickPick` 一律不接管**：`_desired()` 返回 `native`，焦点移入 quickPick 时释放自己先前的英文 hold，且不会释放 / 争抢外部（Quick Pick 覆盖）持有的英文 |
 
-协调器看到终端 surface、以及注册时没有声明 `coordinatorManagesInputMethod` 的编辑器 surface 一律 `leave`（不插手），避免与它们各自的 controller 抢。声明了该标记的 editor surface（Output 面板）没有自己的 IME controller，由协调器按普通 Normal surface 管理；`IVimSurfaceRegistration.coordinatorManagesInputMethod` 同时上报到 `IVimActiveSurface`，两个上报点（dispatcher 每次击键、`useVimDispatcher` 焦点刷新）缺一不可。Chat 卡片不声明该标记：flash prompt 阶段必须保持英文标签键可用，coordinator 的 native 让回会恢复中文并让 `keyCode 229` 吞掉标签。
+协调器看到终端 surface、以及注册时没有声明 `coordinatorManagesInputMethod` 的编辑器 surface 一律 `leave`（不插手），`quickPick` 同样 leave / native（由 `QuickInputImeContribution` 唯一负责），避免与它们各自的 controller / contribution 抢。声明了该标记的 editor surface（Output 面板）没有自己的 IME controller，由协调器按普通 Normal surface 管理；`IVimSurfaceRegistration.coordinatorManagesInputMethod` 同时上报到 `IVimActiveSurface`，两个上报点（dispatcher 每次击键、`useVimDispatcher` 焦点刷新）缺一不可。Chat 卡片不声明该标记：flash prompt 阶段必须保持英文标签键可用，coordinator 的 native 让回会恢复中文并让 `keyCode 229` 吞掉标签。
 
 ## 焦点位置与导航历史
 
@@ -535,28 +571,29 @@ returnInputMethod(owner, service)           // 最后一个 borrower 归还打�
 | --- | --- |
 | workbench-ui | `src/__tests__/vimSequence.test.ts`、`vimSurfaceRegistry.test.tsx`、`vimSurfaceAdapters.test.tsx`、`vimIndexActions.test.ts`、`vimDefaultKeymap.test.ts`、`vimSurfaceKeymap.test.tsx`、`ctrlNavigationRegistry.test.tsx` |
 | platform | `src/__tests__/command/keybindingRegistry.test.ts`（含 User 覆盖 / `hasBindingAtOrAbove`） |
-| 服务 / 键位 | `services/vim/__tests__/`：`vimModeService.test.ts`、`vimYankFeedback.test.ts`（摘要格式 / 单复数 / tooltip 截断）、`vimAppKeymap.test.ts`、`vimKeymapMerge.test.ts`、`vimKeyFormat.test.ts`、`vimCheatSheet.test.ts`、`vimCommandTitle.test.ts`；`services/inputMethod/__tests__/vimInputMethod.test.ts`（owner 模型与 Quick Pick 借用/归还）；`contributions/__tests__/vimConfigKeys.test.ts`（保证 `VIM_SERVICE_CONFIG_KEYS` 覆盖 `SettingsContribution` 注册的 `vim.*`）、`QuickInputImeContribution.test.ts` |
-| 分发 / 反馈 | `workbench/vim/__tests__/`：`vimDispatcher.test.ts`（含内核前缀的 300ms 打开、已打开时立即刷新、`suggestWidgetVisible` 抑制、engine 优先）、`useVimDispatcher.test.tsx`、`vimImeCoordinator.test.ts`、`vimWhichKeyItems.test.ts`、`VimWhichKey.test.tsx`；`actions/__tests__/vimActions.test.ts` / `vimSurfaceActions.test.ts` / `vimCheatSheetAction.test.ts` |
+| 服务 / 键位 | `services/vim/__tests__/`：`vimModeService.test.ts`、`vimYankFeedback.test.ts`（摘要格式 / 单复数 / tooltip 截断）、`vimAppKeymap.test.ts`、`vimKeymapMerge.test.ts`、`vimKeyFormat.test.ts`、`vimCheatSheet.test.ts`、`vimCommandTitle.test.ts`；`services/inputMethod/__tests__/vimInputMethod.test.ts`（owner 模型、Quick Pick 借用/归还与临时英文覆盖的快照/恢复）；`services/quickInput/__tests__/quickPickVimService.test.ts`（Quick Pick 纳入/排除、会话生命周期、handle 绑定、模式投影、配置重算）；`contributions/__tests__/vimConfigKeys.test.ts`（保证 `VIM_SERVICE_CONFIG_KEYS` 覆盖 `SettingsContribution` 注册的 `vim.*`）、`QuickInputImeContribution.test.ts`（无 picker / filter / browse 三态、自动切换开关、窗口失焦回焦） |
+| 分发 / 反馈 | `workbench/vim/__tests__/`：`vimDispatcher.test.ts`（含内核前缀的 300ms 打开、已打开时立即刷新、`suggestWidgetVisible` 抑制、engine 优先、`quickPick` filter/browse 与键位隔离）、`useVimDispatcher.test.tsx`、`vimImeCoordinator.test.ts`（含 `quickPick` 不接管 / 释放旧 hold）、`vimWhichKeyItems.test.ts`、`VimWhichKey.test.tsx`；`actions/__tests__/vimActions.test.ts` / `vimSurfaceActions.test.ts` / `vimCheatSheetAction.test.ts`；`workbench/quickinput/__tests__/QuickInputPortal.vimAttach.test.tsx` |
 | surface 适配 | `workbench/editor/__tests__/useEditorTabsVim.test.tsx` / `EditorGroupView.vimEmptyArea.test.tsx`（空编辑区 surface 与关闭最后一个编辑器后的焦点交接）/ `DiffEditor.readOnlyVim.test.tsx`（只读快照 diff 的 Vim 接入）/ `useMarkdownKeyboardNav.test.tsx`、`activitybar/__tests__/ActivityBar.vim.test.tsx`、`paneComposite/__tests__/PaneCompositeHeader.vim.test.tsx`、`preferences/__tests__/SettingsEditor.vim.test.tsx`、`gitGraph/__tests__/useGraphKeyboardNav.vim.test.tsx`、`terminal/__tests__/terminalNormalMode.test.ts` / `terminalNormalMode.inputMethod.test.ts`（owner 模型下的焦点 / 归还）/ `terminalTextModel.test.ts` / `terminalVimOverlay.test.ts`（decoration 契约：Normal 只有块光标、Visual 逐行选区）/ `TerminalInstance.vimReparent.test.tsx`（面板 ↔ 编辑器区 reparent 保持 Normal） |
 | 编辑器内核（纯） | `workbench/editor/vim/__tests__/`：`vimKeymap` / `vimMotions` / `vimOperators` / `vimTextObjects` / `vimRegisters` / `vimSearch` / `vimKeyHelp` / `vimPendingHints`（内核 which-key 候选）/ `vimUserKeymapCompile`（用户映射上下文 / 结构键保护 / 覆盖解绑）/ `vimYank`（yank 事件的行 / 字符计数与 ranges）/ `vimVisual` / `vimKeyUtils` / `vimViewport`（显示行几何与折叠，内联 mock `getTopForPosition`）`.test.ts` |
 | 编辑器内核（绑 Monaco） | 同目录 `vimEditorController.test.tsx`（含 Insert 退出关补全、hover 关闭与 Esc 优先级、`getPendingHint`）、`vimEditorFeatures.test.tsx`（`.` / 寄存器 / Insert 分组等）、`vimEditorVisual.test.tsx`、`vimEditorRegressions.test.tsx`（审查修复的回归集：pending 取消、curswant、折叠、只读、`.` 按键流、输入法归属…），统一用 `fakeVimEditor.ts` 搭假编辑器 |
 | Output | `workbench/panel/output/__tests__/outputVimKeymap.test.ts` / `outputVimController.test.ts` / `LogOutputView.test.tsx` |
 | 视口滚动 | `packages/workbench-ui/src/__tests__/scrollViewport.test.ts`、`vimSurfaceAdapters.test.tsx`（Tree/FlatList/Overlay）、`gitGraph/__tests__/useGraphKeyboardNav.vim.test.tsx`、`agents/__tests__/ChatBody.test.tsx` |
 | DI 脚手架 | `renderer/__tests__/_helpers/vimTestHarness.ts`（真 ContextKeyService + ViewDescriptorService，ActivityBar / 容器标题测试共用；新写 surface 测试先看它） |
-| e2e | `vim/vimGlobal.spec.ts` / `vim/vimPriority.spec.ts`（@p0）、`vim/vimEmptyEditorArea.spec.ts`（@p0，空编辑区的 leader / `Ctrl+O/I` / `Unsupported` 反馈与关闭最后编辑器后的焦点交接）、`vim/vimFallback.spec.ts`（@p1，兜底 surface 的 leader / 局部键 / `Ctrl+O/I`）、`vim/vimMode.spec.ts` / `vim/vimKeymapNavigation.spec.ts` / `vim/vimTabs.spec.ts` / `vim/vimTerminalNormal.spec.ts` / `vim/vimSettings.spec.ts` / `vim/vimWebview.spec.ts` / `vim/vimChat.spec.ts` / `vim/vimPromptInput.spec.ts` / `vim/vimInteraction.spec.ts`（@p1；状态栏 VISUAL / V-LINE、文本对象与 `.`、leader 与内核前缀的 which-key、补全优先、速查表、空闲 `Esc`、`Unsupported:` 反馈、prompt 输入框的 Insert/Normal 与浮层让行）、`editor/diffKeyboardNav.spec.ts`（只读快照 diff 内部 Vim：`j`、`]c` / `[c`、写键被拒）；公共驱动在 `e2e/pages/vimHelpers.ts`（`setVimEnabled` / `statusIcon` / `statusText` / `feedbackText` / `yankText` / `openTextEditor` / `setText` / `focusExplorerTree` / 光标与文本读取 / `expectStableFor`——断言「一段时间内保持不变」，用于验证按键没有副作用） |
+| e2e | `vim/vimGlobal.spec.ts` / `vim/vimPriority.spec.ts`（@p0）、`vim/vimEmptyEditorArea.spec.ts`（@p0，空编辑区的 leader / `Ctrl+O/I` / `Unsupported` 反馈与关闭最后编辑器后的焦点交接）、`vim/vimFallback.spec.ts`（@p1，兜底 surface 的 leader / 局部键 / `Ctrl+O/I`）、`vim/vimQuickPick.spec.ts`（@p1，命令面板 FILTER→BROWSE→Enter 接受→`i` 回 filter→`Esc` 关闭；`quickNavigate` 排除）、`vim/vimMode.spec.ts` / `vim/vimKeymapNavigation.spec.ts` / `vim/vimTabs.spec.ts` / `vim/vimTerminalNormal.spec.ts` / `vim/vimSettings.spec.ts` / `vim/vimWebview.spec.ts` / `vim/vimChat.spec.ts` / `vim/vimPromptInput.spec.ts` / `vim/vimInteraction.spec.ts`（@p1；状态栏 VISUAL / V-LINE、文本对象与 `.`、leader 与内核前缀的 which-key、补全优先、速查表、空闲 `Esc`、`Unsupported:` 反馈、prompt 输入框的 Insert/Normal 与浮层让行）、`editor/diffKeyboardNav.spec.ts`（只读快照 diff 内部 Vim：`j`、`]c` / `[c`、写键被拒）；公共驱动在 `e2e/pages/vimHelpers.ts`（`setVimEnabled` / `statusIcon` / `statusText` / `feedbackText` / `yankText` / `openTextEditor` / `setText` / `focusExplorerTree` / 光标与文本读取 / `expectStableFor`——断言「一段时间内保持不变」，用于验证按键没有副作用） |
 
 e2e 通过 `window.__E2E__.runCommand('_workbench.updateConfiguration', 'vim.enabled', value)` 开关（先 `whenUserSettingsInitialized`，冷启动早写会丢），并用 `getContextKey` / `getStatusBarEntries` / `getActiveEditorUri` 断言，不戳 Monaco 内部 DOM。
 
 ## 常见坑
 
-- **xterm 的 textarea 是 editable**：终端默认 Insert；surface 仲裁对 `editor` / `terminal` 设了 `allowEditableFocus`，dispatcher 又在 editable guard **之前**处理终端分支。把终端分支挪到后面会让 Normal 完全不生效。
+- **xterm 的 textarea 是 editable**：终端默认 Insert；surface 仲裁对 `editor` / `terminal` / `quickPick` 设了 `allowEditableFocus`，dispatcher 又在 editable guard **之前**处理终端分支。把终端分支挪到后面会让 Normal 完全不生效。`quickPick` 的筛选输入框在 browse 下保持只读焦点，同样依赖该白名单与 editable guard 豁免。
+- **Quick Pick 不复用通用 list 键位**：`baseEntriesFor('quickPick')` 返回空表，只认 surface 自带键 + 用户 `vim.keymap`；不要把 `quickPick` 加进通用默认表、leader / 应用导航或 `PRINTABLE_SWALLOW_KINDS`，否则 `Space` / `Tab` / 方向键等面板按键会被 Vim 截走或误报 `Unsupported`。IME 归 `QuickInputImeContribution` 统一管理，不要让 `VimImeCoordinator` 接管 `quickPick`。
 - **带 `when` 的普通键位同键要加 weight**：这是 keybinding 注册表的通用规则（weight 高者优先，`when` 只过滤）。Vim keymap 的 `when` 排序是 dispatcher 内部逻辑，两者不要混为一谈。
 - **`Action2.run(accessor)` 不能跨 await**：Vim 命令大多通过 `getActiveVimSurface(...)` 直接取 action，或在首个 await 前把 service 快照取完；新增异步命令照此办理（速查表命令先取 `IVimModeService` / `IQuickInputService` 再 `await import`）。
 - **浮层宿主必须提供 `onEscape`**：`surface.escape` 会被 dispatcher 消费；`useOverlayListNavigation` 只把 Escape 转给宿主的 `onEscape`，没给就等于「按 Esc 什么都没发生」。
 - **菜单零行必须 `enabled: false`**：菜单以虚拟焦点常驻，否则空菜单也会抢走方向键 / Vim 键。
 - **不要新增 window 监听**：同一表面注册多个 capture 监听会让一次按键移动两次（`stopPropagation` 挡不住同 target 的其它监听）。只注册 surface。
 - **编辑器不要用 `editor.addCommand`**：standalone Monaco 的 keybinding service 跨实例共享，会吞掉其它编辑器的键；编辑器 Vim 内核走 `handleStroke`。
-- **editable guard 是刻意让行**：树 / 列表里的搜索框、行内输入框必须能正常打字；只有 `editor` / `terminal` / `menu` 例外（`menu` 例外见分发顺序第 11 步）。
+- **editable guard 是刻意让行**：树 / 列表里的搜索框、行内输入框必须能正常打字；只有 `editor` / `terminal` / `menu` / `quickPick` 例外（`menu` 例外见分发顺序第 13 步，`quickPick` 见第 12–17 步与 Quick Pick surface 节）。
 - **surfaceKey 必须稳定**：使用自动键的组件每次挂载都是新实例；需要跨卸载记忆的视图必须传稳定 id，并在真正该重置时 `forgetSurface`。
 - **surface 自带键位的数组引用要稳定**：有效键位按数组引用缓存，在组件体里每次 `[...]` 新建会让每击都重新合并。
 - **`vim.*` 配置订阅是精确匹配**：新增 `vim.*` 配置必须同时加进 `VIM_SERVICE_CONFIG_KEYS`（服务）或编辑器 controller 自己的 `affectsConfiguration` 分支，否则静默不生效；`vimConfigKeys.test.ts` 会兜底。

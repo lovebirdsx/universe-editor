@@ -43,6 +43,31 @@ describe('FocusScopeOverlay', () => {
     expect(onEscape).toHaveBeenCalledTimes(1)
   })
 
+  it('ignores Escape during an IME composition', () => {
+    const onEscape = vi.fn()
+    render(
+      <FocusScopeOverlay visible onEscape={onEscape}>
+        <button data-testid="inside">inside</button>
+      </FocusScopeOverlay>,
+    )
+    const inside = screen.getByTestId('inside')
+
+    fireEvent.keyDown(inside, { key: 'Escape', isComposing: true })
+    expect(onEscape).not.toHaveBeenCalled()
+
+    const legacy = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    })
+    Object.defineProperty(legacy, 'keyCode', { value: 229 })
+    fireEvent(inside, legacy)
+    expect(onEscape).not.toHaveBeenCalled()
+
+    fireEvent.keyDown(inside, { key: 'Escape' })
+    expect(onEscape).toHaveBeenCalledTimes(1)
+  })
+
   it('ignores Escape aimed at a floating-ui popup rendered in a body-level portal', () => {
     const onEscape = vi.fn()
     render(

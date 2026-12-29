@@ -114,4 +114,21 @@ describe('buildVimCheatSheetItems', () => {
     expect((items[0] as { label: string }).label).toBe('Workbench Fallback (current)')
     expect(vimSurfaceLabel('fallback')).toBe('Workbench Fallback')
   })
+
+  it('offers a section for the Quick Pick panel', () => {
+    const items = buildVimCheatSheetItems({
+      activeKind: 'quickPick',
+      keymaps: new Map([
+        [
+          'quickPick' as const,
+          [{ id: 'quickPick.focusDown', keys: ['j'], command: 'list.focusDown' }],
+        ],
+      ]),
+      editorHelp: [],
+      resolveTitle: (command) => `T:${command}`,
+    })
+    expect(surfaceSeparators(items)).toEqual(['sep:quickPick'])
+    expect((items[0] as { label: string }).label).toBe('Quick Pick (current)')
+    expect(vimSurfaceLabel('quickPick')).toBe('Quick Pick')
+  })
 })

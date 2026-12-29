@@ -19,6 +19,8 @@ import type { IVimKeymapEntry, IVimSurfaceRegistration, VimSurfaceKind } from '.
 
 const KIND_PRIORITY: Record<VimSurfaceKind, number> = {
   menu: 8,
+  // Quick Pick portals above the workbench, but an open menu still owns the keys.
+  quickPick: 7,
   overlay: 7,
   list: 6,
   reader: 6,
@@ -124,9 +126,13 @@ function addSurface(doc: Document, read: () => IVimSurfaceRegistration): { dispo
     kind: registration.kind,
     sequence: nextSequence++,
     focus: registration.focus ?? defaultFocus(registration.kind),
-    // Monaco and xterm keep focus on a TEXTAREA inside their container; without
+    // Monaco and xterm keep focus on a TEXTAREA inside their container, and the
+    // Quick Pick filter input stays focused (read-only) while browsing; without
     // this the editable-target guard would reject them.
-    allowEditableFocus: registration.kind === 'editor' || registration.kind === 'terminal',
+    allowEditableFocus:
+      registration.kind === 'editor' ||
+      registration.kind === 'terminal' ||
+      registration.kind === 'quickPick',
     getElement: () => read().getElement?.() ?? null,
     get enabled() {
       return read().enabled

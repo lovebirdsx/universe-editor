@@ -23,6 +23,7 @@ import {
 } from '@universe-editor/workbench-ui'
 import { VimDispatcher } from '../vimDispatcher.js'
 import type { IVimActiveSurface, IVimModeService } from '../../../services/vim/vimModeService.js'
+import { quickPickVimKeymap } from '../../../services/vim/vimSurfaceKeymaps.js'
 
 const win = new Window()
 const doc = win.document as unknown as Document
@@ -1129,6 +1130,190 @@ describe('VimDispatcher', () => {
     expect(dispatcher.handleKeyDown(doc, press('?'))).toBe(false)
     expect(dispatcher.handleKeyDown(doc, press('d'))).toBe(false)
     expect(commands).toHaveBeenCalledTimes(1)
+  })
+
+  describe('quickPick surface', () => {
+    function mountQuickPick(
+      options: {
+        mode?: VimSurfaceMode
+        quickInputVisible?: boolean
+        vim?: FakeVim
+        keymap?: readonly IVimKeymapEntry[]
+      } = {},
+    ) {
+      const context = createContext()
+      if (options.quickInputVisible !== false) {
+        context.createKey<boolean>('quickInputVisible', true).set(true)
+      }
+      const container = element()
+      const input = doc.createElement('input')
+      container.appendChild(input)
+      input.focus()
+      registerVimSurface(
+        surface('quickPick', container, {
+          defaultMode: 'insert',
+          keymap: options.keymap ?? quickPickVimKeymap,
+        }),
+        doc,
+      )
+      const vim =
+        options.vim ??
+        createVim({
+          getEffectiveKeymap: (kind, own) => (kind === 'quickPick' ? (own ?? []) : KEYMAP),
+        })
+      if (options.mode === 'normal') vim.setMode('quickPick:1', 'normal')
+      const created = createDispatcher({ vim, context })
+      return { container, input, ...created }
+    }
+
+    const keyPress = (token: string): KeyboardEvent => {
+      switch (token) {
+        case 'ctrl+d':
+          return press('d', { ctrlKey: true })
+        case 'ctrl+u':
+          return press('u', { ctrlKey: true })
+        case 'G':
+          return press('G', { shiftKey: true })
+        case 'escape':
+          return press('Escape')
+        case 'enter':
+          return press('Enter')
+        default:
+          return press(token)
+      }
+    }
+
+    it('Insert: Escape switches to browse without closing or changing the query', () => {
+      const { dispatcher, vim, commands, input } = mountQuickPick()
+      input.value = 'abc'
+      expect(dispatcher.handleKeyDown(doc, press('x'))).toBe(false)
+      expect(dispatcher.handleKeyDown(doc, press(' '))).toBe(false)
+      expect(dispatcher.handleKeyDown(doc, press('Tab'))).toBe(false)
+      expect(commands).not.toHaveBeenCalled()
+      expect(dispatcher.handleKeyDown(doc, press('Escape'))).toBe(true)
+      expect(vim.getMode('quickPick:1', 'insert')).toBe('normal')
+      expect(commands).not.toHaveBeenCalled()
+      expect(input.value).toBe('abc')
+    })
+
+    it('Insert: Ctrl+[ switches to browse', () => {
+      const { dispatcher, vim, commands } = mountQuickPick()
+      expect(dispatcher.handleKeyDown(doc, press('[', { ctrlKey: true }))).toBe(true)
+      expect(vim.getMode('quickPick:1', 'insert')).toBe('normal')
+      expect(commands).not.toHaveBeenCalled()
+    })
+
+    it('Insert: a foreign renderer dialog keeps Escape', () => {
+      const { dispatcher, vim, commands } = mountQuickPick()
+      const dialog = element()
+      dialog.setAttribute('data-renderer-dialog', '')
+      expect(dispatcher.handleKeyDown(doc, press('Escape'))).toBe(false)
+      expect(vim.getMode('quickPick:1', 'insert')).toBe('insert')
+      expect(commands).not.toHaveBeenCalled()
+    })
+
+    it('Normal: browse keys execute their list / close commands', () => {
+      const { dispatcher, commands } = mountQuickPick({ mode: 'normal' })
+      const run = (tokens: readonly string[], command: string) => {
+        commands.mockClear()
+        for (const token of tokens) {
+          expect(dispatcher.handleKeyDown(doc, keyPress(token)), token).toBe(true)
+        }
+        expect(commands, tokens.join(' ')).toHaveBeenCalledWith(command, { count: 1 })
+      }
+      run(['j'], 'list.focusDown')
+      run(['k'], 'list.focusUp')
+      run(['g', 'g'], 'list.focusFirst')
+      run(['G'], 'list.focusLast')
+      run(['ctrl+d'], 'list.pageDown')
+      run(['ctrl+u'], 'list.pageUp')
+      run(['enter'], 'list.activate')
+      run(['i'], 'list.find')
+      run(['a'], 'list.find')
+      run(['/'], 'list.find')
+      run(['q'], 'workbench.action.closeQuickInput')
+      run(['escape'], 'workbench.action.closeQuickInput')
+    })
+
+    it('Normal: counts apply to motions and jumps', () => {
+      const { dispatcher, commands } = mountQuickPick({ mode: 'normal' })
+      expect(dispatcher.handleKeyDown(doc, press('2'))).toBe(true)
+      expect(dispatcher.handleKeyDown(doc, press('j'))).toBe(true)
+      expect(commands).toHaveBeenLastCalledWith('list.focusDown', { count: 2, hasCount: true })
+
+      expect(dispatcher.handleKeyDown(doc, press('3'))).toBe(true)
+      expect(dispatcher.handleKeyDown(doc, press('g'))).toBe(true)
+      expect(dispatcher.handleKeyDown(doc, press('g'))).toBe(true)
+      expect(commands).toHaveBeenLastCalledWith('list.focusFirst', { count: 3, hasCount: true })
+    })
+
+    it('Normal: Escape cancels a pending count or prefix before closing on the next press', () => {
+      const { dispatcher, commands, vim } = mountQuickPick({ mode: 'normal' })
+      expect(dispatcher.handleKeyDown(doc, press('g'))).toBe(true)
+      expect(vim.sequencePending.at(-1)).toBe('g')
+      expect(dispatcher.handleKeyDown(doc, press('Escape'))).toBe(true)
+      expect(commands).not.toHaveBeenCalled()
+      expect(vim.sequencePending.at(-1)).toBe('')
+      expect(dispatcher.handleKeyDown(doc, press('Escape'))).toBe(true)
+      expect(commands).toHaveBeenCalledWith('workbench.action.closeQuickInput', { count: 1 })
+
+      commands.mockClear()
+      expect(dispatcher.handleKeyDown(doc, press('3'))).toBe(true)
+      expect(dispatcher.handleKeyDown(doc, press('Escape'))).toBe(true)
+      expect(commands).not.toHaveBeenCalled()
+      expect(dispatcher.handleKeyDown(doc, press('Escape'))).toBe(true)
+      expect(commands).toHaveBeenCalledWith('workbench.action.closeQuickInput', { count: 1 })
+    })
+
+    it('Normal: unmapped keys pass through to the panel without Unsupported', () => {
+      const { dispatcher, commands, vim } = mountQuickPick({ mode: 'normal' })
+      const events = [
+        press(' '),
+        press('Tab'),
+        press('x'),
+        press('Delete'),
+        press('ArrowDown'),
+        press('j', { ctrlKey: true }),
+        press('x', { altKey: true }),
+      ]
+      for (const event of events) {
+        expect(dispatcher.handleKeyDown(doc, event), event.key).toBe(false)
+      }
+      expect(commands).not.toHaveBeenCalled()
+      expect(vim.unsupported).toEqual([])
+    })
+
+    it('Normal: a User binding on a browse key does not make Vim yield', () => {
+      const { dispatcher, commands } = mountQuickPick({ mode: 'normal' })
+      const registration: IDisposable = KeybindingsRegistry.registerKeybinding({
+        key: 'j',
+        command: 'user.down',
+        weight: KeybindingWeight.User,
+      })
+      cleanups.push(() => registration.dispose())
+      expect(dispatcher.handleKeyDown(doc, press('j'))).toBe(true)
+      expect(commands).toHaveBeenCalledWith('list.focusDown', { count: 1 })
+    })
+
+    it('Normal: a foreign renderer dialog makes Vim yield', () => {
+      const { dispatcher, commands } = mountQuickPick({ mode: 'normal' })
+      const dialog = element()
+      dialog.setAttribute('data-renderer-dialog', '')
+      expect(dispatcher.handleKeyDown(doc, press('j'))).toBe(false)
+      expect(commands).not.toHaveBeenCalled()
+    })
+
+    it('keeps yielding while Quick Input is open for other surfaces', () => {
+      const context = createContext()
+      context.createKey<boolean>('quickInputVisible', true).set(true)
+      const el = element()
+      registerVimSurface(surface('list', el), doc)
+      el.focus()
+      const { dispatcher, commands, vim } = createDispatcher({ context })
+      expect(dispatcher.handleKeyDown(doc, press('j'))).toBe(false)
+      expect(commands).not.toHaveBeenCalled()
+      expect(vim.activeSurface).toBeUndefined()
+    })
   })
 
   describe('feedback', () => {

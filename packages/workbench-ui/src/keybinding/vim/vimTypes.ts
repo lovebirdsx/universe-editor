@@ -14,6 +14,12 @@ export type VimSurfaceKind =
   | 'list'
   | 'menu'
   | 'overlay'
+  /**
+   * Quick Pick panel: the filter input keeps DOM focus, so typing is the default
+   * (`insert`) mode and Normal becomes a browse mode over the opt-in list keys
+   * the panel declares itself.
+   */
+  | 'quickPick'
   | 'tabs'
   | 'activityBar'
   | 'viewContainerTabs'
@@ -35,6 +41,7 @@ export const VIM_SURFACE_KINDS: readonly VimSurfaceKind[] = [
   'list',
   'menu',
   'overlay',
+  'quickPick',
   'tabs',
   'activityBar',
   'viewContainerTabs',
