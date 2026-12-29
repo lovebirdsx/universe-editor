@@ -85,7 +85,7 @@ Diff 两个窗格已经有 Monaco 原生定义链接，不另绑鼠标。`Docume
 | 键位的 `when` | `platform/keybinding/common/abstractKeybindingService.ts` 按事件目标取上下文，目标 DOM 的上级作用域提供继承值。 | `getEditorKeybindingContext()` 根据事件目标找到所属窗格，读取 Monaco 的语言能力和工作台的状态。键盘、Vim 对用户绑定的优先级判断、正文菜单的键位标签都用这套取值。 |
 | 右键与速览 | `editor/contrib/contextmenu/browser/contextmenu.ts` 用窗格上下文与模型 URI 枚举菜单，由同一命令系统执行。 | 继续使用 Monaco 的菜单项、速览分组与其他贡献项。符号项通过工作台命令执行，菜单保留打开时的组、窗格和模型，过期后不会执行。 |
 | 多窗口 | 工作台提供自己的 `ICodeEditorService`，负责定位和打开代码编辑器。 | Monaco 的 standalone 服务由各窗口共享。宿主在首次初始化时注入其子类，多个窗口同时记住焦点时，在活动文档内优先选文本焦点，再选组件焦点。 |
-| 扩展编辑命令 | `workbench/api/browser/mainThreadDocumentsAndEditors.ts` 跟踪代码编辑器实例，扩展宿主有各自的编辑器标识。 | 当前扩展的活动文本编辑接口支持普通文件和 Untitled。Markdown 编辑和数字书签的默认键声明 `extensionTextEditorFocus`。实时修改侧可以运行符号查询，Markdown 的 Enter 则交给该窗格的 Monaco。 |
+| 扩展编辑命令 | `workbench/api/browser/mainThreadDocumentsAndEditors.ts` 跟踪代码编辑器实例，扩展宿主有各自的编辑器标识。 | 当前扩展的活动文本编辑接口支持普通文件和 Untitled。Markdown 编辑和数字书签的切换键声明 `extensionTextEditorFocus`；数字书签的跳转键只排除终端焦点（`!terminalFocus`），不依赖编辑器焦点。实时修改侧可以运行符号查询，Markdown 的 Enter 则交给该窗格的 Monaco。 |
 | 打开位置与历史 | `workbench/services/editor/browser/codeEditorService.ts` 识别修改侧同资源跳转，显式侧开交给目标组。 | 同模型跳转留在修改侧。显式侧开和跨文件跳转需等待实际文件实例挂载，再设置选区。后退和前进用组和编辑器输入还原 Diff。 |
 
 Vim 的六个 `g` 系列符号手势沿用 `editor-command` 映射。普通文件和实时 Diff 在执行时将对应 ID 交给工作台。没有工作台导航回调的嵌入编辑器继续通过本地 Monaco 执行。

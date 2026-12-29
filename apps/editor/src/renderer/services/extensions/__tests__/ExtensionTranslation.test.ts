@@ -52,40 +52,69 @@ function dto(overrides: Partial<IExtensionDescriptionDto> = {}): IExtensionDescr
   }
 }
 
+function loadKeybindings(extension: string): IKeybindingContribution[] {
+  const path = new URL(`../../../../../../../extensions/${extension}/package.json`, import.meta.url)
+  const manifest = JSON.parse(readFileSync(path, 'utf8')) as {
+    contributes: { keybindings: IKeybindingContribution[] }
+  }
+  return manifest.contributes.keybindings
+}
+
 describe('ExtensionPointTranslator', () => {
   const disposables: { dispose(): void }[] = []
   afterEach(() => {
     for (const d of disposables.splice(0)) d.dispose()
   })
 
-  it.each(['markdown', 'numbered-bookmarks'])(
-    '%s default shortcuts require a focused file editor exposed to the extension host',
-    (extension) => {
-      const path = new URL(
-        `../../../../../../../extensions/${extension}/package.json`,
-        import.meta.url,
-      )
-      const manifest = JSON.parse(readFileSync(path, 'utf8')) as {
-        contributes: { keybindings: IKeybindingContribution[] }
-      }
-      const { keybindings } = manifest.contributes
-      const translator = new ExtensionPointTranslator(vi.fn(), vi.fn())
-      const context = new ContextKeyService()
-      disposables.push(translator, context)
-      translator.translate([dto({ id: extension, contributes: { keybindings } })])
+  it('markdown default shortcuts require a focused file editor exposed to the extension host', () => {
+    const keybindings = loadKeybindings('markdown')
+    const translator = new ExtensionPointTranslator(vi.fn(), vi.fn())
+    const context = new ContextKeyService()
+    disposables.push(translator, context)
+    translator.translate([dto({ id: 'markdown', contributes: { keybindings } })])
 
-      context.set('editorLangId', 'markdown')
-      context.set('editorTextFocus', true)
-      context.set('fileEditorTextFocus', true)
-      for (const { key } of keybindings) {
-        expect(KeybindingsRegistry.resolveKeybinding(key, context)).toBeUndefined()
-      }
-      context.set('extensionTextEditorFocus', true)
-      for (const { key, command } of keybindings) {
-        expect(KeybindingsRegistry.resolveKeybinding(key, context)).toBe(command)
-      }
-    },
-  )
+    context.set('editorLangId', 'markdown')
+    context.set('editorTextFocus', true)
+    context.set('fileEditorTextFocus', true)
+    for (const { key } of keybindings) {
+      expect(KeybindingsRegistry.resolveKeybinding(key, context)).toBeUndefined()
+    }
+    context.set('extensionTextEditorFocus', true)
+    for (const { key, command } of keybindings) {
+      expect(KeybindingsRegistry.resolveKeybinding(key, context)).toBe(command)
+    }
+  })
+
+  it('numbered-bookmarks toggles require the extension host editor but jumps do not depend on editor focus', () => {
+    const keybindings = loadKeybindings('numbered-bookmarks')
+    const translator = new ExtensionPointTranslator(vi.fn(), vi.fn())
+    const context = new ContextKeyService()
+    disposables.push(translator, context)
+    translator.translate([dto({ id: 'numbered-bookmarks', contributes: { keybindings } })])
+
+    const toggles = keybindings.filter(({ command }) => command.includes('.toggleBookmark'))
+    const jumps = keybindings.filter(({ command }) => command.includes('.jumpToBookmark'))
+    expect(toggles).toHaveLength(10)
+    expect(jumps).toHaveLength(10)
+
+    context.set('fileEditorTextFocus', true)
+    for (const { key } of toggles) {
+      expect(KeybindingsRegistry.resolveKeybinding(key, context)).toBeUndefined()
+    }
+    for (const { key, command } of jumps) {
+      expect(KeybindingsRegistry.resolveKeybinding(key, context)).toBe(command)
+    }
+
+    context.set('terminalFocus', true)
+    for (const { key } of jumps) {
+      expect(KeybindingsRegistry.resolveKeybinding(key, context)).toBeUndefined()
+    }
+
+    context.set('extensionTextEditorFocus', true)
+    for (const { key, command } of toggles) {
+      expect(KeybindingsRegistry.resolveKeybinding(key, context)).toBe(command)
+    }
+  })
 
   it('registers a contributed command with palette metadata', () => {
     const activate = vi.fn().mockResolvedValue(undefined)
