@@ -611,6 +611,7 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
   const [loadMoreBusy, setLoadMoreBusy] = useState(false)
   const loadMoreBusyRef = useRef(false)
   const [refreshBusy, setRefreshBusy] = useState(false)
+  const refreshBusyRef = useRef(false)
   const [menu, setMenu] = useState<GitGraphMenuState | null>(null)
 
   // Selected commit(s): one hash to show in the Commit Changes view, two to compare.
@@ -937,6 +938,7 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
       .finally(() => {
         if (!cancelled && loadingToken === loadingTokenRef.current) {
           setLoading(false)
+          refreshBusyRef.current = false
           setRefreshBusy(false)
         }
       })
@@ -1398,7 +1400,8 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
       pendingRefreshRef.current = 'refresh'
       return
     }
-    if (!branchBootstrapReadyRef.current) return
+    if (!branchBootstrapReadyRef.current || refreshBusyRef.current) return
+    refreshBusyRef.current = true
     setRefreshBusy(true)
     if (loadModeRef.current === 'paged') {
       void reloadBranches()
@@ -1407,7 +1410,10 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
           load()
         })
     } else {
-      void revalidate().finally(() => setRefreshBusy(false))
+      void revalidate().finally(() => {
+        refreshBusyRef.current = false
+        setRefreshBusy(false)
+      })
     }
   }, [load, revalidate, reloadBranches])
 
@@ -3482,7 +3488,9 @@ export function GitGraphEditor({ input }: { input: IEditorInput }) {
           type="button"
           className={styles['toolBtn']}
           onClick={refresh}
-          disabled={refreshBusy}
+          // aria-disabled instead of disabled: disabling a focused button
+          // drops focus to the body while the reload runs.
+          aria-disabled={refreshBusy ? true : undefined}
           aria-busy={refreshBusy ? true : undefined}
           data-tooltip={localize('common.refresh', 'Refresh')}
           aria-label={localize('common.refresh', 'Refresh')}

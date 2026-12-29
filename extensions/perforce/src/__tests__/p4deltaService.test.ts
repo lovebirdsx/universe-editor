@@ -573,8 +573,7 @@ describe('P4deltaService.run', () => {
     const svc = makeService()
     const p = svc.run(['--json', 'open'], { timeoutMs: 50 })
     await flush()
-    await new Promise((r) => setTimeout(r, 80))
-    expect(child.killed).toBe(true)
+    await vi.waitFor(() => expect(child.killed).toBe(true), { timeout: 5_000 })
     child.emit('close', null, 'SIGTERM')
     const result = await p
     expect(result.code).toBe(1)
@@ -625,8 +624,7 @@ describe('P4deltaService.run', () => {
     const svc = makeService(undefined, undefined, undefined, killProcess)
     const p = svc.run(['--json', 'open'], { timeoutMs: 50 })
     await flush()
-    await new Promise((r) => setTimeout(r, 80))
-    expect(killed).toEqual([child])
+    await vi.waitFor(() => expect(killed).toEqual([child]), { timeout: 5_000 })
     expect(child.killed).toBe(false)
     child.emit('close', null, 'SIGTERM')
     const result = await p
@@ -985,9 +983,13 @@ describe('P4deltaService.run: the streaming log outlet', () => {
     expect(cancelled.ends[0]?.status).toBe('cancelled')
 
     const timed = collectingSink()
-    const svcB = makeService(undefined, undefined, timed.sink)
+    const timedLogs: string[] = []
+    const svcB = makeService(undefined, (message) => timedLogs.push(message), timed.sink)
     const b = svcB.run(['--json', 'open'], { timeoutMs: 20 })
-    await new Promise((r) => setTimeout(r, 40))
+    await vi.waitFor(
+      () => expect(timedLogs.some((line) => line.includes('timed out after 20ms'))).toBe(true),
+      { timeout: 5_000 },
+    )
     child.emit('close', null, 'SIGTERM')
     await b
     expect(timed.ends[0]?.status).toBe('timeout')

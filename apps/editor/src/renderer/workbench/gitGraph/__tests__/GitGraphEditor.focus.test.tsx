@@ -331,4 +331,28 @@ describe('GitGraphEditor focus routing', () => {
     expect(container.textContent).not.toContain('Loading…')
     expect(scrollBody(container)).not.toBeNull()
   })
+
+  it('keeps the toolbar refresh button focusable while a refresh is in flight', async () => {
+    const second = deferred<GitGraphLoadResult>()
+    let calls = 0
+    const { container } = renderEditor({
+      getCommits: () => (calls++ === 0 ? Promise.resolve(makeResult()) : second.promise),
+    })
+    await flush()
+
+    const refresh = container.querySelector<HTMLButtonElement>('button[aria-label="Refresh"]')!
+    refresh.focus()
+    fireEvent.click(refresh)
+    await flush()
+
+    // Native `disabled` drops focus to the body; the busy state must stay focusable.
+    expect(refresh.disabled).toBe(false)
+    expect(refresh.getAttribute('aria-disabled')).toBe('true')
+    expect(document.activeElement).toBe(refresh)
+
+    act(() => second.resolve(makeResult()))
+    await flush()
+    expect(refresh.getAttribute('aria-disabled')).toBeNull()
+    expect(document.activeElement).toBe(refresh)
+  })
 })
