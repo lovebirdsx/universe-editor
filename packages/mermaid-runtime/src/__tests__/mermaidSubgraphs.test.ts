@@ -104,6 +104,26 @@ describe('parseMermaidSubgraphs', () => {
     ])
   })
 
+  it('marks ids containing characters Mermaid cannot lex as not addressable', () => {
+    const code = [
+      'flowchart TD',
+      '  subgraph 三个都在做“组合根”的地方',
+      '    A',
+      '  end',
+      '  subgraph 输入、输出',
+      '    B',
+      '  end',
+      '  subgraph g1["三个都在做“组合根”的地方"]',
+      '    C',
+      '  end',
+    ].join('\n')
+    expect(parseMermaidSubgraphs(code).map((s) => [s.id, s.addressable])).toEqual([
+      ['三个都在做“组合根”的地方', false],
+      ['输入、输出', false],
+      ['g1', true],
+    ])
+  })
+
   it('only treats annotations after the subgraph declaration as view metadata', () => {
     const code = [
       'flowchart TD',

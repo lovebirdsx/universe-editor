@@ -85,6 +85,80 @@ describe('prepareMermaidSource', () => {
     expect(prepareMermaidSource(code)).toBe(code)
   })
 
+  it('quotes bare subgraph titles with characters Mermaid cannot lex', () => {
+    const code = [
+      'flowchart TB',
+      '    subgraph 三个都在做“组合根”的地方',
+      '        M["Main.ts<br/>进程入口"]',
+      '    end',
+      '    M --> S',
+    ].join('\n')
+    expect(prepareMermaidSource(code)).toBe(
+      [
+        'flowchart TB',
+        '    subgraph "三个都在做“组合根”的地方"',
+        '        M["Main.ts<br/>进程入口"]',
+        '    end',
+        '    M --> S',
+      ].join('\n'),
+    )
+    expect(prepareMermaidSource(prepareMermaidSource(code))).toBe(prepareMermaidSource(code))
+  })
+
+  it('quotes bare subgraph titles containing CJK punctuation or emoji', () => {
+    expect(prepareMermaidSource('flowchart TD\n  subgraph 输入、输出：结果')).toBe(
+      'flowchart TD\n  subgraph "输入、输出：结果"',
+    )
+    expect(prepareMermaidSource('flowchart TD\n  subgraph 状态😀同步')).toBe(
+      'flowchart TD\n  subgraph "状态😀同步"',
+    )
+    expect(prepareMermaidSource('flowchart TD\n  subgraph 输入、输出; A --> B')).toBe(
+      'flowchart TD\n  subgraph "输入、输出"; A --> B',
+    )
+  })
+
+  it('quotes unsafe subgraph titles in BOM/CRLF sources and skips comments, directives and frontmatter', () => {
+    const code = [
+      '﻿---',
+      'title: 标题、说明',
+      '---',
+      '%%{init: {"theme": "dark"}}%%',
+      'flowchart TD',
+      '  %% subgraph 注释、标题',
+      '  subgraph 输入、输出',
+      '    A',
+      '  end',
+    ].join('\r\n')
+    const prepared = prepareMermaidSource(code)
+    expect(prepared).toContain('﻿---\r\ntitle: 标题、说明\r\n---\r\n')
+    expect(prepared).toContain('%%{init: {"theme": "dark"}}%%\r\n')
+    expect(prepared).toContain('  %% subgraph 注释、标题\r\n')
+    expect(prepared).toContain('  subgraph "输入、输出"\r\n')
+    expect(prepareMermaidSource(prepared)).toBe(prepared)
+  })
+
+  it('leaves safe or explicit subgraph declarations unchanged', () => {
+    const code = [
+      'flowchart TD',
+      '  subgraph 三个都在做组合根的地方',
+      '    A',
+      '  end',
+      '  subgraph g1["三个都在做“组合根”的地方"]',
+      '    B',
+      '  end',
+      '  subgraph "三个都在做“组合根”的地方"',
+      '    C',
+      '  end',
+      '  subgraph g2 [括号标题]',
+      '    D',
+      '  end',
+      '  subgraph quoted [含 "引号" 的标题]',
+      '    E',
+      '  end',
+    ].join('\n')
+    expect(prepareMermaidSource(code)).toBe(code)
+  })
+
   it('escapes HTML in rewritten span display text', () => {
     expect(prepareMermaidSource('flowchart TD\n  A["描述 `Foo(\'<tag>\')` 结束"]')).toBe(
       'flowchart TD\n  A["描述 <span>Foo(&#39;&lt;tag&gt;&#39;)</span> 结束"]',

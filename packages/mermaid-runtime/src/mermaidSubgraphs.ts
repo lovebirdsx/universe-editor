@@ -6,6 +6,8 @@
  *  BOM and line endings.
  *--------------------------------------------------------------------------------------------*/
 
+import { isSafeBareSubgraphText } from './mermaidTitles.js'
+
 export type MermaidSubgraphView = 'collapsed' | 'expanded'
 
 export interface MermaidSubgraphInfo {
@@ -419,7 +421,7 @@ function parseSubgraphDeclaration(rest: string): {
   return {
     id,
     title: strippedTitle.length > 0 ? strippedTitle : id,
-    addressable: id.length > 0 && ADDRESSABLE_ID.test(id),
+    addressable: id.length > 0 && ADDRESSABLE_ID.test(id) && isSafeBareSubgraphText(id),
   }
 }
 

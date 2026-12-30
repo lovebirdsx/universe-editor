@@ -14,6 +14,7 @@ import {
   scanInlineCodeSpans,
   type InlineCodeSpanRange,
 } from '@universe-editor/acp-view-model'
+import { isSafeBareSubgraphText } from './mermaidTitles.js'
 
 interface LineChunk {
   readonly text: string
@@ -75,9 +76,31 @@ export function prepareMermaidSource(code: string): string {
       out.push(chunk.text, chunk.separator)
       continue
     }
-    out.push(transformLine(chunk.text), chunk.separator)
+    out.push(transformLine(normalizeSubgraphDeclaration(chunk.text)), chunk.separator)
   }
   return bom + out.join('')
+}
+
+function normalizeSubgraphDeclaration(line: string): string {
+  const match = /^([ \t]*subgraph[ \t]+)(.*)$/.exec(line)
+  if (match === null) return line
+  const prefix = match[1] ?? ''
+  const rest = match[2] ?? ''
+  const semicolon = rest.indexOf(';')
+  const declaration = semicolon === -1 ? rest : rest.slice(0, semicolon)
+  const suffix = semicolon === -1 ? '' : rest.slice(semicolon)
+  const trailing = /[ \t]*$/.exec(declaration)?.[0] ?? ''
+  const title = declaration.slice(0, declaration.length - trailing.length)
+  if (
+    title.length === 0 ||
+    title.startsWith('"') ||
+    title.startsWith("'") ||
+    /[\[\]{}`"\\]/.test(title) ||
+    isSafeBareSubgraphText(title)
+  ) {
+    return line
+  }
+  return `${prefix}"${title}"${trailing}${suffix}`
 }
 
 function splitLineChunks(code: string): readonly LineChunk[] {
