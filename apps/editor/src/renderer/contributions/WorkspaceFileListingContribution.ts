@@ -76,7 +76,7 @@ export class WorkspaceFileListingContribution extends Disposable implements IWor
         if (events.some((event) => event.type !== 'modified')) this._invalidateListing(root)
       }),
     )
-    // Events during a watcher crash gap are lost — rebuild from scratch.
+    // Events during a watcher crash or resubscribe gap are lost — rebuild from scratch.
     this._register(
       this._watcher.onDidRestart(() => {
         const root = this._workspace.current?.folder

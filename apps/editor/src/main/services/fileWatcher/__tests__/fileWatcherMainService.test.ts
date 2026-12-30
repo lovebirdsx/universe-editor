@@ -639,6 +639,25 @@ describe('FileWatcherMainService re-subscribe coalescing', () => {
     expect(host.watch).toHaveBeenCalledTimes(1)
   })
 
+  it('signals a rescan once a replacement subscription lands', async () => {
+    let rescans = 0
+    const sub = svc.onDidRestart(() => rescans++)
+    await svc.watch(root)
+    expect(rescans).toBe(0)
+    // Events raised during the swap window are lost — consumers rescan once
+    // the replacement is live, not before.
+    await svc.setExcludes(['**/b/**'])
+    await vi.advanceTimersByTimeAsync(499)
+    expect(rescans).toBe(0)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(rescans).toBe(1)
+    // A same-state update never re-subscribes, so no rescan is signalled.
+    await svc.setExcludes(['**/b/**'])
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(rescans).toBe(1)
+    sub.dispose()
+  })
+
   it('dedupes a same-state watch against the live subscription', async () => {
     await svc.watch(root, { excludes: ['**/a/**'] })
     await svc.watch(root, { excludes: ['**/a/**'] })

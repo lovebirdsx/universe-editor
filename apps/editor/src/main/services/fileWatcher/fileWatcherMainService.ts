@@ -231,7 +231,9 @@ export class FileWatcherMainService implements IFileWatcherService, IDisposable 
 
   /** Relayed from the shared watcher process (local host) AND every per-authority
    *  remote watcher client: the host crashed / reconnected and replayed its
-   *  subscriptions, so events during the gap are lost — consumers should rescan. */
+   *  subscriptions, so events during the gap are lost — consumers should rescan.
+   *  Also fired when a live subscription is replaced (excludes / scope change):
+   *  swapping the native subscription drops events raised while it is swapped. */
   get onDidRestart(): Event<void> {
     return this._onDidRestart.event
   }
@@ -468,12 +470,14 @@ export class FileWatcherMainService implements IFileWatcherService, IDisposable 
     // fsPath the remote-ssh URI itself — the path belongs to the server host.
     const target = remotePathFromUri(uri)
     const ignore = toIgnore(options?.excludes ?? DEFAULT_IGNORE)
+    const replacingLiveWatch = this._remoteTarget !== null
     this._remoteAuthority = authority
     this._remoteTarget = target
     this._remoteIgnore = ignore
     try {
       await entry.client.watch(entry.watchId, target, ignore)
       this._logger.info(`watch remote ${authority} ${target}`)
+      if (replacingLiveWatch) this._onDidRestart.fire()
     } catch (err) {
       this._logger.warn(
         `remote watch failed ${authority} ${target}`,
@@ -502,9 +506,13 @@ export class FileWatcherMainService implements IFileWatcherService, IDisposable 
   async setExcludes(excludes: readonly string[]): Promise<void> {
     const ignore = toIgnore(excludes)
     if (this._remoteAuthority !== null && this._remoteTarget !== null) {
+      const ignoreChanged = !sameSet(ignore, this._remoteIgnore)
       this._remoteIgnore = ignore
       const entry = this._remoteWatchers.get(this._remoteAuthority)
-      if (entry) await entry.client.watch(entry.watchId, this._remoteTarget, ignore)
+      if (entry) {
+        await entry.client.watch(entry.watchId, this._remoteTarget, ignore)
+        if (ignoreChanged) this._onDidRestart.fire()
+      }
       return
     }
     const scheduled = this._scheduledSubscribe
@@ -878,6 +886,10 @@ export class FileWatcherMainService implements IFileWatcherService, IDisposable 
   private async _subscribe(plan: WatchPlan, ignore: string[]): Promise<void> {
     this._resetPending()
     const epoch = ++this._subscribeEpoch
+    // Replacing a live subscription tears down and re-arms the native watch;
+    // events raised during that swap are lost, so consumers must rescan once
+    // the new subscription is live.
+    const replacingLiveWatch = this._watching
     const isFirstWatch = !this._didMarkFirstWatch
     if (isFirstWatch) {
       this._didMarkFirstWatch = true
@@ -970,6 +982,8 @@ export class FileWatcherMainService implements IFileWatcherService, IDisposable 
     if (!anyLanded) {
       this._watching = false
       this._rootFsPath = null
+    } else if (replacingLiveWatch) {
+      this._onDidRestart.fire()
     }
     if (isFirstWatch) mark(PerfMarks.mainDidWatchWorkspace)
   }

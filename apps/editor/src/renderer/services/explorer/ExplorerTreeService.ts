@@ -302,8 +302,8 @@ export class ExplorerTreeService extends Disposable {
         this._pendingChanges.clear()
       },
     })
-    // Watcher process crash-restart: events during the gap are lost, so
-    // re-read everything already loaded to resync the tree.
+    // Watcher restart / subscription replacement: events during the gap are
+    // lost, so re-read everything already loaded to resync the tree.
     this._register(this._watcher.onDidRestart(() => this._refreshLoadedNodes()))
     this._register(this._exclude.onDidChange(() => this._onExcludeChange()))
     // Focus folders narrow which entries survive _loadChildren, and drive which

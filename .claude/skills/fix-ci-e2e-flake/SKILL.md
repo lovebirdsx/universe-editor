@@ -127,6 +127,7 @@ description: 诊断并修复 CI 偶发、本地稳过的 Playwright e2e 失败�
 - `[data-link-details-card]` hover 卡片断言偶发无卡 / 旧卡滞留后消失：卡片靠单次 pointermove + 350ms dwell，并行 worker 冷启窗口抢焦点（window blur）或无关子树 scroll 取消后同锚不再重新 arm → 产品修 onScroll 只认会影响锚点的滚动；spec 用 `hoverLinkDetails`（bringToFront + 离开重进 + toPass，断言不变）+ `whenBootstrapFocusSettled` → 案例 126
 - 权限卡 steer textarea `fill` 后 `toHaveValue` received 恒 `""`（locator 稳定解析到元素）+ 冷启回归趟 initial+retry 同形态 = Playwright fill 两段式（selectText→insertText）期间，Monaco 异步加载完成的迟到 `autoFocus` 把焦点抢到 `div.native-edit-context`（EditContext 不在 `isEditableElement` 内）；产品修延迟挂载分支的焦点守卫（同步挂载/切会话仍需聚焦）+ CDP CPU 节流复现 → 案例 127
 - ACP session keep-alive 后隐藏 slot 仍在 DOM：新建会话后 `toHaveCount(0)` 恒 1，或分组点击 `.first()` 命中 `visibility:hidden` 副本超时（initial+retry 同形态、本地必现）；计数断言改 `toBeHidden`、点击加 `:visible` 过滤 → 案例 128
+- 工作区 `.vscode/settings.json` 的 `files.watcherExclude` 异步 hydrate 触发 `setExcludes` 重订阅，替换窗口吞掉新建文件：explorer 树 `toBeVisible` 等满 timeout 恒 0、`fileWatcher.log` 同一秒两条 `watch <root>`、失败 aria 里目录已展开却缺新文件；`_subscribe` 替换 live 订阅落地后复用 `onDidRestart` 让树重扫 → 案例 129
 
 ## 关键参考路径
 - `apps/editor/e2e/specs/<领域>/` —— 按领域分目录的 e2e spec（文件名不带 `smoke.` 前缀，优先级靠 tag；共享 helper 在 `apps/editor/e2e/pages/`）；`@p0` 阻塞 CI，`@p1` 次级

@@ -109,9 +109,10 @@ export interface IFileWatcherService {
   readonly onDidChangeFiles: Event<readonly IFileChangeEvent[]>
 
   /**
-   * Fires after the underlying watcher process crashed and was restarted with
-   * the subscription re-armed. Filesystem events during the gap are lost —
-   * consumers holding a materialized view (e.g. an explorer tree) should
+   * Fires after filesystem events may have been lost and the subscription was
+   * re-armed: the watcher process crashed and restarted, the rename backlog
+   * overflowed, or a live subscription was replaced (excludes / scope change).
+   * Consumers holding a materialized view (e.g. an explorer tree) should
    * rescan on this signal.
    */
   readonly onDidRestart: Event<void>
