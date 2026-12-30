@@ -13,6 +13,7 @@ import { execFileSync } from 'node:child_process'
 import { seedBaselineUserData, mkTempDir } from '@universe-editor/e2e-harness'
 import { closeApp, launchCoreGitApp } from '../../fixtures/coreGitApp.js'
 import { evaluateWhenRestored } from '../../pages/WorkbenchPO.js'
+import { closeVimQuickPick, setVimEnabled } from '../../pages/vimHelpers.js'
 
 function git(cwd: string, ...args: string[]): string {
   return execFileSync('git', args, { cwd, stdio: ['ignore', 'pipe', 'ignore'] })
@@ -82,10 +83,24 @@ test.describe('@p1 git graph go to symbol', () => {
         timeout: 30_000,
       })
 
+      // Vim Normal `<leader>o` shares the same symbol picker on this list surface.
+      await setVimEnabled(page, true)
+      const quickInput = page.getByTestId('quick-input')
+      await page.keyboard.press('Space')
+      await page.keyboard.press('o')
+      await quickInput.waitFor({ state: 'visible' })
+      await expect(quickInput.getByRole('option', { name: /second/ })).toBeVisible()
+      await expect(quickInput.getByRole('option', { name: /first/ })).toBeVisible()
+      await closeVimQuickPick(page, {
+        quickInput: {
+          dialog: quickInput,
+          waitForHidden: () => quickInput.waitFor({ state: 'hidden' }),
+        },
+      })
+
       // Real keystroke: inside the graph editor ctrl+r must hit gotoSymbol's
       // scoped twin binding, not the global Open Recent command.
       await page.keyboard.press('Control+R')
-      const quickInput = page.getByTestId('quick-input')
       await quickInput.waitFor({ state: 'visible' })
 
       // Both commits are listed by subject, with hash · author · date detail.

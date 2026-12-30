@@ -161,7 +161,6 @@ describe('VIM_APP_KEYMAP', () => {
       [['<leader>', 'F'], 'editor.action.formatDocument'],
       [['<leader>', 'I'], 'editor.action.organizeImports'],
       [['<leader>', 'G'], 'editor.action.gotoLine'],
-      [['<leader>', 'o'], 'workbench.action.gotoSymbol'],
       [['<leader>', 's'], 'workbench.action.showAllSymbols'],
       [['<leader>', 'h'], 'workbench.action.goBack'],
       [['<leader>', 'l'], 'workbench.action.goForward'],
@@ -183,6 +182,14 @@ describe('VIM_APP_KEYMAP', () => {
   it('<leader>O focuses the outline on every surface', () => {
     for (const kind of ['editor', 'list', 'terminal'] as const) {
       expect(commandFor(kind, ['<leader>', 'O']), kind).toBe('outline.focus')
+    }
+  })
+
+  it('<leader>o jumps to symbols on every surface', () => {
+    for (const kind of ['editor', 'list', 'reader', 'terminal', 'fallback'] as const) {
+      const entries = entriesFor(kind, ['<leader>', 'o'])
+      expect(entries, kind).toHaveLength(1)
+      expect(entries[0]?.command, kind).toBe('workbench.action.gotoSymbol')
     }
   })
 
