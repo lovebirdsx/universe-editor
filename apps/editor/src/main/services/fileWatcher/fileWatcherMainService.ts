@@ -937,7 +937,9 @@ export class FileWatcherMainService implements IFileWatcherService, IDisposable 
     this._syncFocusFilesWatchers(plan)
 
     for (const id of staleIds) {
-      await this._unwatchQuietly(id)
+      // A superseding pass may already have handed this id to a new target;
+      // never release an id the current state claims.
+      if (!this._isClaimedId(id)) await this._unwatchQuietly(id)
     }
 
     let anyLanded = false
@@ -951,7 +953,7 @@ export class FileWatcherMainService implements IFileWatcherService, IDisposable 
       // caller cannot do it for us: its own unwatch sweep may already have run by
       // the time our `watch` reached the host.
       if (epoch !== this._subscribeEpoch) {
-        for (const id of armed) await this._unwatchQuietly(id)
+        await this._releaseUnowned(armed)
         return
       }
       try {
@@ -966,9 +968,11 @@ export class FileWatcherMainService implements IFileWatcherService, IDisposable 
         // The unwatch clears the id from the client's desired set, which `watch`
         // populated before throwing — otherwise a crash restart would replay a
         // subscription that never worked and that nothing here tracks anymore.
-        this._watchIds.delete(target)
-        this._extraWatchIds.delete(id)
-        await this._unwatchQuietly(id)
+        if (epoch === this._subscribeEpoch) {
+          this._watchIds.delete(target)
+          this._extraWatchIds.delete(id)
+          await this._unwatchQuietly(id)
+        }
         this._logger.warn(
           `watch failed ${target}`,
           err instanceof Error ? (err.stack ?? err.message) : String(err),
@@ -976,7 +980,7 @@ export class FileWatcherMainService implements IFileWatcherService, IDisposable 
       }
     }
     if (epoch !== this._subscribeEpoch) {
-      for (const id of armed) await this._unwatchQuietly(id)
+      await this._releaseUnowned(armed)
       return
     }
     if (!anyLanded) {
@@ -986,6 +990,25 @@ export class FileWatcherMainService implements IFileWatcherService, IDisposable 
       this._onDidRestart.fire()
     }
     if (isFirstWatch) mark(PerfMarks.mainDidWatchWorkspace)
+  }
+
+  /** Whether the live/pending subscription state still owns `id`. */
+  private _isClaimedId(id: number): boolean {
+    for (const owned of this._watchIds.values()) {
+      if (owned === id) return true
+    }
+    return false
+  }
+
+  /**
+   * Release ids a superseded pass armed, skipping any the newer pass reused.
+   * Ids survive across passes when the target is unchanged, so an unconditional
+   * release would tear down the newer subscription (and drop its desired entry).
+   */
+  private async _releaseUnowned(armed: readonly number[]): Promise<void> {
+    for (const id of armed) {
+      if (!this._isClaimedId(id)) await this._unwatchQuietly(id)
+    }
   }
 
   /** Release a watcher-host id, tolerating a dead/broken host. */

@@ -658,6 +658,37 @@ describe('FileWatcherMainService re-subscribe coalescing', () => {
     sub.dispose()
   })
 
+  it('leaves a reused id alive when the first subscribe lands after a replacement started', async () => {
+    let landFirst!: () => void
+    host.watch.mockImplementationOnce(() => new Promise<void>((resolve) => (landFirst = resolve)))
+    const first = svc.watch(root)
+    // Exclude hydration arrives while the initial subscribe is still awaiting
+    // the watcher host; the coalesced replacement reuses the same id.
+    await svc.setExcludes(['**/b/**'])
+    await vi.advanceTimersByTimeAsync(500)
+    expect(host.watch).toHaveBeenCalledTimes(2)
+    landFirst()
+    await first
+    // Releasing the superseded pass's id would tear down the live subscription
+    // (and delete its desired entry) that the newer pass just installed.
+    expect(host.unwatch).not.toHaveBeenCalled()
+    expect(host.watch.mock.calls[1]?.[2]).toEqual(['**/b', '**/b/**'])
+  })
+
+  it('leaves a reused id alive when a superseded subscribe rejects', async () => {
+    let rejectFirst!: (err: Error) => void
+    host.watch.mockImplementationOnce(
+      () => new Promise<void>((_resolve, reject) => (rejectFirst = reject)),
+    )
+    const first = svc.watch(root)
+    await svc.setExcludes(['**/b/**'])
+    await vi.advanceTimersByTimeAsync(500)
+    expect(host.watch).toHaveBeenCalledTimes(2)
+    rejectFirst(new Error('stale subscribe failed'))
+    await first
+    expect(host.unwatch).not.toHaveBeenCalled()
+  })
+
   it('dedupes a same-state watch against the live subscription', async () => {
     await svc.watch(root, { excludes: ['**/a/**'] })
     await svc.watch(root, { excludes: ['**/a/**'] })

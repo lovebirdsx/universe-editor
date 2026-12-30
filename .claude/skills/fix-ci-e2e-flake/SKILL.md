@@ -128,6 +128,7 @@ description: 诊断并修复 CI 偶发、本地稳过的 Playwright e2e 失败�
 - 权限卡 steer textarea `fill` 后 `toHaveValue` received 恒 `""`（locator 稳定解析到元素）+ 冷启回归趟 initial+retry 同形态 = Playwright fill 两段式（selectText→insertText）期间，Monaco 异步加载完成的迟到 `autoFocus` 把焦点抢到 `div.native-edit-context`（EditContext 不在 `isEditableElement` 内）；产品修延迟挂载分支的焦点守卫（同步挂载/切会话仍需聚焦）+ CDP CPU 节流复现 → 案例 127
 - ACP session keep-alive 后隐藏 slot 仍在 DOM：新建会话后 `toHaveCount(0)` 恒 1，或分组点击 `.first()` 命中 `visibility:hidden` 副本超时（initial+retry 同形态、本地必现）；计数断言改 `toBeHidden`、点击加 `:visible` 过滤 → 案例 128
 - 工作区 `.vscode/settings.json` 的 `files.watcherExclude` 异步 hydrate 触发 `setExcludes` 重订阅，替换窗口吞掉新建文件：explorer 树 `toBeVisible` 等满 timeout 恒 0、`fileWatcher.log` 同一秒两条 `watch <root>`、失败 aria 里目录已展开却缺新文件；`_subscribe` 替换 live 订阅落地后复用 `onDidRestart` 让树重扫 → 案例 129
+- 上条修复后同测试仍 `initial+retry` 同形态、同提交重跑能过=`fileWatcher.log` 两条 `watch <root>` 间隔 ~500ms 且冷启首个 subscribe 慢过静默窗：被 superseded 的首个 `_subscribe` 按复用 id 清理，把新订阅连同 `_desired` 一起 unwatch 掉 → 清理只释放未 claim id → 案例 130
 
 ## 关键参考路径
 - `apps/editor/e2e/specs/<领域>/` —— 按领域分目录的 e2e spec（文件名不带 `smoke.` 前缀，优先级靠 tag；共享 helper 在 `apps/editor/e2e/pages/`）；`@p0` 阻塞 CI，`@p1` 次级
