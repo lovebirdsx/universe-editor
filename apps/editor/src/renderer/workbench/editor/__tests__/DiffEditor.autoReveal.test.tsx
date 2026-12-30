@@ -17,6 +17,7 @@ interface DiffEditorStub {
   revealFirstDiffCalls: number
   readonly restoreViewStateCalls: unknown[]
   setModel(model: unknown): void
+  setLineChanges(changes: unknown[]): void
   fireUpdateDiff(): void
 }
 
@@ -61,12 +62,16 @@ vi.mock('../monaco/MonacoLoader.js', () => {
     const listeners = new Set<Listener>()
     const original = makeCodeEditor()
     const modified = makeCodeEditor()
+    let lineChanges: unknown[] = [{}]
     const editor = {
       model: null as unknown,
       revealFirstDiffCalls: 0,
       restoreViewStateCalls: [] as unknown[],
       setModel(model: unknown) {
         this.model = model
+      },
+      setLineChanges(changes: unknown[]) {
+        lineChanges = changes
       },
       getOriginalEditor: () => original,
       getModifiedEditor: () => modified,
@@ -81,6 +86,7 @@ vi.mock('../monaco/MonacoLoader.js', () => {
         listeners.add(listener)
         return disposable(() => listeners.delete(listener))
       },
+      getLineChanges: () => lineChanges,
       revealFirstDiff() {
         this.revealFirstDiffCalls++
       },
@@ -215,6 +221,49 @@ describe('DiffEditor auto reveal', () => {
     expect(editor.restoreViewStateCalls).toEqual([])
   })
 
+  it('reveals after a pending placeholder receives its real content', async () => {
+    const input = new DiffEditorInput(
+      URI.file('/ws/a.txt'),
+      '',
+      '',
+      undefined,
+      undefined,
+      false,
+      fileService,
+    )
+    input.markAwaitingContent()
+    renderDiffEditor(input, { id: 1 })
+
+    const editor = await waitForDiffEditor()
+    editor.fireUpdateDiff()
+    expect(editor.revealFirstDiffCalls).toBe(0)
+
+    input.update('before\n', 'after\n')
+    editor.fireUpdateDiff()
+
+    expect(editor.revealFirstDiffCalls).toBe(1)
+  })
+
+  it('does not reveal when a pending diff finishes without changes', async () => {
+    const input = new DiffEditorInput(
+      URI.file('/ws/a.txt'),
+      '',
+      '',
+      undefined,
+      undefined,
+      false,
+      fileService,
+    )
+    input.markAwaitingContent()
+    renderDiffEditor(input, { id: 1 })
+
+    const editor = await waitForDiffEditor()
+    editor.setLineChanges([])
+    input.update('', '')
+
+    expect(editor.revealFirstDiffCalls).toBe(0)
+  })
+
   it('restores saved view state instead of revealing the first change', async () => {
     const group = { id: 2 }
     const input = new DiffEditorInput(
@@ -254,6 +303,26 @@ describe('DiffEditor auto reveal', () => {
 
     const editor = await waitForDiffEditor()
     editor.fireUpdateDiff()
+    editor.fireUpdateDiff()
+
+    expect(editor.revealFirstDiffCalls).toBe(1)
+  })
+
+  it('does not move the cursor again when an open diff refreshes its content', async () => {
+    const input = new DiffEditorInput(
+      URI.file('/ws/a.txt'),
+      'before\n',
+      'after\n',
+      undefined,
+      undefined,
+      false,
+      fileService,
+    )
+    renderDiffEditor(input, { id: 1 })
+
+    const editor = await waitForDiffEditor()
+    editor.fireUpdateDiff()
+    input.update('before\n', 'after again\n')
     editor.fireUpdateDiff()
 
     expect(editor.revealFirstDiffCalls).toBe(1)

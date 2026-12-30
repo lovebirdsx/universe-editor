@@ -18,7 +18,6 @@ import {
   IConfigurationService,
   IContextKeyService,
   IEditorGroupsService,
-  type IDisposable,
   type IEditorInput,
   localize,
 } from '@universe-editor/platform'
@@ -54,7 +53,7 @@ import {
   storeDiffModels,
 } from '../../services/editor/diffModelCache.js'
 import { applyMinimalTextEdit } from '../../services/editor/minimalModelEdit.js'
-import { wireDiffEditorViewState } from './diffEditorViewState.js'
+import { wireDiffEditorViewState, type DiffEditorViewStateWiring } from './diffEditorViewState.js'
 import { syncEditorFocusContext } from '../../services/editor/editorFocus.js'
 import { EditorGroupContext } from './EditorGroupContext.js'
 import { diffModelUri } from './diffModelUri.js'
@@ -117,7 +116,7 @@ export function DiffEditor({ input }: { input: IEditorInput }) {
   // on unmount, React runs the create-effect cleanup first and disposes the editor,
   // leaving the set-model effect's later flush reading a dead editor (empty state →
   // scroll reset when switching diff↔file and back).
-  const viewStateRef = useRef<IDisposable | null>(null)
+  const viewStateRef = useRef<DiffEditorViewStateWiring | null>(null)
   // The Vim attachment must go before the editor it observes: React runs the
   // create-effect cleanup (which disposes the editor) ahead of the set-model one.
   const vimRef = useRef<VimAttachment | null>(null)
@@ -289,8 +288,12 @@ export function DiffEditor({ input }: { input: IEditorInput }) {
       groupId: group?.id,
       resourceKey: diffInput.resource.toString(),
       sharedCursorUri: diffInput.originalUri.toString(),
+      awaitingContent: diffInput.awaitingContent,
     })
     viewStateRef.current = viewState
+    const contentReadySub = diffInput.onDidContentReady((contentChanged) => {
+      viewState.contentReady(contentChanged)
+    })
     DiffEditorRegistry.register(
       diffInput,
       ed,
@@ -384,6 +387,7 @@ export function DiffEditor({ input }: { input: IEditorInput }) {
     }
 
     return () => {
+      contentReadySub.dispose()
       // On an input swap (editor stays live) this flushes the outgoing diff's
       // state. On unmount the create-effect cleanup already ran first, flushing
       // and nulling the ref; guard so we don't flush a second time against the

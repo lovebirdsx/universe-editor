@@ -382,8 +382,19 @@ export class OpenPendingDiffAction extends Action2 {
     const pinned = payload.pinned ?? false
     const preserveFocus = payload.preserveFocus ?? false
 
-    const createInput = (): DiffEditorInput =>
-      inst.createInstance(DiffEditorInput, resource, '', '', modified, openable, false)
+    const createInput = (): DiffEditorInput => {
+      const input = inst.createInstance(
+        DiffEditorInput,
+        resource,
+        '',
+        '',
+        modified,
+        openable,
+        false,
+      )
+      input.markAwaitingContent()
+      return input
+    }
 
     let created: DiffEditorInput | undefined
     let groupId: number | undefined

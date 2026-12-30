@@ -59,4 +59,47 @@ test.describe('@p0 diff auto reveal', () => {
     const state = await page.evaluate(() => window.__E2E__!.getActiveDiffViewState())
     expect(state?.cursorLine).toBe(FIRST_CHANGE_LINE)
   })
+
+  test('reveals the first change after a pending diff receives its content', async ({
+    page,
+    workbench,
+  }) => {
+    await workbench.waitForRestored()
+    const original = makeOriginal()
+    const modified = makeModified()
+    const openArgs = {
+      title: 'long-pending.txt',
+      originalUri: 'file:///ws/long-pending.txt',
+      original,
+      modified,
+      pinned: true,
+    }
+
+    await page.evaluate(
+      (args) =>
+        window.__E2E__!.runCommand('_workbench.openPendingDiff', {
+          title: args.title,
+          originalUri: args.originalUri,
+          pinned: args.pinned,
+        }),
+      openArgs,
+    )
+    await expect
+      .poll(async () => page.evaluate(() => window.__E2E__!.getActiveDiffViewState() !== undefined))
+      .toBe(true)
+
+    await page.evaluate((args) => window.__E2E__!.runCommand('_workbench.openDiff', args), openArgs)
+    await expect
+      .poll(
+        async () => {
+          const state = await page.evaluate(() => window.__E2E__!.getActiveDiffViewState())
+          return state?.firstVisibleLine ?? 0
+        },
+        { timeout: 10_000 },
+      )
+      .toBeGreaterThan(1)
+
+    const state = await page.evaluate(() => window.__E2E__!.getActiveDiffViewState())
+    expect(state?.cursorLine).toBe(FIRST_CHANGE_LINE)
+  })
 })

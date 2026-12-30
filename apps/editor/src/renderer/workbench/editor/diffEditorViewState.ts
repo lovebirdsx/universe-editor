@@ -25,6 +25,14 @@ export interface DiffViewStateOptions {
   readonly resourceKey: string
   /** Optional file URI to share the modified-side cursor across editor types. */
   readonly sharedCursorUri?: string
+  /** A pending open still needs its real content before this session can settle. */
+  readonly awaitingContent?: boolean
+}
+
+export interface DiffEditorViewStateWiring extends IDisposable {
+  revealModifiedSelection: RevealModifiedSelection
+  /** A pending open's real content has arrived (or its fetch settled without changing it). */
+  contentReady(contentChanged: boolean): void
 }
 
 /**
@@ -35,11 +43,17 @@ export interface DiffViewStateOptions {
 export function wireDiffEditorViewState(
   ed: monaco.editor.IStandaloneDiffEditor,
   options: DiffViewStateOptions,
-): IDisposable & { revealModifiedSelection: RevealModifiedSelection } {
+): DiffEditorViewStateWiring {
   const { groupId, resourceKey, sharedCursorUri } = options
+  let contentReady = !options.awaitingContent
+  let settled = false
+  // A placeholder's initial cursor/scroll events are not a user's reading
+  // position. Persisting them before the opening settles would make the next
+  // open restore the top and skip the first-change reveal.
+  let canPersist = false
 
   const flushViewState = (): void => {
-    if (groupId === undefined) return
+    if (!canPersist || groupId === undefined) return
     const state = ed.saveViewState()
     if (state) EditorViewStateCache.save(groupId, resourceKey, state)
     // Share the modified-side cursor under the real file URI so a switch to the
@@ -95,27 +109,37 @@ export function wireDiffEditorViewState(
           | undefined)
       : undefined
 
-  if (savedViewState) ed.restoreViewState(savedViewState)
+  if (contentReady && savedViewState) ed.restoreViewState(savedViewState)
 
-  // Diff layout is computed asynchronously; re-apply the saved scroll position
-  // once the first diff lands, or reveal the first change for a freshly-opened
-  // diff without a saved state. revealFirstDiff() waits for the diff
-  // computation (and the ensuing layout) internally — goToDiff does not — so
-  // the view reliably lands on the first change.
   const modified = ed.getModifiedEditor()
   let pending: { apply(): void; cancel(): void } | undefined
   let disposed = false
-  let ready = false
-  let updateDiffSub: IDisposable | undefined = ed.onDidUpdateDiff(() => {
-    updateDiffSub?.dispose()
-    updateDiffSub = undefined
+  let updateDiffSub: IDisposable | undefined
+
+  // An open settles once: restore wins, then a fresher shared cursor, then an
+  // explicit selection; only a fresh view may fall back to revealing the first
+  // change. revealFirstDiff() waits for diff computation and layout internally.
+  const finish = (allowReveal: boolean): void => {
+    if (disposed || settled || !contentReady) return
+    const changes = allowReveal ? ed.getLineChanges() : []
+    if (changes === null) return
     if (savedViewState) ed.restoreViewState(savedViewState)
     // A more recent cursor from the plain file editor wins over the diff's own
     // (stale) viewState and over the default first-change reveal.
     const applied = applySharedCursor()
-    ready = true
     if (pending) pending.apply()
-    else if (!savedViewState && !applied) ed.revealFirstDiff()
+    else if (allowReveal && !savedViewState && !applied && changes.length > 0) {
+      ed.revealFirstDiff()
+    }
+    settled = true
+    canPersist = true
+    updateDiffSub?.dispose()
+    updateDiffSub = undefined
+  }
+
+  updateDiffSub = ed.onDidUpdateDiff(() => {
+    if (disposed || settled || !contentReady) return
+    finish(true)
   })
 
   const original = ed.getOriginalEditor()
@@ -127,6 +151,11 @@ export function wireDiffEditorViewState(
   ]
 
   return {
+    contentReady(contentChanged): void {
+      if (disposed) return
+      contentReady = true
+      if (!contentChanged) finish(false)
+    },
     revealModifiedSelection(selection, request): void {
       if (disposed || request.isDisposed) {
         request.dispose()
@@ -140,7 +169,7 @@ export function wireDiffEditorViewState(
           request.dispose()
         }
       }
-      if (ready) {
+      if (settled) {
         apply()
       } else {
         pending?.cancel()

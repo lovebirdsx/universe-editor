@@ -68,6 +68,7 @@ function makeFakeDiffEditor() {
   const modified = makeFakeSideEditor()
   const updateDiffListeners = new Set<Listener>()
   let scrollTop = 0
+  let lineChanges: unknown[] = [{}]
   return {
     original,
     modified,
@@ -86,6 +87,10 @@ function makeFakeDiffEditor() {
       updateDiffListeners.add(listener)
       return { dispose: () => updateDiffListeners.delete(listener) }
     },
+    getLineChanges: () => lineChanges,
+    setLineChanges(next: unknown[]) {
+      lineChanges = next
+    },
     revealFirstDiff() {
       this.revealFirstDiffCalls++
     },
@@ -97,11 +102,18 @@ function makeFakeDiffEditor() {
 
 type FakeDiffEditor = ReturnType<typeof makeFakeDiffEditor>
 
-function wire(ed: FakeDiffEditor, groupId: number, resourceKey: string, sharedCursorUri: string) {
+function wire(
+  ed: FakeDiffEditor,
+  groupId: number,
+  resourceKey: string,
+  sharedCursorUri: string,
+  awaitingContent = false,
+) {
   return wireDiffEditorViewState(ed as unknown as monaco.editor.IStandaloneDiffEditor, {
     groupId,
     resourceKey,
     sharedCursorUri,
+    awaitingContent,
   })
 }
 
@@ -176,6 +188,71 @@ describe('wireDiffEditorViewState history selection', () => {
 
     expect(request.isDisposed).toBe(true)
     expect(ed.modified.setSelection).not.toHaveBeenCalled()
+  })
+})
+
+describe('wireDiffEditorViewState pending open', () => {
+  it('waits through placeholder diffs and reveals the first change only after content arrives', () => {
+    const ed = makeFakeDiffEditor()
+    const wiring = wire(ed, groupId, resourceKey, fileUri, true)
+
+    ed.fireUpdateDiff()
+    ed.fireUpdateDiff()
+    expect(ed.revealFirstDiffCalls).toBe(0)
+
+    wiring.contentReady(true)
+    ed.fireUpdateDiff()
+    ed.fireUpdateDiff()
+
+    expect(ed.revealFirstDiffCalls).toBe(1)
+    wiring.dispose()
+  })
+
+  it('settles at the top when the delivered content has no changes', () => {
+    const ed = makeFakeDiffEditor()
+    ed.setLineChanges([])
+    const wiring = wire(ed, groupId, resourceKey, fileUri, true)
+
+    wiring.contentReady(true)
+    ed.fireUpdateDiff()
+    expect(ed.revealFirstDiffCalls).toBe(0)
+
+    ed.setLineChanges([{}])
+    ed.fireUpdateDiff()
+    expect(ed.revealFirstDiffCalls).toBe(0)
+    wiring.dispose()
+  })
+
+  it('does not persist placeholder or pre-diff state', () => {
+    const ed = makeFakeDiffEditor()
+    const wiring = wire(ed, groupId, resourceKey, fileUri, true)
+
+    ed.modified.fireScroll()
+    expect(EditorViewStateCache.load(groupId, resourceKey)).toBeUndefined()
+
+    wiring.contentReady(true)
+    ed.modified.fireScroll()
+    expect(EditorViewStateCache.load(groupId, resourceKey)).toBeUndefined()
+
+    ed.fireUpdateDiff()
+    ed.modified.fireScroll()
+    expect(EditorViewStateCache.load(groupId, resourceKey)).toBeDefined()
+    wiring.dispose()
+  })
+
+  it('defers a saved view state until content arrives', () => {
+    const saved = { pos: { lineNumber: 100, column: 1 }, scrollTop: 800 }
+    EditorViewStateCache.save(groupId, resourceKey, saved)
+    const ed = makeFakeDiffEditor()
+    const wiring = wire(ed, groupId, resourceKey, fileUri, true)
+
+    expect(ed.modified.getPosition()).toEqual({ lineNumber: 1, column: 1 })
+    wiring.contentReady(true)
+    ed.fireUpdateDiff()
+
+    expect(ed.modified.getPosition()).toEqual(saved.pos)
+    expect(ed.revealFirstDiffCalls).toBe(0)
+    wiring.dispose()
   })
 })
 

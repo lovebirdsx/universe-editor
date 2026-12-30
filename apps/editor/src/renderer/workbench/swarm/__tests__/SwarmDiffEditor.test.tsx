@@ -83,6 +83,7 @@ vi.mock('../../editor/monaco/MonacoLoader.js', () => {
         listeners.add(listener)
         return disposable(() => listeners.delete(listener))
       },
+      getLineChanges: () => [{}],
       revealFirstDiff() {
         this.revealFirstDiffCalls++
       },
@@ -331,7 +332,8 @@ describe('SwarmDiffEditor', () => {
       </ServicesContext.Provider>,
     )
 
-    await waitForDiffEditor()
+    const editor = await waitForDiffEditor()
+    editor.fireUpdateDiff()
     result.unmount()
 
     expect(EditorViewStateCache.load(group.id, input.resource.toString())).toEqual({

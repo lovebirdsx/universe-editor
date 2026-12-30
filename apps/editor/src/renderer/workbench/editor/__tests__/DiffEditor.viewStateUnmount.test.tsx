@@ -77,6 +77,7 @@ vi.mock('../monaco/MonacoLoader.js', () => {
         listeners.add(listener)
         return disposable(() => listeners.delete(listener))
       },
+      getLineChanges: () => [{}],
       revealFirstDiff: () => {},
       fireUpdateDiff() {
         for (const l of [...listeners]) l()

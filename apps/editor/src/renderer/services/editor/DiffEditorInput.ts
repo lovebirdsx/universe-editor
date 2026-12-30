@@ -62,6 +62,11 @@ export class DiffEditorInput extends EditorInput {
   /** Fires when original/modified content is refreshed in place (e.g. after a discard). */
   readonly onDidChangeContent: Event<void> = this._onDidChangeContent.event
 
+  private readonly _onDidContentReady = this._register(new Emitter<boolean>())
+  /** Fires once when a pending placeholder receives its first content update. */
+  readonly onDidContentReady: Event<boolean> = this._onDidContentReady.event
+  private _awaitingContent = false
+
   private _hasLeadingBom = false
   /** Last-known on-disk content of the modified side; undefined until read. */
   private _cleanModifiedContent: string | undefined
@@ -215,6 +220,15 @@ export class DiffEditorInput extends EditorInput {
     return this._modifiedContent
   }
 
+  get awaitingContent(): boolean {
+    return this._awaitingContent
+  }
+
+  /** Marks a newly-created pending-diff placeholder until its first content update. */
+  markAwaitingContent(): void {
+    this._awaitingContent = true
+  }
+
   /**
    * Acquire the shared Monaco model backing the editable modified side. The
    * caller (the DiffEditor component) owns the returned reference and must pair
@@ -354,12 +368,15 @@ export class DiffEditorInput extends EditorInput {
 
   /** Refresh both sides in place and notify the mounted DiffEditor to re-render. */
   update(originalContent: string, modifiedContent: string, liveModified?: boolean): void {
+    const wasAwaitingContent = this._awaitingContent
+    this._awaitingContent = false
     const nextLive = liveModified ?? this._liveModified
     if (
       this._originalContent === originalContent &&
       this._modifiedContent === modifiedContent &&
       this._liveModified === nextLive
     ) {
+      if (wasAwaitingContent) this._onDidContentReady.fire(false)
       return
     }
     const wasEditable = this.modifiedEditable
@@ -381,6 +398,7 @@ export class DiffEditorInput extends EditorInput {
       this.setDirty(false)
     }
     this._onDidChangeContent.fire()
+    if (wasAwaitingContent) this._onDidContentReady.fire(true)
   }
 
   /** Absorb newer content when the workbench reuses this tab for a re-opened
