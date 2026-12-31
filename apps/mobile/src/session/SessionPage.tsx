@@ -3,6 +3,7 @@ import {
   type MobileSessionRef,
   type MobileSessionSettings,
   type MobileTimelineMessageItem,
+  type MobileTimelineNoticeItem,
 } from '@universe-editor/mobile-protocol'
 import { useEffect, useRef, useState } from 'react'
 import { BottomSheet } from '../components/BottomSheet.js'
@@ -59,7 +60,7 @@ type SessionSettingsState =
   | { readonly status: 'failed'; readonly message: string }
 
 interface MessageActionsTarget {
-  readonly item: MobileTimelineMessageItem
+  readonly item: MobileTimelineMessageItem | MobileTimelineNoticeItem
   readonly element: HTMLDivElement
 }
 
@@ -275,8 +276,8 @@ export function SessionPage({
     void loadSettings(settingsState.status === 'ready')
   }
 
-  const forkFrom = async (messageId?: string): Promise<void> => {
-    const result = await client.forkSession(messageId)
+  const forkFrom = async (messageId?: string, afterCompaction?: string): Promise<void> => {
+    const result = await client.forkSession(messageId, afterCompaction)
     setMessageActions(undefined)
     openRef(result.ref)
   }
@@ -293,7 +294,9 @@ export function SessionPage({
     openRef(result.ref)
   }
 
-  const copyMessageText = async (target: MessageActionsTarget): Promise<void> => {
+  const copyMessageText = async (target: {
+    readonly item: MobileTimelineMessageItem
+  }): Promise<void> => {
     if (await writeClipboardText(target.item.text)) {
       setMessageActions(undefined)
       notice(strings.messageCopyTextDone)
@@ -302,7 +305,10 @@ export function SessionPage({
     }
   }
 
-  const copyMessageImage = async (target: MessageActionsTarget): Promise<void> => {
+  const copyMessageImage = async (target: {
+    readonly item: MobileTimelineMessageItem
+    readonly element: HTMLDivElement
+  }): Promise<void> => {
     const capture = renderMessageImage(target.element)
     // Must stay in the click's synchronous stack: WebKit drops the clipboard
     // grant if `clipboard.write` runs after an await.
@@ -579,23 +585,66 @@ export function SessionPage({
       )}
       {messageActions !== undefined && (
         <MessageActionsSheet
-          canCopyText={messageActions.item.text.trim() !== ''}
-          canCopyImage={hasCopyableContent(messageActions.item)}
-          canRewind={rewindAvailable && messageActions.item.messageId !== undefined}
-          canFork={messageActions.item.canFork === true}
-          canCreateSideTask={sideTaskAvailable && messageActions.item.text.trim() !== ''}
+          {...(messageActions.item.kind === 'notice'
+            ? {
+                title: strings.compactionActionsTitle,
+                testId: 'compaction-actions-sheet',
+                forkLabel: strings.messageActionForkAfterCompaction,
+              }
+            : {})}
+          canCopyText={
+            messageActions.item.kind === 'message' && messageActions.item.text.trim() !== ''
+          }
+          canCopyImage={
+            messageActions.item.kind === 'message' && hasCopyableContent(messageActions.item)
+          }
+          canRewind={
+            messageActions.item.kind === 'message' &&
+            rewindAvailable &&
+            messageActions.item.messageId !== undefined
+          }
+          canFork={
+            messageActions.item.canFork === true &&
+            (messageActions.item.kind === 'message' || messageActions.item.forkAnchor !== undefined)
+          }
+          canCreateSideTask={
+            messageActions.item.kind === 'message' &&
+            sideTaskAvailable &&
+            messageActions.item.text.trim() !== ''
+          }
           online={online}
           forkBlocked={sessionConnecting}
           sideTaskBlocked={sessionConnecting}
-          onCopyText={() => copyMessageText(messageActions)}
-          onCopyImage={() => copyMessageImage(messageActions)}
+          onCopyText={() => {
+            if (messageActions.item.kind === 'message') {
+              return copyMessageText({ item: messageActions.item })
+            }
+          }}
+          onCopyImage={() => {
+            if (messageActions.item.kind === 'message') {
+              return copyMessageImage({
+                item: messageActions.item,
+                element: messageActions.element,
+              })
+            }
+          }}
           onRewind={() => {
+            if (messageActions.item.kind !== 'message') return
             const messageId = messageActions.item.messageId
             setMessageActions(undefined)
             if (messageId !== undefined) setRewindMessageId(messageId)
           }}
-          onFork={() => forkFrom(messageActions.item.messageId)}
-          onSideTask={() => createSideTaskFrom(messageActions.item.text)}
+          onFork={() => {
+            if (messageActions.item.kind === 'notice') {
+              return forkFrom(undefined, messageActions.item.forkAnchor)
+            }
+            return forkFrom(messageActions.item.messageId)
+          }}
+          onSideTask={() => {
+            if (messageActions.item.kind === 'message') {
+              return createSideTaskFrom(messageActions.item.text)
+            }
+          }}
           onClose={() => setMessageActions(undefined)}
           onNotice={notice}
         />

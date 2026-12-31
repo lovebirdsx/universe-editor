@@ -452,6 +452,7 @@ describe('parseClientFrame', () => {
       { kind: 'deleteHistorySession', payload: { durableId: 'durable-1', windowId: 2 } },
       { kind: 'forkSession', payload: { ref: REF } },
       { kind: 'forkSession', payload: { ref: REF, messageId: 'msg-user-1' } },
+      { kind: 'forkSession', payload: { ref: REF, afterCompaction: 'anchor-1' } },
       { kind: 'previewRewind', payload: { ref: REF, messageId: 'msg-user-1' } },
       { kind: 'rewindSession', payload: { ref: REF, messageId: 'msg-user-1' } },
       { kind: 'rewindSession', payload: { ref: REF, messageId: 'msg-user-1', rewindFiles: false } },
@@ -902,6 +903,12 @@ describe('parseClientFrame', () => {
       { kind: 'renameSession', payload: { ref: REF, title: '' } },
       { kind: 'forkSession', payload: { ref: REF, messageId: '' } },
       { kind: 'forkSession', payload: { ref: REF, messageId: 3 } },
+      { kind: 'forkSession', payload: { ref: REF, afterCompaction: '' } },
+      { kind: 'forkSession', payload: { ref: REF, afterCompaction: 3 } },
+      {
+        kind: 'forkSession',
+        payload: { ref: REF, messageId: 'msg-user-1', afterCompaction: 'anchor-1' },
+      },
       { kind: 'previewRewind', payload: { ref: REF } },
       { kind: 'previewRewind', payload: { ref: REF, messageId: '' } },
       { kind: 'rewindSession', payload: { ref: REF, messageId: 'msg-1', rewindFiles: 'no' } },
@@ -2090,6 +2097,58 @@ describe('parseServerFrame', () => {
             seq: 1,
             ref: REF,
             events: [{ ...upsert, autoRetry: 1 }],
+          }),
+        ),
+      ),
+    ).toBe('bad_request')
+  })
+
+  it('parses compaction notice fork anchors and eligibility', () => {
+    const notice = {
+      kind: 'notice',
+      id: 'notice-1',
+      noticeKind: 'compaction',
+      phase: 'success',
+      forkAnchor: 'anchor-1',
+      canFork: true,
+    }
+    const snapshot = (item: Record<string, unknown>): string =>
+      JSON.stringify({
+        type: 'session_snapshot',
+        seq: 1,
+        session: snapshotJson({ timeline: [item] }),
+      })
+
+    expect(parseServerFrame(snapshot(notice))).toStrictEqual({
+      ok: true,
+      value: {
+        type: 'session_snapshot',
+        seq: 1,
+        session: snapshotJson({ timeline: [notice] }),
+      },
+    })
+
+    expect(errorCode(parseServerFrame(snapshot({ ...notice, forkAnchor: '' })))).toBe('bad_request')
+    expect(errorCode(parseServerFrame(snapshot({ ...notice, forkAnchor: 3 })))).toBe('bad_request')
+    expect(errorCode(parseServerFrame(snapshot({ ...notice, canFork: 'yes' })))).toBe('bad_request')
+    expect(errorCode(parseServerFrame(snapshot({ ...notice, phase: 'running' })))).toBe(
+      'bad_request',
+    )
+    expect(errorCode(parseServerFrame(snapshot({ ...notice, phase: 'failed' })))).toBe(
+      'bad_request',
+    )
+    expect(errorCode(parseServerFrame(snapshot({ ...notice, noticeKind: 'resurrection' })))).toBe(
+      'bad_request',
+    )
+    expect(
+      errorCode(
+        parseServerFrame(
+          snapshot({
+            kind: 'notice',
+            id: 'notice-2',
+            noticeKind: 'resurrection',
+            phase: 'success',
+            canFork: true,
           }),
         ),
       ),

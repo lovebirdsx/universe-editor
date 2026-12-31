@@ -1444,6 +1444,73 @@ describe('SessionPage fork / rewind / side tasks', () => {
     await waitFor(() => expect(onOpenSessionRef).toHaveBeenCalledWith(ref))
   })
 
+  it('forks after a successful compaction notice through its action sheet', async () => {
+    const onOpenSessionRef = vi.fn()
+    const { harness } = openPage('1:s1', { onOpenSessionRef })
+    feed(
+      harness.socket,
+      sessionSnapshotFrame(1, {
+        summary: sessionSummary('s1', { forkSupported: true, bucket: 'completed' }),
+        timeline: [
+          {
+            kind: 'notice',
+            id: 'notice-c1',
+            noticeKind: 'compaction',
+            phase: 'success',
+            forkAnchor: 'anchor-1',
+            canFork: true,
+          },
+        ],
+      }),
+    )
+
+    fireEvent.click(screen.getByTestId('compaction-notice-actions'))
+    expect(screen.getByTestId('compaction-actions-sheet')).toBeTruthy()
+    expect(screen.queryByTestId('message-action-copy-text')).toBeNull()
+    expect((screen.getByTestId('message-action-fork') as HTMLButtonElement).textContent).toBe(
+      strings.messageActionForkAfterCompaction,
+    )
+    fireEvent.click(screen.getByTestId('message-action-fork'))
+
+    await waitFor(() => expect(commandFor(harness.socket, 'forkSession')).toBeDefined())
+    expect(commandFor(harness.socket, 'forkSession')?.payload).toMatchObject({
+      afterCompaction: 'anchor-1',
+    })
+    expect(commandFor(harness.socket, 'forkSession')?.payload).not.toHaveProperty('messageId')
+
+    const ref = { windowId: 1, localId: 's9', durableId: 'durable-fork' }
+    respond(harness, 'forkSession', { ref })
+    await waitFor(() => expect(onOpenSessionRef).toHaveBeenCalledWith(ref))
+  })
+
+  it('hides the compaction action button when the notice cannot fork', () => {
+    const { harness } = openPage('1:s1')
+    feed(
+      harness.socket,
+      sessionSnapshotFrame(1, {
+        summary: sessionSummary('s1', { forkSupported: true, bucket: 'completed' }),
+        timeline: [
+          {
+            kind: 'notice',
+            id: 'notice-c2',
+            noticeKind: 'compaction',
+            phase: 'success',
+            canFork: false,
+          },
+          {
+            kind: 'notice',
+            id: 'notice-c3',
+            noticeKind: 'compaction',
+            phase: 'success',
+            forkAnchor: 'anchor-3',
+          },
+        ],
+      }),
+    )
+
+    expect(screen.queryByTestId('compaction-notice-actions')).toBeNull()
+  })
+
   it('forks from a user message while the session is running', async () => {
     const { harness } = openPage('1:s1')
     feed(

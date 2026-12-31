@@ -2205,8 +2205,52 @@ describe('AcpSession.timeline', () => {
     items = s.timeline.get()
     expect(items.filter((it) => it.kind === 'toolCall')).toEqual([])
     expect(items.filter((it) => it.kind === 'compaction')).toMatchObject([
-      { kind: 'compaction', compaction: { phase: 'success' } },
+      { kind: 'compaction', compaction: { phase: 'success', forkAnchor: 'codex-cmp' } },
     ])
+  })
+
+  it('merges a late compaction anchor without resetting the settled timing', async () => {
+    const s = await svc.createSession()
+    await s.whenConnected()
+    if (!(s instanceof AcpSession)) throw new Error('expected a concrete AcpSession')
+
+    s.applyCompaction('cmp-late', 'running')
+    s.applyCompaction('cmp-late', 'success')
+    const settled = s.timeline
+      .get()
+      .find((it) => it.kind === 'compaction' && it.id === 'compaction:cmp-late')
+    if (settled?.kind !== 'compaction') throw new Error('expected compaction card')
+    expect(settled.compaction.durationMs).toBeDefined()
+    expect(settled.compaction.forkAnchor).toBeUndefined()
+
+    s.applyCompaction('cmp-late', 'success', undefined, 'anchor-late')
+
+    const updated = s.timeline
+      .get()
+      .find((it) => it.kind === 'compaction' && it.id === 'compaction:cmp-late')
+    if (updated?.kind !== 'compaction') throw new Error('expected compaction card')
+    expect(updated.compaction.forkAnchor).toBe('anchor-late')
+    expect(updated.compaction.startedAt).toBe(settled.compaction.startedAt)
+    expect(updated.compaction.durationMs).toBe(settled.compaction.durationMs)
+
+    // A repeated success with the same anchor is a no-op.
+    s.applyCompaction('cmp-late', 'success', undefined, 'anchor-late')
+    expect(
+      s.timeline.get().find((it) => it.kind === 'compaction' && it.id === 'compaction:cmp-late'),
+    ).toEqual(updated)
+  })
+
+  it('does not carry a compaction anchor onto a failed card', async () => {
+    const s = await svc.createSession()
+    await s.whenConnected()
+    if (!(s instanceof AcpSession)) throw new Error('expected a concrete AcpSession')
+
+    s.applyCompaction('cmp-failed-anchor', 'failed', undefined, 'anchor-ignored')
+    const failed = s.timeline
+      .get()
+      .find((it) => it.kind === 'compaction' && it.id === 'compaction:cmp-failed-anchor')
+    if (failed?.kind !== 'compaction') throw new Error('expected compaction card')
+    expect(failed.compaction.forkAnchor).toBeUndefined()
   })
 
   it('settles a failed codex compaction without leaving a tool card', async () => {

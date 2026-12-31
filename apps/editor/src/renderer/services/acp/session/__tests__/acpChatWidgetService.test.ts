@@ -113,6 +113,7 @@ describe('AcpChatWidgetService', () => {
     svc.setSlotTarget({
       slotKey: 'm:a',
       messageId: undefined,
+      compactionAnchor: undefined,
       card: true,
       message: true,
       collapsed: false,
@@ -127,6 +128,7 @@ describe('AcpChatWidgetService', () => {
     svc.setSlotTarget({
       slotKey: 't:t',
       messageId: undefined,
+      compactionAnchor: undefined,
       card: true,
       message: false,
       collapsed: false,
@@ -137,6 +139,29 @@ describe('AcpChatWidgetService', () => {
     })
     expect(cks.get('acpChatContextMessage')).toBe(false)
     expect(cks.get('acpChatContextCard')).toBe(true)
+  })
+
+  it('sets acpChatContextCompaction only when the slot carries a compaction anchor', () => {
+    const slot = {
+      slotKey: 'c:c1',
+      messageId: undefined,
+      compactionAnchor: undefined,
+      card: false,
+      message: false,
+      collapsed: false,
+      userMessage: false,
+      subAgent: false,
+      nested: false,
+      createdFile: undefined,
+    }
+    svc.setSlotTarget(slot)
+    expect(cks.get('acpChatContextCompaction')).toBe(false)
+
+    svc.setSlotTarget({ ...slot, compactionAnchor: 'anchor-1' })
+    expect(cks.get('acpChatContextCompaction')).toBe(true)
+
+    svc.setSlotTarget({ ...slot, slotKey: 'm:m1', message: true, card: true })
+    expect(cks.get('acpChatContextCompaction')).toBe(false)
   })
 
   it('focusin inside a registered container sets key=true and lastFocused', () => {

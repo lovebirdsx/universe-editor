@@ -1165,7 +1165,7 @@ function parseRequestRefPayload(
 
 function parseForkSessionPayload(
   value: unknown,
-): Result<{ ref: MobileSessionRef; messageId?: string }> {
+): Result<{ ref: MobileSessionRef; messageId?: string; afterCompaction?: string }> {
   if (!isRecord(value)) return fail('bad_request', 'forkSession.payload must be an object')
   const ref = parseSessionRef(value.ref)
   if (!ref.ok) return ref
@@ -1175,9 +1175,19 @@ function parseForkSessionPayload(
     'forkSession.messageId',
   )
   if (!messageId.ok) return messageId
+  const afterCompaction = parseOptionalNonEmptyString(
+    value.afterCompaction,
+    MAX_ID_LENGTH,
+    'forkSession.afterCompaction',
+  )
+  if (!afterCompaction.ok) return afterCompaction
+  if (messageId.value !== undefined && afterCompaction.value !== undefined) {
+    return fail('bad_request', 'forkSession accepts messageId or afterCompaction, not both')
+  }
   return ok({
     ref: ref.value,
     ...(messageId.value !== undefined ? { messageId: messageId.value } : {}),
+    ...(afterCompaction.value !== undefined ? { afterCompaction: afterCompaction.value } : {}),
   })
 }
 
@@ -2722,12 +2732,28 @@ function parseTimelineNotice(value: Record<string, unknown>): Result<MobileTimel
   }
   const text = parseOptionalString(value.text, MAX_TITLE_LENGTH, 'notice.text')
   if (!text.ok) return text
+  const forkAnchor = parseOptionalNonEmptyString(
+    value.forkAnchor,
+    MAX_ID_LENGTH,
+    'notice.forkAnchor',
+  )
+  if (!forkAnchor.ok) return forkAnchor
+  const canFork = parseOptionalBoolean(value.canFork, 'notice.canFork')
+  if (!canFork.ok) return canFork
+  if (
+    (forkAnchor.value !== undefined || canFork.value !== undefined) &&
+    (noticeKind !== 'compaction' || phase !== 'success')
+  ) {
+    return fail('bad_request', 'notice fork fields require a successful compaction')
+  }
   return ok({
     kind: 'notice',
     id,
     noticeKind,
     phase,
     ...(text.value !== undefined ? { text: text.value } : {}),
+    ...(forkAnchor.value !== undefined ? { forkAnchor: forkAnchor.value } : {}),
+    ...(canFork.value !== undefined ? { canFork: canFork.value } : {}),
   })
 }
 

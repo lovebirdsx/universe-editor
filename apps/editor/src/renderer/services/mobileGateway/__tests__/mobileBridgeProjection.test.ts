@@ -4,7 +4,7 @@ import {
   MAX_MOBILE_COMMANDS,
 } from '@universe-editor/mobile-protocol'
 import type { AvailableCommand } from '@agentclientprotocol/sdk'
-import type { AcpChildItem, AcpToolCall } from '../../acp/session/acpSession.js'
+import type { AcpChildItem, AcpToolCall, TimelineItem } from '../../acp/session/acpSession.js'
 import type { AcpMessage } from '../../acp/session/acpSessionModel.js'
 import { describe, expect, it } from 'vitest'
 import {
@@ -14,6 +14,7 @@ import {
   projectAutomationSummary,
   projectAvailableCommands,
   projectMessage,
+  projectTimelineItem,
   projectToolCall,
   type TimelineProjectionContext,
 } from '../mobileBridgeProjection.js'
@@ -587,6 +588,52 @@ describe('projectMessage rewind / fork anchors', () => {
   it('omits canFork when the caller has no timeline context', () => {
     const projected = projectMessage(userMessage())
     expect(projected).toMatchObject({ messageId: 'msg-1' })
+    expect(projected).not.toHaveProperty('canFork')
+  })
+})
+
+describe('projectTimelineItem compaction fork anchors', () => {
+  const compaction = (phase: 'running' | 'success' | 'failed', forkAnchor?: string): TimelineItem =>
+    ({
+      kind: 'compaction',
+      id: 'compaction:c1',
+      compaction: {
+        phase,
+        ...(forkAnchor !== undefined ? { forkAnchor } : {}),
+      },
+    }) as TimelineItem
+
+  it('projects a successful anchored compaction as forkable', () => {
+    expect(projectTimelineItem(compaction('success', 'anchor-1'), FORKABLE)).toMatchObject({
+      kind: 'notice',
+      noticeKind: 'compaction',
+      phase: 'success',
+      forkAnchor: 'anchor-1',
+      canFork: true,
+    })
+  })
+
+  it('disables fork for read-only or unsupported agents', () => {
+    expect(
+      projectTimelineItem(compaction('success', 'anchor-1'), { ...FORKABLE, readOnly: true }),
+    ).toMatchObject({ forkAnchor: 'anchor-1', canFork: false })
+    expect(
+      projectTimelineItem(compaction('success', 'anchor-1'), {
+        ...FORKABLE,
+        forkSupported: false,
+      }),
+    ).toMatchObject({ forkAnchor: 'anchor-1', canFork: false })
+  })
+
+  it('omits the anchor for unsettled or unanchored compactions', () => {
+    expect(projectTimelineItem(compaction('running'), FORKABLE)).not.toHaveProperty('forkAnchor')
+    expect(projectTimelineItem(compaction('failed'), FORKABLE)).not.toHaveProperty('canFork')
+    expect(projectTimelineItem(compaction('success'), FORKABLE)).not.toHaveProperty('canFork')
+  })
+
+  it('omits canFork when the caller has no timeline context', () => {
+    const projected = projectTimelineItem(compaction('success', 'anchor-1'))
+    expect(projected).toMatchObject({ forkAnchor: 'anchor-1' })
     expect(projected).not.toHaveProperty('canFork')
   })
 })

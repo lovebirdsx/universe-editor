@@ -85,6 +85,7 @@ import { AcpCompactionStatsService } from '../acpCompactionStats.js'
 import { AcpAgentDefaultsService } from '../acpAgentDefaultsService.js'
 import { AcpAuthGuidanceService } from '../acpAuthGuidanceService.js'
 import { AcpSessionFactory } from '../acpSessionFactory.js'
+import { InMemoryAcpMessageAttachmentStore } from '../acpMessageAttachmentStore.js'
 import { PLAN_PERMISSION_POLICY_KEY } from '../planPermissionPolicy.js'
 import { AcpPromptDraftCache } from '../acpPromptDraftCache.js'
 import { AcpPromptCancelledDraftStash } from '../acpPromptCancelledDraftStash.js'
@@ -2522,7 +2523,10 @@ describe('AcpSessionService — rewind / fork', () => {
   function makeServiceWithHistory(
     client: FakeAcpClientService,
     tracker: StubSessionChangeTracker,
-    overrides: { readonly candidates?: IAcpModelCandidateService } = {},
+    overrides: {
+      readonly candidates?: IAcpModelCandidateService
+      readonly attachments?: InMemoryAcpMessageAttachmentStore
+    } = {},
   ) {
     const history = makeHistory()
     const notification = new StubNotificationService()
@@ -2554,6 +2558,7 @@ describe('AcpSessionService — rewind / fork', () => {
         tracker,
         new StubSessionTitleService(),
         makeCompactionStats(),
+        overrides.attachments ?? new InMemoryAcpMessageAttachmentStore(),
       ),
       new StubFileService(),
       new StubExtensionMcpServersService(),
@@ -2998,6 +3003,109 @@ describe('AcpSessionService — rewind / fork', () => {
 
       expect(fork.id).toBe('agent-fork-passive')
       expect(svc.activeSessionId.get()).toBe(activeBefore)
+    } finally {
+      svc.dispose()
+    }
+  })
+
+  it('forkSession with afterCompaction sends forkAfterCompaction instead of rewindTo', async () => {
+    const tracker = new StubSessionChangeTracker()
+    const client = new FakeAcpClientService({
+      stubOptions: { forkCapable: true, loadSession: true, forkedSessionId: 'agent-fork-compact' },
+    })
+    const svc = makeService(client, tracker)
+    try {
+      const s = await svc.createSession('claude-code')
+      await s.whenConnected()
+      await s.sendPrompt('first turn')
+      svc.onExtNotification('_universe/compaction', {
+        sessionId: s.id,
+        id: 'cmp-fork',
+        phase: 'success',
+        anchor: 'anchor-fork',
+      })
+
+      const fork = await svc.forkSession(s.id, undefined, { afterCompaction: 'anchor-fork' })
+
+      expect(fork.id).toBe('agent-fork-compact')
+      const forkAgent = client.connected.find((c) => c.agent.forkCalls.length > 0)!
+      expect(forkAgent.agent.forkCalls[0]?._meta).toMatchObject({
+        forkAfterCompaction: 'anchor-fork',
+      })
+      expect(
+        (forkAgent.agent.forkCalls[0]?._meta as Record<string, unknown> | undefined)?.rewindTo,
+      ).toBeUndefined()
+    } finally {
+      svc.dispose()
+    }
+  })
+
+  it('forkSession afterCompaction copies attachments only before the compaction card', async () => {
+    const tracker = new StubSessionChangeTracker()
+    const attachments = new InMemoryAcpMessageAttachmentStore()
+    const client = new FakeAcpClientService({
+      stubOptions: {
+        forkCapable: true,
+        loadSession: true,
+        forkedSessionId: 'agent-fork-attachments',
+      },
+    })
+    const { svc } = makeServiceWithHistory(client, tracker, { attachments })
+    try {
+      const s = await svc.createSession('claude-code')
+      await s.whenConnected()
+      await s.sendPrompt('before compaction')
+      const beforeId = s.messages.get().find((m) => m.role === 'user')?.messageId
+      const sid = s.sessionIdOnAgent.get()!
+      const selection = {
+        uri: 'file:///repo/src/a.ts',
+        relPath: 'src/a.ts',
+        text: 'const answer = 42',
+        startLine: 1,
+        endLine: 1,
+        languageId: 'typescript',
+      }
+      if (beforeId === undefined) throw new Error('expected user messageId')
+      attachments.saveSelections(sid, beforeId, [selection])
+      svc.onExtNotification('_universe/compaction', {
+        sessionId: s.id,
+        id: 'cmp-attach',
+        phase: 'success',
+        anchor: 'anchor-attach',
+      })
+      await s.sendPrompt('after compaction')
+      const afterId = s.messages
+        .get()
+        .filter((m) => m.role === 'user')
+        .find((m) => m.messageId !== beforeId)?.messageId
+      if (afterId === undefined) throw new Error('expected second user messageId')
+      attachments.saveSelections(sid, afterId, [{ ...selection, text: 'after' }])
+
+      const fork = await svc.forkSession(s.id, undefined, { afterCompaction: 'anchor-attach' })
+
+      expect(attachments.getSelections(fork.id, beforeId)).toEqual([selection])
+      expect(attachments.getSelections(fork.id, afterId)).toEqual([])
+    } finally {
+      svc.dispose()
+    }
+  })
+
+  it('forkSession rejects specifying both a message anchor and a compaction anchor', async () => {
+    const tracker = new StubSessionChangeTracker()
+    const client = new FakeAcpClientService({
+      stubOptions: {
+        forkCapable: true,
+        loadSession: true,
+        forkedSessionId: 'agent-fork-both',
+      },
+    })
+    const { svc } = makeServiceWithHistory(client, tracker)
+    try {
+      const s = await svc.createSession('claude-code')
+      await s.whenConnected()
+      await expect(
+        svc.forkSession(s.id, 'msg-1', { afterCompaction: 'anchor-both' }),
+      ).rejects.toThrow(/not both/i)
     } finally {
       svc.dispose()
     }
@@ -4952,6 +5060,74 @@ describe('AcpSessionService — mcpServers capability gating', () => {
     const settled = session.timeline.get().filter((it) => it.kind === 'compaction')
     expect(settled).toHaveLength(1)
     expect(settled[0]).toMatchObject({ kind: 'compaction', compaction: { phase: 'success' } })
+    svc.dispose()
+  })
+
+  it('carries a compaction anchor from the notification onto the settled card', async () => {
+    const client = new FakeAcpClientService()
+    const svc = makeService(client, new ConfigurationService())
+    const session = await svc.createSession()
+    await session.whenConnected()
+
+    svc.onExtNotification('_universe/compaction', {
+      sessionId: session.id,
+      id: 'cmp-anchor',
+      phase: 'start',
+    })
+    svc.onExtNotification('_universe/compaction', {
+      sessionId: session.id,
+      id: 'cmp-anchor',
+      phase: 'success',
+      anchor: 'boundary-uuid-1',
+    })
+    svc.onExtNotification('_universe/compaction', {
+      sessionId: session.id,
+      id: 'cmp-anchor',
+      phase: 'success',
+      anchor: 'boundary-uuid-1',
+    })
+
+    const card = session.timeline.get().find((it) => it.kind === 'compaction')
+    expect(card).toMatchObject({
+      kind: 'compaction',
+      compaction: { phase: 'success', forkAnchor: 'boundary-uuid-1' },
+    })
+    svc.dispose()
+  })
+
+  it('does not record a second compaction duration when a late anchor arrives', async () => {
+    const client = new FakeAcpClientService()
+    const stats = makeCompactionStats()
+    const recorded: number[] = []
+    const origRecord = stats.record.bind(stats)
+    stats.record = (agentId: string, durationMs: number, modelId: string | undefined) => {
+      recorded.push(durationMs)
+      origRecord(agentId, durationMs, modelId)
+    }
+    const svc = makeService(client, new ConfigurationService(), stats)
+    const session = await svc.createSession()
+    await session.whenConnected()
+
+    svc.onExtNotification('_universe/compaction', {
+      sessionId: session.id,
+      id: 'cmp-late',
+      phase: 'start',
+    })
+    svc.onExtNotification('_universe/compaction', {
+      sessionId: session.id,
+      id: 'cmp-late',
+      phase: 'success',
+    })
+    svc.onExtNotification('_universe/compaction', {
+      sessionId: session.id,
+      id: 'cmp-late',
+      phase: 'success',
+      anchor: 'late-anchor',
+    })
+
+    expect(recorded).toHaveLength(1)
+    const card = session.timeline.get().find((it) => it.kind === 'compaction')
+    expect(card).toMatchObject({ compaction: { forkAnchor: 'late-anchor' } })
     svc.dispose()
   })
 

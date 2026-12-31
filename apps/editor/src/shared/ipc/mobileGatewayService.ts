@@ -786,13 +786,16 @@ export interface IMobileBridgeService {
   // ---- Fork / rewind / side task -------------------------------------------------
 
   /**
-   * Fork the session into a new independent session (from the tip when
-   * `messageId` is omitted). The child is never made active — a phone command
-   * must not steal the PC window's focus.
+   * Fork the session into a new independent session (from the tip when both
+   * anchors are omitted). `messageId` is a user-turn anchor; `afterCompaction`
+   * is a successful compaction card's `forkAnchor` (mutually exclusive). The
+   * child is never made active — a phone command must not steal the PC window's
+   * focus.
    */
   forkSession(
     localId: string,
     messageId?: string,
+    afterCompaction?: string,
   ): Promise<MobileBridgeResult<MobileBridgeNewSessionResult>>
 
   /** Dry-run file-impact preview for a rewind anchor. */

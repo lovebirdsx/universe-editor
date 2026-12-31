@@ -134,6 +134,7 @@ import {
   type IAcpSession,
   type IAcpSessionInitState,
   type RewindFilesResult,
+  type TimelineItem,
 } from './acpSession.js'
 import { isResidentLive } from './acpSessionStatus.js'
 import { MAX_RECOVERY_ATTEMPTS, recoveryBackoffMs } from './acpSessionRecovery.js'
@@ -414,18 +415,19 @@ export interface IAcpSessionService {
    * Fork a session into a NEW independent session (分叉). The fork contains the
    * conversation up to (and including) `messageId` — an earlier user turn — with
    * everything after it dropped; omit `messageId` to fork from the current tip.
-   * The original session is left untouched. Backed by the agent's UNSTABLE
-   * `session/fork` (Claude only for now, gated on
-   * `sessionCapabilities.fork`): the fork is created resident on the agent, then
-   * resumed here via `session/load` so its truncated history replays into a fresh
-   * live session that is registered and made active. `activate` defaults to true;
-   * mobile callers pass false. Rejects if the agent does not advertise fork
-   * support. Returns the new session.
+   * `options.afterCompaction` forks AFTER a successful compaction card instead
+   * (the fork inherits the compacted context up to that card and drops later
+   * turns). The original session is left untouched. Backed by the agent's
+   * UNSTABLE `session/fork` (gated on `sessionCapabilities.fork`): the fork is
+   * created resident on the agent, then resumed here via `session/load` so its
+   * truncated history replays into a fresh live session that is registered and
+   * made active. `activate` defaults to true; mobile callers pass false. Rejects
+   * if the agent does not advertise fork support. Returns the new session.
    */
   forkSession(
     sessionId: string,
     messageId?: string,
-    options?: { activate?: boolean },
+    options?: { activate?: boolean; afterCompaction?: string },
   ): Promise<IAcpSession>
   /**
    * Fork a LIVE session into a **side task** (侧边任务): a read-only-mode child
@@ -2591,8 +2593,11 @@ export class AcpSessionService
   async forkSession(
     sessionId: string,
     messageId?: string,
-    options?: { activate?: boolean },
+    options?: { activate?: boolean; afterCompaction?: string },
   ): Promise<IAcpSession> {
+    if (messageId !== undefined && options?.afterCompaction !== undefined) {
+      throw new Error('forkSession accepts messageId or afterCompaction, not both')
+    }
     // Resolve the source session's durable coordinates. A live session carries
     // its agent-issued id; otherwise fall back to the persisted history row.
     const live = this._findSession(sessionId)
@@ -2600,12 +2605,15 @@ export class AcpSessionService
     const entry = this._history.get(sourceAgentSessionId)
     if (!entry) throw new Error(`Unknown session to fork: ${sessionId}`)
 
+    const afterCompaction = options?.afterCompaction
     const forkMcpSelection = this._forkMcpSelection(live, entry)
     const newSessionId = await this._forkOnAgent(
       sourceAgentSessionId,
       entry,
       forkMcpSelection,
       messageId,
+      undefined,
+      afterCompaction,
     )
     try {
       await this._sessionFactory.messageAttachments.initialize()
@@ -2642,11 +2650,16 @@ export class AcpSessionService
         ? { configOptions: forkConfig.values, configLabels: forkConfig.labels }
         : {}),
     })
-    const copiedMessageIds = live
-      ? messageIdsThrough(live.messages.get(), messageId)
-      : messageId === undefined
-        ? undefined
-        : []
+    const copiedMessageIds =
+      afterCompaction !== undefined
+        ? live
+          ? messageIdsBeforeCompaction(live.timeline.get(), afterCompaction)
+          : []
+        : live
+          ? messageIdsThrough(live.messages.get(), messageId)
+          : messageId === undefined
+            ? undefined
+            : []
     this._sessionFactory.messageAttachments.copySession(
       sourceAgentSessionId,
       newSessionId,
@@ -2792,6 +2805,7 @@ export class AcpSessionService
     mcpSelection: readonly string[] | null,
     messageId?: string,
     modelOverride?: string,
+    afterCompaction?: string,
   ): Promise<string> {
     // Fork spawns / resumes the agent against the source's cwd. Refuse a
     // cross-worktree fork for the same reason resume does — it would run the
@@ -2860,11 +2874,16 @@ export class AcpSessionService
               forkModels.declaredWindows,
               forClaude,
             ),
-            // Ask the fork to truncate at this user turn (回退 point) instead of the
-            // session tip. Absent id → the agent forks from the tip; an id the agent
-            // cannot resolve to a transcript message (deleted/corrupt transcript) is
-            // REFUSED — it must not hand back a full copy of the source session.
-            ...(messageId !== undefined ? { rewindTo: messageId } : {}),
+            // Ask the fork to truncate at this user turn (回退 point) or after the
+            // given compaction card instead of the session tip. Absent anchor →
+            // the agent forks from the tip; an anchor the agent cannot resolve to
+            // a transcript position (deleted/corrupt transcript) is REFUSED — it
+            // must not hand back a full copy of the source session.
+            ...(afterCompaction !== undefined
+              ? { forkAfterCompaction: afterCompaction }
+              : messageId !== undefined
+                ? { rewindTo: messageId }
+                : {}),
           },
         }),
         timeoutMs,
@@ -3047,7 +3066,11 @@ export class AcpSessionService
     const session = this._findSession(sessionId)
     if (!session) return
     const reason = typeof params['reason'] === 'string' ? params['reason'] : undefined
-    session.applyCompaction(id, phase === 'start' ? 'running' : phase, reason)
+    const anchor =
+      typeof params['anchor'] === 'string' && params['anchor'].length > 0
+        ? params['anchor']
+        : undefined
+    session.applyCompaction(id, phase === 'start' ? 'running' : phase, reason, anchor)
   }
 
   private _handleResurrectionNotification(params: Record<string, unknown>): void {
@@ -4075,6 +4098,24 @@ function messageIdsThrough(
     if (anchorMessageId !== undefined && message.messageId === anchorMessageId) return ids
   }
   return anchorMessageId === undefined ? ids : []
+}
+
+function messageIdsBeforeCompaction(
+  timeline: readonly TimelineItem[],
+  anchor: string,
+): readonly string[] {
+  const ids: string[] = []
+  for (const item of timeline) {
+    if (item.kind === 'compaction' && item.compaction.forkAnchor === anchor) return ids
+    if (
+      item.kind === 'message' &&
+      item.message.role === 'user' &&
+      item.message.messageId !== undefined
+    ) {
+      ids.push(item.message.messageId)
+    }
+  }
+  return []
 }
 
 /**

@@ -1444,6 +1444,45 @@
   color: var(--vscode-badge-errorBackground, #a1260d);
 }
 
+.compactionAction {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  margin-left: auto;
+  color: var(--vscode-agent-messageRoleForeground, #888);
+  background: transparent;
+  border: 0;
+  border-radius: 3px;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.1s ease;
+}
+
+.compactionTokens ~ .compactionAction,
+.compactionProgress ~ .compactionAction,
+.compactionTimer ~ .compactionAction {
+  margin-left: 2px;
+}
+
+.compactionCard:hover .compactionAction,
+.compactionAction:focus-visible {
+  opacity: 1;
+}
+
+.compactionAction:hover {
+  color: var(--vscode-editor-foreground, #d4d4d4);
+  background: var(--vscode-list-hoverBackground, #2a2d2e);
+}
+
+.compactionAction:focus-visible {
+  outline: 1px solid var(--vscode-badge-progressBackground, #4fa6e2);
+  outline-offset: 1px;
+}
+
 .compactionIcon {
   display: inline-flex;
   align-items: center;

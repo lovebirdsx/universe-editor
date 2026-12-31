@@ -3823,6 +3823,72 @@ describe('ChatBody — compaction slot', () => {
     expect(percentOf(fixed.container)).toBeGreaterThanOrEqual(38)
     expect(percentOf(fixed.container)).toBeLessThanOrEqual(42)
   })
+
+  it('shows the fork action on an anchored successful card and dispatches afterCompaction', async () => {
+    const commands: Array<{ id: string; args: unknown[] }> = []
+    const inst = makeInstantiation(undefined, (id, ...args) => {
+      commands.push({ id, args })
+    })
+    const items: readonly TimelineItem[] = [
+      {
+        kind: 'compaction',
+        id: 'compaction:c-fork',
+        compaction: { phase: 'success', forkAnchor: 'anchor-1' },
+      },
+    ]
+    const { container } = render(
+      <ServicesContext.Provider value={inst}>
+        <ChatBody session={makeSession('s-fork', items, { forkSupported: true })} />
+      </ServicesContext.Provider>,
+    )
+    const button = container.querySelector<HTMLButtonElement>('[data-testid="acp-compaction-fork"]')
+    expect(button).not.toBeNull()
+    await act(async () => {
+      fireEvent.click(button!)
+    })
+    expect(commands).toEqual([
+      {
+        id: 'workbench.action.agent.forkSession',
+        args: [{ sessionId: 's-fork', afterCompaction: 'anchor-1' }],
+      },
+    ])
+  })
+
+  it('hides the compaction fork action unless successful, anchored, forkable and writable', () => {
+    const items: readonly TimelineItem[] = [
+      {
+        kind: 'compaction',
+        id: 'compaction:c-hidden',
+        compaction: { phase: 'success', forkAnchor: 'anchor-1' },
+      },
+    ]
+    const cases = [
+      { forkSupported: false },
+      { forkSupported: true, readOnly: true },
+      { forkSupported: true },
+    ]
+    const containers = cases.map((opts, index) => {
+      if (index === 2) {
+        return renderChat(
+          makeSession(
+            's-hidden-2',
+            [
+              {
+                kind: 'compaction',
+                id: 'compaction:c-hidden-2',
+                compaction: { phase: 'success' },
+              },
+            ],
+            opts,
+          ),
+        ).container
+      }
+      return renderChat(makeSession(`s-hidden-${index}`, items, opts)).container
+    })
+    for (const container of containers) {
+      expect(container.querySelector('[data-testid="acp-compaction-fork"]')).toBeNull()
+    }
+  })
 })
 
 describe('ChatBody — side task affordances', () => {

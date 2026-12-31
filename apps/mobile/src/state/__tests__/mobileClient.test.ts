@@ -1072,6 +1072,13 @@ describe('MobileClient fork / rewind / side-task commands', () => {
     })
     expect(lastCommand(socket).idempotencyKey).toBeTruthy()
 
+    void client.forkSession(undefined, 'anchor-1')
+    expect(lastCommand(socket)).toMatchObject({
+      kind: 'forkSession',
+      payload: { ref: { windowId: 1, localId: 's1' }, afterCompaction: 'anchor-1' },
+    })
+    expect(lastCommand(socket).payload).not.toHaveProperty('messageId')
+
     void client.previewRewind('msg-1')
     expect(lastCommand(socket)).toMatchObject({
       kind: 'previewRewind',

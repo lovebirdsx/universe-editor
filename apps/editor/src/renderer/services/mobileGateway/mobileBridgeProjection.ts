@@ -210,7 +210,9 @@ export function projectTimelineItem(
       return projectMessage(item.message, context)
     case 'toolCall':
       return projectToolCall(item.call)
-    case 'compaction':
+    case 'compaction': {
+      const forkAnchor =
+        item.compaction.phase === 'success' ? item.compaction.forkAnchor : undefined
       return {
         kind: 'notice',
         id: clampText(item.id, MAX_ID_LENGTH),
@@ -219,7 +221,12 @@ export function projectTimelineItem(
         ...(item.compaction.reason !== undefined
           ? { text: clampText(item.compaction.reason, MAX_TITLE_LENGTH) }
           : {}),
+        ...(forkAnchor !== undefined ? { forkAnchor: clampText(forkAnchor, MAX_ID_LENGTH) } : {}),
+        ...(forkAnchor !== undefined && context !== undefined
+          ? { canFork: context.forkSupported && !context.readOnly }
+          : {}),
       }
+    }
     case 'resurrection':
       return {
         kind: 'notice',

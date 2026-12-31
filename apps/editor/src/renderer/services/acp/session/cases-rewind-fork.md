@@ -61,6 +61,19 @@ renderer forkSession(sid, messageId?) → conn.unstable_forkSession({sessionId, 
 ```
 无 `_meta.rewindTo`（tip fork / 命令面板 / side task）= 整份复制，语义不变。有 `rewindTo` 时**分叉点解析失败即报错**（`RequestError.invalidParams`，renderer 侧弹 "Fork failed: …"），绝不静默退回整份复制——见已修 bug #7。
 
+#### 压缩后分叉（`_meta.forkAfterCompaction`）
+```
+压缩卡片 forkAnchor（claude = compact_boundary uuid / codex = contextCompaction item id）
+  → renderer forkSession(sid, undefined, {afterCompaction}) → _forkOnAgent 写 _meta.forkAfterCompaction（与 rewindTo 互斥）
+  ⟨claude⟩ resolveCompactionForkAnchor(anchor) → 切片包含 compact_boundary + 紧邻 compact summary → forkSession({upToMessageId})
+  ⟨codex⟩  resolveCompactionForkPoint(anchor) → 找含该 item 的 turn → thread/fork({lastTurnId: turn.id, excludeTurns:true})
+```
+- **锚点来源**：`AcpCompaction.forkAnchor?` 只在成功卡片上携带。claude live 在 `compact_boundary` 帧记 uuid、终态通知 `_universe/compaction` 带 `anchor`；boundary 若晚于终态到达，补发同 id 的 anchor-only success，renderer 幂等合并（不重置 startedAt/durationMs、不重复 record 统计）。replay 遇 `compact_boundary` 时合成 success 同样带 anchor。codex 复用现有 `contextCompaction` item id（== 合成工具调用 `toolCallId`），live/replay 天然一致。
+- **切点**：claude 精确切在压缩点之后（新会话 resume 即压缩态）；codex 只有 turn 粒度——保留压缩所在 turn 的后续条目并丢弃之后整个 turn（已知限制）。
+- **解析失败**：锚点不存在 / 非法 / codex 目标 turn 仍 inProgress → `RequestError.invalidParams`，绝不静默退化整份复制。
+- **附件**：renderer 只复制压缩卡片之前的用户消息附件（live 按 timeline 取 `messageIdsBeforeCompaction`；history-only 无 timeline 则不复制）。
+- **入口**：桌面压缩卡片 hover 分叉按钮 + 聊天右键「从压缩后分叉」（context key `acpChatContextCompaction`）；无参 `/fork` 选择器把成功且有 anchor 的压缩条目按时间线顺序混排进用户消息；移动端压缩 notice 按钮（协议 v31：`forkAnchor` / `canFork` + `forkSession.afterCompaction`）。
+
 ### 文件地图
 
 #### vendor `vendor/claude-agent-acp/src/acp-agent.ts`（改完必 `pnpm agent:build`）
@@ -71,9 +84,10 @@ renderer forkSession(sid, messageId?) → conn.unstable_forkSession({sessionId, 
 | `prompt()` | 从 `_meta.messageId` 读 client uuid 当 SDK uuid + eager 记 `messageIdToUuid` |
 | `RewindSessionRequest` | `{sessionId, messageId, dryRun?, rewindFiles?}`（rewindFiles 默认 true=回滚） |
 | `rewindSession()` | 三步 rewind：锚点解析（live → 磁盘兜底）+ rewindFiles + truncateTranscriptBefore + teardown/resume/replay |
-| `unstable_forkSession()` | 读 `_meta.rewindTo` → 前驱 → `sdkForkSession({upToMessageId})` 写新文件；无锚点=整份复制 |
+| `unstable_forkSession()` | 读 `_meta.forkAfterCompaction`（优先）或 `_meta.rewindTo` → `sdkForkSession({upToMessageId})` 写新文件；无锚点=整份复制 |
 | `forkSliceBefore(sid,msgId,dir?)` | 薄壳：注入真实依赖（live 表 / `getSessionMessages` / `readTranscriptEntries` / `messageIdForGrouping`）后调 `resolveForkAnchor`，其余编排（SDK `forkSession`、日志）留在 `unstable_forkSession` |
 | `resolveForkAnchor(deps)`（vendor `session-anchor.ts`） | 锚点解析 + 校验（**唯一入口**）：live 映射 → 磁盘 `getSessionMessages` 匹配 → 折叠 prompt 兜底（复用 `transcript-history.ts` 的 `findFoldedPromptParent`）；解析不到 / 锚点是首条 → 抛 `RequestError.invalidParams`。依赖全部注入，不反向依赖 agent |
+| `resolveCompactionForkAnchor(deps)`（vendor `session-anchor.ts`） | 压缩后分叉锚点解析：按 `compact_boundary` 行 uuid 定位，切片到其后紧邻的 `isCompactSummary` 行（缺失则 boundary 行）为止；遇下一 boundary / 显示消息停止；找不到即 `RequestError.invalidParams` |
 | `resolveMessageUuid(sid,msgId)` | ACP messageId → SDK uuid（只查 `messageIdToUuid`；**仅 live 进程有效**，rewind miss 时由 `resolveRewindAnchor` 磁盘兜底） |
 | `resolveRewindAnchor(deps)`（vendor `session-anchor.ts`） | 回退锚点解析（**live 表 miss 时**）：有效链按 `messageIdForGrouping` 匹配 → 折叠 prompt 用 attachment `uuid` + `parentUuid` 兜底；返回 `{anchorUuid, previousUuid, resolution}`；**首条消息合法**（previous=undefined）；未找到返回 undefined |
 | `messageUuidBefore(sid,targetUuid,dir?)` | 找 target 的**前驱** uuid（inclusive API 排除锚点用）；首条返 undefined。现只服务 rewind |
@@ -87,9 +101,9 @@ renderer forkSession(sid, messageId?) → conn.unstable_forkSession({sessionId, 
 
 | 文件 | 相关改动 |
 |---|---|
-| `acpSession.ts` | `rewindTo(messageId,{dryRun?,rewindFiles?})`（reset+replay-gate+extMethod+tracker.clear 条件）；`forkSupported`（observable，从 `sessionCapabilities.fork` 设）+ `rewindSupported`（observable，从 initialize `_meta['universe-editor/capabilities'].rewind` 设）+ 私有 `_filesRolledBackByAgent`（同块设）；`_dispatchPrompt` 发 `_meta:{messageId}`；`applyUpdate` 的 `user_message_chunk` 传 `readMessageId(update)`；`_appendChunk` 加 `messageId?` 参 |
-| `acpSessionModel.ts` | `IAcpSession` 接口：`rewindTo` 签名 + `forkSupported`/`rewindSupported` + `RewindFilesResult` 类型；`REWIND_SESSION_METHOD` 常量（与 vendor 同步） |
-| `acpSessionService.ts` | facade `forkSession(sid,msgId?)`（temp lease → unstable_forkSession → 子行继承源会话 `collapseMode` → resumeSession）+ `rewindSession(sid,msgId,{dryRun?,rewindFiles?})`（校 live+非 closed+rewindSupported 才委托）；`AcpForeignWorktreeError` 守卫；`forkSideTask(parentSid,{text,label})`（侧边任务：共用 `_forkOnAgent`，history 行写 `sideTaskOf`/`sideTaskQuote` + 继承源会话 `collapseMode` + mode 覆盖只读值（claude=`dontAsk` 不写计划、codex=`read-only`；**pin 生效依赖 agent 广告该值**——claude fork 曾因 mode 目录缺 `dontAsk` 而静默继承父会话模式，跨仓契约测试守着这条）+ 模型可被 `acp.sideTask.models` 按 agentId 覆盖（`../sideTaskConfig.ts`，解析/校验/`suppressConfigDefaults` 见「常见任务」），resume 带 `activate:false`；**基线回放抑制由 history 行的 `sideTaskOf` 标记驱动，共两处 arm**：`_resumeSessionInner`（fork 时与重启/重开后的普通 `resumeSession`）与 `AcpSession._beginRewindReplay`（rewind，见下条）；所以三条路径都不落基线到 timeline；边界锚点 = history 行 `sideTaskAnchorMessageId`（sendPrompt 首次发送时写入，write-once），replay 命中该 user chunk 解除抑制，**side task 自己的 turn 落盘、只抑制基线**；首轮 wire prompt 由 `sendPrompt` 经 `_dispatchPrompt` 的 `hiddenLeadBlock` 参在最前插隐藏角色 text block（`SIDE_TASK_ROLE_PROMPT`，只进 wire 不进 UI、仅首轮注入一次），让 agent 自知"侧边追问"身份；**只读 mode 只挡新计划**——基线里继承的父任务清单仍会被 fork 在每轮 prompt 开头重发，plan 条与 history 镜像靠编辑器侧台账逐条扣除，见 [cases-session-replay.md](cases-session-replay.md)） |
+| `acpSession.ts` | `rewindTo(messageId,{dryRun?,rewindFiles?})`（reset+replay-gate+extMethod+tracker.clear 条件）；`applyCompaction(id, phase, reason?, forkAnchor?)`（codex success 传 `toolCallId` 作 anchor；迟到 anchor 幂等合并，保留计时不重复 record）；`forkSupported`（observable，从 `sessionCapabilities.fork` 设）+ `rewindSupported`（observable，从 initialize `_meta['universe-editor/capabilities'].rewind` 设）+ 私有 `_filesRolledBackByAgent`（同块设）；`_dispatchPrompt` 发 `_meta:{messageId}`；`applyUpdate` 的 `user_message_chunk` 传 `readMessageId(update)`；`_appendChunk` 加 `messageId?` 参 |
+| `acpSessionModel.ts` | `IAcpSession` 接口：`rewindTo` 签名 + `forkSupported`/`rewindSupported` + `RewindFilesResult` 类型；`AcpCompaction.forkAnchor?`；`REWIND_SESSION_METHOD` 常量（与 vendor 同步） |
+| `acpSessionService.ts` | facade `forkSession(sid,msgId?,options?)`（options 含 `activate?`/`afterCompaction?`；temp lease → `_forkOnAgent` 写 `_meta.forkAfterCompaction` 或 `rewindTo` → 子行继承源会话 `collapseMode` → resumeSession；`afterCompaction` 时附件只复制压缩卡片之前）+ `rewindSession(sid,msgId,{dryRun?,rewindFiles?})`（校 live+非 closed+rewindSupported 才委托）；`_handleCompactionNotification` 透传 `anchor`；`AcpForeignWorktreeError` 守卫；`forkSideTask(parentSid,{text,label})`（侧边任务：共用 `_forkOnAgent`，history 行写 `sideTaskOf`/`sideTaskQuote` + 继承源会话 `collapseMode` + mode 覆盖只读值（claude=`dontAsk` 不写计划、codex=`read-only`；**pin 生效依赖 agent 广告该值**——claude fork 曾因 mode 目录缺 `dontAsk` 而静默继承父会话模式，跨仓契约测试守着这条）+ 模型可被 `acp.sideTask.models` 按 agentId 覆盖（`../sideTaskConfig.ts`，解析/校验/`suppressConfigDefaults` 见「常见任务」），resume 带 `activate:false`；**基线回放抑制由 history 行的 `sideTaskOf` 标记驱动，共两处 arm**：`_resumeSessionInner`（fork 时与重启/重开后的普通 `resumeSession`）与 `AcpSession._beginRewindReplay`（rewind，见下条）；所以三条路径都不落基线到 timeline；边界锚点 = history 行 `sideTaskAnchorMessageId`（sendPrompt 首次发送时写入，write-once），replay 命中该 user chunk 解除抑制，**side task 自己的 turn 落盘、只抑制基线**；首轮 wire prompt 由 `sendPrompt` 经 `_dispatchPrompt` 的 `hiddenLeadBlock` 参在最前插隐藏角色 text block（`SIDE_TASK_ROLE_PROMPT`，只进 wire 不进 UI、仅首轮注入一次），让 agent 自知"侧边追问"身份；**只读 mode 只挡新计划**——基线里继承的父任务清单仍会被 fork 在每轮 prompt 开头重发，plan 条与 history 镜像靠编辑器侧台账逐条扣除，见 [cases-session-replay.md](cases-session-replay.md)） |
 | `acpSessionUpdateMeta.ts` | `readMessageId(update)` reader（从 update 读 vendor 盖的 messageId）+ `readChangedConfigIds(update)`（读 `_meta["universe-editor/changedConfigIds"]` 声明，见已修 bug #6） |
 | `acpSideTaskIndex.ts` | side task 身份的**持久化索引**（`child→parent` + quote，GLOBAL 单桶 `acp.sideTaskIndex`，`MAX_LINKS=500` 按 `at` 淘汰）：history 行会被 `MAX_ENTRIES` 淘汰而 agent 侧 fork 产物不会，索引让重建出的行仍认识自己是 side task（见已修 bug #11）。`history.add()` 记录、`_mergeOrReplace` 的 create 分支回填、`history.removeDeleted()` 在删除级联里同时清链接与记墓碑 |
 | `acpPromptReplaceInbox.ts` | edit-and-retry 回填收件箱：**替换语义**（map 存单值 last-wins，drain 返 string?）。区别于 `acpPromptContextInbox`（追加语义） |
@@ -98,13 +112,16 @@ renderer forkSession(sid, messageId?) → conn.unstable_forkSession({sessionId, 
 
 | 文件 | 职责 |
 |---|---|
-| `actions/agentRewindActions.ts` | `RewindAgentSessionAction`（dryRun 预览→三/单按钮确认→rewind→回填）+ `ForkAgentSessionAction`（fork→开 editor tab 或 setActive）。两者支持 `{sessionId, messageId}`、`{sessionId, fromTip:true}`、无锚点弹选择器三种形态；`run` 返回 `Promise<boolean>`（本地斜杠命令据此恢复输入）。Rewind 的命令面板行显式用 `ACP_SESSION_EDITOR_ACTIVE_WHEN`，`f1:false`；快捷键 `Ctrl+Alt+Shift+Z` / `Ctrl+Alt+Shift+F` 均挂 `ACP_EDITOR_ONLY_WHEN` |
-| `actions/agentRewindPickItems.ts` | 消息选择器纯 helper：过滤可用 user 锚点、Fork 排除首条用户消息并插入 `FORK_TIP_ITEM_ID` 末尾项、摘要折叠/截断 |
+| `actions/agentRewindActions.ts` | `RewindAgentSessionAction`（dryRun 预览→三/单按钮确认→rewind→回填）+ `ForkAgentSessionAction`（fork→开 editor tab 或 setActive）。两者支持 `{sessionId, messageId}`、`{sessionId, afterCompaction}`、`{sessionId, fromTip:true}`、无锚点弹选择器四种形态；`run` 返回 `Promise<boolean>`（本地斜杠命令据此恢复输入）。Rewind 的命令面板行显式用 `ACP_SESSION_EDITOR_ACTIVE_WHEN`，`f1:false`；快捷键 `Ctrl+Alt+Shift+Z` / `Ctrl+Alt+Shift+F` 均挂 `ACP_EDITOR_ONLY_WHEN` |
+| `actions/agentRewindPickItems.ts` | 选择器纯 helper：过滤可用 user 锚点、Fork 排除首条用户消息并插入 `FORK_TIP_ITEM_ID` 末尾项，并把成功的带 anchor 压缩卡片按 timeline 顺序混排进 Fork 列表（Rewind 忽略）；摘要折叠/截断，压缩项带 token 变化摘要 |
 | `workbench/agents/localSlashCommands.ts` | 本地 `/fork` `/rewind`：按能力位/readOnly 生成、与 agent 广告命令合并去重、整条消息精确匹配 |
 | `actions/index.ts` | `registerAction2` 两个 action；`agentActions.ts` barrel re-export |
 | `workbench/agents/UserMessageItem.tsx` | hover 显 Rewind（`Undo2`）/Fork（`GitBranch`）按钮，`useObservable(rewindSupported)`+`useObservable(forkSupported)` 各自门控；抽 `UserMessageActions` 子组件避免条件 hooks |
 | `workbench/agents/ForkTipFooter.tsx` | 时间线末尾「从此处分叉」footer：idle + forkSupported + 非 readOnly 才显示（running 隐藏防半截 turn），arg 带 `{sessionId, fromTip:true}`（显式 tip，避免走选择器） |
-| `workbench/agents/ChatBody.tsx` | `TimelineSlot` memo 加 `session` prop 透传给 UserMessageItem，带 `messageId` |
+| `workbench/agents/CompactionCard.tsx` | 成功且有 `forkAnchor` 且 `forkSupported`/非只读时 hover 显分叉按钮；抽 `CompactionForkAction` 子组件避免条件 hooks；派发 `{sessionId, afterCompaction}` |
+| `workbench/agents/ChatBody.tsx` | `TimelineSlot` memo 加 `session` prop 透传给 UserMessageItem / CompactionCard；聊天右键菜单 args 带 `afterCompaction`（来自 `chatContextSlot`） |
+| `workbench/agents/chatContextSlot.ts` / `services/acp/chatContextTarget.ts` | slot 描述增加 `compactionAnchor`（仅成功压缩卡片），菜单 `when: 'acpChatContextCompaction && acpChatForkSupported'`；context key 在 `acpChatWidgetService.ts` 维护 |
+| `workbench/agents/agents.module.css` | `.userMessageWrap`(relative)+`.userMessageActions`(hover 才 opacity:1)；压缩卡片分叉按钮有独立的 `.compactionAction` hover 样式 |
 | `PromptInput.tsx` | 合并本地斜杠命令到 `/` 补全；整条消息恰为 `/fork` `/rewind` 时先清空再 `executeCommand<boolean>`（false/异常恢复文本）；drain `AcpPromptReplaceInbox`：`setText(replace)`+清 contexts/images+focus |
 | `workbench/agents/SessionListBody.tsx` | 行右键菜单：history-only 行提供「分叉会话…」（`fromTip:true`），live 行提供两项（无锚点 → 选择器）；readOnly/foreign/不支持时不显示 |
 | `workbench/agents/agents.module.css` | `.userMessageWrap`(relative)+`.userMessageActions`(hover 才 opacity:1) |
@@ -116,6 +133,7 @@ renderer forkSession(sid, messageId?) → conn.unstable_forkSession({sessionId, 
 | 形态 | arg | 行为 |
 |---|---|---|
 | 显式消息锚点 | `{sessionId, messageId}` / `{resource, messageId}` | 直接执行 |
+| 显式压缩锚点 | `{sessionId, afterCompaction}` / `{resource, afterCompaction}` | Fork 直接跳过选择器执行（不提供 Rewind） |
 | 显式末尾 | `{sessionId, fromTip:true}` | Fork 从 tip（完整历史）；Rewind 忽略 `fromTip`，仍弹选择器 |
 | 无锚点 | `{sessionId}` / `{resource}` / `{}` | 解析目标会话后弹消息选择器 |
 
@@ -132,13 +150,15 @@ renderer forkSession(sid, messageId?) → conn.unstable_forkSession({sessionId, 
 | 操作 | connecting | running / ask / background | idle / dormant |
 |---|---|---|---|
 | 锚定到历史消息 fork | 拦截 | 允许 | 允许 |
+| 压缩后分叉（成功且有 anchor） | 拦截 | 允许（codex 若锚点所在 turn 仍 inProgress 会由 vendor 拒绝） | 允许 |
 | 侧边任务（fork 父会话 tip） | 拦截 | 允许 | 允许 |
 | tip fork | 拦截 | 拦截 | 允许 |
 
 - 共享谓词在 `acpSessionStatus.ts`：`isSessionConnecting` / `isSessionForkBlocked(session, 'anchor' | 'tip' | 'sideTask')`（规则表单测在 `__tests__/acpSessionStatus.test.ts`）。`connecting` 时 durable id 未定，任何 fork 都拦，且 `ForkAgentSessionAction` 在选择器之前就拦。
 - 锚定 fork 只复制锚点**之前**已落盘的历史，进行中的 turn 在切片外，所以 running/ask/background 下放行；侧边任务在子会话隐藏整段父基线（含进行中的父输出），同理只受握手拦截。tip fork 整份复制（含写了一半的 turn），必须等工作结束。
 - 守卫只放在**用户入口层**：桌面 `ForkAgentSessionAction`（picker 选完按最终 `messageId` 形态判）、`NewSideTaskAction`（sideTask）、手机网关 `MobileBridgeService.forkSession` / `createSideTask`、手机 `MessageActionsSheet` / `SessionMenuSheet` 的禁用态。**不要在 `AcpSessionService.forkSideTask` 加守卫**——内部交付 `sessionDeliveryService.ts` 会走 `{ internal: true }` 调用它；后续新入口必须复用 `isSessionForkBlocked`。
-- codex `resolveRewindForkPoint` 定位不到显式 `_meta.rewindTo` 时抛 `RequestError.invalidParams`（与 claude `resolveForkAnchor` 同语义），不再静默退化成 tip fork；无 `rewindTo` 仍返回 `{}`。
+- codex `resolveRewindForkPoint` 定位不到显式 `_meta.rewindTo` 时抛 `RequestError.invalidParams`（与 claude `resolveForkAnchor` 同语义），不再静默退化成 tip fork；无 `rewindTo` 仍返回 `{}`。`resolveCompactionForkPoint` 同样：找不到 `contextCompaction` item 或其 turn 仍 inProgress → `invalidParams`。
+- 压缩后分叉同样只在用户入口层守卫；`ForkAgentSessionAction` 按 `afterCompaction` 存在与否选择 `isSessionForkBlocked(..., 'anchor')`，移动网关校验锚点对应成功卡片存在并拒绝 `messageId` 与 `afterCompaction` 同时传入。
 
 ### 已修 bug 的根因（复用时对照自查）
 
@@ -188,6 +208,9 @@ renderer forkSession(sid, messageId?) → conn.unstable_forkSession({sessionId, 
 14. **显式 tip 必须传 `fromTip`**：任何「从末尾分叉」按钮（如 `ForkTipFooter`）都要传 `{fromTip:true}`；只给 `sessionId` 会走无锚点分支弹选择器。
 15. **history-only 行的 Fork 与 Rewind 不对称**：Fork 可直接从 tip 读持久化 transcript；Rewind 要 live 会话做 dry-run/确认/timeline 重置，必须先在编辑器打开。
 16. **rewind 锚点磁盘兜底三红线**：首条消息合法（不要复用 fork 的拒绝语义）；不要写回 `messageIdToUuid`；折叠 prompt 的 `rewindFiles` 通常 `canRewind:false`，只保证对话截断——别把文件回滚改到父轮。
+17. **压缩锚点迟到/重复通知幂等**：claude `compact_boundary` 可能晚于终态到达，同 id 的 anchor-only success 只能补 anchor——不可重置 `startedAt`/`durationMs`、不可重复记 compaction 统计。codex 锚点来自合成工具调用 id，`_absorbCompactionToolCall` 完成时一并落 `forkAnchor`。
+18. **`forkAfterCompaction` 与 `rewindTo` 互斥**：`_forkOnAgent` 只写其中一个；renderer `forkSession` 只在 `afterCompaction` 存在时传第三参（保持两参旧调用形状）。两次入口都传会被移动协议校验拒绝，vendor 侧 `forkAfterCompaction` 优先。
+19. **`/fork` 选择器压缩条目只属于 fork**：rewind 模式必须忽略压缩条目（rewind 不能以压缩卡片为锚点，vendor 的 rewind 锚点解析只认 user message）。
 
 ### 测试套路
 
@@ -230,14 +253,15 @@ claude 靠 SDK 拼凑；**codex 走 app-server v2 JSON-RPC，原生支持 `threa
 | 维度 | claude | codex |
 |---|---|---|
 | 对话截断 | 手写物理截断磁盘 JSONL | 原生 `thread/rollback {threadId, numTurns}`（从末尾删 N 轮，自落盘，**不回滚文件**） |
-| fork | SDK `forkSession({upToMessageId})` | 原生 `thread/fork`（整条复制，**无截断点**）→ fork 整条 + 对新 thread rollback 截断 |
+| fork | SDK `forkSession({upToMessageId})` | 原生 `thread/fork`（可带 `lastTurnId` + `excludeTurns:true` 截到指定 turn；无锚点整条复制）；首 turn 锚点走 `threadRevert({beforeTurnId})`（见 `SessionFork.ts`） |
+| 压缩后 fork | `resolveCompactionForkAnchor` 精确切到 compact boundary + summary 行 | `resolveCompactionForkPoint` 找含 `contextCompaction` item 的 turn → `lastTurnId`（**turn 粒度**，保留该 turn 内压缩后条目） |
 | 锚点 | `_meta.messageId`（顶层被 zod strip） | 原生 `TurnStartParams.clientUserMessageId` → 存 `ThreadItem.userMessage.clientId`（更干净，天然持久） |
 | 文件回滚 | SDK `rewindFiles()` 磁盘 checkpoint | **codex 无原生文件回滚** → renderer `SessionChangeTrackerService.restore` 逆向 unapply 磁盘 |
 
 **codex 关键改动**：
 - vendor `CodexAcpClient.sendPrompt` 读 `_meta.messageId`→`clientUserMessageId`（`readClientUserMessageId`）；`createUserMessageUpdates` replay 用 `item.clientId ?? item.id`。
 - vendor `resolveRollbackTurns(thread, messageId)`（已 export 供测）：找 `clientId||id===messageId` 的 turn 下标 i → `numTurns = turns.length - i`。
-- fork = **ACP 标准 `unstable_forkSession`**（`methods.agent.session.fork`）+ `initialize` 声明 `sessionCapabilities.fork:{}` → **renderer fork 侧零改**（facade 纯能力位驱动）。`CodexAppServerClient.threadFork/threadRollback` 封装 + `index.ts` 注册 handler。
+- fork = **ACP 标准 `unstable_forkSession`**（`methods.agent.session.fork`）+ `initialize` 声明 `sessionCapabilities.fork:{}` → **renderer fork 侧零改**（facade 纯能力位驱动）。`CodexAppServerClient.threadFork/threadRollback/threadRevert` 封装 + `index.ts` 注册 handler；fork 逻辑在 `SessionFork.ts`（`resolveRewindForkPoint` / `resolveCompactionForkPoint` / `resolveForkTurnId` / AIR fork point）。
 - rewind 复用**同名 ext-method** `universe-editor/rewind_session`（`AcpExtensions.ts` 加常量/类型/parser/注册；`CodexAcpServer.rewindSession`：dryRun 查锚点、非 dryRun rollback + `streamThreadHistory` 重放）。
 - **文件回滚在 renderer**：`acpSession.rewindTo` 按 `!_filesRolledBackByAgent.get()`（旧 `agentId==='codex'`）分派——先 `changeTracker.restore(sid, postAnchorToolCallIds)` 再 ext-method 截断；claude（agent 自己回滚文件）仍走原一体路径。`_toolCallIdsAfterMessage`（**趁 reset 清 timeline 前**从有序 timeline 取锚点及之后的 `call.id`，即 `update.toolCallId`）。
 - `SessionChangeTrackerService.restore/previewRestore(sid, toolCallIds)`：对指定 batch 逆向 `reconstructBaseline` 写回（restore 写盘+删 batch，preview 只算），返 `RewindFileImpact`。**精度=整文件快照式，只恢复本会话 agent 改过的文件**。

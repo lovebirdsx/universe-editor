@@ -174,6 +174,9 @@ export function StickyUserMessageBar({
           sessionId: session.id,
           ...(slot !== undefined ? { slotKey: slot.slotKey } : {}),
           ...(slot?.messageId !== undefined ? { messageId: slot.messageId } : {}),
+          ...(slot?.compactionAnchor !== undefined
+            ? { afterCompaction: slot.compactionAnchor }
+            : {}),
           ...(target ? { target } : {}),
         },
       ],

@@ -317,6 +317,8 @@ export const strings = {
   errorRawJson: '原始 JSON',
 
   noticeCompaction: '上下文已压缩',
+  compactionActionsTitle: '压缩操作',
+  messageActionForkAfterCompaction: '从压缩后分叉',
   noticeResurrection: '会话已恢复',
   noticeDefault: '系统通知',
 

@@ -370,6 +370,13 @@ export interface AcpCompaction {
    */
   readonly preTokens?: number
   readonly postTokens?: number
+  /**
+   * Opaque anchor identifying this successful compaction for "fork after
+   * compaction" (`_meta.forkAfterCompaction`): claude's `compact_boundary` row
+   * uuid, codex's `contextCompaction` item id. Only present on successful cards
+   * whose anchor the agent reported.
+   */
+  readonly forkAnchor?: string
 }
 
 /** Who settled a pending request. Mirrors the mobile wire's settle sources. */

@@ -8,10 +8,12 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { localize, type IQuickPickItem } from '@universe-editor/platform'
+import type { AcpCompaction, TimelineItem } from '../services/acp/session/acpSession.js'
 import type { AcpMessage } from '../services/acp/session/acpSessionService.js'
 
 export interface RewindPickItem extends IQuickPickItem {
   readonly messageId?: string
+  readonly afterCompaction?: string
   readonly fromTip?: true
 }
 
@@ -34,13 +36,16 @@ export function summarizeMessageText(text: string): string {
  * Build the picker rows for a session's timeline.
  *
  * Rewind lists every usable user turn (rewinding to the first turn is valid —
- * it truncates the whole conversation). Fork adds a leading "from the end" row
- * and omits the first user turn: `session/fork` slices before the anchor, so
- * the first turn has no predecessor and the agent must refuse it.
+ * it truncates the whole conversation). Fork adds a leading "from the end" row,
+ * omits the first user turn (`session/fork` slices before the anchor, so the
+ * first turn has no predecessor and the agent must refuse it), and — when the
+ * timeline is supplied — lists each successful compaction card as a fork-after-
+ * compaction entry in its timeline position.
  */
 export function buildRewindPickItems(
   messages: readonly AcpMessage[],
   mode: 'rewind' | 'fork',
+  timeline: readonly TimelineItem[] = [],
 ): RewindPickItem[] {
   const entries: RewindPickItem[] = []
   if (mode === 'fork') {
@@ -59,11 +64,11 @@ export function buildRewindPickItems(
     (message) => message.role === 'user' && message.autoRetry !== true,
   )?.id
   let ordinal = 0
-  for (const message of messages) {
-    if (message.role !== 'user' || message.autoRetry === true) continue
+  const pushMessage = (message: AcpMessage): void => {
+    if (message.role !== 'user' || message.autoRetry === true) return
     const messageId = message.messageId
-    if (messageId === undefined || messageId.length === 0) continue
-    if (mode === 'fork' && message.id === firstUserId) continue
+    if (messageId === undefined || messageId.length === 0) return
+    if (mode === 'fork' && message.id === firstUserId) return
     ordinal++
     entries.push({
       id: `msg:${messageId}`,
@@ -72,5 +77,58 @@ export function buildRewindPickItems(
       messageId,
     })
   }
+  if (mode === 'rewind') {
+    for (const message of messages) pushMessage(message)
+    return entries
+  }
+
+  const byId = new Map(messages.map((message) => [message.id, message]))
+  const seen = new Set<string>()
+  for (const item of timeline) {
+    if (item.kind === 'message') {
+      const message = byId.get(item.message.id)
+      if (message !== undefined) {
+        seen.add(message.id)
+        pushMessage(message)
+      }
+    } else if (
+      item.kind === 'compaction' &&
+      item.compaction.phase === 'success' &&
+      item.compaction.forkAnchor !== undefined
+    ) {
+      entries.push(compactionEntry(item.compaction, item.compaction.forkAnchor))
+    }
+  }
+  for (const message of messages) {
+    if (!seen.has(message.id)) pushMessage(message)
+  }
   return entries
+}
+
+function compactionEntry(compaction: AcpCompaction, anchor: string): RewindPickItem {
+  const tokenChange =
+    compaction.preTokens !== undefined && compaction.postTokens !== undefined
+      ? localize('agent.fork.picker.compactionTokens', '{pre} → {post} tokens', {
+          pre: formatPickerTokens(compaction.preTokens),
+          post: formatPickerTokens(compaction.postTokens),
+        })
+      : undefined
+  return {
+    id: `compaction:${anchor}`,
+    label: localize('agent.fork.picker.compaction', 'After compaction'),
+    description:
+      tokenChange !== undefined
+        ? `${tokenChange} · ${localize('agent.fork.picker.compactionDescription', 'Keeps the compacted context up to here')}`
+        : localize(
+            'agent.fork.picker.compactionDescription',
+            'Keeps the compacted context up to here',
+          ),
+    afterCompaction: anchor,
+  }
+}
+
+function formatPickerTokens(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`
+  return String(n)
 }

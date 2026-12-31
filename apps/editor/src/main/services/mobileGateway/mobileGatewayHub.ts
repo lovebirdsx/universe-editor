@@ -1419,9 +1419,15 @@ export class MobileGatewayHub {
         return this._deleteHistorySession(p.durableId, p.windowId)
       }
       case 'forkSession': {
-        const p = frame.payload as { ref: MobileSessionRef; messageId?: string }
+        const p = frame.payload as {
+          ref: MobileSessionRef
+          messageId?: string
+          afterCompaction?: string
+        }
         return this._sessionRefCommand(p.ref, LONG_COMMAND_TIMEOUT_MS, (bridge, localId) =>
-          bridge.forkSession(localId, p.messageId),
+          p.afterCompaction !== undefined
+            ? bridge.forkSession(localId, p.messageId, p.afterCompaction)
+            : bridge.forkSession(localId, p.messageId),
         )
       }
       case 'previewRewind': {

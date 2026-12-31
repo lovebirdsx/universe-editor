@@ -7,9 +7,12 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { useEffect, useState } from 'react'
-import { CheckCircle2, CircleAlert, Loader2 } from 'lucide-react'
-import { localize } from '@universe-editor/platform'
+import { CheckCircle2, CircleAlert, GitBranch, Loader2 } from 'lucide-react'
+import { localize, runWithInvocationModifiers } from '@universe-editor/platform'
 import type { AcpCompaction } from '../../services/acp/session/acpSession.js'
+import type { IAcpSession } from '../../services/acp/session/acpSessionService.js'
+import { ForkAgentSessionAction } from '../../actions/agentRewindActions.js'
+import { useExecuteCommand, useObservable } from '../useService.js'
 import { formatElapsed } from './elapsedTime.js'
 import { formatTokens } from './SessionCostIndicator.js'
 import styles from './agents.module.css'
@@ -18,10 +21,12 @@ const ICON_SIZE = 14
 
 export function CompactionCard({
   compaction,
+  session,
   dataTimelineKey,
   dataStickyKey,
 }: {
   compaction: AcpCompaction
+  session?: IAcpSession
   dataTimelineKey: string
   dataStickyKey: string
 }) {
@@ -70,7 +75,44 @@ export function CompactionCard({
           {percent !== null ? `${percent}% · ${elapsed}` : elapsed}
         </span>
       ) : null}
+      {compaction.phase === 'success' &&
+      compaction.forkAnchor !== undefined &&
+      session !== undefined ? (
+        <CompactionForkAction session={session} afterCompaction={compaction.forkAnchor} />
+      ) : null}
     </div>
+  )
+}
+
+function CompactionForkAction({
+  session,
+  afterCompaction,
+}: {
+  session: IAcpSession
+  afterCompaction: string
+}) {
+  const executeCommand = useExecuteCommand()
+  const forkSupported = useObservable(session.forkSupported)
+  if (!forkSupported || session.readOnly) return null
+  const label = localize('acp.compaction.fork', 'Fork from after compaction')
+  return (
+    <button
+      type="button"
+      className={styles['compactionAction']}
+      data-tooltip={label}
+      aria-label={label}
+      onClick={(e) =>
+        void runWithInvocationModifiers(e, () =>
+          executeCommand(ForkAgentSessionAction.ID, {
+            sessionId: session.id,
+            afterCompaction,
+          }),
+        )
+      }
+      data-testid="acp-compaction-fork"
+    >
+      <GitBranch size={13} strokeWidth={1.75} />
+    </button>
   )
 }
 

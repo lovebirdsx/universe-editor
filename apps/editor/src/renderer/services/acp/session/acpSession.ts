@@ -5005,7 +5005,7 @@ export class AcpSession extends Disposable implements IAcpSession {
     if (status === 'pending' || status === 'in_progress') {
       this.applyCompaction(update.toolCallId, 'running')
     } else if (status === 'completed') {
-      this.applyCompaction(update.toolCallId, 'success')
+      this.applyCompaction(update.toolCallId, 'success', undefined, update.toolCallId)
     } else if (status === 'failed') {
       this.applyCompaction(update.toolCallId, 'failed')
     }
@@ -5196,7 +5196,12 @@ export class AcpSession extends Disposable implements IAcpSession {
    * While replay suppression is armed (the side task's forked parent-session
    * baseline), these events are dropped — matching {@link applyUpdate}.
    */
-  applyCompaction(id: string, phase: AcpCompactionPhase, reason?: string): void {
+  applyCompaction(
+    id: string,
+    phase: AcpCompactionPhase,
+    reason?: string,
+    forkAnchor?: string,
+  ): void {
     if (this.readOnly) return
     // Proof of life for the stall watchdog: compaction lifecycle travels via
     // ext-notifications, which never touch `lastActivityAt` otherwise. The
@@ -5214,12 +5219,43 @@ export class AcpSession extends Disposable implements IAcpSession {
     )
     const targetIdx = idx !== -1 ? idx : orphanIdx
     const prev = targetIdx === -1 ? undefined : this._timeline[targetIdx]
+    // A repeated success for an already-settled card (claude's late
+    // compact_boundary may deliver the anchor after the status result): merge
+    // the late anchor in place without resetting the settled timing or
+    // recording the duration sample twice.
+    if (
+      idx !== -1 &&
+      prev?.kind === 'compaction' &&
+      prev.compaction.phase === 'success' &&
+      phase === 'success'
+    ) {
+      const lateForkAnchor = forkAnchor ?? prev.compaction.forkAnchor
+      if (lateForkAnchor === prev.compaction.forkAnchor) return
+      const compaction: AcpCompaction = {
+        ...prev.compaction,
+        ...(lateForkAnchor !== undefined ? { forkAnchor: lateForkAnchor } : {}),
+      }
+      this._timeline = this._timeline.map((it, i) =>
+        i === idx ? { kind: 'compaction', id: prev.id, compaction } : it,
+      )
+      const tx = this._batchedTx()
+      this.timeline.set(this._timeline, tx)
+      this._commitBatchedTx()
+      return
+    }
     const prevStartedAt = prev?.kind === 'compaction' ? prev.compaction.startedAt : undefined
     const prevExpected =
       prev?.kind === 'compaction' ? prev.compaction.expectedDurationMs : undefined
     const prevModelId = prev?.kind === 'compaction' ? prev.compaction.modelId : undefined
     const prevPreTokens = prev?.kind === 'compaction' ? prev.compaction.preTokens : undefined
     const prevPostTokens = prev?.kind === 'compaction' ? prev.compaction.postTokens : undefined
+    const prevForkAnchor = prev?.kind === 'compaction' ? prev.compaction.forkAnchor : undefined
+    const effectiveForkAnchor =
+      phase === 'success'
+        ? (forkAnchor ?? prevForkAnchor)
+        : phase === 'running'
+          ? forkAnchor
+          : undefined
     // The SDK compaction has no true progress; the card shows a live stopwatch
     // from `startedAt`. Stamp it when `running` begins, then settle a fixed
     // `durationMs` at the terminal phase so the elapsed time freezes. A start
@@ -5264,6 +5300,7 @@ export class AcpSession extends Disposable implements IAcpSession {
       ...(phase !== 'running' && prevPostTokens !== undefined
         ? { postTokens: prevPostTokens }
         : {}),
+      ...(effectiveForkAnchor !== undefined ? { forkAnchor: effectiveForkAnchor } : {}),
     }
     // Open the window that lets the later `compact_boundary` report merge its
     // token facts into this just-settled card; a new run or a failed settle

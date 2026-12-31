@@ -3352,6 +3352,68 @@ describe('MobileBridgeService fork / rewind / side tasks', () => {
     expect(harness.forkSession).toHaveBeenCalledWith('s1', 'msg-2', { activate: false })
   })
 
+  it('forks after a successful compaction anchor while the session is running', async () => {
+    const harness = makeHarness()
+    const first = makeSession('s1', { durableId: 'd1', forkSupported: true })
+    harness.add(first)
+    first.timeline.set(
+      [
+        {
+          kind: 'compaction',
+          id: 'compaction:c1',
+          compaction: { phase: 'success', forkAnchor: 'anchor-1' },
+        },
+      ],
+      undefined,
+    )
+    first.status.set('running', undefined)
+    harness.forkSession.mockResolvedValueOnce(fakeResultSession('forked', 'fork-durable'))
+
+    await expect(harness.service.forkSession('s1', undefined, 'anchor-1')).resolves.toEqual({
+      ok: true,
+      value: { localId: 'forked', durableId: 'fork-durable' },
+    })
+    expect(harness.forkSession).toHaveBeenCalledWith('s1', undefined, {
+      activate: false,
+      afterCompaction: 'anchor-1',
+    })
+  })
+
+  it('rejects invalid compaction anchors and mixed fork anchors', async () => {
+    const harness = makeHarness()
+    const first = makeSession('s1', { durableId: 'd1', forkSupported: true })
+    harness.add(first)
+    first.messages.set([userMessage('m1', 'msg-1', 'first')], undefined)
+    first.timeline.set(
+      [
+        {
+          kind: 'compaction',
+          id: 'compaction:running',
+          compaction: { phase: 'running', forkAnchor: 'anchor-running' },
+        },
+        {
+          kind: 'compaction',
+          id: 'compaction:ok',
+          compaction: { phase: 'success', forkAnchor: 'anchor-ok' },
+        },
+      ],
+      undefined,
+    )
+
+    await expect(harness.service.forkSession('s1', undefined, 'missing')).resolves.toMatchObject({
+      ok: false,
+      code: 'invalid_anchor',
+    })
+    await expect(
+      harness.service.forkSession('s1', undefined, 'anchor-running'),
+    ).resolves.toMatchObject({ ok: false, code: 'invalid_anchor' })
+    await expect(harness.service.forkSession('s1', 'msg-1', 'anchor-ok')).resolves.toMatchObject({
+      ok: false,
+      code: 'invalid_anchor',
+    })
+    expect(harness.forkSession).not.toHaveBeenCalled()
+  })
+
   it('rejects an invalid anchored fork while the session is running as invalid_anchor', async () => {
     const harness = makeHarness()
     const first = makeSession('s1', { durableId: 'd1', forkSupported: true })

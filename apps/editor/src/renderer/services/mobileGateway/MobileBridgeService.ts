@@ -1532,6 +1532,7 @@ export class MobileBridgeService extends Disposable implements IMobileBridgeServ
   async forkSession(
     localId: string,
     messageId?: string,
+    afterCompaction?: string,
   ): Promise<MobileBridgeResult<MobileBridgeNewSessionResult>> {
     await this._ensureHistory()
     const session = this._liveSession(localId)
@@ -1540,7 +1541,15 @@ export class MobileBridgeService extends Disposable implements IMobileBridgeServ
     if (!session.forkSupported.get()) {
       return fail('unsupported_by_agent', 'agent does not support forking')
     }
-    if (isSessionForkBlocked(session, messageId === undefined ? 'tip' : 'anchor')) {
+    if (messageId !== undefined && afterCompaction !== undefined) {
+      return fail('invalid_anchor', 'fork accepts messageId or afterCompaction, not both')
+    }
+    if (
+      isSessionForkBlocked(
+        session,
+        messageId === undefined && afterCompaction === undefined ? 'tip' : 'anchor',
+      )
+    ) {
       return fail('session_busy', 'session is running')
     }
     if (messageId !== undefined) {
@@ -1551,8 +1560,22 @@ export class MobileBridgeService extends Disposable implements IMobileBridgeServ
         return fail('invalid_anchor', 'cannot fork before the first user turn')
       }
     }
+    if (afterCompaction !== undefined) {
+      const found = session.timeline
+        .get()
+        .some(
+          (item) =>
+            item.kind === 'compaction' &&
+            item.compaction.phase === 'success' &&
+            item.compaction.forkAnchor === afterCompaction,
+        )
+      if (!found) return fail('invalid_anchor', 'compaction is not a fork anchor')
+    }
     try {
-      const forked = await this._sessions.forkSession(session.id, messageId, { activate: false })
+      const forked = await this._sessions.forkSession(session.id, messageId, {
+        activate: false,
+        ...(afterCompaction !== undefined ? { afterCompaction } : {}),
+      })
       return ok(toNewSessionResult(forked))
     } catch (err) {
       return this._commandFailure(err, 'forkSession')

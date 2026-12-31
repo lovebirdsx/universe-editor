@@ -1399,6 +1399,19 @@ input:focus-visible {
   overflow-wrap: anywhere;
 }
 
+.timeline-notice--action {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.timeline-notice--action .message__actions {
+  margin-top: 0;
+  margin-left: 0;
+  min-height: 24px;
+  padding: 0 4px;
+}
+
 .timeline-error {
   align-self: stretch;
   display: flex;

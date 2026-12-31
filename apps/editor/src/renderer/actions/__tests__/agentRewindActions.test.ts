@@ -30,6 +30,7 @@ import {
   type IAcpSession,
   type RewindFilesResult,
 } from '../../services/acp/session/acpSessionService.js'
+import type { TimelineItem } from '../../services/acp/session/acpSession.js'
 import { IAcpSessionHistoryService } from '../../services/acp/session/acpSessionHistory.js'
 import { IAcpChatWidgetService } from '../../services/acp/session/acpChatWidgetService.js'
 import { EditorGroupsService } from '../../services/editor/EditorGroupsService.js'
@@ -62,6 +63,7 @@ interface FakeSessionOpts {
   readonly messageText?: string
   readonly messageId?: string
   readonly messages?: readonly AcpMessage[]
+  readonly timeline?: readonly TimelineItem[]
   readonly selectionContexts?: readonly SelectionContext[]
   readonly status?: 'idle' | 'connecting' | 'running' | 'errored' | 'closed'
   readonly backgroundTasks?: number
@@ -96,6 +98,7 @@ function fakeSession(id: string, opts: FakeSessionOpts = {}): IAcpSession {
     pendingElicitation: observableValue('t.pe', undefined),
     pendingPermission: observableValue('t.pp', undefined),
     messages: observableValue('t.messages', messages),
+    timeline: observableValue('t.timeline', opts.timeline ?? []),
   } as unknown as IAcpSession
 }
 
@@ -634,6 +637,53 @@ describe('Rewind / Fork agent session commands', () => {
 
     expect(h.service.forkSession).toHaveBeenCalledWith('s1', 'mid-1')
     expect(h.notify).not.toHaveBeenCalled()
+    expect(result).toBe(true)
+  })
+
+  it('fork on a compaction anchor skips the picker and passes afterCompaction', async () => {
+    disposables.push(registerAction2(ForkAgentSessionAction))
+    const h = makeHarness()
+    h.service.getById.mockReturnValue(fakeSession('s1', { forkSupported: true, status: 'running' }))
+    h.service.forkSession.mockResolvedValue(fakeSession('s2'))
+
+    const result = await h.run(ForkAgentSessionAction.ID, {
+      sessionId: 's1',
+      afterCompaction: 'anchor-1',
+    })
+
+    expect(h.quickInput.pick).not.toHaveBeenCalled()
+    expect(h.service.forkSession).toHaveBeenCalledWith('s1', undefined, {
+      afterCompaction: 'anchor-1',
+    })
+    expect(result).toBe(true)
+  })
+
+  it('fork picker can select a compaction entry', async () => {
+    disposables.push(registerAction2(ForkAgentSessionAction))
+    const h = makeHarness()
+    const compaction = {
+      kind: 'compaction',
+      id: 'compact-1',
+      compaction: { phase: 'success', forkAnchor: 'anchor-1' },
+    } as unknown as TimelineItem
+    h.service.getById.mockReturnValue(
+      fakeSession('s1', {
+        forkSupported: true,
+        messages: [userTurn('m1', 'mid-1', 'first turn')],
+        timeline: [compaction],
+      }),
+    )
+    h.service.forkSession.mockResolvedValue(fakeSession('s2'))
+    h.quickInput.pick.mockResolvedValue({
+      id: 'compaction:anchor-1',
+      afterCompaction: 'anchor-1',
+    })
+
+    const result = await h.run(ForkAgentSessionAction.ID, { sessionId: 's1' })
+
+    expect(h.service.forkSession).toHaveBeenCalledWith('s1', undefined, {
+      afterCompaction: 'anchor-1',
+    })
     expect(result).toBe(true)
   })
 

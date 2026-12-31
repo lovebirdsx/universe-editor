@@ -1107,6 +1107,9 @@ function ChatScroll({
           sessionId: session.id,
           ...(slot !== undefined ? { slotKey: slot.slotKey } : {}),
           ...(slot?.messageId !== undefined ? { messageId: slot.messageId } : {}),
+          ...(slot?.compactionAnchor !== undefined
+            ? { afterCompaction: slot.compactionAnchor }
+            : {}),
           ...(target ? { target } : {}),
         },
       ],
@@ -3072,7 +3075,12 @@ const TimelineSlot = memo(function TimelineSlot({
       )
     case 'compaction':
       return (
-        <CompactionCard compaction={item.compaction} dataTimelineKey={key} dataStickyKey={key} />
+        <CompactionCard
+          compaction={item.compaction}
+          session={session}
+          dataTimelineKey={key}
+          dataStickyKey={key}
+        />
       )
     case 'resurrection':
       return (

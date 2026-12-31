@@ -186,6 +186,10 @@ export interface MobileTimelineNoticeItem {
   noticeKind: MobileNoticeKind
   phase: MobileNoticePhase
   text?: string
+  /** Opaque compaction anchor for `forkSession.afterCompaction`. */
+  forkAnchor?: string
+  /** Whether fork may target this successful compaction. */
+  canFork?: boolean
 }
 
 export type MobileTimelineItem =
@@ -764,6 +768,8 @@ export interface ForkSessionPayload {
   ref: MobileSessionRef
   /** User-turn anchor; omit to fork from the conversation tip. */
   messageId?: string
+  /** Compaction anchor; mutually exclusive with `messageId`. */
+  afterCompaction?: string
 }
 
 export interface PreviewRewindPayload {

@@ -178,6 +178,29 @@ describe('describeAcpChatSlot', () => {
     expect(slot?.collapsed).toBe(false)
   })
 
+  it('exposes a compaction fork anchor only on successful anchored cards', () => {
+    const success = {
+      kind: 'compaction',
+      id: 'c1',
+      compaction: { phase: 'success', forkAnchor: 'anchor-1' },
+    } as unknown as TimelineItem
+    expect(describeAcpChatSlot(success, 'c:c1', false)?.compactionAnchor).toBe('anchor-1')
+
+    const running = {
+      kind: 'compaction',
+      id: 'c2',
+      compaction: { phase: 'running', forkAnchor: 'anchor-2' },
+    } as unknown as TimelineItem
+    expect(describeAcpChatSlot(running, 'c:c2', false)?.compactionAnchor).toBeUndefined()
+
+    const unanchored = {
+      kind: 'compaction',
+      id: 'c3',
+      compaction: { phase: 'success' },
+    } as unknown as TimelineItem
+    expect(describeAcpChatSlot(unanchored, 'c:c3', false)?.compactionAnchor).toBeUndefined()
+  })
+
   it('marks a tool call carrying a sub-agent timeline', () => {
     const child: AcpChildItem = {
       kind: 'message',

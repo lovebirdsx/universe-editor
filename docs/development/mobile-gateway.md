@@ -162,7 +162,7 @@ main 侧不直接读 `AcpSession`。
 - 不放 `packages/primitives`：primitives 有零依赖红线与 URI 内核定位，塞协议会污染其职责。
 - 不放 `packages/platform`：PWA 不应依赖编辑器内核，也不应把 Electron/Node 语义带进浏览器。
 
-**版本与握手**：`MOBILE_PROTOCOL_VERSION = 30`（v2 增加会话镜像帧；v3 增加交互命令、`requestId`、
+**版本与握手**：`MOBILE_PROTOCOL_VERSION = 31`（v2 增加会话镜像帧；v3 增加交互命令、`requestId`、
 `allowedOnMobile`、`permission_cleared` 元数据与命令幂等；v4 增加 `notification` 边沿、Web Push
 订阅、`client_state` 可见性与通知偏好；v5 增加工具卡的 `subagent` / `requiresUserDecision` 标记，
 供手机端「仅消息」过滤对齐桌面语义；v6 增加附件（`sendPrompt.attachmentIds`、消息
@@ -218,6 +218,7 @@ v27 增加子 Agent 卡片的 `subagentTail?`：运行中子 Agent 的最近一�
 v28 增加会话重建帧 `session_restarting { ref }` / `session_replaced { ref, next }`（MCP 变更的「关闭+替换」不再被手机当成会话关闭，见 §4「会话重建」）。
 v29 增加只读命令 `getAccountUsage`，供手机会话状态行使用。PC 按 Agent 和主机汇总各窗口的读数，同一组优先选官方订阅，同来源取最新读数；不下发凭据，也不从会话上下文用量推算。返回 `complete` 标记登记窗口是否全部应答，不代表每个 Agent 都有额度。网关共用 20 秒预算：非强制读取不唤醒休眠 Agent，收到首个实际读数后最多再等 2 秒；协议的 `force: true` 使用完整预算。手机只发非强制请求，并按当前会话的 Agent 和主机筛选，收件箱不读取额度。会话处于前台时，页面进入、重连、回到前台、打开详情、回合结束或额度到期会触发按需读取，共用 30 秒自动请求间隔和在途去重。手机不做固定间隔轮询，不持久化额度结果。
 v30 增加自动重试标记：`MobileTimelineMessageItem.autoRetry?` / `MobileMessageUpsertEvent.autoRetry?`。恢复机制自动补发的 user 消息（`继续` 等）在手机端渲染为单行「自动重试」状态条，正文只在悬停提示里，与桌面一致；这类消息不算首条用户回合，也不带 fork / rewind 锚点。
+v31 增加压缩后分叉：`MobileTimelineNoticeItem` 的 `forkAnchor?` / `canFork?`（仅成功且有锚点的 compaction notice；`canFork` 在 agent 支持 fork 且会话可写时为 true；校验器拒绝在非成功或非 compaction notice 上携带这两个字段），`forkSession` payload 增加 `afterCompaction?`（与 `messageId` 互斥），手机端压缩卡片可打开操作菜单从压缩后分叉；同一 notice 原地变更（如迟到锚点）在 delta 里仍是 remove+add，手机 store 会在同帧内按原位置替换，不把它挪到末尾。
 WS 建立后第一帧必须是
 `hello { protocolVersion, token, clientVersion, capabilities }`，服务端回
 `hello_ok { ..., serverTime, capabilities, webBuildId?, vapidPublicKey?, notificationPrefs? }`；
@@ -266,7 +267,7 @@ Referer。
 | 会话管理    | `renameSession`                          | `{ ref, title }`                                                                | 会话标题                                                                                                                                                  |
 | 会话管理    | `closeSession`                           | `{ ref }`                                                                       | 结束活跃会话并关闭 PC 标签页，保留历史（等价 PC 关标签页）                                                                                                |
 | 会话管理    | `deleteSession`                          | `{ ref }`                                                                       | 复用 PC「Delete Agent Session」的 plan → 执行链路                                                                                                         |
-| 分叉 / 回退 | `forkSession`                            | `{ ref, messageId? }`                                                           | 从锚点之前或末尾创建新会话；**不激活 PC**                                                                                                                 |
+| 分叉 / 回退 | `forkSession`                            | `{ ref, messageId?, afterCompaction? }`                                         | 从用户消息之前、压缩之后或末尾创建新会话；`messageId` 与 `afterCompaction` 互斥；**不激活 PC**                                                           |
 | 分叉 / 回退 | `previewRewind`                          | `{ ref, messageId }`                                                            | 回退 dry-run：只返回文件影响，不修改会话                                                                                                                  |
 | 分叉 / 回退 | `rewindSession`                          | `{ ref, messageId, rewindFiles? }`                                              | 截断到锚点之前；`rewindFiles:false` 保留文件                                                                                                              |
 | 侧边任务    | `createSideTask`                         | `{ ref, quote? }`                                                               | 以父会话历史为上下文创建只读侧边任务                                                                                                                      |
@@ -293,7 +294,9 @@ Referer。
 
 `forkSession` / `previewRewind` / `rewindSession` 的 `messageId` 是 **SDK 消息锚点**
 （`AcpMessage.messageId`，仅 user 消息会有），不是本地的 `AcpMessage.id`；首条用户消息可回退、
-但不可用于 fork。`forkSession` 省略 `messageId` 表示从末尾分叉。
+但不可用于 fork。`forkSession` 省略两个锚点表示从末尾分叉；`afterCompaction` 是不透明的压缩锚点
+（成功 compaction notice 的 `forkAnchor`），与 `messageId` 互斥，转发为 agent 的
+`_meta.forkAfterCompaction`。
 
 未知 kind 仍回 `command_result { ok: false, error: 'not_supported' }`，不会导致解析错误。
 
@@ -390,8 +393,9 @@ hasPendingElicitation / backgroundTaskCount / imageSupported? / updatedAt`（会
   `startedAt` / `durationMs` / `settleReason` / `syntheticDenial`，用于底部当前进展行的
   秒表与失败原因；v27 子 Agent 卡片另带可选 `subagentTail`，只在子 Agent 运行中且存在思考 / 工具
   child 时出现）/ `notice`
-  （compaction / resurrection）。`canFork` 在首条用户消息、只读会话或 agent 不支持 fork 时为
-  false；`messageId` 只在 user 且非 autoRetry 时出现。
+  （compaction / resurrection；v31 成功的 compaction notice 可带 `forkAnchor` 与 `canFork`，
+  `canFork` 同样受只读会话与 agent fork 能力限制）。`canFork` 在首条用户消息、
+  只读会话或 agent 不支持 fork 时为 false；`messageId` 只在 user 且非 autoRetry 时出现。
 - `session_delta.events`：`message_upsert`（`textAppend` 后缀或 `textReplace` 全量）、
   `tool_call_upsert`、`timeline_item_added/removed`、`plan_snapshot`、
   `config_options_snapshot`、`available_commands_snapshot`、`usage_changed`、`summary_changed`、
@@ -557,7 +561,7 @@ renderer ping 无应答。
 
 | 命令             | 关键行为                                                                                                                                  |
 | ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `forkSession`    | `sessions.forkSession(id, messageId, { activate:false })`；运行中回 `session_busy`；首条用户消息回 `invalid_anchor`；手机分叉不抢 PC 焦点 |
+| `forkSession`    | `sessions.forkSession(id, messageId, { activate:false, afterCompaction? })`；运行中回 `session_busy`（锚点分叉仍允许）；首条用户消息 / 未知或不成功的压缩锚点回 `invalid_anchor`；手机分叉不抢 PC 焦点 |
 | `previewRewind`  | `rewindSession(..., { dryRun:true })`；只回 `canRewind / error / filesChanged 数量 / insertions / deletions`，**不把文件路径发给手机**    |
 | `rewindSession`  | 默认回滚文件，`rewindFiles:false` 保留文件；成功后把锚点原文放进响应 `text`，只用于手机输入框回填，**不写 PC 的 `AcpPromptReplaceInbox`** |
 | `createSideTask` | `forkSideTask` 以父会话完整历史为上下文、抑制 replay 基线、强制只读；quote trim 后截到 8000 字符，标题取折叠空白后的前 60 字符            |

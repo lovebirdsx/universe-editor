@@ -61,7 +61,10 @@ export interface TimelineProps {
   /** Side tasks can be created from any message with text. */
   readonly sideTaskAvailable?: boolean | undefined
   readonly onOpenMessageActions?:
-    | ((item: MobileTimelineMessageItem, element: HTMLDivElement) => void)
+    | ((
+        item: MobileTimelineMessageItem | MobileTimelineNoticeItem,
+        element: HTMLDivElement,
+      ) => void)
     | undefined
 }
 
@@ -403,7 +406,10 @@ function TimelineItem({
   readonly rewindAvailable: boolean
   readonly sideTaskAvailable: boolean
   readonly onOpenMessageActions:
-    | ((item: MobileTimelineMessageItem, element: HTMLDivElement) => void)
+    | ((
+        item: MobileTimelineMessageItem | MobileTimelineNoticeItem,
+        element: HTMLDivElement,
+      ) => void)
     | undefined
 }) {
   switch (item.kind) {
@@ -419,7 +425,7 @@ function TimelineItem({
         />
       )
     case 'notice':
-      return <NoticeItem item={item} />
+      return <NoticeItem item={item} onOpenMessageActions={onOpenMessageActions} />
     case 'toolCall':
       return (
         <ToolCallItem
@@ -484,7 +490,10 @@ function MessageItem({
   readonly rewindAvailable: boolean
   readonly sideTaskAvailable: boolean
   readonly onOpenMessageActions:
-    | ((item: MobileTimelineMessageItem, element: HTMLDivElement) => void)
+    | ((
+        item: MobileTimelineMessageItem | MobileTimelineNoticeItem,
+        element: HTMLDivElement,
+      ) => void)
     | undefined
 }) {
   const rootRef = useRef<HTMLDivElement | null>(null)
@@ -609,9 +618,40 @@ function ThoughtItem({
   )
 }
 
-function NoticeItem({ item }: { readonly item: MobileTimelineNoticeItem }) {
+function NoticeItem({
+  item,
+  onOpenMessageActions,
+}: {
+  readonly item: MobileTimelineNoticeItem
+  readonly onOpenMessageActions:
+    | ((
+        item: MobileTimelineMessageItem | MobileTimelineNoticeItem,
+        element: HTMLDivElement,
+      ) => void)
+    | undefined
+}) {
+  const rootRef = useRef<HTMLDivElement | null>(null)
   const text = item.text ?? noticeText(item.noticeKind)
-  return <div className="timeline-notice">{text}</div>
+  const showActions =
+    onOpenMessageActions !== undefined && item.canFork === true && item.forkAnchor !== undefined
+  return (
+    <div
+      className={showActions ? 'timeline-notice timeline-notice--action' : 'timeline-notice'}
+      data-testid="timeline-notice"
+      ref={rootRef}
+    >
+      <span>{text}</span>
+      {showActions && (
+        <MessageActionsButton
+          testId="compaction-notice-actions"
+          label={strings.compactionActionsTitle}
+          onClick={() => {
+            if (rootRef.current !== null) onOpenMessageActions?.(item, rootRef.current)
+          }}
+        />
+      )}
+    </div>
+  )
 }
 
 function noticeText(kind: MobileTimelineNoticeItem['noticeKind']): string {

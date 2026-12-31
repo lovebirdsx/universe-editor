@@ -153,6 +153,37 @@ describe('SessionStore message events', () => {
     expect(store.getState().timeline.map((item) => item.id)).toEqual(['m1', 't1'])
   })
 
+  it('keeps a changed notice at its original position across remove and re-add', () => {
+    const store = loadedStore()
+    const notice = {
+      kind: 'notice' as const,
+      id: 'n1',
+      noticeKind: 'compaction' as const,
+      phase: 'success' as const,
+    }
+    store.applyDelta(
+      sessionDeltaFrame(2, [
+        { type: 'timeline_item_added', item: notice },
+        { type: 'timeline_item_added', item: agentMessage('a1', 'answer') },
+      ]),
+    )
+    store.applyDelta(
+      sessionDeltaFrame(3, [
+        { type: 'timeline_item_removed', id: 'n1' },
+        {
+          type: 'timeline_item_added',
+          item: { ...notice, forkAnchor: 'anchor-1', canFork: true },
+        },
+      ]),
+    )
+    expect(store.getState().timeline.map((item) => item.id)).toEqual(['m1', 'n1', 'a1'])
+    expect(store.getState().timeline[1]).toMatchObject({
+      kind: 'notice',
+      forkAnchor: 'anchor-1',
+      canFork: true,
+    })
+  })
+
   it('replaces a tool call in place on tool_call_upsert', () => {
     const store = loadedStore()
     store.applyDelta(

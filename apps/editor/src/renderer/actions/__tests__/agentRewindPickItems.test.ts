@@ -6,12 +6,34 @@
 
 import { describe, expect, it } from 'vitest'
 import type { AcpMessage } from '../../services/acp/session/acpSessionService.js'
+import type { TimelineItem } from '../../services/acp/session/acpSession.js'
 import {
   buildRewindPickItems,
   FORK_TIP_ITEM_ID,
   summarizeMessageText,
   type RewindPickItem,
 } from '../agentRewindPickItems.js'
+
+function compactionItem(
+  id: string,
+  overrides: Partial<{
+    phase: 'running' | 'success' | 'failed'
+    forkAnchor: string | undefined
+    preTokens: number
+    postTokens: number
+  }> = {},
+): TimelineItem {
+  return {
+    kind: 'compaction',
+    id,
+    compaction: {
+      phase: overrides.phase ?? 'success',
+      ...(overrides.forkAnchor !== undefined ? { forkAnchor: overrides.forkAnchor } : {}),
+      ...(overrides.preTokens !== undefined ? { preTokens: overrides.preTokens } : {}),
+      ...(overrides.postTokens !== undefined ? { postTokens: overrides.postTokens } : {}),
+    },
+  } as unknown as TimelineItem
+}
 
 function message(overrides: Partial<AcpMessage> & { id: string }): AcpMessage {
   return {
@@ -83,6 +105,46 @@ describe('buildRewindPickItems', () => {
 
   it('returns an empty list when there is nothing to rewind to', () => {
     expect(items([message({ id: 'm1' })], 'rewind')).toEqual([])
+  })
+
+  it('interleaves successful compaction entries in fork timeline order', () => {
+    const messages = [
+      message({ id: 'm1', messageId: 'u1' }),
+      message({ id: 'm2', messageId: 'u2', text: 'second turn' }),
+      message({ id: 'm3', messageId: 'u3', text: 'third turn' }),
+      message({ id: 'm4', messageId: 'u4', text: 'fourth turn' }),
+    ]
+    const timeline = [
+      { kind: 'message', id: 'm1', message: messages[0] },
+      { kind: 'message', id: 'm2', message: messages[1] },
+      compactionItem('c1', { forkAnchor: 'anchor-1', preTokens: 120_000, postTokens: 12_000 }),
+      { kind: 'message', id: 'm3', message: messages[2] },
+      compactionItem('c2', { phase: 'failed', forkAnchor: 'anchor-failed' }),
+      compactionItem('c3', { phase: 'success' }),
+      { kind: 'message', id: 'm4', message: messages[3] },
+    ] as unknown as readonly TimelineItem[]
+
+    const picked = items(messages, 'fork', timeline)
+
+    expect(picked.map((item) => item.id)).toEqual([
+      FORK_TIP_ITEM_ID,
+      'msg:u2',
+      'compaction:anchor-1',
+      'msg:u3',
+      'msg:u4',
+    ])
+    const compaction = picked.find((item) => item.id === 'compaction:anchor-1')
+    expect(compaction?.afterCompaction).toBe('anchor-1')
+    expect(compaction?.description).toContain('120.0k → 12.0k tokens')
+  })
+
+  it('ignores compaction entries in rewind mode', () => {
+    const messages = [message({ id: 'm1', messageId: 'u1' })]
+    const timeline = [
+      { kind: 'message', id: 'm1', message: messages[0] },
+      compactionItem('c1', { forkAnchor: 'anchor-1' }),
+    ] as unknown as readonly TimelineItem[]
+    expect(items(messages, 'rewind', timeline).map((item) => item.id)).toEqual(['msg:u1'])
   })
 })
 

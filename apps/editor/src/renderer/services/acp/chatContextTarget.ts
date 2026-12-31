@@ -92,6 +92,8 @@ export interface AcpChatSlot {
   readonly slotKey: string
   /** Rewind / fork anchor of a user message turn — absent for every other card. */
   readonly messageId: string | undefined
+  /** Fork-after-compaction anchor of a successful compaction card — absent otherwise. */
+  readonly compactionAnchor: string | undefined
   /** Foldable card (message / tool call); status bars are not. */
   readonly card: boolean
   /** The item is a message card (user / assistant / thought), not a tool call —
@@ -121,6 +123,7 @@ export interface AcpChatContextArg {
   readonly sessionId: string | undefined
   readonly slotKey: string | undefined
   readonly messageId: string | undefined
+  readonly afterCompaction: string | undefined
 }
 
 function nonEmptyString(value: unknown): string | undefined {
@@ -137,12 +140,18 @@ function nonEmptyString(value: unknown): string | undefined {
  */
 export function readChatContextArg(arg: unknown): AcpChatContextArg {
   if (typeof arg !== 'object' || arg === null) {
-    return { sessionId: undefined, slotKey: undefined, messageId: undefined }
+    return {
+      sessionId: undefined,
+      slotKey: undefined,
+      messageId: undefined,
+      afterCompaction: undefined,
+    }
   }
   const record = arg as Record<string, unknown>
   return {
     sessionId: nonEmptyString(record['sessionId']),
     slotKey: nonEmptyString(record['slotKey']),
     messageId: nonEmptyString(record['messageId']),
+    afterCompaction: nonEmptyString(record['afterCompaction']),
   }
 }

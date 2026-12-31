@@ -3,6 +3,9 @@ import { BottomSheet } from '../components/BottomSheet.js'
 import { commandErrorText, strings } from '../strings.js'
 
 export interface MessageActionsSheetProps {
+  readonly title?: string
+  readonly testId?: string
+  readonly forkLabel?: string
   readonly canCopyText: boolean
   readonly canCopyImage: boolean
   readonly canRewind: boolean
@@ -25,6 +28,9 @@ export interface MessageActionsSheetProps {
 type MessageActionKind = 'copy-text' | 'copy-image' | 'fork' | 'side-task'
 
 export function MessageActionsSheet({
+  title = strings.messageActionsTitle,
+  testId = 'message-actions-sheet',
+  forkLabel = strings.messageActionFork,
   canCopyText,
   canCopyImage,
   canRewind,
@@ -57,8 +63,8 @@ export function MessageActionsSheet({
 
   return (
     <BottomSheet
-      title={strings.messageActionsTitle}
-      testId="message-actions-sheet"
+      title={title}
+      testId={testId}
       tone="neutral"
       overlay
       onDismiss={onClose}
@@ -107,7 +113,7 @@ export function MessageActionsSheet({
             title={forkBlocked ? strings.forkBusy : undefined}
             onClick={() => void run('fork', onFork)}
           >
-            {busy === 'fork' ? strings.pendingSubmitting : strings.messageActionFork}
+            {busy === 'fork' ? strings.pendingSubmitting : forkLabel}
           </button>
         )}
         {canCreateSideTask && (

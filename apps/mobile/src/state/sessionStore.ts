@@ -169,7 +169,26 @@ export class SessionStore extends Store<SessionState> {
     if (frame.seq > expected) return { status: 'resubscribe', reason: 'seq_gap' }
 
     let next: SessionState = state
+    let removed: { readonly id: string; readonly index: number } | undefined
     for (const event of frame.events) {
+      if (event.type === 'timeline_item_removed') {
+        const index = next.timeline.findIndex((item) => item.id === event.id)
+        removed = index === -1 ? undefined : { id: event.id, index }
+        next = applyEvent(next, event, logger)
+        continue
+      }
+      if (
+        event.type === 'timeline_item_added' &&
+        removed !== undefined &&
+        event.item.id === removed.id
+      ) {
+        const timeline = [...next.timeline]
+        timeline.splice(Math.min(removed.index, timeline.length), 0, event.item)
+        next = { ...next, timeline }
+        removed = undefined
+        continue
+      }
+      removed = undefined
       next = applyEvent(next, event, logger)
     }
     const summary = next.summary

@@ -75,6 +75,10 @@ export function describeAcpChatSlot(
   const call = item.kind === 'toolCall' ? item.call : undefined
   const messageId =
     message !== undefined && message.role === 'user' && !autoRetry ? message.messageId : undefined
+  const compactionAnchor =
+    item.kind === 'compaction' && item.compaction.phase === 'success'
+      ? item.compaction.forkAnchor
+      : undefined
   // Only a whole-file write (Write / add file) has a read affordance of its own.
   // Same rule as the card header's inline button, reached from the path instead
   // of the resolved URI: only the basename decides, so the two agree even when a
@@ -83,6 +87,7 @@ export function describeAcpChatSlot(
   return {
     slotKey,
     messageId,
+    compactionAnchor,
     card,
     message: item.kind === 'message' && !autoRetry,
     collapsed: card ? collapsed : false,

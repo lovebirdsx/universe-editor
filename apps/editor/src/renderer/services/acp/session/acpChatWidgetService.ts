@@ -284,6 +284,7 @@ export class AcpChatWidgetService extends Disposable implements IAcpChatWidgetSe
   private readonly _slotMessageKey: IContextKey<boolean>
   private readonly _slotCollapsedKey: IContextKey<boolean>
   private readonly _slotUserMessageKey: IContextKey<boolean>
+  private readonly _slotCompactionKey: IContextKey<boolean>
   private readonly _slotSubAgentKey: IContextKey<boolean>
   private readonly _slotNestedKey: IContextKey<boolean>
   private readonly _slotCreatedPreviewKey: IContextKey<boolean>
@@ -327,6 +328,10 @@ export class AcpChatWidgetService extends Disposable implements IAcpChatWidgetSe
     )
     this._slotUserMessageKey = contextKeyService.createKey<boolean>(
       'acpChatContextUserMessage',
+      false,
+    )
+    this._slotCompactionKey = contextKeyService.createKey<boolean>(
+      'acpChatContextCompaction',
       false,
     )
     this._slotSubAgentKey = contextKeyService.createKey<boolean>('acpChatContextSubAgent', false)
@@ -520,6 +525,7 @@ export class AcpChatWidgetService extends Disposable implements IAcpChatWidgetSe
     this._slotMessageKey.set(slot?.message === true)
     this._slotCollapsedKey.set(slot?.card === true && slot.collapsed)
     this._slotUserMessageKey.set(slot?.userMessage === true)
+    this._slotCompactionKey.set(slot?.compactionAnchor !== undefined)
     this._slotSubAgentKey.set(slot?.subAgent === true)
     this._slotNestedKey.set(slot?.nested === true)
     this._slotCreatedPreviewKey.set(slot?.createdFile === 'preview')

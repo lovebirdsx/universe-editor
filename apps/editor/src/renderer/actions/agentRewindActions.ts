@@ -4,6 +4,7 @@
  *
  *  Entry points:
  *   - per-message hover button and chat context menu ({sessionId, messageId}),
+ *   - compaction-card hover button / chat context menu ({sessionId, afterCompaction}),
  *   - timeline-end Fork ({sessionId, fromTip:true}),
  *   - editor tab context menu ({groupId, editorId, resource}),
  *   - command palette / keybinding / local slash command (no anchor → message picker).
@@ -68,6 +69,8 @@ import { buildRewindPickItems, FORK_TIP_ITEM_ID } from './agentRewindPickItems.j
 interface RewindForkArg {
   readonly sessionId?: unknown
   readonly messageId?: unknown
+  /** Fork-after-compaction anchor of a successful compaction card. */
+  readonly afterCompaction?: unknown
   /** Editor-tab context menu argument; `resource.path` names the session. */
   readonly resource?: unknown
   /** Explicit "fork from the tip" — the timeline-end footer. */
@@ -77,6 +80,13 @@ interface RewindForkArg {
 function readMessageId(arg: RewindForkArg | undefined): string | undefined {
   const messageId = arg?.messageId
   return typeof messageId === 'string' && messageId.length > 0 ? messageId : undefined
+}
+
+function readAfterCompaction(arg: RewindForkArg | undefined): string | undefined {
+  const afterCompaction = arg?.afterCompaction
+  return typeof afterCompaction === 'string' && afterCompaction.length > 0
+    ? afterCompaction
+    : undefined
 }
 
 function isFromTip(arg: RewindForkArg | undefined): boolean {
@@ -205,6 +215,13 @@ export class ForkAgentSessionAction extends Action2 {
           title: localize2('action.agent.forkSession.here', 'Fork from Here'),
         },
         {
+          id: MenuId.AcpChatContext,
+          group: ACP_CHAT_CARD_GROUP,
+          order: 9,
+          when: 'acpChatContextCompaction && acpChatForkSupported',
+          title: localize2('action.agent.forkSession.afterCompaction', 'Fork after Compaction'),
+        },
+        {
           id: MenuId.EditorTabContext,
           when: `activeEditorType == '${AcpSessionEditorInput.TYPE_ID}'`,
           group: '1_session',
@@ -267,9 +284,10 @@ export class ForkAgentSessionAction extends Action2 {
     }
 
     let messageId = readMessageId(arg)
+    let afterCompaction = readAfterCompaction(arg)
     let fromTip = isFromTip(arg)
     let pickTarget: OpenTarget | undefined
-    if (messageId === undefined && !fromTip) {
+    if (messageId === undefined && afterCompaction === undefined && !fromTip) {
       if (live === undefined) {
         // History-only rows (session list) have no local message list to pick
         // from; forkSession can still fork the durable history from its tip.
@@ -277,7 +295,7 @@ export class ForkAgentSessionAction extends Action2 {
       } else {
         // Mutable out-param: the picker writes the modifier state at acceptance.
         const keyMods: IKeyMods = { ctrl: false, alt: false }
-        const items = buildRewindPickItems(live.messages.get(), 'fork')
+        const items = buildRewindPickItems(live.messages.get(), 'fork', live.timeline.get())
         const picked = await quickInput.pick(items, {
           placeholder: localize('agent.fork.picker.placeholder', 'Select where to fork from'),
           activeItemId: FORK_TIP_ITEM_ID,
@@ -286,6 +304,8 @@ export class ForkAgentSessionAction extends Action2 {
         if (picked === undefined) return false
         if (picked.fromTip === true) {
           fromTip = true
+        } else if (picked.afterCompaction !== undefined) {
+          afterCompaction = picked.afterCompaction
         } else {
           messageId = picked.messageId
           if (messageId === undefined) return false
@@ -300,7 +320,10 @@ export class ForkAgentSessionAction extends Action2 {
     // session. An anchored fork only copies the settled history before its turn.
     if (
       live !== undefined &&
-      isSessionForkBlocked(live, messageId === undefined ? 'tip' : 'anchor')
+      isSessionForkBlocked(
+        live,
+        messageId === undefined && afterCompaction === undefined ? 'tip' : 'anchor',
+      )
     ) {
       notifyForkBlocked(notification)
       return false
@@ -308,7 +331,10 @@ export class ForkAgentSessionAction extends Action2 {
 
     let forked: IAcpSession
     try {
-      forked = await sessions.forkSession(sessionId, messageId)
+      forked =
+        afterCompaction !== undefined
+          ? await sessions.forkSession(sessionId, messageId, { afterCompaction })
+          : await sessions.forkSession(sessionId, messageId)
     } catch (err) {
       const message =
         err instanceof AcpForeignWorktreeError

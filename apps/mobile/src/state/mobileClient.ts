@@ -662,10 +662,14 @@ export class MobileClient {
       })
   }
 
-  forkSession(messageId?: string): Promise<MobileSessionRefResult> {
+  forkSession(messageId?: string, afterCompaction?: string): Promise<MobileSessionRefResult> {
     return this._sessionCommandValue(
       'forkSession',
-      (ref) => ({ ref, ...(messageId !== undefined ? { messageId } : {}) }),
+      (ref) => ({
+        ref,
+        ...(messageId !== undefined ? { messageId } : {}),
+        ...(afterCompaction !== undefined ? { afterCompaction } : {}),
+      }),
       isMobileSessionRefResult,
     )
   }
