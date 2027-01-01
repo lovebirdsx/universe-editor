@@ -269,6 +269,77 @@
   height: auto;
 }
 
+/* Mermaid measures HTML labels outside `.markdown` and freezes the size on each
+   foreignObject; markdown's typography must not re-wrap them there. Keep `a`
+   out of the revert list so `.mermaidRef` / `.mdLink` keep owning link colours. */
+.mermaidContent svg,
+.mermaidOverlayContent svg {
+  overflow-wrap: normal;
+  word-break: normal;
+}
+
+.mermaidContent svg foreignObject p,
+.mermaidOverlayContent svg foreignObject p {
+  margin: 0;
+  white-space: inherit;
+  word-break: normal;
+  overflow-wrap: normal;
+  line-height: inherit;
+}
+
+.mermaidContent
+  svg
+  foreignObject
+  :is(
+    h1,
+    h2,
+    h3,
+    h4,
+    h5,
+    h6,
+    blockquote,
+    ul,
+    ol,
+    li,
+    table,
+    tr,
+    th,
+    td,
+    hr,
+    strong,
+    em,
+    code,
+    pre,
+    del
+  ),
+.mermaidOverlayContent
+  svg
+  foreignObject
+  :is(
+    h1,
+    h2,
+    h3,
+    h4,
+    h5,
+    h6,
+    blockquote,
+    ul,
+    ol,
+    li,
+    table,
+    tr,
+    th,
+    td,
+    hr,
+    strong,
+    em,
+    code,
+    pre,
+    del
+  ) {
+  all: revert;
+}
+
 /* Paths and backtick-labelled symbols inside the SVG are wrapped in anchors by
    mermaidLinks.ts. Reuse the normal markdown link treatment (colour, no
    underline until hover). Mermaid embeds its own <style> in the SVG after our

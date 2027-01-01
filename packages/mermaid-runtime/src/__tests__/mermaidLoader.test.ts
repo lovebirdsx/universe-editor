@@ -128,4 +128,17 @@ describe('createMermaidLoader', () => {
 
     expect(render).toHaveBeenCalledWith(expect.any(String), code)
   })
+
+  it('injects label isolation styles into rendered svg', async () => {
+    const render = vi.fn(async () => ({
+      svg: '<svg id="mermaid-render-0" width="100%"><style>#mermaid-render-0{font-size:16px;}</style></svg>',
+    }))
+    const fake = { initialize: vi.fn(), render } as unknown as Mermaid
+    const loader = createMermaidLoader(async () => ({ default: fake }))
+
+    const svg = await loader.render('flowchart TD\n  A[hi]', 'default')
+
+    expect(svg).toContain('#mermaid-render-0 foreignObject p{')
+    expect(svg).toContain('#mermaid-render-0{overflow-wrap:normal;word-break:normal;}')
+  })
 })

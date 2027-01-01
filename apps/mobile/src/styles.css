@@ -3742,12 +3742,50 @@ input:focus-visible {
 .md-mermaid__canvas {
   display: block;
   width: 100%;
+  /* `.md` inherits overflow-wrap:anywhere, which re-wraps Mermaid's measured labels. */
+  overflow-wrap: normal;
+  word-break: normal;
 }
 
 .md-mermaid__canvas svg {
   display: block;
   max-width: 100%;
   height: auto;
+}
+
+.md-mermaid__canvas p {
+  margin: 0;
+  white-space: inherit;
+  word-break: normal;
+  overflow-wrap: normal;
+  line-height: inherit;
+}
+
+.md
+  .md-mermaid__canvas
+  :is(
+    h1,
+    h2,
+    h3,
+    h4,
+    h5,
+    h6,
+    blockquote,
+    ul,
+    ol,
+    li,
+    table,
+    tr,
+    th,
+    td,
+    hr,
+    strong,
+    em,
+    code,
+    pre,
+    del
+  ) {
+  all: revert;
 }
 
 .md-mermaid__badge {

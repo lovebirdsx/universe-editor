@@ -7,6 +7,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import type { Mermaid } from 'mermaid'
+import { injectMermaidLabelIsolation } from './mermaidLabelIsolation.js'
 import { prepareMermaidSource } from './mermaidSource.js'
 
 export type MermaidTheme = 'dark' | 'default'
@@ -81,7 +82,7 @@ export function createMermaidLoader(importMermaid: MermaidImporter): MermaidLoad
         mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme })
         const id = `mermaid-render-${renderSeq++}`
         const { svg } = await mermaid.render(id, prepareMermaidSource(code))
-        return svg
+        return injectMermaidLabelIsolation(svg)
       })
     },
   }

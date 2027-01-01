@@ -92,6 +92,16 @@
 - **符号能力随 `symbolLinks` 走 `SymbolLinkContext`**（预览 / 文档中心 / ACP 聊天开启，Release Notes 保持纯文本）；文件路径仍按 `FileLinkContext` 在各面可用。
 - **测试**：`packages/mermaid-runtime/src/__tests__/mermaidSource.test.ts`（预处理）、`mermaidLoader.test.ts`（共享入口接线）、`__tests__/mermaidLabels.test.ts`（提取）、`mermaidLinks.dom.test.tsx`（HTML/SVG 包装与安全区）、`useMermaidDocLinks.test.tsx`（点击 / 修饰键 / 重渲染保活）、`MermaidBlock.test.tsx`（动作接线 + 展开窗口 `f`）；`linkHints/__tests__/useMarkdownLinkHints.test.tsx`（自己的 dialog 内仍处理提示键、外来 dialog 让行）；e2e `specs/preview/mermaidRefLinks.spec.ts`（路径 + 内联 `f` / `Shift+F` + 计算样式对齐 + 展开窗口 `f`）、`markdownPreviewLinkNewWindow.spec.ts`（展开窗口 `Alt+F` 保留全屏 + 辅助窗口）与 `mermaidSymbolLinks.spec.ts`（真实 tsserver + 复合标签 + 展开浮层）。
 
+## Mermaid label 布局与宿主 markdown 样式隔离
+
+Mermaid flowchart 默认 `htmlLabels: true`，label 是 `<foreignObject>` 里的 HTML（`markdownToHTML` 包成 `<p>`）。Mermaid 在 `document.body`（不在 `.markdown` 作用域内）的临时容器测量 label，把宽高写死到 `<foreignObject>`（默认 `overflow: hidden`），内层 div 带 `width/max-width: 200px`。SVG 插回宿主后，宿主排版样式会重新折行 label 导致溢出被裁：
+
+- `.markdown p { margin: 0; white-space: pre-wrap; word-break: break-word }` 命中 label 的 `<p>`：仅 `word-break: break-word` 就足以让长路径在 200px 处断词换行（行数增加、高度超出 foreignObject），`white-space: pre-wrap` 单独不触发；mobile `.md { overflow-wrap: anywhere }` 是继承属性，同样会渗进来。展开 overlay 用 `createPortal(..., document.body)`，不在 `.markdown` 内，因此不受影响。
+- 修复分两层：`packages/mermaid-runtime/src/mermaidLabelIsolation.ts`（`MermaidLoader.render` 返回前在根 `</svg>` 前注入 `#<svg-id>` 作用域样式——放在 mermaid 自有 `<style>` 之后，同 ID 特异性下后置生效；根 id 只认根标签自身的 `id` 属性并做 CSS 标识符转义）兜底，editor `markdown.module.css`（`.mermaidContent` / `.mermaidOverlayContent svg foreignObject`）与 mobile `styles.css`（`.md .md-mermaid__canvas`，双类压过 `.md table` 等）显式隔离。
+  - 规则：`#<id>` / `foreignObject` 重置 `overflow-wrap`/`word-break`；`p` 单独写 `white-space: inherit` + `word-break`/`overflow-wrap: normal`（**不能**对 p 用 `all: revert`，会跳过 mermaid 自有的 `#<id> p{margin:0}`）；`h1~h6 / blockquote / ul,ol,li / table,tr,th,td / hr / strong,em / code,pre / del` 用 `all: revert` 回到 UA/继承态（否则原始 HTML label 仍吃到 `.markdown h1` 字号、`li`/`blockquote`/`table` 边距、`strong`/`em` 的宿主 color）。
+  - **`a` 不进 revert 列表**：链接配色与下划线仍由 `.mermaidRef` / `.mdLink` 管，`#<id> foreignObject a` 的 ID 特异性会压过它们；`strong`/`em` 用 `all: revert` 后 color 回继承值（链接内则继承锚点色）。
+  - 回归：`specs/preview/mermaidLabelLayout.spec.ts`（`@regression`，覆盖节点 label 与 subgraph cluster label）。
+
 ## Mermaid 子图折叠（subgraph collapse）
 
 Mermaid 11.17.2 原生支持 flowchart 子图折叠：在 `subgraph id [Title] ... end` 声明之后写 `id@{ view: collapsed }`（缺省 / `view: expanded` 为展开）。折叠态 SVG 是带 `.collapsed-group` 的节点 `<renderId>-<id>`，展开态是带 `.cluster-label` 的 cluster；DOM 标记、点击、源码回写和临时切换分别落在三处：
