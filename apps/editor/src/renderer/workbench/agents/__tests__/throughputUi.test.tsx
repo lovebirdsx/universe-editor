@@ -271,13 +271,45 @@ describe('SubagentThroughputBadge', () => {
 })
 
 describe('GenerationSpeedIndicator', () => {
-  it('hides when no generation is active and shows live speed otherwise', () => {
+  it('hides before any speed is measured', () => {
     const speed = observableValue<number | undefined>('t.speed', undefined)
     const session = fakeSession({ generationSpeed: speed })
     const { container } = render(<GenerationSpeedIndicator session={session} />)
     expect(container.textContent).toBe('')
+  })
+
+  it('keeps showing the last measured speed after live sampling stops and replaces it later', () => {
+    const speed = observableValue<number | undefined>('t.speed', undefined)
+    const session = fakeSession({ generationSpeed: speed })
+    render(<GenerationSpeedIndicator session={session} />)
     act(() => speed.set(58, undefined))
+    const indicator = screen.getByTestId('acp-generation-speed')
+    expect(indicator.textContent).toContain('58')
+    expect(indicator.getAttribute('data-tooltip')).toContain('Current generation speed')
+    act(() => speed.set(undefined, undefined))
     expect(screen.getByTestId('acp-generation-speed').textContent).toContain('58')
+    expect(screen.getByTestId('acp-generation-speed').getAttribute('data-tooltip')).toContain(
+      'Last measured generation speed',
+    )
+    act(() => speed.set(42, undefined))
+    expect(screen.getByTestId('acp-generation-speed').textContent).toContain('42')
+    expect(screen.getByTestId('acp-generation-speed').getAttribute('data-tooltip')).toContain(
+      'Current generation speed',
+    )
+  })
+
+  it('does not carry a held speed into another mounted session', () => {
+    const first = observableValue<number | undefined>('t.speed.first', 58)
+    const firstRender = render(
+      <GenerationSpeedIndicator session={fakeSession({ generationSpeed: first })} />,
+    )
+    expect(firstRender.container.textContent).toContain('58')
+    firstRender.unmount()
+    const second = observableValue<number | undefined>('t.speed.second', undefined)
+    const { container } = render(
+      <GenerationSpeedIndicator session={fakeSession({ generationSpeed: second })} />,
+    )
+    expect(container.textContent).toBe('')
   })
 })
 

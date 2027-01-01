@@ -3562,6 +3562,7 @@ export const ZH_CN_MESSAGES: MessageMap = {
     '上游响应异常导致工具调用被中断，并被误报为用户拒绝；子 Agent 已停止，需要重新发起请求才能继续。',
   'acp.throughput.col.speed': '速度',
   'acp.throughput.indicatorTooltip': '当前生成速度（按流式文本估算）',
+  'acp.throughput.indicatorLastTooltip': '上次测得的生成速度（按流式文本估算）',
   'acp.throughput.speed': '{speed} tok/s',
   'acp.throughput.tooltip': '首字 {ttft} · 生成 {gen} · 约 {tokens} token（估算）',
   'acp.throughput.tooltip.noTtft': '生成 {gen} · 约 {tokens} token（估算）',
