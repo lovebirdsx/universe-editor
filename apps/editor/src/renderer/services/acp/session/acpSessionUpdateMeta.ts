@@ -47,6 +47,18 @@ export function extractModelBreakdown(update: {
   return out
 }
 
+/**
+ * The resolved model id the Claude fork stamps on `usage_update` via
+ * `_meta['_claude/model']` (the SDK reports the real API model there, e.g. the
+ * concrete model behind `default` or a 1M context lane).
+ */
+export function readUsageModel(update: {
+  _meta?: Record<string, unknown> | null | undefined
+}): string | undefined {
+  const raw = update._meta?.['_claude/model']
+  return typeof raw === 'string' && raw.length > 0 ? raw : undefined
+}
+
 function numberOr(v: unknown): number {
   return typeof v === 'number' && Number.isFinite(v) ? v : 0
 }

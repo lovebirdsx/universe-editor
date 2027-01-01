@@ -27,6 +27,56 @@ import type { AcpAutomationProfile, AcpSessionAutomation } from './acpAutomation
 
 export type AcpMessageRole = 'user' | 'agent' | 'thought'
 
+/**
+ * Throughput metrics for one generation segment (a contiguous run of
+ * agent/thought streaming chunks between tool calls), stamped on its last
+ * assistant text message once the segment settles. Tokens are estimated from
+ * streamed character counts — the protocol carries no per-message usage.
+ */
+export interface AcpMessageMetrics {
+  /** Time from prompt dispatch to the first streamed chunk (ms); absent for sub-agent segments. */
+  readonly ttftMs?: number
+  /** Time between the first and last chunk of the segment (ms). */
+  readonly genMs: number
+  /** Estimated output tokens (content + thought). */
+  readonly estimatedTokens: number
+  /** Estimated generation speed; absent when the segment was too short to measure. */
+  readonly tokensPerSecond?: number
+  /** True when the segment was cut short by cancel/failure before a normal settle. */
+  readonly partial?: true
+}
+
+/** Accumulated generation totals; sub-agent throughput uses this for its card aggregate. */
+export interface AcpGenerationTotals {
+  readonly genMs: number
+  readonly estimatedTokens: number
+}
+
+/** One settled generation segment persisted for replay-time rebinding. */
+export interface AcpThroughputMessageRecord {
+  /** Parent tool call id when the segment belonged to a sub-agent scope; absent for the main session. */
+  readonly scopeParentToolCallId?: string
+  /** Assistant-side role of the target message; Claude can reuse one wire id across thought + answer. */
+  readonly role: Exclude<AcpMessageRole, 'user'>
+  readonly wireMessageId: string
+  readonly metrics: AcpMessageMetrics
+  /** User prompt anchor the segment belongs to (used to prune truncated rewind turns). */
+  readonly userAnchor?: string
+}
+
+/** Aggregated generation totals for one sub-agent card, keyed by its parent tool call id. */
+export interface AcpThroughputSubagentRecord extends AcpGenerationTotals {
+  readonly parentToolCallId: string
+  readonly userAnchor?: string
+}
+
+/** Persisted throughput snapshot for one session (restored on resume/reopen). */
+export interface AcpSessionThroughputSnapshot {
+  readonly modelStats: readonly AcpGenerationModelStat[]
+  readonly messages: readonly AcpThroughputMessageRecord[]
+  readonly subagents: readonly AcpThroughputSubagentRecord[]
+}
+
 export interface AcpMessage {
   readonly id: string
   readonly role: AcpMessageRole
@@ -57,6 +107,13 @@ export interface AcpMessage {
    * messages sent before this field existed.
    */
   readonly messageId?: string
+  /**
+   * Wire message id the agent reported on its streaming chunks
+   * (`ContentChunk.messageId`). Stable across live streaming and `session/load`
+   * replay, so persisted throughput metrics are rebound through it. Only set on
+   * agent/thought messages (user messages use {@link messageId}).
+   */
+  readonly wireMessageId?: string
   /** Editor selections attached to this user turn, snapshotted when it was sent. */
   readonly selectionContexts?: readonly SelectionContext[]
   /**
@@ -74,6 +131,19 @@ export interface AcpMessage {
    * notice in place of the original content. The card shell stays on the timeline.
    */
   readonly memoryTrimmed?: boolean
+  /**
+   * Throughput metrics of the generation segment this message closed. Absent
+   * on user messages, replayed history, and segments too short to quote a
+   * speed for.
+   */
+  readonly metrics?: AcpMessageMetrics
+}
+
+/** Generation time measured for one model during this runtime (cost popover Speed column). */
+export interface AcpGenerationModelStat {
+  readonly model: string
+  readonly genMs: number
+  readonly estimatedTokens: number
 }
 
 /**
@@ -229,6 +299,12 @@ export interface AcpToolCall {
    * kind / locations) stays; the body shows a short memory-protection notice.
    */
   readonly memoryTrimmed?: boolean
+  /**
+   * Accumulated generation totals of this sub-agent card's own generation
+   * segments (thought + content). Feeds the card header's aggregate speed and
+   * is persisted by parent tool call id across replays.
+   */
+  readonly throughput?: AcpGenerationTotals
 }
 
 /**
@@ -648,6 +724,8 @@ export interface IAcpSessionInitState {
   readonly mcpServerSelection?: readonly string[] | null
   /** Cumulative running duration in ms, restored from history on resume. */
   readonly accumulatedRunningMs?: number
+  /** Persisted throughput snapshot restored from the throughput store on resume. */
+  readonly throughput?: AcpSessionThroughputSnapshot
 }
 
 /** Shared predicate for editor-owned helper sessions (see {@link IAcpSession.internal}). */
@@ -816,6 +894,29 @@ export interface IAcpSession {
   readonly accumulatedRunningMs: IObservable<number>
   /** Timestamp (epoch ms) when the current running segment started, or undefined if not running. */
   readonly runningStartedAt: IObservable<number | undefined>
+  /**
+   * Estimated token generation speed (tokens/s) of the main session's
+   * streaming segment right now, undefined when no generation is active or the
+   * stream has stalled. Sub-agent chunks never contribute here. Refreshed about
+   * once a second while streaming. Optional on the interface so test stubs
+   * written before it existed still type-check.
+   */
+  readonly generationSpeed?: IObservable<number | undefined>
+  /**
+   * Measured generation time per model for the main session (persisted and
+   * restored across reopens). Drives the cost popover's Speed column. Optional
+   * on the interface so test stubs written before it existed still type-check.
+   */
+  readonly generationStats?: IObservable<readonly AcpGenerationModelStat[]>
+  /**
+   * Live speed for one message currently receiving streaming chunks (thought
+   * or agent, top-level or sub-agent), keyed by the message's local id.
+   * Returns an observable whose value is undefined when that message is not
+   * active or the window is too short; subscribers only re-render on changes.
+   */
+  getGenerationLiveSpeed?(messageId: string): IObservable<number | undefined>
+  /** Live speed of one sub-agent card's currently active generation segment, keyed by parent tool call id. */
+  getSubagentGenerationLiveSpeed?(parentToolCallId: string): IObservable<number | undefined>
   /**
    * Number of `run_in_background` tasks the agent reports still in flight for
    * this session (`0` when none / unknown). Background work outlives the prompt

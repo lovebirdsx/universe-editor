@@ -39,6 +39,7 @@ import type { IAcpSessionTitleService } from './acpSessionTitleService.js'
 import { isPromptEchoTitle } from './acpSessionTitleEcho.js'
 import type { IAcpCompactionStatsService } from './acpCompactionStats.js'
 import type { IAcpMessageAttachmentStore } from './acpMessageAttachmentStore.js'
+import type { IAcpSessionThroughputStore } from './acpSessionThroughputStore.js'
 import type { CollapseMode } from './acpChatViewStateCache.js'
 import { DEFAULT_COLLAPSE_MODE, isCollapseMode, nextCollapseMode } from './acpCollapseMode.js'
 import { ConfigOptionStateMachine } from './acpSessionConfigOptions.js'
@@ -72,6 +73,7 @@ import { repriceForeignModelBreakdown } from './acpSessionCost.js'
 import { priceSessionModel, type IAcpSessionProviderContext } from './acpSessionProviderContext.js'
 import { inputTokensIncludeCached } from '../../../../shared/ai/catalog/index.js'
 import type { AcpAutomationProfile, AcpSessionAutomation } from './acpAutomationProfile.js'
+import { GenerationSegmentTracker } from './acpGenerationMetrics.js'
 import {
   LIVE_INGESTION_BUDGET,
   MAX_AVAILABLE_COMMANDS,
@@ -131,6 +133,7 @@ import {
   readSubagentTiming,
   readSyntheticDenial,
   readTerminalOutput,
+  readUsageModel,
   type AcpCompactionResult,
 } from './acpSessionUpdateMeta.js'
 import { bumpHeapFlow } from '../../memory/heapFlowCounters.js'
@@ -141,8 +144,14 @@ import {
   SET_SESSION_TITLE_METHOD,
   type AcpChildItem,
   type AcpMcpServerStatus,
+  type AcpGenerationModelStat,
+  type AcpGenerationTotals,
   type AcpMessage,
+  type AcpMessageMetrics,
   type AcpMessageRole,
+  type AcpSessionThroughputSnapshot,
+  type AcpThroughputMessageRecord,
+  type AcpThroughputSubagentRecord,
   type AcpElicitationSettledEvent,
   type AcpPermissionSettledEvent,
   type AcpPendingPermission,
@@ -187,8 +196,14 @@ export type {
   AcpElicitationSettledEvent,
   AcpMcpServerStatus,
   AcpMessage,
+  AcpMessageMetrics,
   AcpMessageRole,
+  AcpGenerationModelStat,
+  AcpGenerationTotals,
   AcpModelCost,
+  AcpSessionThroughputSnapshot,
+  AcpThroughputMessageRecord,
+  AcpThroughputSubagentRecord,
   AcpPermissionSettledEvent,
   AcpPendingPermission,
   AcpPendingElicitation,
@@ -390,6 +405,29 @@ function trimToolCall(call: AcpToolCall): AcpToolCall {
  * outright: base64 payloads are most of what a message weighs. Drops `live`
  * (the field list below is explicit): the content it described is gone, so
  * there is no growing tail left to render incrementally. */
+const NO_LIVE_SPEED: IObservable<number | undefined> = observableValue(
+  'acp.generationLive.none',
+  undefined,
+)
+
+const MAX_THROUGHPUT_MESSAGE_RECORDS = 256
+const MAX_THROUGHPUT_SUBAGENT_RECORDS = 64
+const MAX_THROUGHPUT_MODEL_STATS = 16
+const MAX_SUBAGENT_ACTIVITY_ENTRIES = 256
+
+function throughputRecordKey(
+  scopeParentToolCallId: string | undefined,
+  role: AcpMessageRole,
+  wireMessageId: string,
+): string {
+  return `${scopeParentToolCallId ?? ''}\0${role}\0${wireMessageId}`
+}
+
+interface RewindReplayContext {
+  readonly truncatedSideTaskAnchor: string | undefined
+  readonly truncatedUserAnchors: ReadonlySet<string>
+}
+
 function trimMessage(message: AcpMessage): AcpMessage {
   const preview = message.text.slice(0, MESSAGE_TRIM_PREVIEW_CHARS)
   return {
@@ -400,6 +438,8 @@ function trimMessage(message: AcpMessage): AcpMessage {
     streaming: false,
     memoryTrimmed: true,
     ...(message.messageId !== undefined ? { messageId: message.messageId } : {}),
+    ...(message.wireMessageId !== undefined ? { wireMessageId: message.wireMessageId } : {}),
+    ...(message.metrics !== undefined ? { metrics: message.metrics } : {}),
     ...(message.autoRetry === true ? { autoRetry: true as const } : {}),
     ...(message.selectionContexts !== undefined
       ? { selectionContexts: message.selectionContexts }
@@ -858,6 +898,8 @@ export class AcpSession extends Disposable implements IAcpSession {
   readonly collapseMode: ISettableObservable<CollapseMode>
   readonly accumulatedRunningMs: ISettableObservable<number>
   readonly runningStartedAt: ISettableObservable<number | undefined>
+  readonly generationSpeed: ISettableObservable<number | undefined>
+  readonly generationStats: ISettableObservable<readonly AcpGenerationModelStat[]>
   readonly backgroundTaskCount: ISettableObservable<number>
 
   /**
@@ -927,6 +969,34 @@ export class AcpSession extends Disposable implements IAcpSession {
   private _orphanSweepTimer: ReturnType<typeof setTimeout> | undefined
 
   private readonly _streamingIds = new Set<string>()
+
+  /** Active generation segment (contiguous agent/thought chunk run); see acpGenerationMetrics. */
+  private _generationTracker: GenerationSegmentTracker | undefined
+  /** Independent generation segments per sub-agent parent tool call id. */
+  private readonly _subagentTrackers = new Map<string, GenerationSegmentTracker>()
+  /** Last observed activity time per sub-agent parent; prior boundary for burst segments. */
+  private readonly _subagentLastActivityAt = new Map<string, number>()
+  private _generationTickTimer: ReturnType<typeof setInterval> | undefined
+  private _generationPartial = false
+  private _pendingPromptSentAt: number | undefined
+  /** Actual model id reported by the agent (e.g. resolved behind `default` or a 1M lane). */
+  private _lastUsageModel: string | undefined
+  private readonly _generationModelStats = new Map<string, AcpGenerationModelStat>()
+  /** Per-message live speed observables (only created for messages receiving chunks). */
+  private readonly _messageLiveSpeeds = new Map<string, ISettableObservable<number | undefined>>()
+  /** Per-sub-agent-card live speed observables, keyed by parent tool call id. */
+  private readonly _subagentLiveSpeeds = new Map<string, ISettableObservable<number | undefined>>()
+  /** Accumulated sub-agent generation totals keyed by parent tool call id. */
+  private readonly _subagentTotals = new Map<string, AcpGenerationTotals>()
+  /** Persisted segment records, keyed by scope + wire message id. */
+  private readonly _throughputMessages = new Map<string, AcpThroughputMessageRecord>()
+  /** Persisted sub-agent aggregates, keyed by parent tool call id. */
+  private readonly _throughputSubagents = new Map<string, AcpThroughputSubagentRecord>()
+  /** Restored snapshot waiting to be bound onto replayed messages at replay end. */
+  private _pendingThroughputRestore: AcpSessionThroughputSnapshot | undefined
+  private _throughputSeeded = false
+  /** User prompt anchor of the turn currently generating (for rewind pruning). */
+  private _currentUserAnchor: string | undefined
 
   /** True once the first `plan` update has been seen (drives one-time seal). */
   private _planSeen = false
@@ -1375,6 +1445,8 @@ export class AcpSession extends Disposable implements IAcpSession {
      * so remembering the choice never mistakes a restored session for a pick.
      */
     private readonly _onCollapseModeChanged?: (mode: CollapseMode) => void,
+    /** Durable per-session throughput store; absent in isolated tests. */
+    private readonly _throughputStore?: IAcpSessionThroughputStore,
   ) {
     super()
     this.automationProfile = automationProfile
@@ -1436,6 +1508,14 @@ export class AcpSession extends Disposable implements IAcpSession {
       `acp.session.runningStartedAt.${id}`,
       undefined,
     )
+    this.generationSpeed = observableValue<number | undefined>(
+      `acp.session.generationSpeed.${id}`,
+      undefined,
+    )
+    this.generationStats = observableValue<readonly AcpGenerationModelStat[]>(
+      `acp.session.generationStats.${id}`,
+      [],
+    )
     this.backgroundTaskCount = observableValue<number>(`acp.session.backgroundTaskCount.${id}`, 0)
     this._dormant = observableValue<boolean>(`acp.session.dormant.${id}`, false)
     this.imageSupported = observableValue<boolean>(`acp.session.imageSupported.${id}`, false)
@@ -1475,6 +1555,7 @@ export class AcpSession extends Disposable implements IAcpSession {
       )
     }
     this._register({ dispose: () => this._conn?.dispose() })
+    this._register({ dispose: () => this._stopGenerationSpeedTimer() })
   }
 
   /**
@@ -1781,8 +1862,12 @@ export class AcpSession extends Disposable implements IAcpSession {
     this._autonomousTurnActive = false
     this.backgroundTaskCount.set(0, undefined)
     // Losing the autonomous flag is that turn's only end signal (it has no
-    // prompt finally), so seal its trailing stream on every teardown.
-    if (wasAutonomous) this._flushStream()
+    // prompt finally), so seal its trailing stream on every teardown. A
+    // teardown is an interruption, not a normal finish.
+    if (wasAutonomous) {
+      if (this._hasActiveGeneration()) this._generationPartial = true
+      this._flushStream()
+    }
   }
 
   /**
@@ -2088,6 +2173,7 @@ export class AcpSession extends Disposable implements IAcpSession {
     // (which lacks the desktop session-running caret gate) blinks forever.
     this._sealStreamingMessages()
     this._commitBatchedTx()
+    this._bindRestoredThroughput()
     this._suppressReplayToTimeline = false
     this._suppressAnchorMessageId = undefined
     this.isReplayingHistory.set(false, undefined)
@@ -2263,6 +2349,10 @@ export class AcpSession extends Disposable implements IAcpSession {
     }
     if (state.accumulatedRunningMs !== undefined && this.accumulatedRunningMs.get() === 0) {
       this.accumulatedRunningMs.set(state.accumulatedRunningMs, undefined)
+    }
+    if (state.throughput !== undefined && !this._throughputSeeded) {
+      this._throughputSeeded = true
+      this._seedThroughputSnapshot(state.throughput)
     }
     // Editor-local state (restored whitelist), not a protocol echo — always apply.
     if (state.mcpServerSelection !== undefined) {
@@ -2550,6 +2640,7 @@ export class AcpSession extends Disposable implements IAcpSession {
     // otherwise the first prompt after a >stall-timeout idle gap is declared
     // stalled on the next tick and the shared agent process gets killed.
     this._lastActivityAt = Date.now()
+    this._pendingPromptSentAt = Date.now()
     // Status is derived from the in-flight set — never set directly per prompt,
     // so N concurrent steering prompts stay 'running' until the last settles.
     this._recomputeStatus()
@@ -2653,6 +2744,7 @@ export class AcpSession extends Disposable implements IAcpSession {
         return
       } catch (err) {
         if (err instanceof AcpAbortError) {
+          if (this._hasActiveGeneration()) this._generationPartial = true
           this._telemetry.publicLog('acp.prompt_cancelled', { sessionId: sid })
           // A reconnect aborts in-flight prompts too, but that path is an
           // interruption, not a cancellation: the orphan compaction must stay
@@ -2822,6 +2914,7 @@ export class AcpSession extends Disposable implements IAcpSession {
         // message is the useless "Internal error" — the details are what the
         // user needs to see. Telemetry keeps the raw message.
         this._dropUpstreamErrorTextMessages(preexistingIds)
+        if (this._hasActiveGeneration()) this._generationPartial = true
         this._appendMessage('agent', `[error] ${formatAcpErrorMessage(failure)}`)
         this._telemetry.publicLogError('acp.prompt_agent_crash', {
           sessionId: sid,
@@ -2834,6 +2927,7 @@ export class AcpSession extends Disposable implements IAcpSession {
       // Exactly one error row for the episode: drop every envelope streamed by
       // the attempts, then append the renderer's own `[error]` sentinel.
       this._dropUpstreamErrorTextMessages(preexistingIds)
+      if (this._hasActiveGeneration()) this._generationPartial = true
       this._appendMessage('agent', `[error] ${formatAcpErrorMessage(failure)}`)
       // Any episode that already ran an automatic retry (attempt > 1) — or one
       // whose class carries a retry budget — must land on `exhausted`, whatever
@@ -2900,6 +2994,7 @@ export class AcpSession extends Disposable implements IAcpSession {
     }
     // Snapshot before aborting: abort() synchronously triggers each prompt's
     // finally, which deletes from the live set.
+    if (this._hasActiveGeneration()) this._generationPartial = true
     for (const a of [...this._inFlight]) a.abort()
     // Zero-output turn: the stashed submitted draft survives the abort (the
     // catch branch in _sendWithRecovery never clears it); PromptInput drains it
@@ -3069,7 +3164,7 @@ export class AcpSession extends Disposable implements IAcpSession {
           })
         }
       }
-      const truncatedAnchor = this._beginRewindReplay(messageId)
+      const rewind = this._beginRewindReplay(messageId)
       try {
         const raw = await conn.conn.extMethod(REWIND_SESSION_METHOD, {
           sessionId: sid,
@@ -3083,8 +3178,9 @@ export class AcpSession extends Disposable implements IAcpSession {
           canRewind,
         })
         if (canRewind) {
+          this._pruneThroughputForUserAnchors(rewind.truncatedUserAnchors)
           this._messageAttachments?.removeMessages(sid, attachmentMessageIds)
-          this._dropTruncatedSideTaskAnchor(sid, truncatedAnchor)
+          this._dropTruncatedSideTaskAnchor(sid, rewind.truncatedSideTaskAnchor)
         }
         return { canRewind }
       } catch (err) {
@@ -3098,7 +3194,7 @@ export class AcpSession extends Disposable implements IAcpSession {
       }
     }
 
-    const truncatedAnchor = dryRun ? undefined : this._beginRewindReplay(messageId)
+    const rewind = dryRun ? undefined : this._beginRewindReplay(messageId)
     try {
       const raw = await conn.conn.extMethod(REWIND_SESSION_METHOD, {
         sessionId: sid,
@@ -3112,8 +3208,11 @@ export class AcpSession extends Disposable implements IAcpSession {
       // the tracker must stay intact for session diff to remain accurate.
       if (!dryRun && !keepFiles && result.canRewind !== false) this._changeTracker?.clear(sid)
       if (!dryRun && result.canRewind !== false) {
+        if (rewind !== undefined) {
+          this._pruneThroughputForUserAnchors(rewind.truncatedUserAnchors)
+        }
         this._messageAttachments?.removeMessages(sid, attachmentMessageIds)
-        this._dropTruncatedSideTaskAnchor(sid, truncatedAnchor)
+        this._dropTruncatedSideTaskAnchor(sid, rewind?.truncatedSideTaskAnchor)
       }
       this._telemetry.publicLog('acp.rewind', {
         sessionId: sid,
@@ -3171,11 +3270,15 @@ export class AcpSession extends Disposable implements IAcpSession {
    */
   private _resetForReplay(): void {
     this._commitBatchedTx()
+    this._discardActiveGeneration()
+    this._pendingThroughputRestore = undefined
+    this._currentUserAnchor = undefined
     this._messages = []
     this._toolCalls = []
     this._timeline = []
     this._orphanChildren.clear()
     this._toolCallParent.clear()
+    this._subagentLastActivityAt.clear()
     this._userDecisionToolCallIds.clear()
     this._terminalOutput.clear()
     this._streamingIds.clear()
@@ -3203,13 +3306,13 @@ export class AcpSession extends Disposable implements IAcpSession {
    * The anchor decision MUST be read before {@link _resetForReplay} empties
    * `_timeline` — hence the reset lives in here rather than at the call sites.
    *
-   * Returns the anchor id this truncation removed from the transcript, for the
-   * caller to clear from the history row ONCE the agent confirmed it
-   * ({@link _dropTruncatedSideTaskAnchor}): a refused rewind (`canRewind:false`)
-   * or a failed ext-method leaves the anchor turn in place, and its boundary
-   * must survive.
+   * Returns the side-task anchor and throughput user anchors this truncation
+   * would remove. Callers must only {@link _pruneThroughputForUserAnchors} and
+   * clear the history anchor ONCE the agent confirmed the rewind
+   * (`canRewind !== false`): a refused rewind or a failed ext-method leaves the
+   * turns in place and their persisted metrics must survive.
    */
-  private _beginRewindReplay(targetMessageId: string): string | undefined {
+  private _beginRewindReplay(targetMessageId: string): RewindReplayContext {
     const sid = this.sessionIdOnAgent.get()
     const row = sid === undefined ? undefined : this._history?.get(sid)
     const isSideTask = row?.sideTaskOf !== undefined
@@ -3220,8 +3323,23 @@ export class AcpSession extends Disposable implements IAcpSession {
     const anchorIdx = anchor === undefined ? -1 : this._messageTimelineIndex(anchor)
     const targetIdx = this._messageTimelineIndex(targetMessageId)
     const anchorTruncated = anchorIdx !== -1 && targetIdx !== -1 && anchorIdx >= targetIdx
+    const truncatedUserAnchors = new Set<string>()
+    if (targetIdx !== -1) {
+      for (let i = targetIdx; i < this._timeline.length; i++) {
+        const slot = this._timeline[i]
+        if (slot?.kind === 'message' && slot.message.role === 'user') {
+          const id = slot.message.messageId
+          if (id !== undefined) truncatedUserAnchors.add(id)
+        }
+      }
+    }
 
     this._resetForReplay()
+    this._pendingThroughputRestore = {
+      modelStats: [],
+      messages: [...this._throughputMessages.values()],
+      subagents: [...this._throughputSubagents.values()],
+    }
     this.beginHistoryReplay()
     if (isSideTask) {
       // A truncated-away anchor matches nothing; arming with `undefined` says the
@@ -3229,7 +3347,10 @@ export class AcpSession extends Disposable implements IAcpSession {
       // replay, which for this window is nothing but the baseline.
       this.suppressReplayToTimeline(anchorTruncated ? undefined : anchor)
     }
-    return anchorTruncated ? anchor : undefined
+    return {
+      truncatedSideTaskAnchor: anchorTruncated ? anchor : undefined,
+      truncatedUserAnchors,
+    }
   }
 
   /**
@@ -3532,6 +3653,11 @@ export class AcpSession extends Disposable implements IAcpSession {
 
   async close(): Promise<void> {
     this._commitBatchedTx()
+    this._settleGenerationSegment(true)
+    this._settleAllSubagentSegments(true)
+    this._generationPartial = false
+    this._discardActiveGeneration()
+    this._commitBatchedTx()
     this._cancelOrphanToolCallSweep()
     this._finalizeRunningSegment()
     // A user-initiated close is terminal: clear the dormant flag so a session
@@ -3557,6 +3683,7 @@ export class AcpSession extends Disposable implements IAcpSession {
     this._timeline = []
     this._orphanChildren.clear()
     this._toolCallParent.clear()
+    this._subagentLastActivityAt.clear()
     this._userDecisionToolCallIds.clear()
     this._terminalOutput.clear()
     this._residentBytes = 0
@@ -4175,10 +4302,26 @@ export class AcpSession extends Disposable implements IAcpSession {
         break
       }
       case 'agent_message_chunk':
-        this._appendChunk('agent', update.content, parentId)
+        this._appendChunk(
+          'agent',
+          update.content,
+          parentId,
+          undefined,
+          undefined,
+          undefined,
+          readMessageId(update),
+        )
         break
       case 'agent_thought_chunk':
-        this._appendChunk('thought', update.content, parentId)
+        this._appendChunk(
+          'thought',
+          update.content,
+          parentId,
+          undefined,
+          undefined,
+          undefined,
+          readMessageId(update),
+        )
         break
       case 'tool_call': {
         // A new top-level tool slot is about to land at the end of the timeline.
@@ -4188,6 +4331,7 @@ export class AcpSession extends Disposable implements IAcpSession {
         // parent card and never touch the top-level streaming chain.
         const effectiveParent = this._resolveParent(update.toolCallId, parentId)
         if (effectiveParent == null) this._sealStreamingMessages()
+        else this._settleSubagentSegment(effectiveParent, false)
         const split = replaySlimToolCall ? undefined : splitToolCallContent(update.content ?? [])
         const blocks = replaySlimToolCall ? [] : capToolCallBlocks(split?.blocks ?? [])
         const diffs = replaySlimToolCall ? slimDiffPaths(update.content) : (split?.diffs ?? [])
@@ -4246,10 +4390,17 @@ export class AcpSession extends Disposable implements IAcpSession {
             kind: update.kind ?? 'unknown',
           })
         }
+        if (subagent) this._touchSubagentActivity(update.toolCallId, startedAt ?? Date.now())
+        if (effectiveParent != null && effectiveParent !== update.toolCallId) {
+          this._touchSubagentActivity(effectiveParent, Date.now())
+        }
         break
       }
       case 'tool_call_update': {
         const effectiveParent = this._resolveParent(update.toolCallId, parentId)
+        if (effectiveParent != null && effectiveParent !== update.toolCallId) {
+          this._touchSubagentActivity(effectiveParent, Date.now())
+        }
         const existing =
           effectiveParent != null
             ? this._findChildToolCall(effectiveParent, update.toolCallId)
@@ -4369,6 +4520,7 @@ export class AcpSession extends Disposable implements IAcpSession {
           ...(subagentRunStartedAt !== undefined ? { subagentRunStartedAt } : {}),
           ...(startedAt !== undefined ? { startedAt } : {}),
           ...(durationMs !== undefined ? { durationMs } : {}),
+          ...(existing?.throughput !== undefined ? { throughput: existing.throughput } : {}),
           ...(settleReason !== undefined ? { settleReason } : {}),
           ...(syntheticDenial ? { syntheticDenial: true } : {}),
           ...(existing?.requiresUserDecision === true
@@ -4380,6 +4532,9 @@ export class AcpSession extends Disposable implements IAcpSession {
           this._applyReplaySlimToolCallUpsert(next, effectiveParent)
         } else {
           this._upsertToolCall(next, effectiveParent)
+        }
+        if (settled && !this.isReplayingHistory.get()) {
+          this._settleSubagentSegment(update.toolCallId, false)
         }
         if (update.status === 'failed' && !this.isReplayingHistory.get()) {
           // publicLog, not publicLogError, for the same reason as
@@ -4439,9 +4594,14 @@ export class AcpSession extends Disposable implements IAcpSession {
           count: update.availableCommands.length,
         })
         break
-      case 'config_option_update':
+      case 'config_option_update': {
+        const prevModel = sessionModelId(this._configOptions.configOptions.get())
         this._configOptions.ingestUpdate(update)
+        if (sessionModelId(this._configOptions.configOptions.get()) !== prevModel) {
+          this._lastUsageModel = undefined
+        }
         break
+      }
       case 'session_info_update': {
         // Push title / updatedAt into the durable history entry so the sidebar
         // reflects renames and activity without waiting for the next hydrate.
@@ -4471,6 +4631,8 @@ export class AcpSession extends Disposable implements IAcpSession {
         break
       }
       case 'usage_update': {
+        const observedModel = readUsageModel(update)
+        if (observedModel !== undefined) this._lastUsageModel = observedModel
         const tx = this._batchedTx()
         const prev = this.usage.get()
         const ctx = this._providerContext?.getProviderContext(this.agentId, this.authority)
@@ -4673,6 +4835,7 @@ export class AcpSession extends Disposable implements IAcpSession {
     this.messages.set(this._messages, tx)
     this.timeline.set(this._timeline, tx)
     this._commitBatchedTx()
+    this._renameThroughputUserAnchor(oldId, newId)
     const sid = this.sessionIdOnAgent.get()
     if (sid !== undefined) {
       // side-task 回放边界是首发 uuid 的 write-once pin；不同步就会在 resume
@@ -4774,20 +4937,27 @@ export class AcpSession extends Disposable implements IAcpSession {
     messageId?: string,
     autoRetry?: boolean,
     selectionContexts?: readonly SelectionContext[],
+    wireMessageId?: string,
   ): void {
     if (parentId != null) {
-      this._appendChildChunk(role, block, parentId)
+      this._appendChildChunk(role, block, parentId, wireMessageId)
       return
+    }
+    if (role !== 'user' && !this.isReplayingHistory.get()) {
+      this._recordGenerationChunk(role, block)
     }
     const last = this._messages[this._messages.length - 1]
     // Chunks merge into the open streaming message only when they belong to it:
     // same role AND same anchor. Replays stamp each persisted message with its
     // own messageId, so without the anchor check two adjacent replayed user
-    // messages (e.g. an interruption marker followed by the re-sent prompt, once
-    // any filtered chunks in between are dropped) would fuse into one card.
-    // Anchorless chunks (agent/thought paths never pass one) keep the old
-    // merge-anything behavior — undefined === undefined.
-    if (last && last.role === role && this._isStreaming(last.id) && last.messageId === messageId) {
+    // messages would fuse into one card. Agent/thought chunks use the wire
+    // messageId for the same reason, keeping live and replay boundaries aligned
+    // so persisted metrics rebind to the same message.
+    const sameAnchor =
+      role === 'user' ? last?.messageId === messageId : last?.wireMessageId === wireMessageId
+    let targetId: string | undefined
+    if (last && last.role === role && this._isStreaming(last.id) && sameAnchor) {
+      targetId = last.id
       const tx = this._batchedTx(last.text.length)
       const pending = this._pendingStreamingMerge
       if (pending !== undefined && pending.base !== last) {
@@ -4818,6 +4988,7 @@ export class AcpSession extends Disposable implements IAcpSession {
       // thought → message) before opening a new one.
       const closed = this._closePriorStreaming()
       const id = `m${++this._msgCounter}`
+      targetId = id
       this._streamingIds.add(id)
       const blocks: readonly ContentBlock[] = [capContentBlock(block)]
       const next: AcpMessage = {
@@ -4827,6 +4998,7 @@ export class AcpSession extends Disposable implements IAcpSession {
         text: blocksToText(blocks),
         streaming: true,
         ...(messageId !== undefined ? { messageId } : {}),
+        ...(wireMessageId !== undefined ? { wireMessageId } : {}),
         ...(autoRetry === true ? { autoRetry: true as const } : {}),
         ...(selectionContexts !== undefined && selectionContexts.length > 0
           ? { selectionContexts }
@@ -4839,6 +5011,10 @@ export class AcpSession extends Disposable implements IAcpSession {
     const tx = this._batchedTx()
     this.messages.set(this._messages, tx)
     this.timeline.set(this._timeline, tx)
+    if (role === 'user' && messageId !== undefined) this._currentUserAnchor = messageId
+    if (role !== 'user' && targetId !== undefined) {
+      this._trackGenerationMessage(role, targetId, tx)
+    }
   }
 
   private _isStreaming(id: string): boolean {
@@ -4871,8 +5047,10 @@ export class AcpSession extends Disposable implements IAcpSession {
    */
   private _sealStreamingMessages(): void {
     const closed = this._closePriorStreaming()
-    if (closed.length === 0) return
     for (const c of closed) this._upsertMessageInTimeline(c)
+    const hadSegment = this._generationTracker !== undefined
+    this._settleGenerationSegment(false)
+    if (closed.length === 0 && !hadSegment) return
     // The loop rewrites _timeline too; publish both lanes or timeline readers
     // (desktop ChatBody, mobile bridge diff) keep the stale streaming flag.
     const tx = this._batchedTx()
@@ -4890,6 +5068,11 @@ export class AcpSession extends Disposable implements IAcpSession {
     this._sealLiveChildMessages()
     this._streamingIds.clear()
     this._messages = this._messages.map((m) => (m.streaming ? { ...m, streaming: false } : m))
+    const partial = this._generationPartial
+    this._settleGenerationSegment(partial)
+    this._settleAllSubagentSegments(partial)
+    this._pendingPromptSentAt = undefined
+    this._generationPartial = false
     for (const m of this._messages) {
       this._upsertMessageInTimeline(m)
     }
@@ -4900,6 +5083,716 @@ export class AcpSession extends Disposable implements IAcpSession {
     this.messages.set(this._messages, tx)
     this.timeline.set(this._timeline, tx)
     this._commitBatchedTx()
+  }
+
+  private _recordGenerationChunk(role: 'agent' | 'thought', block: ContentBlock): void {
+    if (isBlankContentBlock(block)) return
+    const at = Date.now()
+    let tracker = this._generationTracker
+    if (tracker === undefined) {
+      const promptSentAt = this._pendingPromptSentAt
+      this._pendingPromptSentAt = undefined
+      tracker = new GenerationSegmentTracker(
+        at,
+        this._generationModel(),
+        this._currentUserAnchor,
+        promptSentAt,
+      )
+      this._generationTracker = tracker
+      this._startGenerationSpeedTimer()
+    }
+    tracker.addChunk(at, role, block.type === 'text' ? block.text : '')
+  }
+
+  private _generationModel(): string {
+    return (
+      this._lastUsageModel ?? sessionModelId(this._configOptions.configOptions.get()) ?? 'unknown'
+    )
+  }
+
+  /** Track which top-level message is receiving chunks for the active generation segment. */
+  private _trackGenerationMessage(
+    role: 'agent' | 'thought',
+    messageId: string,
+    tx?: TransactionImpl,
+  ): void {
+    const tracker = this._generationTracker
+    if (tracker === undefined) return
+    const previous = tracker.attachMessage(messageId, role)
+    if (previous !== undefined) this._clearMessageLiveSpeed(previous, tx)
+    if (!this._messageLiveSpeeds.has(messageId)) this._ensureMessageLiveSpeed(messageId)
+  }
+
+  getGenerationLiveSpeed(messageId: string): IObservable<number | undefined> {
+    return this._messageLiveSpeeds.get(messageId) ?? NO_LIVE_SPEED
+  }
+
+  getSubagentGenerationLiveSpeed(parentToolCallId: string): IObservable<number | undefined> {
+    return this._subagentLiveSpeeds.get(parentToolCallId) ?? NO_LIVE_SPEED
+  }
+
+  private _ensureMessageLiveSpeed(messageId: string): ISettableObservable<number | undefined> {
+    let obs = this._messageLiveSpeeds.get(messageId)
+    if (obs === undefined) {
+      obs = observableValue<number | undefined>(
+        `acp.generationLive.${this.id}.${messageId}`,
+        undefined,
+      )
+      this._messageLiveSpeeds.set(messageId, obs)
+    }
+    return obs
+  }
+
+  private _ensureSubagentLiveSpeed(
+    parentToolCallId: string,
+  ): ISettableObservable<number | undefined> {
+    let obs = this._subagentLiveSpeeds.get(parentToolCallId)
+    if (obs === undefined) {
+      obs = observableValue<number | undefined>(
+        `acp.subagentGenerationLive.${this.id}.${parentToolCallId}`,
+        undefined,
+      )
+      this._subagentLiveSpeeds.set(parentToolCallId, obs)
+    }
+    return obs
+  }
+
+  private _setLiveSpeed(
+    obs: ISettableObservable<number | undefined> | undefined,
+    value: number | undefined,
+    tx?: TransactionImpl,
+  ): void {
+    if (obs === undefined || Object.is(obs.get(), value)) return
+    obs.set(value, tx)
+  }
+
+  private _clearMessageLiveSpeed(messageId: string, tx?: TransactionImpl): void {
+    const obs = this._messageLiveSpeeds.get(messageId)
+    if (obs === undefined) return
+    this._setLiveSpeed(obs, undefined, tx)
+    this._messageLiveSpeeds.delete(messageId)
+  }
+
+  private _startGenerationSpeedTimer(): void {
+    if (this._generationTickTimer !== undefined) return
+    this._generationTickTimer = setInterval(() => this._tickGenerationSpeed(), 1000)
+  }
+
+  private _stopGenerationSpeedTimer(): void {
+    if (this._generationTickTimer === undefined) return
+    clearInterval(this._generationTickTimer)
+    this._generationTickTimer = undefined
+  }
+
+  private _maybeStopGenerationSpeedTimer(): void {
+    if (this._generationTracker !== undefined || this._subagentTrackers.size > 0) return
+    this._stopGenerationSpeedTimer()
+  }
+
+  private _tickGenerationSpeed(): void {
+    const now = Date.now()
+    const main = this._generationTracker
+    if (main !== undefined) {
+      const speed = main.speedAt(now)
+      if (!Object.is(this.generationSpeed.get(), speed)) {
+        this.generationSpeed.set(speed, undefined)
+      }
+      const activeId = main.activeMessageId
+      if (activeId !== undefined) {
+        this._setLiveSpeed(this._messageLiveSpeeds.get(activeId), speed)
+      }
+    } else if (this.generationSpeed.get() !== undefined) {
+      this.generationSpeed.set(undefined, undefined)
+    }
+    for (const [parentId, tracker] of this._subagentTrackers) {
+      const speed = tracker.speedAt(now)
+      const activeId = tracker.activeMessageId
+      if (activeId !== undefined) {
+        this._setLiveSpeed(this._messageLiveSpeeds.get(activeId), speed)
+      }
+      this._setLiveSpeed(this._subagentLiveSpeeds.get(parentId), speed)
+    }
+    this._maybeStopGenerationSpeedTimer()
+  }
+
+  private _settleGenerationSegment(partial: boolean): void {
+    const tracker = this._generationTracker
+    if (tracker === undefined) return
+    this._generationTracker = undefined
+    this._maybeStopGenerationSpeedTimer()
+    const tx = this._batchedTx()
+    if (this.generationSpeed.get() !== undefined) this.generationSpeed.set(undefined, tx)
+    const activeId = tracker.activeMessageId
+    tracker.clearActiveMessage()
+    if (activeId !== undefined) this._clearMessageLiveSpeed(activeId, tx)
+    const metrics = tracker.finish(partial || this._generationPartial)
+    if (metrics === undefined) return
+    const model = tracker.model ?? this._generationModel()
+    this._recordModelGeneration(metrics.genMs, metrics.estimatedTokens, model, tx)
+    if (metrics.tokensPerSecond !== undefined) {
+      const targetId = tracker.lastAssistantMessageId
+      let updated: AcpMessage | undefined
+      if (targetId !== undefined) {
+        this._messages = this._messages.map((m) => {
+          if (m.id !== targetId) return m
+          updated = { ...m, metrics }
+          return updated
+        })
+        if (updated !== undefined) {
+          this._recordThroughputMessage(undefined, updated, tracker.userAnchor)
+          this._upsertMessageInTimeline(updated)
+          this.messages.set(this._messages, tx)
+          this.timeline.set(this._timeline, tx)
+        }
+      }
+    }
+    this._persistThroughput()
+  }
+
+  private _recordModelGeneration(
+    genMs: number,
+    estimatedTokens: number,
+    model: string,
+    tx: TransactionImpl,
+  ): void {
+    if (genMs <= 0) return
+    const prev = this._generationModelStats.get(model)
+    this._generationModelStats.set(model, {
+      model,
+      genMs: (prev?.genMs ?? 0) + genMs,
+      estimatedTokens: (prev?.estimatedTokens ?? 0) + estimatedTokens,
+    })
+    while (this._generationModelStats.size > MAX_THROUGHPUT_MODEL_STATS) {
+      const oldest = this._generationModelStats.keys().next().value
+      if (oldest === undefined) break
+      this._generationModelStats.delete(oldest)
+    }
+    this.generationStats.set([...this._generationModelStats.values()], tx)
+  }
+
+  private _touchSubagentActivity(parentId: string, at: number): void {
+    if (this.isReplayingHistory.get()) return
+    if (
+      !this._subagentLastActivityAt.has(parentId) &&
+      this._subagentLastActivityAt.size >= MAX_SUBAGENT_ACTIVITY_ENTRIES
+    ) {
+      const oldest = this._subagentLastActivityAt.keys().next().value
+      if (oldest !== undefined) this._subagentLastActivityAt.delete(oldest)
+    }
+    this._subagentLastActivityAt.set(parentId, at)
+  }
+
+  private _recordSubagentGenerationChunk(
+    parentId: string,
+    role: 'agent' | 'thought',
+    block: ContentBlock,
+    messageId: string,
+  ): void {
+    if (isBlankContentBlock(block) || this.isReplayingHistory.get()) return
+    const at = Date.now()
+    let tracker = this._subagentTrackers.get(parentId)
+    if (tracker === undefined) {
+      tracker = new GenerationSegmentTracker(
+        at,
+        undefined,
+        this._currentUserAnchor,
+        undefined,
+        this._subagentLastActivityAt.get(parentId),
+      )
+      this._subagentTrackers.set(parentId, tracker)
+      this._startGenerationSpeedTimer()
+    }
+    this._touchSubagentActivity(parentId, at)
+    tracker.addChunk(at, role, block.type === 'text' ? block.text : '')
+    const previous = tracker.attachMessage(messageId, role)
+    if (previous !== undefined) this._clearMessageLiveSpeed(previous, this._batchedTx())
+    if (!this._messageLiveSpeeds.has(messageId)) this._ensureMessageLiveSpeed(messageId)
+    const parentSpeed = this._ensureSubagentLiveSpeed(parentId)
+    // Publish immediately so a consolidated burst (visible only as one full
+    // chunk before the next child event seals the segment) gets a speed without
+    // waiting for the 1s tick, which may never fire in time.
+    const liveSpeed = tracker.speedAt(at)
+    if (liveSpeed !== undefined) {
+      const tx = this._batchedTx()
+      this._setLiveSpeed(this._messageLiveSpeeds.get(messageId), liveSpeed, tx)
+      this._setLiveSpeed(parentSpeed, liveSpeed, tx)
+    }
+  }
+
+  private _settleSubagentSegment(parentId: string, partial: boolean): void {
+    const tracker = this._subagentTrackers.get(parentId)
+    if (tracker === undefined) return
+    if (this._pendingChildMerge?.parentId === parentId) {
+      this._materializePendingChildMerge(this._batchedTx())
+    }
+    this._subagentTrackers.delete(parentId)
+    this._maybeStopGenerationSpeedTimer()
+    const tx = this._batchedTx()
+    const activeId = tracker.activeMessageId
+    tracker.clearActiveMessage()
+    if (activeId !== undefined) this._clearMessageLiveSpeed(activeId, tx)
+    const liveParent = this._subagentLiveSpeeds.get(parentId)
+    if (liveParent !== undefined) this._setLiveSpeed(liveParent, undefined, tx)
+    const metrics = tracker.finish(partial || this._generationPartial)
+    if (metrics === undefined) return
+    const targetId = tracker.lastAssistantMessageId
+    const targetRole = tracker.lastAssistantRole
+    let wireMessageId: string | undefined
+    let changedMessage = false
+    if (
+      targetId !== undefined &&
+      targetRole !== undefined &&
+      metrics.tokensPerSecond !== undefined
+    ) {
+      changedMessage = this._updateChildMessage(parentId, targetId, (message) => {
+        wireMessageId = message.wireMessageId
+        return { ...message, metrics }
+      })
+    }
+    if (changedMessage && wireMessageId !== undefined && targetRole !== undefined) {
+      this._recordThroughputMessage(
+        parentId,
+        { role: targetRole, wireMessageId, metrics },
+        tracker.userAnchor,
+      )
+    }
+    const totals = this._accumulateSubagentThroughput(
+      parentId,
+      metrics.genMs,
+      metrics.estimatedTokens,
+      tracker.userAnchor,
+    )
+    const changedCall = this._applyToolCallThroughput(parentId, totals)
+    if (changedMessage || changedCall) {
+      this.toolCalls.set(this._toolCalls, tx)
+      this.timeline.set(this._timeline, tx)
+    }
+    this._persistThroughput()
+  }
+
+  private _settleAllSubagentSegments(partial: boolean): void {
+    for (const parentId of [...this._subagentTrackers.keys()]) {
+      this._settleSubagentSegment(parentId, partial)
+    }
+  }
+
+  private _hasActiveGeneration(): boolean {
+    return this._generationTracker !== undefined || this._subagentTrackers.size > 0
+  }
+
+  private _discardActiveGeneration(): void {
+    this._generationTracker = undefined
+    this._subagentTrackers.clear()
+    this._stopGenerationSpeedTimer()
+    if (this.generationSpeed.get() !== undefined) {
+      this.generationSpeed.set(undefined, undefined)
+    }
+    for (const obs of this._messageLiveSpeeds.values()) this._setLiveSpeed(obs, undefined)
+    this._messageLiveSpeeds.clear()
+    for (const obs of this._subagentLiveSpeeds.values()) this._setLiveSpeed(obs, undefined)
+    this._subagentLiveSpeeds.clear()
+  }
+
+  private _recordThroughputMessage(
+    scopeParentToolCallId: string | undefined,
+    message: Pick<AcpMessage, 'role' | 'wireMessageId' | 'metrics'>,
+    userAnchor: string | undefined,
+  ): void {
+    const wireId = message.wireMessageId
+    const metrics = message.metrics
+    if (wireId === undefined || metrics === undefined || message.role === 'user') return
+    const role = message.role
+    const key = throughputRecordKey(scopeParentToolCallId, role, wireId)
+    this._throughputMessages.delete(key)
+    this._throughputMessages.set(key, {
+      ...(scopeParentToolCallId !== undefined ? { scopeParentToolCallId } : {}),
+      role,
+      wireMessageId: wireId,
+      metrics,
+      ...(userAnchor !== undefined ? { userAnchor } : {}),
+    })
+    while (this._throughputMessages.size > MAX_THROUGHPUT_MESSAGE_RECORDS) {
+      const oldest = this._throughputMessages.keys().next().value
+      if (oldest === undefined) break
+      this._throughputMessages.delete(oldest)
+    }
+  }
+
+  private _accumulateSubagentThroughput(
+    parentId: string,
+    genMs: number,
+    estimatedTokens: number,
+    userAnchor: string | undefined,
+  ): AcpGenerationTotals {
+    const prev = this._subagentTotals.get(parentId)
+    const next: AcpGenerationTotals = {
+      genMs: (prev?.genMs ?? 0) + genMs,
+      estimatedTokens: (prev?.estimatedTokens ?? 0) + estimatedTokens,
+    }
+    this._subagentTotals.set(parentId, next)
+    const key = parentId
+    const existingAnchor = this._throughputSubagents.get(key)?.userAnchor
+    const anchor = userAnchor ?? existingAnchor
+    this._throughputSubagents.delete(key)
+    this._throughputSubagents.set(key, {
+      parentToolCallId: key,
+      ...next,
+      ...(anchor !== undefined ? { userAnchor: anchor } : {}),
+    })
+    while (this._throughputSubagents.size > MAX_THROUGHPUT_SUBAGENT_RECORDS) {
+      const oldest = this._throughputSubagents.keys().next().value
+      if (oldest === undefined) break
+      this._throughputSubagents.delete(oldest)
+      this._subagentTotals.delete(oldest)
+    }
+    return next
+  }
+
+  private _applyToolCallThroughput(parentId: string, totals: AcpGenerationTotals): boolean {
+    return this._updateToolCallById(parentId, (call) => ({ ...call, throughput: totals }))
+  }
+
+  private _updateChildMessage(
+    parentId: string,
+    messageId: string,
+    updater: (message: AcpMessage) => AcpMessage,
+  ): boolean {
+    let changed = false
+    const callChanged = this._updateToolCallById(parentId, (call) => {
+      if (call.children === undefined) return call
+      let innerChanged = false
+      const children = call.children.map((child): AcpChildItem => {
+        if (child.kind !== 'message' || child.id !== messageId) return child
+        const next = updater(child.message)
+        if (next === child.message) return child
+        innerChanged = true
+        return { kind: 'message', id: child.id, message: next }
+      })
+      if (!innerChanged) return call
+      changed = true
+      return { ...call, children }
+    })
+    if (callChanged) changed = true
+    const orphans = this._orphanChildren.get(parentId)
+    if (orphans !== undefined) {
+      let innerChanged = false
+      const next = orphans.map((child): AcpChildItem => {
+        if (child.kind !== 'message' || child.id !== messageId) return child
+        const updated = updater(child.message)
+        if (updated === child.message) return child
+        innerChanged = true
+        return { kind: 'message', id: child.id, message: updated }
+      })
+      if (innerChanged) {
+        this._orphanChildren.set(parentId, next)
+        changed = true
+      }
+    }
+    return changed
+  }
+
+  private _updateToolCallById(
+    toolCallId: string,
+    updater: (call: AcpToolCall) => AcpToolCall,
+  ): boolean {
+    let changed = false
+    const updateCall = (call: AcpToolCall): AcpToolCall => {
+      if (call.id === toolCallId) {
+        const next = updater(call)
+        if (next !== call) changed = true
+        return next
+      }
+      if (call.children === undefined) return call
+      let childChanged = false
+      const children = call.children.map((child): AcpChildItem => {
+        if (child.kind !== 'toolCall') return child
+        const next = updateCall(child.call)
+        if (next === child.call) return child
+        childChanged = true
+        return { kind: 'toolCall', id: child.id, call: next }
+      })
+      if (!childChanged) return call
+      changed = true
+      return { ...call, children }
+    }
+    this._timeline = this._timeline.map((slot) => {
+      if (slot.kind !== 'toolCall') return slot
+      const next = updateCall(slot.call)
+      return next === slot.call ? slot : { ...slot, call: next }
+    })
+    this._toolCalls = this._toolCalls.map((call) => updateCall(call))
+    for (const [parentId, children] of this._orphanChildren) {
+      const next = children.map((child): AcpChildItem => {
+        if (child.kind !== 'toolCall') return child
+        const updated = updateCall(child.call)
+        return updated === child.call ? child : { kind: 'toolCall', id: child.id, call: updated }
+      })
+      if (next.some((child, i) => child !== children[i])) {
+        changed = true
+        this._orphanChildren.set(parentId, next)
+      }
+    }
+    return changed
+  }
+
+  private _buildThroughputSnapshot(): AcpSessionThroughputSnapshot {
+    return {
+      modelStats: [...this._generationModelStats.values()],
+      messages: [...this._throughputMessages.values()],
+      subagents: [...this._throughputSubagents.values()],
+    }
+  }
+
+  private _persistThroughput(): void {
+    if (this.internal) return
+    const sid = this.sessionIdOnAgent.get()
+    if (sid === undefined) return
+    const store = this._throughputStore
+    if (store === undefined) return
+    store.replaceSnapshot(sid, this._buildThroughputSnapshot())
+  }
+
+  private _seedThroughputSnapshot(snapshot: AcpSessionThroughputSnapshot): void {
+    if (this._generationModelStats.size === 0) {
+      for (const stat of snapshot.modelStats) {
+        this._generationModelStats.set(stat.model, { ...stat })
+      }
+      if (snapshot.modelStats.length > 0) {
+        this.generationStats.set([...this._generationModelStats.values()], undefined)
+      }
+    }
+    for (const record of snapshot.messages) {
+      this._throughputMessages.set(
+        throughputRecordKey(record.scopeParentToolCallId, record.role, record.wireMessageId),
+        record,
+      )
+    }
+    for (const record of snapshot.subagents) {
+      this._throughputSubagents.set(record.parentToolCallId, record)
+      this._subagentTotals.set(record.parentToolCallId, {
+        genMs: record.genMs,
+        estimatedTokens: record.estimatedTokens,
+      })
+    }
+    if (snapshot.messages.length > 0 || snapshot.subagents.length > 0) {
+      this._pendingThroughputRestore = snapshot
+    }
+  }
+
+  private _pruneThroughputForUserAnchors(anchors: ReadonlySet<string>): void {
+    if (anchors.size === 0) return
+    let changed = false
+    for (const [key, record] of [...this._throughputMessages]) {
+      if (record.userAnchor !== undefined && anchors.has(record.userAnchor)) {
+        this._throughputMessages.delete(key)
+        changed = true
+      }
+    }
+    for (const [key, record] of [...this._throughputSubagents]) {
+      if (record.userAnchor !== undefined && anchors.has(record.userAnchor)) {
+        this._throughputSubagents.delete(key)
+        this._subagentTotals.delete(key)
+        changed = true
+      }
+    }
+    if (changed) this._persistThroughput()
+  }
+
+  private _renameThroughputUserAnchor(oldId: string, newId: string): void {
+    if (oldId === newId) return
+    let changed = false
+    if (this._currentUserAnchor === oldId) this._currentUserAnchor = newId
+    this._generationTracker?.renameUserAnchor(oldId, newId)
+    for (const tracker of this._subagentTrackers.values()) {
+      tracker.renameUserAnchor(oldId, newId)
+    }
+    for (const [key, record] of [...this._throughputMessages]) {
+      if (record.userAnchor !== oldId) continue
+      this._throughputMessages.delete(key)
+      this._throughputMessages.set(key, { ...record, userAnchor: newId })
+      changed = true
+    }
+    for (const [key, record] of [...this._throughputSubagents]) {
+      if (record.userAnchor !== oldId) continue
+      this._throughputSubagents.delete(key)
+      this._throughputSubagents.set(key, { ...record, userAnchor: newId })
+      changed = true
+    }
+    if (changed) this._persistThroughput()
+  }
+
+  private _bindRestoredThroughput(): void {
+    const restore = this._pendingThroughputRestore
+    this._pendingThroughputRestore = undefined
+    if (restore === undefined) return
+
+    const recordCounts = new Map<string, number>()
+    for (const record of restore.messages) {
+      const key = throughputRecordKey(
+        record.scopeParentToolCallId,
+        record.role,
+        record.wireMessageId,
+      )
+      recordCounts.set(key, (recordCounts.get(key) ?? 0) + 1)
+    }
+    const lookup = new Map<string, AcpMessageMetrics>()
+    for (const record of restore.messages) {
+      const key = throughputRecordKey(
+        record.scopeParentToolCallId,
+        record.role,
+        record.wireMessageId,
+      )
+      if (recordCounts.get(key) === 1) lookup.set(key, record.metrics)
+    }
+    const subagentLookup = new Map<string, AcpGenerationTotals>()
+    for (const record of restore.subagents) {
+      if (subagentLookup.has(record.parentToolCallId)) continue
+      subagentLookup.set(record.parentToolCallId, {
+        genMs: record.genMs,
+        estimatedTokens: record.estimatedTokens,
+      })
+    }
+
+    // Count how many current messages share each anchor; a duplicated anchor
+    // inside one scope is ambiguous and stays unbound ("better no badge than
+    // a speed on the wrong message").
+    const messageCounts = new Map<string, number>()
+    const countMessage = (
+      scope: string | undefined,
+      role: AcpMessageRole,
+      wireId: string | undefined,
+    ): void => {
+      if (wireId === undefined) return
+      const key = throughputRecordKey(scope, role, wireId)
+      messageCounts.set(key, (messageCounts.get(key) ?? 0) + 1)
+    }
+    for (const message of this._messages) {
+      if (message.role !== 'user') countMessage(undefined, message.role, message.wireMessageId)
+    }
+    const countCall = (call: AcpToolCall): void => {
+      for (const child of call.children ?? []) {
+        if (child.kind === 'message') {
+          if (child.message.role !== 'user') {
+            countMessage(call.id, child.message.role, child.message.wireMessageId)
+          }
+        } else {
+          countCall(child.call)
+        }
+      }
+    }
+    for (const slot of this._timeline) {
+      if (slot.kind === 'toolCall') countCall(slot.call)
+    }
+    for (const [parentId, children] of this._orphanChildren) {
+      for (const child of children) {
+        if (child.kind === 'message') {
+          if (child.message.role !== 'user') {
+            countMessage(parentId, child.message.role, child.message.wireMessageId)
+          }
+        } else {
+          countCall(child.call)
+        }
+      }
+    }
+
+    const resolveMetrics = (
+      scope: string | undefined,
+      role: AcpMessageRole,
+      wireId: string | undefined,
+    ): AcpMessageMetrics | undefined => {
+      if (wireId === undefined) return undefined
+      const key = throughputRecordKey(scope, role, wireId)
+      if (messageCounts.get(key) !== 1) return undefined
+      return lookup.get(key)
+    }
+
+    let changed = false
+    this._messages = this._messages.map((message) => {
+      if (message.role === 'user' || message.metrics !== undefined) return message
+      const metrics = resolveMetrics(undefined, message.role, message.wireMessageId)
+      if (metrics === undefined) return message
+      changed = true
+      return { ...message, metrics }
+    })
+    const messagesById = new Map(this._messages.map((message) => [message.id, message]))
+    this._timeline = this._timeline.map((slot) => {
+      if (slot.kind !== 'message') return slot
+      const next = messagesById.get(slot.message.id)
+      return next !== undefined && next !== slot.message ? { ...slot, message: next } : slot
+    })
+
+    const updateCall = (call: AcpToolCall): AcpToolCall => {
+      let callChanged = false
+      const totals = subagentLookup.get(call.id)
+      const throughput =
+        totals !== undefined && call.throughput === undefined ? totals : call.throughput
+      if (throughput !== call.throughput) callChanged = true
+      let children = call.children
+      if (children !== undefined) {
+        let childrenChanged = false
+        const nextChildren = children.map((child): AcpChildItem => {
+          if (child.kind === 'toolCall') {
+            const next = updateCall(child.call)
+            if (next === child.call) return child
+            childrenChanged = true
+            return { kind: 'toolCall', id: child.id, call: next }
+          }
+          if (child.message.metrics !== undefined) return child
+          const metrics = resolveMetrics(call.id, child.message.role, child.message.wireMessageId)
+          if (metrics === undefined) return child
+          childrenChanged = true
+          return {
+            kind: 'message',
+            id: child.id,
+            message: { ...child.message, metrics },
+          }
+        })
+        if (childrenChanged) {
+          children = nextChildren
+          callChanged = true
+        }
+      }
+      if (!callChanged) return call
+      changed = true
+      return {
+        ...call,
+        ...(throughput !== undefined ? { throughput } : {}),
+        ...(children !== undefined ? { children } : {}),
+      }
+    }
+
+    this._timeline = this._timeline.map((slot) => {
+      if (slot.kind !== 'toolCall') return slot
+      const next = updateCall(slot.call)
+      return next === slot.call ? slot : { ...slot, call: next }
+    })
+    this._toolCalls = this._toolCalls.map(updateCall)
+    for (const [parentId, children] of this._orphanChildren) {
+      let innerChanged = false
+      const next = children.map((child): AcpChildItem => {
+        if (child.kind === 'toolCall') {
+          const updated = updateCall(child.call)
+          if (updated === child.call) return child
+          innerChanged = true
+          return { kind: 'toolCall', id: child.id, call: updated }
+        }
+        if (child.message.metrics !== undefined) return child
+        const metrics = resolveMetrics(parentId, child.message.role, child.message.wireMessageId)
+        if (metrics === undefined) return child
+        innerChanged = true
+        return { kind: 'message', id: child.id, message: { ...child.message, metrics } }
+      })
+      if (innerChanged) {
+        changed = true
+        this._orphanChildren.set(parentId, next)
+      }
+    }
+
+    if (changed) {
+      this.messages.set(this._messages, undefined)
+      this.toolCalls.set(this._toolCalls, undefined)
+      this.timeline.set(this._timeline, undefined)
+    }
   }
 
   private _appendMessage(
@@ -4915,6 +5808,21 @@ export class AcpSession extends Disposable implements IAcpSession {
     // Materialize any pending streaming merge before appending, or the commit
     // below would splice the merge in at the tail and drop this message.
     this._materializePendingStreamingMerge(this._batchedTx())
+    // A new user prompt (including a steering prompt sent mid-turn) starts a
+    // fresh turn: settle the previous generation as a normal boundary.
+    if (
+      role === 'user' &&
+      messageId !== undefined &&
+      (this._generationTracker !== undefined || this._subagentTrackers.size > 0)
+    ) {
+      const partialBoundary = this._generationPartial
+      this._generationPartial = false
+      for (const closed of this._closePriorStreaming()) {
+        this._upsertMessageInTimeline(closed)
+      }
+      this._settleGenerationSegment(partialBoundary)
+      this._settleAllSubagentSegments(partialBoundary)
+    }
     const id = `m${++this._msgCounter}`
     // Image (or other) blocks lead, then the text block. Skip an empty text
     // block so an image-only message doesn't carry a blank paragraph. Leading
@@ -4936,6 +5844,7 @@ export class AcpSession extends Disposable implements IAcpSession {
       ...(opts?.autoRetry === true ? { autoRetry: true as const } : {}),
     }
     this._messages = [...this._messages, message]
+    if (role === 'user' && messageId !== undefined) this._currentUserAnchor = messageId
     this._upsertMessageInTimeline(message)
     // Charge the new message against the resident budget. Inbound updates go
     // through `applyUpdate`, which charges as it ingests; a locally appended
@@ -5510,14 +6419,19 @@ export class AcpSession extends Disposable implements IAcpSession {
   }
 
   private _upsertToolCall(call: AcpToolCall, parentId?: string): void {
-    const next: AcpToolCall =
+    const base: AcpToolCall =
       call.requiresUserDecision !== true && this._userDecisionToolCallIds.has(call.id)
         ? { ...call, requiresUserDecision: true }
         : call
     if (parentId != null) {
-      this._upsertChildOfParent(parentId, { kind: 'toolCall', id: next.id, call: next })
+      this._upsertChildOfParent(parentId, { kind: 'toolCall', id: base.id, call: base })
       return
     }
+    const existing = this._toolCalls.find((t) => t.id === base.id)
+    const next: AcpToolCall =
+      base.throughput === undefined && existing?.throughput !== undefined
+        ? { ...base, throughput: existing.throughput }
+        : base
     const idx = this._toolCalls.findIndex((t) => t.id === next.id)
     if (idx === -1) {
       this._toolCalls = [...this._toolCalls, next]
@@ -5561,7 +6475,12 @@ export class AcpSession extends Disposable implements IAcpSession {
   }
 
   /** Append a streaming sub-agent message chunk under its parent tool call. */
-  private _appendChildChunk(role: AcpMessageRole, block: ContentBlock, parentId: string): void {
+  private _appendChildChunk(
+    role: AcpMessageRole,
+    block: ContentBlock,
+    parentId: string,
+    wireMessageId?: string,
+  ): void {
     const pending = this._pendingChildMerge
     if (pending !== undefined && pending.parentId !== parentId) {
       // A pending run implies a batch is already open (the commit that ended the
@@ -5573,22 +6492,33 @@ export class AcpSession extends Disposable implements IAcpSession {
     }
     const active = this._pendingChildMerge
     if (active !== undefined) {
-      if (active.base.kind === 'message' && active.base.message.role === role) {
+      if (
+        active.base.kind === 'message' &&
+        active.base.message.role === role &&
+        active.base.message.wireMessageId === wireMessageId
+      ) {
         // Same-parent merge reuses the in-place accumulator; cap-triggered and
         // non-text pushes publish immediately (same cadence as before).
         const tx = this._batchedTx(active.acc.textChars())
         const capped = active.acc.push(block)
         if (capped || block.type !== 'text') this._materializePendingChildMerge(tx)
         this.timeline.set(this._timeline, tx)
+        if (role !== 'user') {
+          this._recordSubagentGenerationChunk(parentId, role, block, active.base.message.id)
+        }
         return
       }
-      // Role switch mid-run: flush the pending run, then open a fresh message. The
-      // role check is what breaks the merge, so the flushed run is finished.
+      // Role/anchor switch mid-run: flush the pending run, then open a fresh message.
       this._materializePendingChildMerge(this._batchedTx(active.acc.textChars()), { seal: true })
     }
     const children = this._childrenOf(parentId)
     const last = children[children.length - 1]
-    if (last && last.kind === 'message' && last.message.role === role) {
+    if (
+      last &&
+      last.kind === 'message' &&
+      last.message.role === role &&
+      last.message.wireMessageId === wireMessageId
+    ) {
       // Merge into the trailing child message. No streaming-flag bookkeeping:
       // an interleaved child tool call makes `last` a toolCall, which naturally
       // breaks the merge and opens a fresh message — same for a role switch.
@@ -5603,6 +6533,9 @@ export class AcpSession extends Disposable implements IAcpSession {
       const capped = acc.push(block)
       if (capped || block.type !== 'text') this._materializePendingChildMerge(tx)
       this.timeline.set(this._timeline, tx)
+      if (role !== 'user') {
+        this._recordSubagentGenerationChunk(parentId, role, block, last.message.id)
+      }
       return
     }
     if (isBlankContentBlock(block)) return
@@ -5618,6 +6551,7 @@ export class AcpSession extends Disposable implements IAcpSession {
       text: blocksToText(blocks),
       streaming: false,
       live: true,
+      ...(wireMessageId !== undefined ? { wireMessageId } : {}),
     }
     // Reaching here ends whatever run the trailing message had: a same-role chunk
     // would have merged above, and a role switch across a *batch* boundary arrives
@@ -5625,6 +6559,9 @@ export class AcpSession extends Disposable implements IAcpSession {
     // rebuild rather than a separate sweep.
     this._setChildren(parentId, [...sealLiveChildren(children), { kind: 'message', id, message }])
     this.timeline.set(this._timeline, this._batchedTx())
+    if (role !== 'user') {
+      this._recordSubagentGenerationChunk(parentId, role, block, id)
+    }
   }
 
   /**
@@ -5698,9 +6635,24 @@ export class AcpSession extends Disposable implements IAcpSession {
     const children = this._childrenOf(parentId)
     const idx = children.findIndex((c) => c.kind === child.kind && c.id === child.id)
     const appended = idx === -1
+    let effectiveChild = child
+    if (child.kind === 'toolCall' && !appended) {
+      const existing = children[idx]
+      if (
+        existing?.kind === 'toolCall' &&
+        child.call.throughput === undefined &&
+        existing.call.throughput !== undefined
+      ) {
+        effectiveChild = {
+          kind: 'toolCall',
+          id: child.id,
+          call: { ...child.call, throughput: existing.call.throughput },
+        }
+      }
+    }
     const next = appended
-      ? [...children, child]
-      : [...children.slice(0, idx), child, ...children.slice(idx + 1)]
+      ? [...children, effectiveChild]
+      : [...children.slice(0, idx), effectiveChild, ...children.slice(idx + 1)]
     // Appending a child tool call ends the trailing message's run: a chunk merges
     // only into a message that is last, and it no longer is. An in-place update to
     // an earlier child leaves the trailing message last, so it stays live.
@@ -5795,6 +6747,8 @@ export class AcpSession extends Disposable implements IAcpSession {
       text,
       streaming: true,
       ...(base.messageId !== undefined ? { messageId: base.messageId } : {}),
+      ...(base.wireMessageId !== undefined ? { wireMessageId: base.wireMessageId } : {}),
+      ...(base.metrics !== undefined ? { metrics: base.metrics } : {}),
       ...(base.autoRetry === true ? { autoRetry: true as const } : {}),
       ...(base.selectionContexts !== undefined
         ? { selectionContexts: base.selectionContexts }
@@ -5834,7 +6788,15 @@ export class AcpSession extends Disposable implements IAcpSession {
     // and so deliberately do not seal; a chunk that arrives late re-asserts `live` in
     // `_materializePendingChildMerge`, so sealing early is recoverable.
     const sealed = isSettledToolCallStatus(call.status) ? sealLiveChildren(children) : children
-    const merged: AcpToolCall = sealed.length > 0 ? { ...call, children: sealed } : call
+    const existingThroughput =
+      existing && existing.kind === 'toolCall' ? existing.call.throughput : undefined
+    const merged: AcpToolCall = {
+      ...call,
+      ...(call.throughput === undefined && existingThroughput !== undefined
+        ? { throughput: existingThroughput }
+        : {}),
+      ...(sealed.length > 0 ? { children: sealed } : {}),
+    }
     const slot: TimelineItem = { kind: 'toolCall', id: call.id, call: merged }
     if (idx === -1) {
       this._timeline = [...this._timeline, slot]

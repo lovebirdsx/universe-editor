@@ -1515,3 +1515,47 @@ describe('ToolCallCard — copyable path attributes', () => {
     })
   })
 })
+
+describe('ToolCallCard — sub-agent throughput', () => {
+  it('shows aggregated throughput in the sub-agent card header', () => {
+    renderCard(
+      makeCall({
+        kind: 'think',
+        subagent: true,
+        title: 'Explore the repo',
+        throughput: { genMs: 2000, estimatedTokens: 40 },
+      }),
+    )
+    const badge = screen.getByTestId('acp-subagent-throughput')
+    expect(badge.textContent).toContain('20')
+    expect(badge.getAttribute('data-tooltip')).toContain('40')
+    const toggle = screen.getByTestId('acp-collapsible-toggle')
+    expect(toggle.contains(badge)).toBe(true)
+  })
+
+  it('does not show the sub-agent badge on an ordinary tool call', () => {
+    renderCard(makeCall({ kind: 'read', throughput: { genMs: 2000, estimatedTokens: 40 } }))
+    expect(screen.queryByTestId('acp-subagent-throughput')).toBeNull()
+  })
+
+  it('shows a child message throughput badge in the sub-message header row', () => {
+    const child: AcpMessage = {
+      ...makeChildMessage('report'),
+      metrics: { genMs: 1000, estimatedTokens: 20, tokensPerSecond: 20 },
+    }
+    renderCard(
+      makeCall({
+        kind: 'think',
+        subagent: true,
+        children: [{ kind: 'message', id: 'sm1', message: child }],
+      }),
+      {},
+      { sessionId: 's1' },
+    )
+    const message = screen.getByTestId('acp-subagent-message')
+    const toggle = within(message).getByTestId('acp-collapsible-toggle')
+    const badge = within(toggle).getByTestId('acp-message-throughput')
+    expect(badge.textContent).toContain('20')
+    expect(message.querySelector('footer [data-testid="acp-message-throughput"]')).toBeNull()
+  })
+})

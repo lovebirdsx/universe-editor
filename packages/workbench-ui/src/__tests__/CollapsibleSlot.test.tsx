@@ -122,6 +122,31 @@ describe('CollapsibleSlot', () => {
     expect(suffix.compareDocumentPosition(icon) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy()
   })
 
+  it('renders headerTrailing at the trailing edge immediately left of the chevron', () => {
+    render(
+      <ul>
+        <CollapsibleSlot
+          icon={<span data-testid="kind-icon">icon</span>}
+          kindLabel="agent"
+          title={<span data-testid="slot-title">answer</span>}
+          collapsed={false}
+          onToggle={vi.fn()}
+          headerTrailing={<span data-testid="header-trailing">20 tok/s</span>}
+        >
+          <div>body</div>
+        </CollapsibleSlot>
+      </ul>,
+    )
+    const header = screen.getByTestId('acp-collapsible-toggle')
+    const title = screen.getByTestId('slot-title')
+    const trailing = screen.getByTestId('header-trailing')
+    expect(header.contains(trailing)).toBe(true)
+    expect(trailing.compareDocumentPosition(title) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy()
+    const trailingSlot = trailing.parentElement
+    const chevronSlot = header.lastElementChild
+    expect(trailingSlot?.nextElementSibling).toBe(chevronSlot)
+  })
+
   describe('actions', () => {
     function renderWithActions(collapsed: boolean) {
       const onAction = vi.fn()

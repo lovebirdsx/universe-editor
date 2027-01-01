@@ -92,6 +92,7 @@ import {
   type OwnerFrame,
 } from '@universe-editor/workbench-ui'
 import { MessageContent } from './MessageContent.js'
+import { MessageThroughputBadge } from './MessageThroughputBadge.js'
 import { AcpErrorRow } from './AcpErrorRow.js'
 import { AcpAutoRetryRow } from './AcpAutoRetryRow.js'
 import { describeAcpChatSlot, focusSurfaceFromEvent, slotKeyFromEvent } from './chatContextSlot.js'
@@ -3001,12 +3002,17 @@ const TimelineSlot = memo(function TimelineSlot({
       const showCaret = sessionRunning && m.streaming && !collapsed
       const isUser = m.role === 'user'
       const className = styles['messageItem'] + focusedClass
+      const showThroughput =
+        m.role !== 'user' && (m.streaming === true || m.metrics?.tokensPerSecond !== undefined)
       return (
         <CollapsibleSlot
           icon={roleIcon(m.role)}
           kindLabel={m.role}
           summary={firstLineSummary(m.text)}
           {...(badge !== undefined ? { badge } : {})}
+          {...(showThroughput
+            ? { headerTrailing: <MessageThroughputBadge message={m} session={session} /> }
+            : {})}
           collapsed={collapsed}
           onToggle={() => onToggleCollapse(key)}
           rootProps={{

@@ -169,7 +169,9 @@ export type { SelectionContext, PromptImage }
 export {
   AcpAbortError,
   type AcpMessage,
+  type AcpMessageMetrics,
   type AcpMessageRole,
+  type AcpGenerationModelStat,
   type AcpToolCall,
   type AcpToolCallDiff,
   type AcpToolCallLocation,
@@ -934,6 +936,7 @@ export class AcpSessionService
     // Start the sidecar load early. Prompt dispatch awaits the same idempotent
     // promise before its first save, so pre-existing records cannot be clobbered.
     void this._sessionFactory.messageAttachments.initialize()
+    void this._sessionFactory.throughput.initialize()
     this.mcpServerDefinitions = observableValue<readonly McpServerDefinition[]>(
       'acp.mcpServerDefinitions',
       [],
@@ -1665,6 +1668,11 @@ export class AcpSessionService
     } catch {
       // A broken sidecar must not make the agent transcript itself unreadable.
     }
+    try {
+      await this._sessionFactory.throughput.initialize()
+    } catch {
+      // Restored history stays readable without throughput metrics.
+    }
     // History hydration is fire-and-forget at bootstrap; on editor restart the
     // restored AcpSessionEditorInput triggers an auto-resume via useEffect that
     // races with the load. Wait for hydration so a transient empty-state
@@ -1675,7 +1683,21 @@ export class AcpSessionService
     // position exactly once at mount, and must not race the store read. Waiting
     // on the cache singleton avoids threading another dependency through this
     // constructor (and its dozens of test construction sites).
-    await Promise.allSettled([this._history.initialize(), AcpChatViewStateCache.whenHydrated()])
+    const [historyResult] = await Promise.allSettled([
+      this._history.initialize(),
+      AcpChatViewStateCache.whenHydrated(),
+    ])
+    // Never reconcile against an unhydrated/empty history copy: a failed load
+    // would otherwise look like "every session was deleted" and wipe all
+    // persisted throughput partitions.
+    if (historyResult.status === 'fulfilled') {
+      const persistedIds = new Set<string>()
+      for (const persisted of this._history.list()) {
+        persistedIds.add(persisted.id)
+        persistedIds.add(persisted.sessionIdOnAgent)
+      }
+      this._sessionFactory.throughput.pruneMissingSessions(persistedIds)
+    }
     const entry = this._history.get(sessionId)
     if (!entry) {
       throw new Error(`Unknown agent session id: ${sessionId}`)
@@ -1741,6 +1763,9 @@ export class AcpSessionService
       // session. Resumed sessions are keyed by the agent-issued id (id ===
       // sessionIdOnAgent) — they are durable and already known. attachConnection
       // (below) sets sessionIdOnAgent so routing works during the load replay.
+      const persistedThroughput = this._sessionFactory.throughput.getSnapshot(
+        entry.sessionIdOnAgent,
+      )
       session = this._sessionFactory.create({
         id: entry.sessionIdOnAgent,
         agentId: entry.agentId,
@@ -1752,6 +1777,7 @@ export class AcpSessionService
             ? { accumulatedRunningMs: entry.accumulatedRunningMs }
             : {}),
           mcpServerSelection: mcpSelection === null ? null : [...mcpSelection],
+          ...(persistedThroughput !== undefined ? { throughput: persistedThroughput } : {}),
         },
         collapseMode: isCollapseMode(entry.collapseMode)
           ? entry.collapseMode
@@ -2190,6 +2216,7 @@ export class AcpSessionService
             if (rebuiltSessionId !== undefined) {
               this._history.rekey(sid, rebuiltSessionId)
               this._sessionFactory.messageAttachments.removeSession(sid)
+              this._sessionFactory.throughput.removeSession(sid)
               this._logger.info(`rebuilt empty session ${sid} as ${rebuiltSessionId} on restart`)
               sid = rebuiltSessionId
             }
@@ -2450,6 +2477,7 @@ export class AcpSessionService
       this._discardHandshakePins(entry.sessionIdOnAgent)
       this._history.remove(entry.id)
       this._sessionFactory.messageAttachments.removeSession(entry.id)
+      this._sessionFactory.throughput.removeSession(entry.id)
     } else {
       this._logger.warn(`resumeSession failed: ${msg}`)
       this._notification.notify({
@@ -2484,6 +2512,7 @@ export class AcpSessionService
       this._discardHandshakePins(durable)
       this._history.remove(durable)
       this._sessionFactory.messageAttachments.removeSession(durable)
+      this._sessionFactory.throughput.removeSession(durable)
     }
     await session.close()
     this._sessionStore.remove(localId)
@@ -2552,6 +2581,8 @@ export class AcpSessionService
     const result = await this._coordinator.deleteOnAgent(sessionId)
     await this._sessionFactory.messageAttachments.initialize().catch(() => {})
     this._sessionFactory.messageAttachments.removeSession(sessionId)
+    await this._sessionFactory.throughput.initialize().catch(() => {})
+    this._sessionFactory.throughput.removeSession(sessionId)
     return result
   }
 

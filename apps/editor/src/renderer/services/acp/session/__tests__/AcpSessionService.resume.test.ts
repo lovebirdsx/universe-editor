@@ -10,7 +10,7 @@
  *    - history.touch on createSession success + on every sendPrompt
  *--------------------------------------------------------------------------------------------*/
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   ConfigurationService,
   Emitter,
@@ -74,6 +74,8 @@ import { AcpAgentDefaultsService } from '../acpAgentDefaultsService.js'
 import { AcpAuthGuidanceService } from '../acpAuthGuidanceService.js'
 import { stubAcpCodexAutoReviewGuard } from './stubAcpCodexAutoReviewGuard.js'
 import { AcpSessionFactory } from '../acpSessionFactory.js'
+import { NULL_ACP_MESSAGE_ATTACHMENT_STORE } from '../acpMessageAttachmentStore.js'
+import { InMemoryAcpSessionThroughputStore } from '../acpSessionThroughputStore.js'
 import { StubSessionChangeTracker } from './stubSessionChangeTracker.js'
 import { StubConfigOptionsCache } from './stubConfigOptionsCache.js'
 import { StubExtensionMcpServersService } from './stubExtensionMcpServers.js'
@@ -428,6 +430,7 @@ function buildService(
   opts: FakeAcpClientOptions = {},
   workspaceFolder?: string | IWorkspace['folder'],
   candidates: IAcpModelCandidateService = stubAcpModelCandidateService(),
+  throughputStore?: InMemoryAcpSessionThroughputStore,
 ): {
   svc: AcpSessionService
   client: FakeAcpClientService
@@ -483,6 +486,9 @@ function buildService(
         new NoopTelemetryService(),
         new StubLoggerService(),
       ),
+      NULL_ACP_MESSAGE_ATTACHMENT_STORE,
+      undefined,
+      throughputStore ?? new InMemoryAcpSessionThroughputStore(),
     ),
     new StubFileService(),
     new StubExtensionMcpServersService(),
@@ -2551,5 +2557,100 @@ describe('AcpSessionService — extra model candidates on resume', () => {
 
     const agent = built.client.connected[0]!.agent
     expect(agent.loadSessionCalls[0]?._meta).toMatchObject({ modelContextWindow: 922000 })
+  })
+})
+
+describe('AcpSessionService — throughput snapshot lifecycle', () => {
+  it('restores persisted throughput and per-model stats from the store on resume', async () => {
+    const store = new InMemoryAcpSessionThroughputStore()
+    const built = buildService(
+      {
+        loadSessionUpdates: [
+          {
+            sessionId: 'agent-1',
+            update: {
+              sessionUpdate: 'agent_message_chunk',
+              content: { type: 'text', text: 'abc' },
+              messageId: 'w1',
+            } as never,
+          },
+          {
+            sessionId: 'agent-1',
+            update: { sessionUpdate: 'tool_call', toolCallId: 'tc1', title: 'run' } as never,
+          },
+        ],
+        loadSessionResult: {},
+      },
+      undefined,
+      undefined,
+      store,
+    )
+    try {
+      await built.history.initialize()
+      const original = await built.svc.createSession()
+      await original.whenConnected()
+      const historyId = built.history.list()[0]!.id
+      built.history.setHistoryHasMessages(historyId)
+      const snapshot = {
+        modelStats: [{ model: 'claude-opus-5', genMs: 2000, estimatedTokens: 40 }],
+        messages: [
+          {
+            role: 'agent' as const,
+            wireMessageId: 'w1',
+            userAnchor: 'u1',
+            metrics: { ttftMs: 200, genMs: 2000, estimatedTokens: 40, tokensPerSecond: 20 },
+          },
+        ],
+        subagents: [],
+      }
+      store.replaceSnapshot(historyId, snapshot)
+      await built.svc.closeSession(original.id)
+
+      const resumed = await built.svc.resumeSession(historyId)
+      expect(resumed.generationStats?.get()).toEqual(snapshot.modelStats)
+      expect(resumed.messages.get().find((m) => m.role === 'agent')?.metrics).toEqual(
+        snapshot.messages[0]!.metrics,
+      )
+      expect(store.getSnapshot(historyId)).toEqual(snapshot)
+    } finally {
+      built.svc.dispose()
+    }
+  })
+
+  it('keeps persisted throughput partitions when history hydration fails', async () => {
+    const store = new InMemoryAcpSessionThroughputStore()
+    store.replaceSnapshot('sid-keep', {
+      modelStats: [{ model: 'claude-opus-5', genMs: 1000, estimatedTokens: 20 }],
+      messages: [],
+      subagents: [],
+    })
+    const built = buildService({ loadSessionResult: {} }, undefined, undefined, store)
+    try {
+      vi.spyOn(built.history, 'initialize').mockRejectedValueOnce(new Error('history boom'))
+      await expect(built.svc.resumeSession('unknown')).rejects.toThrow(/Unknown agent session id/)
+      expect(store.getSnapshot('sid-keep')).toBeDefined()
+    } finally {
+      built.svc.dispose()
+    }
+  })
+
+  it('removes the throughput partition when an empty session is closed', async () => {
+    const store = new InMemoryAcpSessionThroughputStore()
+    const built = buildService({ loadSessionResult: {} }, undefined, undefined, store)
+    try {
+      await built.history.initialize()
+      const session = await built.svc.createSession()
+      await session.whenConnected()
+      const historyId = built.history.list()[0]!.id
+      store.replaceSnapshot(historyId, {
+        modelStats: [{ model: 'claude-opus-5', genMs: 1000, estimatedTokens: 20 }],
+        messages: [],
+        subagents: [],
+      })
+      await built.svc.closeSession(session.id)
+      expect(store.getSnapshot(historyId)).toBeUndefined()
+    } finally {
+      built.svc.dispose()
+    }
   })
 })

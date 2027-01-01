@@ -28,6 +28,10 @@ import {
   NULL_ACP_MESSAGE_ATTACHMENT_STORE,
 } from './acpMessageAttachmentStore.js'
 import { IAcpSessionProviderContext } from './acpSessionProviderContext.js'
+import {
+  InMemoryAcpSessionThroughputStore,
+  IAcpSessionThroughputStore,
+} from './acpSessionThroughputStore.js'
 import { sharedResidentBudget } from './acpResidentBudget.js'
 import type { AcpAutomationProfile } from './acpAutomationProfile.js'
 
@@ -81,6 +85,7 @@ export interface IAcpSessionCreateOptions {
 export interface IAcpSessionFactory {
   readonly _serviceBrand: undefined
   readonly messageAttachments: IAcpMessageAttachmentStore
+  readonly throughput: IAcpSessionThroughputStore
   create(opts: IAcpSessionCreateOptions): AcpSession
 }
 
@@ -117,6 +122,28 @@ export class AcpSessionFactory implements IAcpSessionFactory {
     providerContext: IAcpSessionProviderContext,
   )
   constructor(
+    telemetry: ITelemetryService,
+    history: IAcpSessionHistoryService,
+    agentDefaults: IAcpAgentDefaultsService,
+    changeTracker: ISessionChangeTrackerService,
+    titleService: IAcpSessionTitleService,
+    compactionStats: IAcpCompactionStatsService,
+    messageAttachments: IAcpMessageAttachmentStore,
+    providerContext: IAcpSessionProviderContext | undefined,
+    throughput: IAcpSessionThroughputStore,
+  )
+  constructor(
+    telemetry: ITelemetryService,
+    history: IAcpSessionHistoryService,
+    agentDefaults: IAcpAgentDefaultsService,
+    changeTracker: ISessionChangeTrackerService,
+    titleService: IAcpSessionTitleService,
+    compactionStats: IAcpCompactionStatsService,
+    messageAttachments: IAcpMessageAttachmentStore,
+    providerContext: IAcpSessionProviderContext,
+    throughput: IAcpSessionThroughputStore,
+  )
+  constructor(
     @ITelemetryService private readonly _telemetry: ITelemetryService,
     @IAcpSessionHistoryService private readonly _history: IAcpSessionHistoryService,
     @IAcpAgentDefaultsService private readonly _agentDefaults: IAcpAgentDefaultsService,
@@ -127,10 +154,18 @@ export class AcpSessionFactory implements IAcpSessionFactory {
     private readonly _messageAttachments?: IAcpMessageAttachmentStore,
     @IAcpSessionProviderContext
     private readonly _providerContext?: IAcpSessionProviderContext,
+    @IAcpSessionThroughputStore
+    private readonly _throughput?: IAcpSessionThroughputStore,
   ) {}
 
   get messageAttachments(): IAcpMessageAttachmentStore {
     return this._messageAttachments ?? NULL_ACP_MESSAGE_ATTACHMENT_STORE
+  }
+
+  private readonly _fallbackThroughput = new InMemoryAcpSessionThroughputStore()
+
+  get throughput(): IAcpSessionThroughputStore {
+    return this._throughput ?? this._fallbackThroughput
   }
 
   create(opts: IAcpSessionCreateOptions): AcpSession {
@@ -160,6 +195,7 @@ export class AcpSessionFactory implements IAcpSessionFactory {
       opts.automationProfile,
       opts.systemPromptAppend,
       opts.onCollapseModeChanged,
+      this.throughput,
     )
   }
 }

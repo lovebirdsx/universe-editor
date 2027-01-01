@@ -766,7 +766,8 @@
   cursor: pointer;
 }
 
-.toolCallReadAction + .subagentStats {
+.toolCallReadAction + .subagentStats,
+.toolCallReadAction + .subagentThroughputBadge {
   margin-left: 0;
 }
 
@@ -787,7 +788,8 @@
 }
 
 .toolCallReadAction + .mcpReplayAction,
-.mcpReplayAction + .subagentStats {
+.mcpReplayAction + .subagentStats,
+.mcpReplayAction + .subagentThroughputBadge {
   margin-left: 0;
 }
 
@@ -838,7 +840,8 @@
 
 .toolCallReadAction + .toolCallResultActions,
 .toolCallResultActions + .mcpReplayAction,
-.toolCallResultActions + .subagentStats {
+.toolCallResultActions + .subagentStats,
+.toolCallResultActions + .subagentThroughputBadge {
   margin-left: 0;
 }
 
@@ -1348,6 +1351,17 @@
   margin-right: 2px;
 }
 
+.generationSpeedInline {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: calc(var(--agent-font-size, 12px) * 0.857);
+  color: var(--vscode-agent-messageRoleForeground, #888);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+  margin-right: 2px;
+}
+
 .usageIndicator {
   display: inline-flex;
   align-items: center;
@@ -1549,13 +1563,14 @@
   bottom: calc(100% + 4px);
   right: 0;
   z-index: 6;
+  width: max-content;
   min-width: 300px;
-  max-width: 420px;
+  max-width: 480px;
   background: var(--vscode-agent-messageBackground, #2a2a2a);
   border: 1px solid var(--vscode-workbench-border, #555);
   border-radius: 4px;
   box-shadow: 0 4px 12px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.5));
-  padding: 8px 10px;
+  padding: 10px 12px;
   font-size: calc(var(--agent-font-size, 12px) * 0.92);
   color: var(--vscode-foreground, #ccc);
 }
@@ -1576,13 +1591,14 @@
   width: 100%;
   border-collapse: collapse;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .sessionCostTable th {
   text-align: right;
   font-weight: 500;
   color: var(--vscode-agent-messageRoleForeground, #888);
-  padding: 2px 0 4px;
+  padding: 2px 0 5px;
   border-bottom: 1px solid var(--vscode-workbench-border, #444);
 }
 
@@ -1590,14 +1606,18 @@
   text-align: left;
 }
 
+.sessionCostTable th + th,
+.sessionCostTable td + td {
+  padding-left: 14px;
+}
+
 .sessionCostTable td {
   text-align: right;
-  padding: 3px 0;
+  padding: 4px 0;
 }
 
 .sessionCostTable td:first-child {
   text-align: left;
-  padding-right: 10px;
 }
 
 .sessionCostModelName {
@@ -4294,6 +4314,57 @@
   background: var(--vscode-badge-warningBackground, #d7ba7d);
   color: var(--vscode-badge-foreground, #c8c8c8);
   font-weight: 600;
+}
+
+.throughputBadge,
+.throughputBadgePartial {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-size: calc(var(--agent-font-size, 12px) * 0.857);
+  line-height: 1;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  color: var(--vscode-agent-messageRoleForeground, #888);
+}
+
+.throughputBadgePartial {
+  opacity: 0.7;
+}
+
+/* Pending live figure: keeps the header geometry stable until the trailing
+   window has enough samples, without flashing a fake number. */
+.throughputBadgePending {
+  visibility: hidden;
+}
+
+.throughputBadgeValue {
+  font-variant-numeric: tabular-nums;
+}
+
+.throughputBadgeUnit,
+.throughputBadgeApprox {
+  font-variant-numeric: tabular-nums;
+}
+
+.subagentThroughputBadge {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: auto;
+  font-size: calc(var(--agent-font-size, 12px) * 0.85);
+  line-height: 1;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  color: var(--vscode-agent-messageRoleForeground, #888);
+}
+
+/* The parent header already contributes its 8px flex gap; 2px brings the total
+   to the 10px rhythm used between the individual stats items. */
+.subagentStats + .subagentThroughputBadge {
+  margin-left: 2px;
 }
 
 .subagentStats {

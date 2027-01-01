@@ -45,6 +45,10 @@ export interface CollapsibleSlotProps {
    *  title/summary (e.g. a compact scope badge). Shares the header's flex line
    *  so it never adds vertical space. */
   readonly headerSuffix?: ReactNode
+  /** Optional element rendered at the trailing edge, immediately left of the
+   *  collapse chevron (e.g. a compact metric badge). Shares the header's flex
+   *  line so it never adds vertical space and stays visible when collapsed. */
+  readonly headerTrailing?: ReactNode
   /** Header tooltip — the concrete kind label (e.g. 'read' / 'thought' / 'Plan'). */
   readonly kindLabel: string
   /** Title shown when expanded. */
@@ -91,6 +95,7 @@ export function CollapsibleSlot({
   headerClassName,
   headerPrefix,
   headerSuffix,
+  headerTrailing,
   as = 'li',
 }: CollapsibleSlotProps) {
   const Tag = as
@@ -124,6 +129,9 @@ export function CollapsibleSlot({
       {/* Reserve room for the hover actions so they can overlay the header's
        *  trailing edge (left of the status icon) without covering the title. */}
       {actions != null && <span className={styles['slotActionsSlot']} aria-hidden="true" />}
+      {headerTrailing != null && (
+        <span className={styles['slotHeaderTrailing']}>{headerTrailing}</span>
+      )}
       <span className={styles['slotChevron']} aria-hidden="true">
         <Chevron collapsed={collapsed} />
       </span>

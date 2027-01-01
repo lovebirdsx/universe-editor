@@ -5497,3 +5497,57 @@ describe('ChatBody — upward wheel detaches bottom follow while the hidden tail
     expect(scroll.scrollTop).toBe(200)
   })
 })
+
+describe('ChatBody — message throughput in header row', () => {
+  it('renders settled throughput inside the collapse header and keeps it visible when collapsed', () => {
+    const settled: AcpMessage = {
+      ...makeMessage('a', 'answer'),
+      metrics: { ttftMs: 800, genMs: 3000, estimatedTokens: 60, tokensPerSecond: 20 },
+    }
+    const session = makeSession('s-throughput-header', [
+      { kind: 'message', id: 'a', message: settled },
+    ])
+    const { container } = renderChat(session)
+    const slot = slotEl(container, 'm:a')
+    const toggle = collapseToggle(slot)
+    const badge = toggle.querySelector<HTMLElement>('[data-testid="acp-message-throughput"]')
+    expect(badge).not.toBeNull()
+    expect(badge!.textContent).toContain('20')
+    expect(badge!.textContent).toContain('tok/s')
+
+    act(() => {
+      fireEvent.click(toggle)
+    })
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    expect(toggle.querySelector('[data-testid="acp-message-throughput"]')).not.toBeNull()
+    expect(slot.querySelector('footer [data-testid="acp-message-throughput"]')).toBeNull()
+  })
+
+  it('renders a pure-thought segment speed on the thought message header', () => {
+    const thought: AcpMessage = {
+      ...makeMessage('t1', 'thinking'),
+      role: 'thought',
+      metrics: { ttftMs: 0, genMs: 500, estimatedTokens: 4, tokensPerSecond: 8 },
+    }
+    const session = makeSession('s-throughput-thought', [
+      { kind: 'message', id: 't1', message: thought },
+    ])
+    const { container } = renderChat(session)
+    const toggle = collapseToggle(slotEl(container, 'm:t1'))
+    expect(toggle.querySelector('[data-testid="acp-message-throughput"]')?.textContent).toContain(
+      '8',
+    )
+  })
+
+  it('does not render throughput for a user message even if metrics exist', () => {
+    const user: AcpMessage = {
+      ...makeMessage('u1', 'question'),
+      role: 'user',
+      metrics: { ttftMs: 0, genMs: 500, estimatedTokens: 4, tokensPerSecond: 8 },
+    }
+    const session = makeSession('s-throughput-user', [{ kind: 'message', id: 'u1', message: user }])
+    const { container } = renderChat(session)
+    const slot = slotEl(container, 'm:u1')
+    expect(slot.querySelector('[data-testid="acp-message-throughput"]')).toBeNull()
+  })
+})

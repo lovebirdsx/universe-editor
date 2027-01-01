@@ -54,6 +54,8 @@ import { CodeBlock } from './CodeBlock.js'
 import { MessageContent } from './MessageContent.js'
 import { TerminalOutput, ToolCallSection, ToolCallStatusIcon } from './ToolCallOutput.js'
 import { SubagentStatsBadge } from './SubagentStatsBadge.js'
+import { SubagentThroughputBadge } from './SubagentThroughputBadge.js'
+import { MessageThroughputBadge } from './MessageThroughputBadge.js'
 import { McpReplayAction } from './McpReplayAction.js'
 import {
   deriveToolCallDisplay,
@@ -379,7 +381,7 @@ export const ToolCallCard = memo(function ToolCallCard({
           return (
             <MermaidViewStateScope key={c.id} segment={`child:${c.id}`}>
               {c.kind === 'message' ? (
-                <SubMessage message={c.message} />
+                <SubMessage message={c.message} session={session} />
               ) : (
                 <ToolCallCard call={c.call} session={session} />
               )}
@@ -394,6 +396,7 @@ export const ToolCallCard = memo(function ToolCallCard({
             {c.kind === 'message' ? (
               <SubMessage
                 message={c.message}
+                session={session}
                 stickyKey={childKey}
                 focused={childFocused}
                 collapsed={resolveCollapsed(childKey, c, subtreeCollapse.collapse)}
@@ -652,6 +655,7 @@ export const ToolCallCard = memo(function ToolCallCard({
       {resultActions}
       <McpReplayAction call={call} session={session} />
       <SubagentStatsBadge call={call} />
+      <SubagentThroughputBadge call={call} session={session} />
     </span>
   )
 
@@ -729,6 +733,7 @@ export const ToolCallCard = memo(function ToolCallCard({
  *  whole text on every batch. */
 function SubMessage({
   message,
+  session,
   stickyKey,
   focused,
   collapsed: collapsedProp,
@@ -736,6 +741,7 @@ function SubMessage({
   depth,
 }: {
   message: AcpMessage
+  session: IAcpSession | undefined
   /** Composite sticky key — set when the card tree runs under the timeline's
    *  shared collapse/focus store (ChatBody), absent for ToolCallList. */
   stickyKey?: string
@@ -762,11 +768,20 @@ function SubMessage({
 
   const className =
     styles['messageItem'] + (focused ? ` ${styles['timelineSlotFocused'] ?? ''}` : '')
+  const showThroughput =
+    session !== undefined &&
+    message.role !== 'user' &&
+    (message.live === true ||
+      message.streaming === true ||
+      message.metrics?.tokensPerSecond !== undefined)
   return (
     <CollapsibleSlot
       icon={roleIcon(message.role)}
       kindLabel={message.role}
       summary={firstLineSummary(message.text)}
+      {...(showThroughput
+        ? { headerTrailing: <MessageThroughputBadge message={message} session={session} /> }
+        : {})}
       collapsed={collapsed}
       onToggle={onToggle}
       rootProps={{

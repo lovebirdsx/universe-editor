@@ -15,12 +15,22 @@ import { CNY_PER_USD, localize } from '@universe-editor/platform'
 import { cancelOwnerFrame, isNodeLike, requestOwnerFrame } from '@universe-editor/workbench-ui'
 import { useObservable } from '../useService.js'
 import type { IAcpSession } from '../../services/acp/session/acpSessionService.js'
-import type { AcpModelCost, AcpUsage } from '../../services/acp/session/acpSession.js'
+import type {
+  AcpGenerationModelStat,
+  AcpModelCost,
+  AcpUsage,
+} from '../../services/acp/session/acpSession.js'
 import { useUsdToCnyRate } from './useExchangeRate.js'
+import {
+  formatGenerationSpeed,
+  matchGenerationStat,
+  statsObservableOf,
+} from './generationMetricsUi.js'
 import styles from './agents.module.css'
 
 export function SessionCostIndicator({ session }: { session: IAcpSession }) {
   const usage = useObservable(session.usage)
+  const generationStats = useObservable(statsObservableOf(session))
   const rate = useUsdToCnyRate()
   const [open, setOpen] = useState(false)
 
@@ -58,6 +68,7 @@ export function SessionCostIndicator({ session }: { session: IAcpSession }) {
       {open ? (
         <SessionCostPopover
           usage={usage}
+          generationStats={generationStats}
           rate={rateValue}
           rateSource={rate?.source ?? 'fallback'}
           totalUsd={hasCost ? totalUsd : undefined}
@@ -72,6 +83,7 @@ export function SessionCostIndicator({ session }: { session: IAcpSession }) {
 
 function SessionCostPopover({
   usage,
+  generationStats,
   rate,
   rateSource,
   totalUsd,
@@ -80,6 +92,7 @@ function SessionCostPopover({
   onDismiss,
 }: {
   usage: AcpUsage
+  generationStats: readonly AcpGenerationModelStat[]
   rate: number
   rateSource: 'live' | 'fallback'
   totalUsd: number | undefined
@@ -139,12 +152,18 @@ function SessionCostPopover({
               <th>{localize('acp.cost.col.model', 'Model')}</th>
               <th>{localize('acp.cost.col.input', 'Input')}</th>
               <th>{localize('acp.cost.col.output', 'Output')}</th>
+              <th>{localize('acp.throughput.col.speed', 'Speed')}</th>
               <th>{localize('acp.cost.col.cost', 'Cost')}</th>
             </tr>
           </thead>
           <tbody>
             {models.map((m) => (
-              <ModelRow key={m.model} model={m} rate={rate} />
+              <ModelRow
+                key={m.model}
+                model={m}
+                generationStat={matchGenerationStat(generationStats, m.model)}
+                rate={rate}
+              />
             ))}
           </tbody>
         </table>
@@ -178,8 +197,24 @@ function SessionCostPopover({
   )
 }
 
-function ModelRow({ model, rate }: { model: AcpModelCost; rate: number }) {
+function ModelRow({
+  model,
+  generationStat,
+  rate,
+}: {
+  model: AcpModelCost
+  generationStat: AcpGenerationModelStat | undefined
+  rate: number
+}) {
   const inputTotal = model.inputTokens + model.cacheReadTokens + model.cacheCreateTokens
+  const speed =
+    generationStat !== undefined && generationStat.genMs > 0
+      ? localize('acp.throughput.speed', '{speed} tok/s', {
+          speed: formatGenerationSpeed(
+            generationStat.estimatedTokens / (generationStat.genMs / 1000),
+          ),
+        })
+      : '—'
   return (
     <tr>
       <td className={styles['sessionCostModelName']} data-tooltip={model.model}>
@@ -187,6 +222,7 @@ function ModelRow({ model, rate }: { model: AcpModelCost; rate: number }) {
       </td>
       <td>{formatTokens(inputTotal)}</td>
       <td>{formatTokens(model.outputTokens)}</td>
+      <td>{speed}</td>
       <td>{model.costUSD != null ? `¥${formatCny(model.costUSD * rate)}` : '—'}</td>
     </tr>
   )

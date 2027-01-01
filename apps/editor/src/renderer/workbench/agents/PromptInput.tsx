@@ -171,6 +171,7 @@ import {
 import { useSessionTimer, formatRunningTime } from './useSessionTimer.js'
 import { UsageIndicator } from './UsageIndicator.js'
 import { CompactionThresholdChip } from './CompactionThresholdChip.js'
+import { GenerationSpeedIndicator } from './GenerationSpeedIndicator.js'
 import { SessionCostIndicator } from './SessionCostIndicator.js'
 import styles from './agents.module.css'
 
@@ -2192,6 +2193,7 @@ export function PromptInput({
             {formatRunningTime(totalRunningMs)}
           </span>
         ) : null}
+        <GenerationSpeedIndicator session={session} />
         <CompactionThresholdChip session={session} />
         <SessionCostIndicator session={session} />
         <UsageIndicator session={session} />
