@@ -12,6 +12,8 @@
 
 - **唯一收口点 = `AiModelMainService`**：4 条消费路径都经 renderer `AiModelClientService.sendRequest` → IPC `startRequest` 汇入，**记录挂钩只在这一个类**。
 - **记录天然无 API key**：key 只在 `AiResolvedProvider.apiKey`（`sendRequest` 第三参，provider 只塞 HTTP 头），不在 `AiRequestOptions`；recorder `begin` 只存 options（去掉 modelId/purpose/debugLabel）+ prompt + response。
+- **分层上下文不进 options**：工作区/本机配置层的 `AiWorkspaceContext {cwd, authority?}` 是 `IAiModelService` 各方法的独立参数（`getActiveModel`/`getLayerSettings`/`setActiveModel`/`setModelConfiguration`/`getModelConfiguration`/`startRequest`），**不是 `AiRequestOptions` 字段**——路径不能进 AI Debug 记录。分层实现见 `aiSettingsLayers.ts`（仅 `activeModels`/`modelSettings` 分层；workspace 经 `IFileService`，local 在本机 configDir `ai-workspace/`）。
+- **AI 分层有效值与写入**：`getLayerSettings` 的 effective/来源按所选层截断（Global 仅 Global、Workspace Global+Workspace、Local 三层）并返 `modelSettingSources`；context 拒 NUL/非绝对/`..`；local hash 用 `normalizeRemoteAuthority` + `getPathComparisonKey` 归一化；workspace 经 `IFileService` 临时文件+rename 原子写，损坏/非 ENOENT 读错误不覆盖；写入按路径串行。
 - **purpose 靠一个字段穿透**：`AiRequestOptions.purpose`（platform `aiModelTypes.ts`）是 IPC 传输类型，各路径原样透传 options。打标签 = 调用点 options 加 `purpose`，自动到 recorder，**无需改 IPC DTO**。
 - **回放不碰 provider**：`AiDebugMainService` 自己把记录的历史 chunk 重新 fire 成 replayId 维度的事件，不经 `AiModelMainService`、不发网络。DI 单向：`aiModel → recorder`；`aiDebugService → recorder`（recorder 不反向依赖 aiModel）。
 

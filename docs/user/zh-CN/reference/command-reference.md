@@ -111,8 +111,8 @@
 | 跳转到计划                    | 聚焦常驻顶部的计划卡片；没有计划卡片时跳到最近的 ExitPlanMode 卡片                                      | `Alt+P`                                           |
 | 聚焦下一个子 Agent 卡片       | 在顶层子 Agent 卡片之间向后跳转；只聚焦卡片头部，不展开目标卡片；到末尾后环绕到第一张                   | `Alt+Shift+J`                                     |
 | 聚焦上一个子 Agent 卡片       | 在顶层子 Agent 卡片之间向前跳转；只聚焦卡片头部，不展开目标卡片；到第一张后环绕到最后一张               | `Alt+Shift+K`                                     |
-| 打开 Codex 配置（TOML）       | 直接编辑 Codex 的 `.codex/config.toml`                                                                  | 无                                                |
-| 打开 Claude 配置（JSON）      | 直接编辑 Claude 的 `.claude/settings.json`                                                              | 无                                                |
+| 打开 Codex 配置（TOML）       | 直接编辑当前主机上的用户级 Codex 配置 `~/.codex/config.toml`（项目/本机层请在设置页选作用域后打开）      | 无                                                |
+| 打开 Claude 配置（JSON）      | 直接编辑当前主机上的用户级 Claude 配置 `~/.claude/settings.json`（项目/本机层请在设置页选作用域后打开）    | 无                                                |
 | 触发内联补全                  | 主动求一条补全建议                                                                                      | `Alt+\`                                           |
 | 选择内联补全模型              | 为补全单独指定模型                                                                                      | 无                                                |
 

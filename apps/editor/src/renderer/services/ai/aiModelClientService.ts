@@ -15,9 +15,14 @@ import {
   Disposable,
   Emitter,
   generateUuid,
+  normalizeRemoteAuthority,
+  REMOTE_SCHEME,
   reviveError,
   toDisposable,
   type AiAccountUsage,
+  type AiActiveModelKind,
+  type AiConfigLayer,
+  type AiLayerSettings,
   type AiMessage,
   type AiModelConfiguration,
   type AiModelKnowledge,
@@ -31,9 +36,12 @@ import {
   type AiRateTableSnapshot,
   type AiRequestOptions,
   type AiResponse,
+  type AiSettingsTarget,
+  type AiWorkspaceContext,
   type CancellationToken,
   type Event,
   type IAiModelService,
+  type IWorkspaceService,
 } from '@universe-editor/platform'
 import type {
   AiMessageDto,
@@ -47,6 +55,9 @@ export class AiModelClientService extends Disposable implements IAiModelService,
 
   readonly onDidChangeModels: Event<void>
   readonly onDidChangeRemote: Event<void>
+
+  private readonly _onDidChangeLayer = this._register(new Emitter<void>())
+  readonly onDidChangeLayer = this._onDidChangeLayer.event
 
   private readonly _onDidChangeActiveModel = this._register(new Emitter<void>())
   readonly onDidChangeActiveModel = this._onDidChangeActiveModel.event
@@ -62,7 +73,10 @@ export class AiModelClientService extends Disposable implements IAiModelService,
 
   private readonly _mirror = new Map<string, AiRateTableSnapshot>()
 
-  constructor(private readonly _main: IAiModelMainService) {
+  constructor(
+    private readonly _main: IAiModelMainService,
+    private readonly _workspace: IWorkspaceService,
+  ) {
     super()
     this.onDidChangeModels = this._main.onDidChangeModels
     this.onDidChangeRemote = this._main.onDidChangeRemote
@@ -74,8 +88,37 @@ export class AiModelClientService extends Disposable implements IAiModelService,
         else this._onDidChangeSessionTitleModel.fire()
       }),
     )
+    this._register(this._main.onDidChangeLayer(() => this._onDidChangeLayer.fire()))
+    this._register(
+      this._workspace.onDidChangeWorkspace(() => {
+        // Every effective active-model slot can change when the workspace does.
+        this._onDidChangeActiveModel.fire()
+        this._onDidChangeInlineCompletionModel.fire()
+        this._onDidChangeCommitModel.fire()
+        this._onDidChangeSessionTitleModel.fire()
+        this._onDidChangeLayer.fire()
+      }),
+    )
     this._register(this._main.onDidChangeRemote(() => void this._refreshMirror()))
     void this._refreshMirror()
+  }
+
+  /** Workspace context for the current window; recomputed so workspace switches never freeze. */
+  private _defaultContext(): AiWorkspaceContext | undefined {
+    const folder = this._workspace.current?.folder
+    if (folder === undefined) return undefined
+    const authority =
+      folder.scheme === REMOTE_SCHEME && folder.authority
+        ? normalizeRemoteAuthority(folder.authority)
+        : undefined
+    return {
+      cwd: folder.fsPath,
+      ...(authority !== undefined ? { authority } : {}),
+    }
+  }
+
+  private _resolveContext(context?: AiWorkspaceContext): AiWorkspaceContext | undefined {
+    return context ?? this._defaultContext()
   }
 
   getRateTablesSync(): readonly AiRateTableSnapshot[] {
@@ -112,44 +155,73 @@ export class AiModelClientService extends Disposable implements IAiModelService,
     return this._main.computeTokenLength(modelId, text)
   }
 
-  getActiveModelId(): Promise<string | undefined> {
-    return this._main.getActiveModel('chat')
+  getActiveModel(
+    kind: AiActiveModelKind,
+    context?: AiWorkspaceContext,
+  ): Promise<string | undefined> {
+    return this._main.getActiveModel(kind, this._resolveContext(context))
   }
 
-  setActiveModelId(modelId: string | undefined): Promise<void> {
-    return this._main.setActiveModel('chat', modelId)
+  setActiveModel(
+    kind: AiActiveModelKind,
+    modelId: string | undefined,
+    target?: AiSettingsTarget,
+  ): Promise<void> {
+    return this._main.setActiveModel(kind, modelId, target)
   }
 
-  getInlineCompletionModelId(): Promise<string | undefined> {
-    return this._main.getActiveModel('inlineCompletion')
+  getLayerSettings(layer: AiConfigLayer, context?: AiWorkspaceContext): Promise<AiLayerSettings> {
+    return this._main.getLayerSettings(layer, this._resolveContext(context))
   }
 
-  setInlineCompletionModelId(modelId: string | undefined): Promise<void> {
-    return this._main.setActiveModel('inlineCompletion', modelId)
+  getActiveModelId(context?: AiWorkspaceContext): Promise<string | undefined> {
+    return this.getActiveModel('chat', context)
   }
 
-  getCommitModelId(): Promise<string | undefined> {
-    return this._main.getActiveModel('commit')
+  setActiveModelId(modelId: string | undefined, target?: AiSettingsTarget): Promise<void> {
+    return this.setActiveModel('chat', modelId, target)
   }
 
-  setCommitModelId(modelId: string | undefined): Promise<void> {
-    return this._main.setActiveModel('commit', modelId)
+  getInlineCompletionModelId(context?: AiWorkspaceContext): Promise<string | undefined> {
+    return this.getActiveModel('inlineCompletion', context)
   }
 
-  getSessionTitleModelId(): Promise<string | undefined> {
-    return this._main.getActiveModel('sessionTitle')
+  setInlineCompletionModelId(
+    modelId: string | undefined,
+    target?: AiSettingsTarget,
+  ): Promise<void> {
+    return this.setActiveModel('inlineCompletion', modelId, target)
   }
 
-  setSessionTitleModelId(modelId: string | undefined): Promise<void> {
-    return this._main.setActiveModel('sessionTitle', modelId)
+  getCommitModelId(context?: AiWorkspaceContext): Promise<string | undefined> {
+    return this.getActiveModel('commit', context)
   }
 
-  getModelConfiguration(modelId: string): Promise<AiModelConfiguration> {
-    return this._main.getModelConfiguration(modelId)
+  setCommitModelId(modelId: string | undefined, target?: AiSettingsTarget): Promise<void> {
+    return this.setActiveModel('commit', modelId, target)
   }
 
-  setModelConfiguration(modelId: string, config: AiModelConfiguration): Promise<void> {
-    return this._main.setModelConfiguration(modelId, config)
+  getSessionTitleModelId(context?: AiWorkspaceContext): Promise<string | undefined> {
+    return this.getActiveModel('sessionTitle', context)
+  }
+
+  setSessionTitleModelId(modelId: string | undefined, target?: AiSettingsTarget): Promise<void> {
+    return this.setActiveModel('sessionTitle', modelId, target)
+  }
+
+  getModelConfiguration(
+    modelId: string,
+    context?: AiWorkspaceContext,
+  ): Promise<AiModelConfiguration> {
+    return this._main.getModelConfiguration(modelId, this._resolveContext(context))
+  }
+
+  setModelConfiguration(
+    modelId: string,
+    config: AiModelConfiguration,
+    target?: AiSettingsTarget,
+  ): Promise<void> {
+    return this._main.setModelConfiguration(modelId, config, target)
   }
 
   getProviders(): Promise<readonly AiProviderEntry[]> {
@@ -219,6 +291,7 @@ export class AiModelClientService extends Disposable implements IAiModelService,
     messages: readonly AiMessage[],
     options: AiRequestOptions,
     token: CancellationToken,
+    context?: AiWorkspaceContext,
   ): AiResponse {
     const requestId = generateUuid()
     const reassembler = new AiResponseReassembler()
@@ -239,9 +312,11 @@ export class AiModelClientService extends Disposable implements IAiModelService,
     const combined = this._register(combinedDisposable(subChunk, subEnd, subCancel))
     reassembler.bindSubscriptions(toDisposable(() => this._store.delete(combined)))
 
-    void this._main.startRequest(requestId, messages.map(toMessageDto), options).catch((err) => {
-      reassembler.acceptEnd(err)
-    })
+    void this._main
+      .startRequest(requestId, messages.map(toMessageDto), options, this._resolveContext(context))
+      .catch((err) => {
+        reassembler.acceptEnd(err)
+      })
 
     return reassembler.response
   }

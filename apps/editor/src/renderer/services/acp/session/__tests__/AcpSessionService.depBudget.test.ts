@@ -100,7 +100,15 @@ import { AcpSessionService } from '../acpSessionService.js'
 // credential, it cannot return it — and the snapshot is per-session state
 // owned by the same four handshake paths that already carry the plan-policy
 // pin, so no existing collaborator can hold it.
-const MAX_INJECTED = 26
+// +1 ICodexConfigService (codex project local layer injection): each codex
+// handshake forwards `<cwd>/.codex/config.local.toml` via `_meta.codex.localConfig`.
+// The scoped layer is a host-side file keyed by cwd + authority; no existing
+// collaborator (MCP config only imports MCP tables, the auth guard reads status)
+// can return its config payload, and the same four handshake paths live here.
+// +1 IWorkspaceTrustManagementService (workspace trust gate for that codex
+// local-config injection): the untrusted-folder guard must read the trusted
+// state, which only the trust service owns.
+const MAX_INJECTED = 28
 
 describe('AcpSessionService dependency budget', () => {
   it('does not exceed the injected-dependency ceiling', () => {

@@ -23,6 +23,8 @@
  *--------------------------------------------------------------------------------------------*/
 
 import {
+  IAiModelService,
+  IWorkspaceTrustManagementService,
   autorun,
   constObservable,
   createDecorator,
@@ -34,7 +36,9 @@ import {
   localize,
   observableValue,
   registerSingleton,
+  resolveProviderEntries,
   Severity,
+  type AiResolvedProvider,
   type IDisposable,
   type ILogger,
   type INotificationHandle,
@@ -42,6 +46,7 @@ import {
   type ISettableObservable,
 } from '@universe-editor/platform'
 import type { AgentActiveAuth } from '../../../../shared/ai/agentActiveAuth.js'
+import { resolveEffectiveCodex } from '../../../../shared/ai/effectiveAgentConfig.js'
 import { ICodexConfigService } from '../../../../shared/ipc/codexConfigService.js'
 import type { IAcpSession } from './acpSessionModel.js'
 
@@ -79,14 +84,19 @@ export interface IAcpCodexAutoReviewGuard {
    * but codex, and for a binding with nothing to review; a cold key resolves in
    * the background and reports through the observable form.
    */
-  getAutoReviewAvailability(agentId: string, authority?: string): AutoReviewAvailability
+  getAutoReviewAvailability(
+    agentId: string,
+    authority?: string,
+    cwd?: string,
+  ): AutoReviewAvailability
   /**
-   * Observable form of the same value, stable per (agent, host) so callers can
-   * pass it straight to `useObservable` / `autorun`.
+   * Observable form of the same value, stable per (agent, host, cwd) so callers
+   * can pass it straight to `useObservable` / `autorun`.
    */
   observeAutoReviewAvailability(
     agentId: string,
     authority?: string,
+    cwd?: string,
   ): IObservable<AutoReviewAvailability>
   /**
    * Watch a live session and warn while it sits on Auto review with the reviewer
@@ -107,12 +117,14 @@ export const IAcpCodexAutoReviewGuard =
 const AVAILABLE = constObservable<AutoReviewAvailability>('available')
 
 /**
- * One entry per host ('local' included). Only codex is ever resolved, so the
- * authority alone identifies a key; entries live as long as the window, like the
- * cost-attribution contexts they mirror.
+ * One entry per host + working directory ('local' included). Only codex is ever
+ * resolved; a project/local layer may pick a different provider per cwd, so the
+ * key carries both. Entries live as long as the window, like the cost-attribution
+ * contexts they mirror.
  */
 interface HostEntry {
   readonly authority: string | undefined
+  readonly cwd: string | undefined
   readonly value: ISettableObservable<AutoReviewAvailability>
 }
 
@@ -139,9 +151,24 @@ export class AcpCodexAutoReviewGuard extends Disposable implements IAcpCodexAuto
   private _refreshPending = false
 
   constructor(
+    codexConfig: ICodexConfigService,
+    notification: INotificationService,
+    loggerService: ILoggerService,
+  )
+  constructor(
+    codexConfig: ICodexConfigService,
+    notification: INotificationService,
+    loggerService: ILoggerService,
+    aiModel: IAiModelService,
+    workspaceTrust: IWorkspaceTrustManagementService,
+  )
+  constructor(
     @ICodexConfigService private readonly _codexConfig: ICodexConfigService,
     @INotificationService private readonly _notification: INotificationService,
     @ILoggerService loggerService: ILoggerService,
+    @IAiModelService private readonly _aiModel?: IAiModelService,
+    @IWorkspaceTrustManagementService
+    private readonly _workspaceTrust?: IWorkspaceTrustManagementService,
   ) {
     super()
     this._logger = createNamedLogger(loggerService, {
@@ -153,17 +180,22 @@ export class AcpCodexAutoReviewGuard extends Disposable implements IAcpCodexAuto
     this._register(this._codexConfig.onDidChangeAuth(() => void this.refresh()))
   }
 
-  getAutoReviewAvailability(agentId: string, authority?: string): AutoReviewAvailability {
+  getAutoReviewAvailability(
+    agentId: string,
+    authority?: string,
+    cwd?: string,
+  ): AutoReviewAvailability {
     if (agentId !== CODEX_AGENT_ID) return 'available'
-    return this._hostFor(authority).value.get()
+    return this._hostFor(authority, cwd).value.get()
   }
 
   observeAutoReviewAvailability(
     agentId: string,
     authority?: string,
+    cwd?: string,
   ): IObservable<AutoReviewAvailability> {
     if (agentId !== CODEX_AGENT_ID) return AVAILABLE
-    return this._hostFor(authority).value
+    return this._hostFor(authority, cwd).value
   }
 
   watchSession(session: IAcpSession): IDisposable {
@@ -173,7 +205,11 @@ export class AcpCodexAutoReviewGuard extends Disposable implements IAcpCodexAuto
     // here would offer a fix the editor cannot apply, and the read-only session
     // is not the one the user is driving anyway.
     if (session.readOnly) return Disposable.None
-    const availability = this.observeAutoReviewAvailability(session.agentId, session.authority)
+    const availability = this.observeAutoReviewAvailability(
+      session.agentId,
+      session.authority,
+      session.cwd,
+    )
     const run = autorun((r) => {
       const danger =
         availability.read(r) === 'unavailable' &&
@@ -201,14 +237,15 @@ export class AcpCodexAutoReviewGuard extends Disposable implements IAcpCodexAuto
     this._notification.dismiss(id)
   }
 
-  private _hostFor(authority: string | undefined): HostEntry {
-    const key = authority ?? ''
+  private _hostFor(authority: string | undefined, cwd: string | undefined): HostEntry {
+    const key = `${authority ?? ''}\u0000${cwd ?? ''}`
     const existing = this._hosts.get(key)
     if (existing !== undefined) return existing
     // 'unknown' until resolved: fail open, so a slow or unreadable credential
     // never accuses the session of a broken reviewer.
     const entry: HostEntry = {
       authority,
+      cwd,
       value: observableValue<AutoReviewAvailability>('acp.codex.autoReviewAvailability', 'unknown'),
     }
     this._hosts.set(key, entry)
@@ -244,16 +281,42 @@ export class AcpCodexAutoReviewGuard extends Disposable implements IAcpCodexAuto
   }
 
   private async _doResolve(): Promise<void> {
-    for (const { authority, value } of [...this._hosts.values()]) {
+    for (const entry of [...this._hosts.values()]) {
       let next: AutoReviewAvailability
       try {
-        next = autoReviewAvailabilityFor(await this._codexConfig.resolveActiveAuth(authority))
+        next = autoReviewAvailabilityFor(await this._resolveAuth(entry))
       } catch (err) {
         this._logger.warn(`resolveActiveAuth failed: ${(err as Error).message}`)
         next = 'unknown'
       }
-      value.set(next, undefined)
+      entry.value.set(next, undefined)
     }
+  }
+
+  private async _resolveAuth(entry: HostEntry): Promise<AgentActiveAuth> {
+    if (
+      entry.cwd === undefined ||
+      this._aiModel === undefined ||
+      !(this._workspaceTrust?.isWorkspaceTrusted() ?? true)
+    ) {
+      return this._codexConfig.resolveActiveAuth(entry.authority)
+    }
+    const [entries, knowledge] = await Promise.all([
+      this._aiModel.getProviders(),
+      this._aiModel.getModelKnowledge(),
+    ])
+    const providers: readonly AiResolvedProvider[] = resolveProviderEntries(
+      entries,
+      knowledge,
+    ).providers
+    const { activeAuth } = await resolveEffectiveCodex(
+      this._codexConfig,
+      providers,
+      entry.cwd,
+      entry.authority,
+      true,
+    )
+    return activeAuth
   }
 
   private _warn(session: IAcpSession): INotificationHandle {

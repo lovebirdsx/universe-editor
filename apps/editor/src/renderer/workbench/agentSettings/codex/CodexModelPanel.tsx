@@ -10,12 +10,23 @@ import { useCallback, useEffect, useState } from 'react'
 import { localize } from '@universe-editor/platform'
 import { Input, Select } from '@universe-editor/workbench-ui'
 import type { CodexReasoningEffort } from '../../../../shared/ipc/codexConfigService.js'
+import {
+  AgentConfigLayerHint,
+  AgentConfigScopeBar,
+  type AgentConfigScopeState,
+} from '../AgentConfigScopeBar.js'
 import type { UseCodexConfig } from './useCodexConfig.js'
 import styles from '../AgentSettingsEditor.module.css'
 
 const EFFORT_LEVELS: readonly CodexReasoningEffort[] = ['minimal', 'low', 'medium', 'high', 'xhigh']
 
-export function CodexModelPanel({ config }: { config: UseCodexConfig }) {
+export function CodexModelPanel({
+  config,
+  scope,
+}: {
+  config: UseCodexConfig
+  scope?: AgentConfigScopeState
+}) {
   const { settings, patch } = config
 
   // Local mirror for free-text inputs so typing stays responsive; written on blur.
@@ -36,6 +47,8 @@ export function CodexModelPanel({ config }: { config: UseCodexConfig }) {
 
   return (
     <div className={styles['panel']}>
+      {scope && <AgentConfigScopeBar state={scope} />}
+
       <section className={styles['section']}>
         <div className={styles['field']}>
           <label className={styles['label']}>{localize('codexSettings.model', 'Model')}</label>
@@ -51,6 +64,14 @@ export function CodexModelPanel({ config }: { config: UseCodexConfig }) {
             placeholder="gpt-5.1-codex"
             onChange={(e) => setModel(e.target.value)}
             onBlur={() => commitText('model', model)}
+          />
+          <AgentConfigLayerHint
+            scope={config.scope}
+            own={settings.model}
+            effective={config.effectiveSettings.model}
+            effectiveSource={config.effectiveSourceOf('model')}
+            inherited={config.inheritedSettings.model}
+            inheritedSource={config.inheritedSourceOf('model')}
           />
         </div>
 
@@ -70,6 +91,14 @@ export function CodexModelPanel({ config }: { config: UseCodexConfig }) {
             placeholder="openai"
             onChange={(e) => setProvider(e.target.value)}
             onBlur={() => commitText('model_provider', provider)}
+          />
+          <AgentConfigLayerHint
+            scope={config.scope}
+            own={settings.model_provider}
+            effective={config.effectiveSettings.model_provider}
+            effectiveSource={config.effectiveSourceOf('model_provider')}
+            inherited={config.inheritedSettings.model_provider}
+            inheritedSource={config.inheritedSourceOf('model_provider')}
           />
         </div>
       </section>
@@ -100,6 +129,14 @@ export function CodexModelPanel({ config }: { config: UseCodexConfig }) {
             onChange={(v) =>
               void patch({ model_reasoning_effort: v === '' ? null : (v as CodexReasoningEffort) })
             }
+          />
+          <AgentConfigLayerHint
+            scope={config.scope}
+            own={settings.model_reasoning_effort}
+            effective={config.effectiveSettings.model_reasoning_effort}
+            effectiveSource={config.effectiveSourceOf('model_reasoning_effort')}
+            inherited={config.inheritedSettings.model_reasoning_effort}
+            inheritedSource={config.inheritedSourceOf('model_reasoning_effort')}
           />
         </div>
       </section>

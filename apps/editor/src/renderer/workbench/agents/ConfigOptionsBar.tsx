@@ -659,7 +659,7 @@ export function useConfigOptionNotes(
 ): ConfigOptionNotes | undefined {
   const guard = useOptionalService(IAcpCodexAutoReviewGuard)
   const availability = useObservable(
-    guard?.observeAutoReviewAvailability(session.agentId, session.authority) ??
+    guard?.observeAutoReviewAvailability(session.agentId, session.authority, session.cwd) ??
       NO_AUTO_REVIEW_GUARD,
   )
   return useMemo(() => {

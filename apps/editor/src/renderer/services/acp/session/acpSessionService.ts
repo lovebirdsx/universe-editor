@@ -31,6 +31,7 @@ import {
   IUriIdentityService,
   IWindowsService,
   IWorkspaceService,
+  IWorkspaceTrustManagementService,
   REMOTE_SCHEME,
   Severity,
   StorageScope,
@@ -85,7 +86,13 @@ import {
   type ISessionCreateProfileHandle,
   type SessionCreateProfile,
 } from '../acpSessionCreateProfiler.js'
-import { ACP_EXT_METHODS, ACP_META_KEYS, readCodexModelKnownInCatalog } from './acpExtMethods.js'
+import {
+  ACP_EXT_METHODS,
+  ACP_META_KEYS,
+  isPlainMetaObject,
+  readCodexModelKnownInCatalog,
+  withCodexLocalConfigMeta,
+} from './acpExtMethods.js'
 import { isAuthRequiredError } from './acpAuthError.js'
 import { formatAcpErrorMessage, isSessionNotFoundError } from './acpErrorClassify.js'
 import { IAcpPermissionHandler } from '../acpPermissionHandler.js'
@@ -157,6 +164,8 @@ import {
   type ClaudeAuthEnvSnapshot,
 } from '../../../../shared/ai/agentActiveAuth.js'
 import { IClaudeConfigService } from '../../../../shared/ipc/claudeConfigService.js'
+import type { ClaudeSettings } from '../../../../shared/ipc/claudeConfigService.js'
+import { ICodexConfigService } from '../../../../shared/ipc/codexConfigService.js'
 import {
   ACP_ACTIVE_SESSION_STORAGE_KEY,
   AcpSessionRestoreCoordinator,
@@ -735,6 +744,40 @@ function buildExtraModelEffortMeta(
 }
 
 /**
+ * Merge the auth-relevant env of the layered Claude settings (user < project <
+ * local, key-by-key). Blank strings in a higher layer shadow lower values, just
+ * like Claude's native merge.
+ */
+export function mergeClaudeAuthEnvSettings(
+  user: ClaudeSettings,
+  project: ClaudeSettings | undefined,
+  local: ClaudeSettings | undefined,
+): ClaudeSettings {
+  return {
+    ...user,
+    env: {
+      ...(user.env ?? {}),
+      ...(project?.env ?? {}),
+      ...(local?.env ?? {}),
+    },
+  }
+}
+
+/**
+ * Host-native absolute cwd for the scoped config layer IPC. Remote hosts are
+ * POSIX-only (`/` prefix); local accepts POSIX or Windows drive-letter paths.
+ * Anything else is skipped so the main process never rejects the target.
+ */
+function scopedConfigCwd(
+  cwd: string | undefined,
+  authority: string | undefined,
+): string | undefined {
+  if (cwd === undefined || cwd.length === 0 || cwd.includes('\0')) return undefined
+  if (authority !== undefined) return cwd.startsWith('/') ? cwd : undefined
+  return cwd.startsWith('/') || /^[a-zA-Z]:[\\/]/.test(cwd) ? cwd : undefined
+}
+
+/**
  * Policy for unattended internal sessions. Delivery commit-message sessions are
  * read-only; conflict resolution may edit inside its own cwd. Only one-shot
  * `allow_once` options are ever selected, never `allow_always`.
@@ -930,6 +973,9 @@ export class AcpSessionService
     @ISubProjectService private readonly _subProjectService: ISubProjectService,
     @IAcpLastSessionCwdService private readonly _lastSessionCwd: IAcpLastSessionCwdService,
     @IClaudeConfigService private readonly _claudeConfig: IClaudeConfigService,
+    @ICodexConfigService private readonly _codexConfig: ICodexConfigService,
+    @IWorkspaceTrustManagementService
+    private readonly _workspaceTrust?: IWorkspaceTrustManagementService,
   ) {
     super()
     this._logger = loggerService.createLogger({ id: 'acpSession', name: 'ACP Session' })
@@ -1293,12 +1339,48 @@ export class AcpSessionService
   private async _extraModelsFor(
     agentId: string,
     authority: string | undefined,
+    cwd: string | undefined,
   ): Promise<AcpAgentModelCandidates> {
     try {
-      return await this._modelCandidates.extraModelsForAgent(agentId, authority)
+      return await this._modelCandidates.extraModelsForAgent(agentId, authority, cwd)
     } catch (err) {
       this._logger.warn(`extraModelsForAgent failed: ${(err as Error).message}`)
       return { pick: undefined, candidates: [] }
+    }
+  }
+
+  /**
+   * The codex personal project layer (`<cwd>/.codex/config.local.toml`) is
+   * editor-managed — the native Codex CLI never reads it — so every codex
+   * handshake must forward it via `_meta.codex.localConfig`. Only codex sessions
+   * get it; a missing/relative cwd or a failed read just omits the key.
+   */
+  private async _codexLocalConfigMeta(
+    agentId: string,
+    cwd: string | undefined,
+    authority: string | undefined,
+  ): Promise<Record<string, unknown> | undefined> {
+    if (agentId !== 'codex') return undefined
+    // The file lives inside the workspace and may have been committed; an
+    // untrusted folder could otherwise inject approval/sandbox/MCP settings.
+    if (this._workspaceTrust !== undefined && !this._workspaceTrust.isWorkspaceTrusted()) {
+      return undefined
+    }
+    const hostCwd = scopedConfigCwd(cwd, authority)
+    if (hostCwd === undefined) return undefined
+    try {
+      const localConfig = await this._codexConfig.readLayer(
+        { scope: 'local', cwd: hostCwd },
+        authority,
+      )
+      return isPlainMetaObject(localConfig) && Object.keys(localConfig).length > 0
+        ? localConfig
+        : undefined
+    } catch (err) {
+      this._logger.warn(
+        `failed to read codex local config for ${hostCwd}: ${(err as Error).message}`,
+      )
+      return undefined
     }
   }
 
@@ -1423,24 +1505,28 @@ export class AcpSessionService
         pick,
         candidates: extraModels,
         declaredWindows,
-      } = await this._extraModelsFor(resolvedAgentId, authority)
+      } = await this._extraModelsFor(resolvedAgentId, authority, cwd)
       // Snapshot the plan-permission policy at the handshake: the value is
       // pinned onto the agent session here, so this is what both sides run.
       const planPolicy = this._handshakePlanPolicy(session.id, resolvedAgentId)
       // Same for the auth env: pinning it keeps a later provider switch from
       // resetting this session's live CLI (see _authEnvBySession).
-      const authEnv = await this._handshakeAuthEnv(session.id, resolvedAgentId, authority)
+      const authEnv = await this._handshakeAuthEnv(session.id, resolvedAgentId, authority, cwd)
+      const codexLocalConfig = await this._codexLocalConfigMeta(resolvedAgentId, cwd, authority)
       const newParams: NewSessionRequest = {
         cwd: cwd ?? '',
         mcpServers: kept,
         ...(await this._additionalDirectories(authority, options?.additionalDirectories)),
-        _meta: buildNewSessionMeta(
-          extraModels,
-          pick,
-          planPolicy,
-          authEnv,
-          session.systemPromptAppend,
-          declaredWindows,
+        _meta: withCodexLocalConfigMeta(
+          buildNewSessionMeta(
+            extraModels,
+            pick,
+            planPolicy,
+            authEnv,
+            session.systemPromptAppend,
+            declaredWindows,
+          ),
+          codexLocalConfig,
         ),
       }
       profile.step('willNewSession')
@@ -1887,7 +1973,7 @@ export class AcpSessionService
         pick,
         candidates: extraModels,
         declaredWindows,
-      } = await this._extraModelsFor(entry.agentId, effectiveAuthority)
+      } = await this._extraModelsFor(entry.agentId, effectiveAuthority, cwd)
       // Resumed sessions are keyed by their durable id (id === sessionIdOnAgent),
       // so that is where a fork seeded its policy: the load below re-uses it and
       // the fork's first plan-mode request is judged by the same setting the
@@ -1899,19 +1985,28 @@ export class AcpSessionService
         entry.sessionIdOnAgent,
         entry.agentId,
         effectiveAuthority,
+        cwd,
+      )
+      const codexLocalConfig = await this._codexLocalConfigMeta(
+        entry.agentId,
+        cwd,
+        effectiveAuthority,
       )
       const loadParams: LoadSessionRequest = {
         sessionId: entry.sessionIdOnAgent,
         cwd: cwd ?? '',
         mcpServers: kept,
         ...(await this._builtinAgentDirs(effectiveAuthority)),
-        _meta: buildResumeMeta(
-          entry,
-          extraModels,
-          planPolicy,
-          authEnv,
-          systemPromptAppend,
-          declaredWindows,
+        _meta: withCodexLocalConfigMeta(
+          buildResumeMeta(
+            entry,
+            extraModels,
+            planPolicy,
+            authEnv,
+            systemPromptAppend,
+            declaredWindows,
+          ),
+          codexLocalConfig,
         ),
       }
       // Replays take turns across sessions (see _replayQueue). The slot wraps
@@ -2121,7 +2216,7 @@ export class AcpSessionService
               pick,
               candidates: extraModels,
               declaredWindows,
-            } = await this._extraModelsFor(session.agentId, authority)
+            } = await this._extraModelsFor(session.agentId, authority, cwd)
             const agentDirs = await this._builtinAgentDirs(authority)
             // Reconnect keeps the session's original snapshot — the mid-session
             // setting may have changed, but this session's CLI side is
@@ -2130,7 +2225,17 @@ export class AcpSessionService
             // The connection is being re-created while the session stays alive:
             // keep the credentials it started under, never whatever the shared
             // settings say now.
-            const authEnv = await this._handshakeAuthEnv(session.id, session.agentId, authority)
+            const authEnv = await this._handshakeAuthEnv(
+              session.id,
+              session.agentId,
+              authority,
+              cwd,
+            )
+            const codexLocalConfig = await this._codexLocalConfigMeta(
+              session.agentId,
+              cwd,
+              authority,
+            )
             let rebuiltSessionId: string | undefined
             // The SDK types these as `T | null` (absent bag), so keep the null
             // and gate on `!= null` at the applyInitState call below.
@@ -2142,13 +2247,16 @@ export class AcpSessionService
                   cwd: cwd ?? '',
                   mcpServers: kept,
                   ...agentDirs,
-                  _meta: buildNewSessionMeta(
-                    extraModels,
-                    pick,
-                    planPolicy,
-                    authEnv,
-                    session.systemPromptAppend,
-                    declaredWindows,
+                  _meta: withCodexLocalConfigMeta(
+                    buildNewSessionMeta(
+                      extraModels,
+                      pick,
+                      planPolicy,
+                      authEnv,
+                      session.systemPromptAppend,
+                      declaredWindows,
+                    ),
+                    codexLocalConfig,
                   ),
                 }),
                 timeoutMs,
@@ -2164,13 +2272,16 @@ export class AcpSessionService
                   cwd: cwd ?? '',
                   mcpServers: kept,
                   ...agentDirs,
-                  _meta: buildResumeMeta(
-                    entry,
-                    extraModels,
-                    planPolicy,
-                    authEnv,
-                    session.systemPromptAppend,
-                    declaredWindows,
+                  _meta: withCodexLocalConfigMeta(
+                    buildResumeMeta(
+                      entry,
+                      extraModels,
+                      planPolicy,
+                      authEnv,
+                      session.systemPromptAppend,
+                      declaredWindows,
+                    ),
+                    codexLocalConfig,
                   ),
                 }),
                 timeoutMs,
@@ -2884,38 +2995,46 @@ export class AcpSessionService
       // only (below), so the session/load that follows reuses it while the
       // source's id keeps whatever it had.
       const forClaude = isClaudeAgent(entry.agentId)
-      const authEnv = forClaude ? await this._readAuthEnv(effectiveAuthority) : undefined
-      const forkModels = await this._extraModelsFor(entry.agentId, effectiveAuthority)
+      const authEnv = forClaude ? await this._readAuthEnv(effectiveAuthority, cwd) : undefined
+      const forkModels = await this._extraModelsFor(entry.agentId, effectiveAuthority, cwd)
+      const codexLocalConfig = await this._codexLocalConfigMeta(
+        entry.agentId,
+        cwd,
+        effectiveAuthority,
+      )
       const result = await withTimeout(
         conn.conn.unstable_forkSession({
           sessionId: sourceAgentSessionId,
           cwd: cwd ?? '',
           mcpServers: kept,
           ...(await this._builtinAgentDirs(effectiveAuthority)),
-          _meta: {
-            // Fork assembles a fresh thread config, so the candidates + window
-            // must ride along exactly as they do on new/load — otherwise the
-            // forked thread runs its first turn on codex's 272K fallback until
-            // the resume below re-injects them.
-            ...buildForkMeta(
-              forkModels.candidates,
-              planPolicy,
-              authEnv,
-              modelOverride ?? entry.configOptions?.['model'],
-              forkModels.declaredWindows,
-              forClaude,
-            ),
-            // Ask the fork to truncate at this user turn (回退 point) or after the
-            // given compaction card instead of the session tip. Absent anchor →
-            // the agent forks from the tip; an anchor the agent cannot resolve to
-            // a transcript position (deleted/corrupt transcript) is REFUSED — it
-            // must not hand back a full copy of the source session.
-            ...(afterCompaction !== undefined
-              ? { forkAfterCompaction: afterCompaction }
-              : messageId !== undefined
-                ? { rewindTo: messageId }
-                : {}),
-          },
+          _meta: withCodexLocalConfigMeta(
+            {
+              // Fork assembles a fresh thread config, so the candidates + window
+              // must ride along exactly as they do on new/load — otherwise the
+              // forked thread runs its first turn on codex's 272K fallback until
+              // the resume below re-injects them.
+              ...buildForkMeta(
+                forkModels.candidates,
+                planPolicy,
+                authEnv,
+                modelOverride ?? entry.configOptions?.['model'],
+                forkModels.declaredWindows,
+                forClaude,
+              ),
+              // Ask the fork to truncate at this user turn (回退 point) or after the
+              // given compaction card instead of the session tip. Absent anchor →
+              // the agent forks from the tip; an anchor the agent cannot resolve to
+              // a transcript position (deleted/corrupt transcript) is REFUSED — it
+              // must not hand back a full copy of the source session.
+              ...(afterCompaction !== undefined
+                ? { forkAfterCompaction: afterCompaction }
+                : messageId !== undefined
+                  ? { rewindTo: messageId }
+                  : {}),
+            },
+            codexLocalConfig,
+          ),
         }),
         timeoutMs,
         'ACP session/fork',
@@ -3535,6 +3654,7 @@ export class AcpSessionService
     sessionId: string,
     agentId: string,
     authority: string | undefined,
+    cwd: string | undefined,
   ): Promise<ClaudeAuthEnvSnapshot | undefined> {
     if (!isClaudeAgent(agentId)) return undefined
     if (!this._hasLiveSession(sessionId) && !this._heldPinKeys.has(sessionId)) {
@@ -3542,7 +3662,7 @@ export class AcpSessionService
     }
     const existing = this._authEnvBySession.get(sessionId)
     if (existing !== undefined) return existing
-    const snapshot = await this._readAuthEnv(authority)
+    const snapshot = await this._readAuthEnv(authority, cwd)
     if (snapshot !== undefined) this._authEnvBySession.set(sessionId, snapshot)
     return snapshot
   }
@@ -3554,12 +3674,29 @@ export class AcpSessionService
 
   private async _readAuthEnv(
     authority: string | undefined,
+    cwd: string | undefined,
   ): Promise<ClaudeAuthEnvSnapshot | undefined> {
+    let user: ClaudeSettings
     try {
-      return snapshotClaudeAuthEnv(await this._claudeConfig.read(authority))
+      user = await this._claudeConfig.read(authority)
     } catch (err) {
       this._logger.warn(`claude auth env snapshot read failed: ${formatAcpErrorMessage(err)}`)
       return undefined
+    }
+    const hostCwd = scopedConfigCwd(cwd, authority)
+    const workspaceTrusted = this._workspaceTrust?.isWorkspaceTrusted() ?? true
+    if (hostCwd === undefined || !workspaceTrusted) return snapshotClaudeAuthEnv(user)
+    try {
+      const [project, local] = await Promise.all([
+        this._claudeConfig.readLayer({ scope: 'project', cwd: hostCwd }, authority),
+        this._claudeConfig.readLayer({ scope: 'local', cwd: hostCwd }, authority),
+      ])
+      return snapshotClaudeAuthEnv(mergeClaudeAuthEnvSettings(user, project, local))
+    } catch (err) {
+      this._logger.debug(
+        `claude layer auth env read failed for ${hostCwd}; falling back to user settings: ${formatAcpErrorMessage(err)}`,
+      )
+      return snapshotClaudeAuthEnv(user)
     }
   }
 

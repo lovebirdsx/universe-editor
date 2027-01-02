@@ -22,14 +22,23 @@ import {
   IQuickInputService,
   IStorageService,
   IUserDataFilesService,
+  IWorkspaceService,
   InstantiationService,
   ServiceCollection,
+  URI,
   type AiAccountUsage,
+  type AiActiveModelKind,
+  type AiConfigLayer,
+  type AiLayerSettings,
   type AiModelConfiguration,
   type AiModelMetadata,
   type AiProviderEntry,
   type AiProviderIssue,
   type AiProviderVerifyResult,
+  type AiSettingsTarget,
+  type AiWorkspaceContext,
+  type IRecentWorkspace,
+  type IWorkspace,
 } from '@universe-editor/platform'
 import { IAiRateMirror } from '../../../services/ai/aiRateMirror.js'
 import { AiProvidersPanel, providerCardKeys } from '../AiProvidersPanel.js'
@@ -58,8 +67,10 @@ const ACME_PROVIDER: AiProviderEntry = {
 class FakeAiModelService {
   private readonly _onDidChangeModels = new Emitter<void>()
   private readonly _onDidChangeRemote = new Emitter<void>()
+  private readonly _onDidChangeLayer = new Emitter<void>()
   readonly onDidChangeModels = this._onDidChangeModels.event
   readonly onDidChangeRemote = this._onDidChangeRemote.event
+  readonly onDidChangeLayer = this._onDidChangeLayer.event
 
   providers: readonly AiProviderEntry[] = []
   models: readonly AiModelMetadata[] = []
@@ -78,8 +89,53 @@ class FakeAiModelService {
   refreshRemote = vi.fn(async () => {})
   setApiKey = vi.fn(async () => {})
   deleteApiKey = vi.fn(async () => {})
-  setModelConfiguration = vi.fn(async () => {})
+  layerModelSettings: Record<AiConfigLayer, Readonly<Record<string, AiModelConfiguration>>> = {
+    global: {},
+    workspace: {},
+    local: {},
+  }
+  setModelConfiguration = vi.fn(
+    async (_modelId: string, _config: AiModelConfiguration, _target?: AiSettingsTarget) => {},
+  )
   getModelConfiguration = vi.fn(async (): Promise<AiModelConfiguration> => ({}))
+  getLayerSettings = vi.fn(
+    async (layer: AiConfigLayer, _context?: AiWorkspaceContext): Promise<AiLayerSettings> => {
+      const priority: readonly AiConfigLayer[] =
+        layer === 'global'
+          ? ['global']
+          : layer === 'workspace'
+            ? ['global', 'workspace']
+            : ['global', 'workspace', 'local']
+      const effectiveModelSettings: Record<string, Record<string, string | number | boolean>> = {}
+      const modelSettingSources: Record<string, Record<string, AiConfigLayer>> = {}
+      for (const source of priority) {
+        for (const [modelId, entry] of Object.entries(this.layerModelSettings[source])) {
+          const merged = (effectiveModelSettings[modelId] ??= {})
+          const sources = (modelSettingSources[modelId] ??= {})
+          for (const [key, value] of Object.entries(entry)) {
+            merged[key] = value
+            sources[key] = source
+          }
+        }
+      }
+      return {
+        layer,
+        activeModels: {},
+        modelSettings: this.layerModelSettings[layer],
+        effectiveActiveModels: {},
+        effectiveModelSettings,
+        modelSettingSources,
+      }
+    },
+  )
+  getActiveModel = vi.fn(async (_kind: AiActiveModelKind) => undefined as string | undefined)
+  setActiveModel = vi.fn(
+    async (
+      _kind: AiActiveModelKind,
+      _modelId: string | undefined,
+      _target?: AiSettingsTarget,
+    ) => {},
+  )
   verifyProvider = vi.fn(async () => ({ ok: true, modelCount: 2 }))
   getAccountUsage = vi.fn(async (providerId: string) => this.usages.get(providerId))
 
@@ -108,6 +164,24 @@ const rateMirrorStub = {
   getRatesSync: vi.fn(() => undefined),
 } as unknown as IAiRateMirror
 
+class FakeWorkspace implements IWorkspaceService {
+  declare readonly _serviceBrand: undefined
+  readonly onDidChangeWorkspaceEmitter = new Emitter<IWorkspace | null>()
+  readonly onDidChangeWorkspace = this.onDidChangeWorkspaceEmitter.event
+  readonly onDidChangeRecent = Event.None
+  readonly recent: readonly IRecentWorkspace[] = []
+  readonly whenReady = Promise.resolve()
+  current: IWorkspace | null
+  openFolder = vi.fn(async () => {})
+  closeFolder = vi.fn(async () => {})
+  removeRecent = vi.fn(async () => {})
+  clearRecent = vi.fn(async () => {})
+
+  constructor(folder?: URI) {
+    this.current = folder ? { folder, name: 'workspace' } : null
+  }
+}
+
 async function flushEffects(): Promise<void> {
   await act(async () => {})
 }
@@ -116,6 +190,7 @@ function renderPanel(
   aiModel: FakeAiModelService,
   confirmResult = { confirmed: true },
   storageInitial?: Readonly<Record<string, unknown>>,
+  workspaceFolder?: URI,
 ) {
   const services = new ServiceCollection()
   services.set(IAiModelService, aiModel as unknown as IAiModelService)
@@ -133,6 +208,10 @@ function renderPanel(
     getFileUri: vi.fn(async () => null),
   } as unknown as IUserDataFilesService)
   services.set(IEditorGroupsService, {} as unknown as IEditorGroupsService)
+  services.set(
+    IWorkspaceService,
+    new FakeWorkspace(workspaceFolder) as unknown as IWorkspaceService,
+  )
   const inst = new InstantiationService(services)
   const utils = render(<AiProvidersPanel />, {
     wrapper: ({ children }) => (
@@ -972,5 +1051,185 @@ describe('AiProvidersPanel removal', () => {
     // An index-shaped key would rebuild this card, dropping its drafts, its
     // filter and its connectivity probe.
     expect(entryCard('acme-gbl')).toBe(survivor)
+  })
+})
+
+describe('AiProvidersPanel layered model configuration', () => {
+  const CONFIGURABLE_MODEL: AiModelMetadata = {
+    ...ACME_MODEL,
+    configurationSchema: {
+      temperature: { type: 'number', default: 0.7 },
+      maxTokens: { type: 'number', default: 1024 },
+    },
+  }
+
+  it('shows the shared scope bar and labels providers/keys as global', async () => {
+    const aiModel = new FakeAiModelService()
+    renderPanel(aiModel)
+    await flushEffects()
+
+    expect(screen.getByTestId('ai-config-scope-bar')).toBeTruthy()
+    expect(screen.getByTestId('ai-config-scope-note').textContent).toContain(
+      'Providers, API keys and model knowledge are global',
+    )
+    expect(screen.getByTestId('ai-config-scope-workspace')).toHaveProperty('disabled', true)
+  })
+
+  it('reads raw layer model parameters and saves to the selected target layer', async () => {
+    const aiModel = new FakeAiModelService()
+    aiModel.providers = [ACME_PROVIDER]
+    aiModel.models = [CONFIGURABLE_MODEL]
+    aiModel.layerModelSettings.global = { [CONFIGURABLE_MODEL.id]: { temperature: 0.7 } }
+    aiModel.layerModelSettings.workspace = { [CONFIGURABLE_MODEL.id]: { temperature: 0.2 } }
+    renderPanel(aiModel, { confirmed: true }, undefined, URI.file('/work/project'))
+    await flushEffects()
+
+    fireEvent.click(screen.getByTestId('ai-config-scope-workspace'))
+    await flushEffects()
+    fireEvent.click(within(entryCard('acme')).getByRole('button', { name: 'Configure model' }))
+    await flushEffects()
+
+    expect(aiModel.getLayerSettings).toHaveBeenLastCalledWith('workspace', {
+      cwd: '/work/project',
+    })
+    const input = within(entryCard('acme')).getByLabelText<HTMLInputElement>('temperature')
+    expect(input.value).toBe('0.2')
+
+    fireEvent.change(input, { target: { value: '0.4' } })
+    fireEvent.click(within(entryCard('acme')).getByRole('button', { name: 'Save' }))
+    await flushEffects()
+
+    expect(aiModel.setModelConfiguration).toHaveBeenCalledWith(
+      CONFIGURABLE_MODEL.id,
+      { temperature: 0.4 },
+      { layer: 'workspace', cwd: '/work/project' },
+    )
+  })
+
+  it('shows inherited effective values with their source and saves only edited keys', async () => {
+    const aiModel = new FakeAiModelService()
+    aiModel.providers = [ACME_PROVIDER]
+    aiModel.models = [CONFIGURABLE_MODEL]
+    aiModel.layerModelSettings.global = {
+      [CONFIGURABLE_MODEL.id]: { temperature: 0.3, maxTokens: 512 },
+    }
+    renderPanel(aiModel, { confirmed: true }, undefined, URI.file('/work/project'))
+    await flushEffects()
+
+    fireEvent.click(screen.getByTestId('ai-config-scope-workspace'))
+    await flushEffects()
+    fireEvent.click(within(entryCard('acme')).getByRole('button', { name: 'Configure model' }))
+    await flushEffects()
+
+    const card = entryCard('acme')
+    const temperature = within(card).getByLabelText<HTMLInputElement>('temperature')
+    const maxTokens = within(card).getByLabelText<HTMLInputElement>('maxTokens')
+    expect(temperature.value).toBe('0.3')
+    expect(maxTokens.value).toBe('512')
+    expect(within(card).getByTestId('ai-model-config-inherited-temperature').textContent).toContain(
+      'Inherited: 0.3 (Global)',
+    )
+    expect(within(card).getByTestId('ai-model-config-inherited-maxTokens').textContent).toContain(
+      'Inherited: 512 (Global)',
+    )
+
+    fireEvent.change(temperature, { target: { value: '0.4' } })
+    expect(within(card).queryByTestId('ai-model-config-inherited-temperature')).toBeNull()
+    fireEvent.click(within(card).getByRole('button', { name: 'Save' }))
+    await flushEffects()
+
+    expect(aiModel.setModelConfiguration).toHaveBeenCalledWith(
+      CONFIGURABLE_MODEL.id,
+      { temperature: 0.4 },
+      { layer: 'workspace', cwd: '/work/project' },
+    )
+  })
+
+  it('preserves other raw overrides in the current layer when saving an edit', async () => {
+    const aiModel = new FakeAiModelService()
+    aiModel.providers = [ACME_PROVIDER]
+    aiModel.models = [CONFIGURABLE_MODEL]
+    aiModel.layerModelSettings.global = { [CONFIGURABLE_MODEL.id]: { temperature: 0.3 } }
+    aiModel.layerModelSettings.workspace = { [CONFIGURABLE_MODEL.id]: { maxTokens: 256 } }
+    renderPanel(aiModel, { confirmed: true }, undefined, URI.file('/work/project'))
+    await flushEffects()
+
+    fireEvent.click(screen.getByTestId('ai-config-scope-workspace'))
+    await flushEffects()
+    fireEvent.click(within(entryCard('acme')).getByRole('button', { name: 'Configure model' }))
+    await flushEffects()
+
+    const card = entryCard('acme')
+    const temperature = within(card).getByLabelText<HTMLInputElement>('temperature')
+    expect(temperature.value).toBe('0.3')
+    expect(within(card).getByTestId('ai-model-config-inherited-temperature')).toBeTruthy()
+    const maxTokens = within(card).getByLabelText<HTMLInputElement>('maxTokens')
+    expect(maxTokens.value).toBe('256')
+    expect(within(card).queryByTestId('ai-model-config-inherited-maxTokens')).toBeNull()
+
+    fireEvent.change(temperature, { target: { value: '0.4' } })
+    fireEvent.click(within(card).getByRole('button', { name: 'Save' }))
+    await flushEffects()
+
+    expect(aiModel.setModelConfiguration).toHaveBeenCalledWith(
+      CONFIGURABLE_MODEL.id,
+      { maxTokens: 256, temperature: 0.4 },
+      { layer: 'workspace', cwd: '/work/project' },
+    )
+  })
+
+  it('resets the open form and draft when switching scope', async () => {
+    const aiModel = new FakeAiModelService()
+    aiModel.providers = [ACME_PROVIDER]
+    aiModel.models = [CONFIGURABLE_MODEL]
+    aiModel.layerModelSettings.global = { [CONFIGURABLE_MODEL.id]: { temperature: 0.7 } }
+    aiModel.layerModelSettings.workspace = { [CONFIGURABLE_MODEL.id]: { temperature: 0.2 } }
+    renderPanel(aiModel, { confirmed: true }, undefined, URI.file('/work/project'))
+    await flushEffects()
+
+    fireEvent.click(within(entryCard('acme')).getByRole('button', { name: 'Configure model' }))
+    await flushEffects()
+    const globalInput = within(entryCard('acme')).getByLabelText<HTMLInputElement>('temperature')
+    expect(globalInput.value).toBe('0.7')
+    fireEvent.change(globalInput, { target: { value: '0.9' } })
+    expect(globalInput.value).toBe('0.9')
+
+    fireEvent.click(screen.getByTestId('ai-config-scope-workspace'))
+    await flushEffects()
+    expect(within(entryCard('acme')).queryByRole('button', { name: 'Save' })).toBeNull()
+
+    fireEvent.click(within(entryCard('acme')).getByRole('button', { name: 'Configure model' }))
+    await flushEffects()
+    const workspaceInput = within(entryCard('acme')).getByLabelText<HTMLInputElement>('temperature')
+    expect(workspaceInput.value).toBe('0.2')
+    fireEvent.change(workspaceInput, { target: { value: '0.3' } })
+    fireEvent.click(within(entryCard('acme')).getByRole('button', { name: 'Save' }))
+    await flushEffects()
+    expect(aiModel.setModelConfiguration).toHaveBeenCalledWith(
+      CONFIGURABLE_MODEL.id,
+      { temperature: 0.3 },
+      { layer: 'workspace', cwd: '/work/project' },
+    )
+  })
+
+  it('global scope shows only global values and never inherited workspace/local values', async () => {
+    const aiModel = new FakeAiModelService()
+    aiModel.providers = [ACME_PROVIDER]
+    aiModel.models = [CONFIGURABLE_MODEL]
+    aiModel.layerModelSettings.workspace = { [CONFIGURABLE_MODEL.id]: { temperature: 0.2 } }
+    aiModel.layerModelSettings.local = { [CONFIGURABLE_MODEL.id]: { temperature: 0.1 } }
+    renderPanel(aiModel, { confirmed: true }, undefined, URI.file('/work/project'))
+    await flushEffects()
+
+    fireEvent.click(within(entryCard('acme')).getByRole('button', { name: 'Configure model' }))
+    await flushEffects()
+
+    const card = entryCard('acme')
+    const temperature = within(card).getByLabelText<HTMLInputElement>('temperature')
+    expect(temperature.value).toBe('0.7')
+    expect(within(card).queryByTestId('ai-model-config-inherited-temperature')).toBeNull()
+    expect(card.textContent).not.toContain('Inherited')
+    expect(card.textContent).not.toContain('Workspace')
+    expect(card.textContent).not.toContain('Local')
   })
 })

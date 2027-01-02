@@ -21,6 +21,7 @@ import {
 import { IStorageService, StorageScope, localize } from '@universe-editor/platform'
 import { cx, requestOwnerFrame } from '@universe-editor/workbench-ui'
 import { useService } from '../../useService.js'
+import { useAgentConfigScope, type AgentConfigScopeState } from '../AgentConfigScopeBar.js'
 import { registerAgentSettings } from '../agentSettingsRegistry.js'
 import { AuthenticationPanel } from './AuthenticationPanel.js'
 import { ModelThinkingPanel } from './ModelThinkingPanel.js'
@@ -34,36 +35,42 @@ interface CategoryDef {
   readonly id: string
   readonly icon: LucideIcon
   readonly label: string
-  readonly panel: ComponentType<{ config: UseClaudeConfig }>
+  readonly scoped: boolean
+  readonly panel: ComponentType<{ config: UseClaudeConfig; scope?: AgentConfigScopeState }>
 }
 
 const CATEGORIES: readonly CategoryDef[] = [
   {
     id: 'auth',
+    scoped: true,
     icon: KeyRound,
     label: localize('agentSettings.category.auth', 'Authentication'),
     panel: AuthenticationPanel,
   },
   {
     id: 'model',
+    scoped: true,
     icon: SlidersHorizontal,
     label: localize('agentSettings.category.model', 'Model & Thinking'),
     panel: ModelThinkingPanel,
   },
   {
     id: 'permissions',
+    scoped: false,
     icon: ShieldCheck,
     label: localize('agentSettings.category.permissions', 'Plan permissions'),
     panel: PlanPermissionPanel,
   },
   {
     id: 'env',
+    scoped: true,
     icon: Terminal,
     label: localize('agentSettings.category.env', 'Advanced (env)'),
     panel: AdvancedEnvPanel,
   },
   {
     id: 'binary',
+    scoped: false,
     icon: Package,
     label: localize('agentSettings.category.binary', 'Binary'),
     panel: BinaryPanel,
@@ -75,8 +82,14 @@ const scrollKey = (categoryId: string): string => `agent.settings.claude.scroll.
 
 export function ClaudeAgentSettings() {
   const storage = useService(IStorageService)
-  const config = useClaudeConfig()
+  const scopeState = useAgentConfigScope()
   const [categoryId, setCategoryId] = useState<string>(CATEGORIES[0]!.id)
+  const category = CATEGORIES.find((c) => c.id === categoryId) ?? CATEGORIES[0]!
+  const config = useClaudeConfig({
+    scope: category.scoped ? scopeState.scope : 'user',
+    cwd: category.scoped ? scopeState.cwd : undefined,
+    authority: category.scoped ? scopeState.authority : undefined,
+  })
   const bodyRef = useRef<HTMLDivElement>(null)
   const restoredRef = useRef(false)
 
@@ -133,7 +146,6 @@ export function ClaudeAgentSettings() {
     [categoryId, storage],
   )
 
-  const category = CATEGORIES.find((c) => c.id === categoryId) ?? CATEGORIES[0]!
   const Panel = category.panel
 
   return (
@@ -160,7 +172,9 @@ export function ClaudeAgentSettings() {
       </nav>
 
       <div className={styles['subBody']} ref={bodyRef}>
-        {config.loaded && <Panel config={config} />}
+        {config.loaded && (
+          <Panel config={config} {...(category.scoped ? { scope: scopeState } : {})} />
+        )}
       </div>
     </div>
   )

@@ -22,6 +22,7 @@ import {
 import { IStorageService, StorageScope, localize } from '@universe-editor/platform'
 import { cx, requestOwnerFrame } from '@universe-editor/workbench-ui'
 import { useService } from '../../useService.js'
+import { useAgentConfigScope, type AgentConfigScopeState } from '../AgentConfigScopeBar.js'
 import { registerAgentSettings } from '../agentSettingsRegistry.js'
 import { CodexAuthenticationPanel } from './CodexAuthenticationPanel.js'
 import { CodexModelPanel } from './CodexModelPanel.js'
@@ -35,36 +36,42 @@ interface CategoryDef {
   readonly id: string
   readonly icon: LucideIcon
   readonly label: string
-  readonly panel: ComponentType<{ config: UseCodexConfig }>
+  readonly scoped: boolean
+  readonly panel: ComponentType<{ config: UseCodexConfig; scope?: AgentConfigScopeState }>
 }
 
 const CATEGORIES: readonly CategoryDef[] = [
   {
     id: 'auth',
+    scoped: true,
     icon: KeyRound,
     label: localize('codexSettings.category.auth', 'Authentication'),
     panel: CodexAuthenticationPanel,
   },
   {
     id: 'model',
+    scoped: true,
     icon: SlidersHorizontal,
     label: localize('codexSettings.category.model', 'Model & Reasoning'),
     panel: CodexModelPanel,
   },
   {
     id: 'safety',
+    scoped: true,
     icon: ShieldCheck,
     label: localize('codexSettings.category.safety', 'Approval & Sandbox'),
     panel: CodexSafetyPanel,
   },
   {
     id: 'advanced',
+    scoped: true,
     icon: Terminal,
     label: localize('codexSettings.category.advanced', 'Advanced'),
     panel: CodexAdvancedPanel,
   },
   {
     id: 'binary',
+    scoped: false,
     icon: Package,
     label: localize('codexSettings.category.binary', 'Binary'),
     panel: CodexBinaryPanel,
@@ -76,8 +83,14 @@ const scrollKey = (categoryId: string): string => `agent.settings.codex.scroll.$
 
 export function CodexAgentSettings() {
   const storage = useService(IStorageService)
-  const config = useCodexConfig()
+  const scopeState = useAgentConfigScope()
   const [categoryId, setCategoryId] = useState<string>(CATEGORIES[0]!.id)
+  const category = CATEGORIES.find((c) => c.id === categoryId) ?? CATEGORIES[0]!
+  const config = useCodexConfig({
+    scope: category.scoped ? scopeState.scope : 'user',
+    cwd: category.scoped ? scopeState.cwd : undefined,
+    authority: category.scoped ? scopeState.authority : undefined,
+  })
   const bodyRef = useRef<HTMLDivElement>(null)
   const restoredRef = useRef(false)
 
@@ -134,7 +147,6 @@ export function CodexAgentSettings() {
     [categoryId, storage],
   )
 
-  const category = CATEGORIES.find((c) => c.id === categoryId) ?? CATEGORIES[0]!
   const Panel = category.panel
 
   return (
@@ -161,7 +173,9 @@ export function CodexAgentSettings() {
       </nav>
 
       <div className={styles['subBody']} ref={bodyRef}>
-        {config.loaded && <Panel config={config} />}
+        {config.loaded && (
+          <Panel config={config} {...(category.scoped ? { scope: scopeState } : {})} />
+        )}
       </div>
     </div>
   )

@@ -1,6 +1,6 @@
 # apps/editor/src/renderer/services/acp/session/CLAUDE.md
 
-> 本文是 `services/acp/CLAUDE.md` 的子域文档（会话子系统导航 + 案例索引）。协议层全景（SDK 约定 / 入站方法 / MCP / 沙盒 / 跨进程边界 / 套路 ACP-A~F）见 [`../CLAUDE.md`](../CLAUDE.md)，本文引用其章节不再重复。
+> 本文是 `services/acp/CLAUDE.md` 的子域文档（导航 + 案例索引）。协议层见 [`../CLAUDE.md`](../CLAUDE.md)。
 
 ## 会话子系统（acp-session）
 
@@ -14,6 +14,7 @@
 - **createSession 异步、立即返回**：同步建好 `AcpSession` + 发布 observable → UI 立即可输入；spawn+initialize 后台 `_connectSession`，完成后 `attachConnection`。连接前 prompt 入 `_queuedPrompts`，attach 后 flush。失败走 `failConnection`（status `errored` + `[error]` 消息，**不再 reject**）。
 - **timeline 是 UI 的唯一真相**：按到达顺序交织 message/tool_call slot（plan 单列）。lane observable（messages/toolCalls/plan）留作 selector 读。
 - 16ms 防抖事务、`T | null` ≠ `T | undefined` 等 SDK 约定 → `../CLAUDE.md`。
+- **Codex `config.local.toml` 仅受信工作区注入**；**Claude 握手 auth env 合并三层**（不受信回退用户层；local 空串 shadow 用户凭据；cwd 透传各路径）。
 
 ### 文件地图
 

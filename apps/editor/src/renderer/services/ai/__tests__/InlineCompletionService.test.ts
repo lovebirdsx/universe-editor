@@ -21,6 +21,7 @@ import {
   type AiModelMetadata,
   type AiRequestOptions,
   type AiResponse,
+  type AiWorkspaceContext,
   type IAiModelService,
   type IConfigurationService,
   type ILogger,
@@ -68,6 +69,8 @@ class FakeAiModel implements Partial<IAiModelService> {
   models: readonly AiModelMetadata[] = [MODEL]
   lastMessages: readonly AiMessage[] | undefined
   lastOptions: AiRequestOptions | undefined
+  lastModelIdContext: AiWorkspaceContext | undefined
+  lastRequestContext: AiWorkspaceContext | undefined
   reply = 'hello'
   error: unknown
   inlineModelId: string | undefined
@@ -82,7 +85,8 @@ class FakeAiModel implements Partial<IAiModelService> {
   hasModel(modelId: string): Promise<boolean> {
     return Promise.resolve(this.models.some((m) => m.id === modelId))
   }
-  getInlineCompletionModelId(): Promise<string | undefined> {
+  getInlineCompletionModelId(context?: AiWorkspaceContext): Promise<string | undefined> {
+    this.lastModelIdContext = context
     return Promise.resolve(this.inlineModelId)
   }
   setInlineCompletionModelId(modelId: string | undefined): Promise<void> {
@@ -90,9 +94,15 @@ class FakeAiModel implements Partial<IAiModelService> {
     this._onDidChangeInlineCompletionModel.fire()
     return Promise.resolve()
   }
-  sendRequest(messages: readonly AiMessage[], options: AiRequestOptions): AiResponse {
+  sendRequest(
+    messages: readonly AiMessage[],
+    options: AiRequestOptions,
+    _token?: unknown,
+    context?: AiWorkspaceContext,
+  ): AiResponse {
     this.lastMessages = messages
     this.lastOptions = options
+    this.lastRequestContext = context
     if (this.error !== undefined) return errorResponse(this.error)
     return textResponse(this.reply)
   }
@@ -173,18 +183,31 @@ function createService(overrides?: {
   config?: IConfigurationService
   notification?: FakeNotification
   recentEdits?: FakeRecentEditsTracker
+  subProjects?: {
+    detectForResource(resource: unknown): Promise<{ cwd: string; authority?: string } | undefined>
+  }
 }) {
   const ai = overrides?.ai ?? new FakeAiModel()
   const config = overrides?.config ?? new ConfigurationService()
   const notification = overrides?.notification ?? new FakeNotification()
   const recentEdits = overrides?.recentEdits ?? new FakeRecentEditsTracker()
-  const service = new InlineCompletionService(
-    ai as unknown as IAiModelService,
-    config,
-    notification as unknown as INotificationService,
-    FAKE_LOGGER_SERVICE,
-    recentEdits,
-  )
+  const service =
+    overrides?.subProjects === undefined
+      ? new InlineCompletionService(
+          ai as unknown as IAiModelService,
+          config,
+          notification as unknown as INotificationService,
+          FAKE_LOGGER_SERVICE,
+          recentEdits,
+        )
+      : new InlineCompletionService(
+          ai as unknown as IAiModelService,
+          config,
+          notification as unknown as INotificationService,
+          FAKE_LOGGER_SERVICE,
+          recentEdits,
+          overrides.subProjects as never,
+        )
   return { service, ai, config, notification, recentEdits }
 }
 
@@ -297,6 +320,45 @@ describe('InlineCompletionService.provide', () => {
     const { service } = createService()
     const result = await provide(service, fakeMonacoModel({ value: 'abc', cursorOffset: 3 }))
     expect(result).toBeNull()
+  })
+
+  it('resolves model selection and requests with the active file subproject context', async () => {
+    const { service, ai } = createService({
+      subProjects: {
+        detectForResource: async () => ({ cwd: '/repo/packages/app', authority: 'box' }),
+      },
+    })
+    ai.inlineModelId = MODEL.id
+    ai.reply = 'done'
+    await provide(service, fakeMonacoModel({ value: 'abc', cursorOffset: 3 }))
+    const expected = { cwd: '/repo/packages/app', authority: 'box' }
+    expect(ai.lastModelIdContext).toEqual(expected)
+    expect(ai.lastRequestContext).toEqual(expected)
+  })
+
+  it('keeps the session prompt input on the workspace context', async () => {
+    let detected = 0
+    const { service, ai } = createService({
+      subProjects: {
+        detectForResource: async () => {
+          detected++
+          return { cwd: '/repo/sub' }
+        },
+      },
+    })
+    ai.inlineModelId = MODEL.id
+    service.setEnabled('session', true)
+    await provide(
+      service,
+      fakeMonacoModel({
+        value: 'abc',
+        cursorOffset: 3,
+        scheme: 'inmemory',
+        authority: 'prompt',
+      }),
+    )
+    expect(detected).toBe(0)
+    expect(ai.lastRequestContext).toBeUndefined()
   })
 
   it('returns null for a disabled language', async () => {

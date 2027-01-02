@@ -461,3 +461,48 @@
   color: var(--ue-errorForeground, #f85149);
 }
 
+.scopeBar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--ue-input-border, rgba(128, 128, 128, 0.25));
+  border-radius: 6px;
+  background: var(--ue-list-hover-background, rgba(128, 128, 128, 0.06));
+}
+
+.scopeControls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+.scopeField {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.scopeLabel {
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.scopeSelect,
+.scopeTargetSelect {
+  width: 260px;
+}
+
+.scopeHint {
+  font-size: 11px;
+  opacity: 0.6;
+  line-height: 1.4;
+}
+
+
+.fieldError {
+  font-size: 11px;
+  color: var(--ue-errorForeground, #f85149);
+  line-height: 1.4;
+}

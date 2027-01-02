@@ -32,6 +32,7 @@ export const TEMP_PREFIXES = [
   'cmdspawn-',
   // AI 服务测试
   'ai-settings-test-',
+  'ai-settings-layers-',
   'ai-debug-test-',
   'ai-debug-svc-test-',
   'ai-debug-session-',

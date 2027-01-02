@@ -21,12 +21,14 @@ import {
   ILoggerService,
   INotificationService,
   Severity,
+  URI,
   createDecorator,
   getAiErrorCode,
   getTextResponse,
   localize,
   type AiMessage,
   type AiRequestPurpose,
+  type AiWorkspaceContext,
   type CancellationToken,
   type Event,
   type ILogger,
@@ -35,6 +37,7 @@ import type { monaco } from '../../workbench/editor/monaco/MonacoLoader.js'
 import { DEFAULT_NES_SYSTEM_PROMPT } from './nesSystemPrompt.js'
 import { IRecentEditsTracker, type IRecentEdit } from './RecentEditsTracker.js'
 import { composeNesEdits, parseNesEdits } from './nesEditParser.js'
+import { ISubProjectService } from '../acp/session/acpSubProjectService.js'
 
 const CONFIG = {
   enabledInEditor: 'ai.inlineCompletion.enabledInEditor',
@@ -150,11 +153,27 @@ export class InlineCompletionService extends Disposable implements IInlineComple
   private _lastErrorKey: string | undefined
 
   constructor(
+    aiModel: IAiModelService,
+    config: IConfigurationService,
+    notification: INotificationService,
+    loggerService: ILoggerService,
+    recentEdits: IRecentEditsTracker,
+  )
+  constructor(
+    aiModel: IAiModelService,
+    config: IConfigurationService,
+    notification: INotificationService,
+    loggerService: ILoggerService,
+    recentEdits: IRecentEditsTracker,
+    subProjects: ISubProjectService,
+  )
+  constructor(
     @IAiModelService private readonly _aiModel: IAiModelService,
     @IConfigurationService private readonly _config: IConfigurationService,
     @INotificationService private readonly _notification: INotificationService,
     @ILoggerService loggerService: ILoggerService,
     @IRecentEditsTracker private readonly _recentEdits: IRecentEditsTracker,
+    @ISubProjectService private readonly _subProjects?: ISubProjectService,
   ) {
     super()
     this._logger = loggerService.createLogger({ id: 'inlineCompletion', name: 'Inline Completion' })
@@ -233,7 +252,8 @@ export class InlineCompletionService extends Disposable implements IInlineComple
     const disabled = this._config.get<readonly string[]>(CONFIG.disabledLanguages) ?? []
     if (disabled.includes(model.getLanguageId())) return null
 
-    const modelId = await this._resolveModelId()
+    const workspaceContext = await this._workspaceContextFor(model, scope)
+    const modelId = await this._resolveModelId(workspaceContext)
     if (!modelId) return null
 
     const automatic = context.triggerKind === TRIGGER_KIND_AUTOMATIC
@@ -243,14 +263,30 @@ export class InlineCompletionService extends Disposable implements IInlineComple
     // it produces nothing (unless the user opted out of the fallback).
     const nesEnabled = this._config.get<boolean>(CONFIG.nesEnabled) ?? DEFAULTS.nesEnabled
     if (nesEnabled && context.includeInlineEdits === true) {
-      const edit = await this._provideInlineEdit(model, position, modelId, automatic, scope, token)
+      const edit = await this._provideInlineEdit(
+        model,
+        position,
+        modelId,
+        automatic,
+        scope,
+        token,
+        workspaceContext,
+      )
       if (edit) return edit
       if (token.isCancellationRequested) return null
       const fallback = this._config.get<boolean>(CONFIG.nesFallback) ?? DEFAULTS.nesFallback
       if (!fallback) return null
     }
 
-    return this._provideGhostText(model, position, modelId, automatic, scope, token)
+    return this._provideGhostText(
+      model,
+      position,
+      modelId,
+      automatic,
+      scope,
+      token,
+      workspaceContext,
+    )
   }
 
   private async _provideGhostText(
@@ -260,6 +296,7 @@ export class InlineCompletionService extends Disposable implements IInlineComple
     automatic: boolean,
     scope: InlineCompletionScope,
     token: CancellationToken,
+    workspaceContext: AiWorkspaceContext | undefined,
   ): Promise<monaco.languages.InlineCompletions | null> {
     if (automatic) {
       const delay = this._config.get<number>(CONFIG.debounceDelay) ?? DEFAULTS.debounceDelay
@@ -278,6 +315,7 @@ export class InlineCompletionService extends Disposable implements IInlineComple
       'inline-completion',
       scope,
       token,
+      workspaceContext,
     )
     if (text === null || token.isCancellationRequested) return null
 
@@ -298,6 +336,7 @@ export class InlineCompletionService extends Disposable implements IInlineComple
     automatic: boolean,
     scope: InlineCompletionScope,
     token: CancellationToken,
+    workspaceContext: AiWorkspaceContext | undefined,
   ): Promise<monaco.languages.InlineCompletions | null> {
     if (automatic) {
       const delay = this._config.get<number>(CONFIG.nesDebounceDelay) ?? DEFAULTS.nesDebounceDelay
@@ -319,6 +358,7 @@ export class InlineCompletionService extends Disposable implements IInlineComple
       'next-edit-suggestion',
       scope,
       token,
+      workspaceContext,
     )
     if (text === null || token.isCancellationRequested) return null
 
@@ -366,6 +406,7 @@ export class InlineCompletionService extends Disposable implements IInlineComple
     purpose: AiRequestPurpose,
     scope: InlineCompletionScope,
     token: CancellationToken,
+    workspaceContext: AiWorkspaceContext | undefined,
   ): Promise<string | null> {
     const cts = new CancellationTokenSource()
     const tokenSub = token.onCancellationRequested(() => cts.cancel())
@@ -378,6 +419,7 @@ export class InlineCompletionService extends Disposable implements IInlineComple
         messages,
         { modelId, maxTokens, purpose },
         cts.token,
+        workspaceContext,
       )
       const text = await getTextResponse(response)
       this._lastErrorKey = undefined
@@ -398,8 +440,27 @@ export class InlineCompletionService extends Disposable implements IInlineComple
     }
   }
 
-  private async _resolveModelId(): Promise<string | undefined> {
-    const chosen = await this.getModelId()
+  private async _workspaceContextFor(
+    model: monaco.editor.ITextModel,
+    scope: InlineCompletionScope,
+  ): Promise<AiWorkspaceContext | undefined> {
+    if (scope === 'session' || this._subProjects === undefined) return undefined
+    try {
+      const detected = await this._subProjects.detectForResource(URI.parse(model.uri.toString()))
+      if (detected === undefined) return undefined
+      return {
+        cwd: detected.cwd,
+        ...(detected.authority !== undefined ? { authority: detected.authority } : {}),
+      }
+    } catch {
+      return undefined
+    }
+  }
+
+  private async _resolveModelId(
+    workspaceContext?: AiWorkspaceContext,
+  ): Promise<string | undefined> {
+    const chosen = await this._aiModel.getInlineCompletionModelId(workspaceContext)
     if (!chosen) return undefined
     // Drop a stale selection (model removed from aiSettings.json). Targeted, so
     // this runs on every keystroke without touching any other provider.

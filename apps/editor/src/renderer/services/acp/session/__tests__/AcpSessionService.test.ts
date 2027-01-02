@@ -67,7 +67,7 @@ import {
   type SetSessionConfigOptionRequest,
   type SetSessionConfigOptionResponse,
 } from '@agentclientprotocol/sdk'
-import { AcpSessionService } from '../acpSessionService.js'
+import { AcpSessionService, mergeClaudeAuthEnvSettings } from '../acpSessionService.js'
 import type { AcpAutomationProfile } from '../acpAutomationProfile.js'
 import {
   AcpSession,
@@ -113,6 +113,7 @@ import { stubAcpCodexAutoReviewGuard } from './stubAcpCodexAutoReviewGuard.js'
 import { stubSubProjectService } from './stubSubProjectService.js'
 import { stubLastSessionCwdServiceForTest } from './stubLastSessionCwdService.js'
 import { stubClaudeConfigService, type StubClaudeConfigService } from './stubClaudeConfigService.js'
+import { stubCodexConfigService, type StubCodexConfigService } from './stubCodexConfigService.js'
 import type { IAcpModelCandidateService } from '../../acpModelCandidateService.js'
 import { stubWindowsService } from './stubWindowsService.js'
 import type { IEnvironmentSnapshotService } from '../../../../../shared/ipc/environmentSnapshotService.js'
@@ -651,6 +652,7 @@ describe('AcpSessionService', () => {
       stubSubProjectService(),
       stubLastSessionCwdServiceForTest(),
       stubClaudeConfigService(),
+      stubCodexConfigService(),
     )
   })
 
@@ -725,6 +727,7 @@ describe('AcpSessionService', () => {
       stubSubProjectService(),
       lastSessionCwd,
       stubClaudeConfigService(),
+      stubCodexConfigService(),
     )
 
     // Explicit scope pick → remembered.
@@ -776,6 +779,7 @@ describe('AcpSessionService', () => {
       stubSubProjectService(),
       lastSessionCwd,
       stubClaudeConfigService(),
+      stubCodexConfigService(),
     )
 
     // Automated-style create: its explicit cwd must not overwrite the memory.
@@ -831,6 +835,7 @@ describe('AcpSessionService', () => {
       stubSubProjectService(),
       lastSessionCwd,
       stubClaudeConfigService(),
+      stubCodexConfigService(),
     )
 
     const session = await folderSvc.createSession()
@@ -877,6 +882,7 @@ describe('AcpSessionService', () => {
       stubSubProjectService(),
       lastSessionCwd,
       stubClaudeConfigService(),
+      stubCodexConfigService(),
     )
 
     const session = await folderSvc.createSession()
@@ -960,6 +966,7 @@ describe('AcpSessionService', () => {
       stubSubProjectService(),
       stubLastSessionCwdServiceForTest(),
       stubClaudeConfigService(),
+      stubCodexConfigService(),
     )
     const s = await slowSvc.createSession()
     await s.whenConnected()
@@ -1096,6 +1103,7 @@ describe('AcpSessionService', () => {
       stubSubProjectService(),
       stubLastSessionCwdServiceForTest(),
       stubClaudeConfigService(),
+      stubCodexConfigService(),
     )
     const s = await svc.createSession()
     await s.whenConnected()
@@ -1389,6 +1397,7 @@ describe('AcpSessionService', () => {
       stubSubProjectService(),
       stubLastSessionCwdServiceForTest(),
       stubClaudeConfigService(),
+      stubCodexConfigService(),
     )
     const s = await svc.createSession()
     await s.whenConnected()
@@ -1458,6 +1467,7 @@ describe('AcpSessionService', () => {
       stubSubProjectService(),
       stubLastSessionCwdServiceForTest(),
       stubClaudeConfigService(),
+      stubCodexConfigService(),
     )
     const s = await svc.createSession()
     await s.whenConnected()
@@ -1519,6 +1529,7 @@ describe('AcpSessionService', () => {
       stubSubProjectService(),
       stubLastSessionCwdServiceForTest(),
       stubClaudeConfigService(),
+      stubCodexConfigService(),
     )
     const s = await svc.createSession()
     await s.whenConnected()
@@ -1596,6 +1607,7 @@ describe('AcpSessionService', () => {
       stubSubProjectService(),
       stubLastSessionCwdServiceForTest(),
       stubClaudeConfigService(),
+      stubCodexConfigService(),
     )
     const s = await svc.createSession()
     await s.whenConnected()
@@ -1846,6 +1858,7 @@ describe('AcpSessionService', () => {
         stubSubProjectService(),
         stubLastSessionCwdServiceForTest(),
         stubClaudeConfigService(),
+        stubCodexConfigService(),
       )
     }
 
@@ -2571,6 +2584,7 @@ describe('AcpSessionService — rewind / fork', () => {
       stubSubProjectService(),
       stubLastSessionCwdServiceForTest(),
       stubClaudeConfigService(),
+      stubCodexConfigService(),
     )
     return { svc, history, config, notification, agentDefaults }
   }
@@ -4585,6 +4599,7 @@ describe('AcpSessionService — startup timeout', () => {
       stubSubProjectService(),
       stubLastSessionCwdServiceForTest(),
       stubClaudeConfigService(),
+      stubCodexConfigService(),
     )
     // createSession returns synchronously now; the handshake fails in the
     // background after the startup timeout fires, sealing the session via
@@ -4644,6 +4659,7 @@ describe('AcpSessionService — startup timeout', () => {
       stubSubProjectService(),
       stubLastSessionCwdServiceForTest(),
       stubClaudeConfigService(),
+      stubCodexConfigService(),
     )
     const s = await svc.createSession()
     // Submit a prompt while still connecting — it is buffered by the connection
@@ -4732,6 +4748,7 @@ describe('AcpSessionService — mcpServers capability gating', () => {
       stubSubProjectService(),
       stubLastSessionCwdServiceForTest(),
       stubClaudeConfigService(),
+      stubCodexConfigService(),
     )
   }
 
@@ -5601,6 +5618,7 @@ describe('AcpSessionService — agent MCP config isolation', () => {
       stubSubProjectService(),
       stubLastSessionCwdServiceForTest(),
       stubClaudeConfigService(),
+      stubCodexConfigService(),
     )
   }
 
@@ -5797,6 +5815,7 @@ describe('AcpSessionService — session MCP selection', () => {
       stubSubProjectService(),
       stubLastSessionCwdServiceForTest(),
       stubClaudeConfigService(),
+      stubCodexConfigService(),
     )
     return { svc, history, agentDefaults, enablement }
   }
@@ -6346,6 +6365,7 @@ describe('AcpSessionService — AI session title push-back', () => {
       stubSubProjectService(),
       stubLastSessionCwdServiceForTest(),
       stubClaudeConfigService(),
+      stubCodexConfigService(),
     )
     return { svc, history }
   }
@@ -6850,6 +6870,7 @@ describe('AcpSessionService — first-prompt-derived title protection', () => {
       stubSubProjectService(),
       stubLastSessionCwdServiceForTest(),
       stubClaudeConfigService(),
+      stubCodexConfigService(),
     )
     return { svc, history }
   }
@@ -7071,6 +7092,7 @@ describe('AcpSessionService — first prompt history mirror', () => {
       stubSubProjectService(),
       stubLastSessionCwdServiceForTest(),
       stubClaudeConfigService(),
+      stubCodexConfigService(),
     )
     return { svc, history }
   }
@@ -7197,6 +7219,7 @@ describe('AcpSessionService — configOptions history snapshot', () => {
       stubSubProjectService(),
       stubLastSessionCwdServiceForTest(),
       stubClaudeConfigService(),
+      stubCodexConfigService(),
     )
     return { svc, history }
   }
@@ -7265,6 +7288,7 @@ describe('AcpSessionService — stall watchdog', () => {
       stubSubProjectService(),
       stubLastSessionCwdServiceForTest(),
       stubClaudeConfigService(),
+      stubCodexConfigService(),
     )
   }
 
@@ -7750,6 +7774,7 @@ describe('AcpSessionService — idle process reaper', () => {
       stubSubProjectService(),
       stubLastSessionCwdServiceForTest(),
       stubClaudeConfigService(),
+      stubCodexConfigService(),
     )
   }
 
@@ -8006,6 +8031,7 @@ describe('AcpSessionService builtin agent skills injection', () => {
       stubSubProjectService(),
       stubLastSessionCwdServiceForTest(),
       stubClaudeConfigService(),
+      stubCodexConfigService(),
     )
   }
 
@@ -8111,6 +8137,7 @@ describe('AcpSessionService extra model candidates injection', () => {
       stubSubProjectService(),
       stubLastSessionCwdServiceForTest(),
       stubClaudeConfigService(),
+      stubCodexConfigService(),
     )
   }
 
@@ -8519,6 +8546,7 @@ describe('AcpSessionService — orphan tool-call sweep', () => {
       stubSubProjectService(),
       stubLastSessionCwdServiceForTest(),
       stubClaudeConfigService(),
+      stubCodexConfigService(),
     )
   }
 
@@ -9122,6 +9150,8 @@ describe('Claude plan permission policy (agentSettings.claude.planPermissionPoli
     readonly history: AcpSessionHistoryService
     /** 内存版 `~/.claude/settings.json`，用来驱动认证三键的切换。 */
     readonly claude: StubClaudeConfigService
+    /** 内存版 codex 配置文件（含 `<cwd>/.codex/config.local.toml` 分层）。 */
+    readonly codex: StubCodexConfigService
     /** 再建一个同服务、同模式的会话（用于快照 / 多次握手断言）。 */
     connect(agentId?: string): Promise<IAcpSession>
   }
@@ -9132,6 +9162,7 @@ describe('Claude plan permission policy (agentSettings.claude.planPermissionPoli
       agentId?: string
       stubOptions?: StubAgentOptions
       telemetry?: ITelemetryService
+      trusted?: boolean
       /** 在任何握手发生前改配置——策略快照就是从这里读的。 */
       setup?: (h: Harness) => void
     } = {},
@@ -9150,6 +9181,7 @@ describe('Claude plan permission policy (agentSettings.claude.planPermissionPoli
     const history = makeHistory()
     const agentDefaults = makeAgentDefaults()
     const claude = stubClaudeConfigService()
+    const codex = stubCodexConfigService()
     const svc = new AcpSessionService(
       client,
       new FakeAgentRegistry(),
@@ -9184,6 +9216,10 @@ describe('Claude plan permission policy (agentSettings.claude.planPermissionPoli
       stubSubProjectService(),
       stubLastSessionCwdServiceForTest(),
       claude,
+      codex,
+      options.trusted === undefined
+        ? undefined
+        : ({ isWorkspaceTrusted: () => options.trusted } as never),
     )
     services.push(svc)
     const agentId = options.agentId ?? 'claude-code'
@@ -9192,7 +9228,7 @@ describe('Claude plan permission policy (agentSettings.claude.planPermissionPoli
       await session.whenConnected()
       return session
     }
-    const harness: Harness = { svc, client, permission, config, history, claude, connect }
+    const harness: Harness = { svc, client, permission, config, history, claude, codex, connect }
     options.setup?.(harness)
     return harness
   }
@@ -9673,6 +9709,210 @@ describe('Claude plan permission policy (agentSettings.claude.planPermissionPoli
     })
   })
 
+  describe('codex config.local.toml 会话注入', () => {
+    const LOCAL = { model: 'local-model', approval_policy: 'never' }
+
+    function localConfigOf(requests: readonly { _meta?: unknown }[]): unknown {
+      const meta = requests[0]?._meta as Record<string, unknown> | undefined
+      const codex = meta?.['codex'] as Record<string, unknown> | undefined
+      return codex?.['localConfig']
+    }
+
+    it('未受信工作区不读取也不注入 localConfig', async () => {
+      const h = await makeHarness({ agentId: 'codex', trusted: false })
+      h.codex.setLayer({ scope: 'local', cwd: '/repo/project' }, LOCAL)
+      const session = await h.svc.createSession('codex', { cwd: '/repo/project' })
+      await session.whenConnected()
+      expect(localConfigOf(h.client.connected[0]!.agent.newSessionCalls)).toBeUndefined()
+      expect(h.codex.layerReads).toEqual([])
+    })
+
+    it('已受信工作区照常注入 localConfig', async () => {
+      const h = await makeHarness({ agentId: 'codex', trusted: true })
+      h.codex.setLayer({ scope: 'local', cwd: '/repo/project' }, LOCAL)
+      const session = await h.svc.createSession('codex', { cwd: '/repo/project' })
+      await session.whenConnected()
+      expect(localConfigOf(h.client.connected[0]!.agent.newSessionCalls)).toEqual(LOCAL)
+    })
+
+    it('session/new 为 codex 注入 _meta.codex.localConfig 并保留其它 meta', async () => {
+      const h = await makeHarness({ agentId: 'codex' })
+      h.codex.setLayer({ scope: 'local', cwd: '/repo/project' }, LOCAL)
+
+      const session = await h.svc.createSession('codex', { cwd: '/repo/project' })
+      await session.whenConnected()
+
+      const call = h.client.connected[0]!.agent.newSessionCalls[0]!
+      expect(localConfigOf([call])).toEqual(LOCAL)
+      expect((call._meta as Record<string, unknown>)['claudeCode']).toBeDefined()
+      expect(h.codex.layerReads).toEqual([
+        { target: { scope: 'local', cwd: '/repo/project' }, authority: undefined },
+      ])
+    })
+
+    it('session/new 在空层、读取失败或非法层内容时缺省 localConfig', async () => {
+      {
+        const h = await makeHarness({ agentId: 'codex' })
+        const session = await h.svc.createSession('codex', { cwd: '/repo/project' })
+        await session.whenConnected()
+        expect(localConfigOf(h.client.connected[0]!.agent.newSessionCalls)).toBeUndefined()
+      }
+      {
+        const h = await makeHarness({ agentId: 'codex' })
+        h.codex.failReads = true
+        const session = await h.svc.createSession('codex', { cwd: '/repo/project' })
+        await session.whenConnected()
+        expect(localConfigOf(h.client.connected[0]!.agent.newSessionCalls)).toBeUndefined()
+        expect(h.codex.layerReads).toHaveLength(1)
+      }
+      for (const bad of [null, [], 'not-object', 42, {}]) {
+        const h = await makeHarness({ agentId: 'codex' })
+        h.codex.setLayer({ scope: 'local', cwd: '/repo/project' }, bad)
+        const session = await h.svc.createSession('codex', { cwd: '/repo/project' })
+        await session.whenConnected()
+        expect(localConfigOf(h.client.connected[0]!.agent.newSessionCalls)).toBeUndefined()
+      }
+    })
+
+    it('非 codex 会话不读取也不注入 localConfig', async () => {
+      const h = await makeHarness({ agentId: 'claude-code' })
+      h.codex.setLayer({ scope: 'local', cwd: '/repo/project' }, LOCAL)
+
+      const session = await h.svc.createSession('claude-code', { cwd: '/repo/project' })
+      await session.whenConnected()
+
+      expect(h.client.connected[0]!.agent.newSessionCalls[0]!._meta).not.toHaveProperty(
+        'codex.localConfig',
+      )
+      expect(h.codex.layerReads).toHaveLength(0)
+    })
+
+    it('相对 cwd 与非 POSIX 远端 cwd 不读取 local layer', async () => {
+      const relative = await makeHarness({ agentId: 'codex' })
+      const local = await relative.svc.createSession('codex', { cwd: 'repo/project' })
+      await local.whenConnected()
+      expect(relative.codex.layerReads).toHaveLength(0)
+      expect(localConfigOf(relative.client.connected[0]!.agent.newSessionCalls)).toBeUndefined()
+
+      const remote = await makeHarness({ agentId: 'codex' })
+      const badRemote = await remote.svc.createSession('codex', {
+        cwd: 'X:\\workspace',
+        authority: 'ssh-remote+box',
+      })
+      await badRemote.whenConnected()
+      expect(remote.codex.layerReads).toHaveLength(0)
+    })
+
+    it('远端 codex 会话按 POSIX cwd + authority 读取 local layer', async () => {
+      const h = await makeHarness({ agentId: 'codex' })
+      h.codex.setLayer({ scope: 'local', cwd: '/srv/repo' }, LOCAL, 'ssh-remote+box')
+
+      const session = await h.svc.createSession('codex', {
+        cwd: '/srv/repo',
+        authority: 'ssh-remote+box',
+      })
+      await session.whenConnected()
+
+      expect(localConfigOf(h.client.connected[0]!.agent.newSessionCalls)).toEqual(LOCAL)
+      expect(h.codex.layerReads).toEqual([
+        { target: { scope: 'local', cwd: '/srv/repo' }, authority: 'ssh-remote+box' },
+      ])
+    })
+
+    it('session/load 为 codex 注入 localConfig，缺省时不写 key', async () => {
+      const h = await makeHarness({
+        agentId: 'codex',
+        stubOptions: { loadSession: true },
+      })
+      h.codex.setLayer({ scope: 'local', cwd: '/repo/project' }, LOCAL)
+      h.history.add({
+        agentId: 'codex',
+        sessionIdOnAgent: 'agent-codex-resume',
+        title: 'resume codex',
+        cwd: '/repo/project',
+        hasMessages: true,
+      })
+
+      await h.svc.resumeSession('agent-codex-resume')
+      expect(localConfigOf(h.client.connected[0]!.agent.loadSessionCalls)).toEqual(LOCAL)
+
+      const h2 = await makeHarness({
+        agentId: 'codex',
+        stubOptions: { loadSession: true },
+      })
+      h2.history.add({
+        agentId: 'codex',
+        sessionIdOnAgent: 'agent-codex-resume-empty',
+        title: 'resume codex empty',
+        cwd: '/repo/project',
+        hasMessages: true,
+      })
+      await h2.svc.resumeSession('agent-codex-resume-empty')
+      expect(localConfigOf(h2.client.connected[0]!.agent.loadSessionCalls)).toBeUndefined()
+    })
+
+    it('session/fork 及其后的 session/load 都注入 localConfig', async () => {
+      const h = await makeHarness({
+        agentId: 'codex',
+        stubOptions: { forkCapable: true, loadSession: true, forkedSessionId: 'agent-forked' },
+      })
+      h.codex.setLayer({ scope: 'local', cwd: '/repo/project' }, LOCAL)
+
+      const source = await h.svc.createSession('codex', { cwd: '/repo/project' })
+      await source.whenConnected()
+      await h.svc.forkSession(source.id)
+
+      const forkConn = h.client.connected.find((c) => c.agent.forkCalls.length > 0)!
+      expect(localConfigOf(forkConn.agent.forkCalls)).toEqual(LOCAL)
+      const loadConn = h.client.connected.find((c) => c.agent.loadSessionCalls.length > 0)!
+      expect(loadConn.agent.loadSessionCalls[0]!.sessionId).toBe('agent-forked')
+      expect(localConfigOf(loadConn.agent.loadSessionCalls)).toEqual(LOCAL)
+    })
+
+    it('重连重建：空会话 session/new 带 localConfig，有历史会话 session/resume 带 localConfig', async () => {
+      {
+        const h = await makeHarness({
+          agentId: 'codex',
+          stubOptions: { loadSession: true },
+        })
+        h.codex.setLayer({ scope: 'local', cwd: '/repo/project' }, LOCAL)
+        const session = await h.svc.createSession('codex', { cwd: '/repo/project' })
+        await session.whenConnected()
+
+        h.client.connected[0]!.disposeLease()
+        await vi.waitFor(() => {
+          expect(session.status.get()).toBe('closed')
+        })
+        await h.svc.resumeSession(session.sessionIdOnAgent.get()!)
+        await vi.waitFor(() => {
+          expect(h.client.connected[1]?.agent.newSessionCalls.length).toBe(1)
+        })
+        expect(localConfigOf(h.client.connected[1]!.agent.newSessionCalls)).toEqual(LOCAL)
+      }
+
+      {
+        const h = await makeHarness({
+          agentId: 'codex',
+          stubOptions: { loadSession: true },
+        })
+        h.codex.setLayer({ scope: 'local', cwd: '/repo/project' }, LOCAL)
+        const session = await h.svc.createSession('codex', { cwd: '/repo/project' })
+        await session.whenConnected()
+        await session.sendPrompt('first turn')
+
+        h.client.connected[0]!.disposeLease()
+        await vi.waitFor(() => {
+          expect(session.status.get()).toBe('closed')
+        })
+        await h.svc.resumeSession(session.sessionIdOnAgent.get()!)
+        await vi.waitFor(() => {
+          expect(h.client.connected[1]?.agent.resumeSessionCalls.length).toBe(1)
+        })
+        expect(localConfigOf(h.client.connected[1]!.agent.resumeSessionCalls)).toEqual(LOCAL)
+      }
+    })
+  })
+
   describe('系统提示词 append 写入各生命周期 _meta', () => {
     const APPEND = 'STATIC SYSTEM CONTRACT'
 
@@ -9959,6 +10199,183 @@ describe('Claude plan permission policy (agentSettings.claude.planPermissionPoli
         disableSessionTitles: true,
       })
     })
+
+    it('merges auth env key-by-key across user < project < local (blank shadows lower)', () => {
+      const merged = mergeClaudeAuthEnvSettings(
+        {
+          env: {
+            ANTHROPIC_API_KEY: 'user-key',
+            ANTHROPIC_AUTH_TOKEN: 'user-token',
+            ANTHROPIC_BASE_URL: 'https://user.example.com',
+          },
+        },
+        { env: { ANTHROPIC_AUTH_TOKEN: 'project-token' } },
+        { env: { ANTHROPIC_AUTH_TOKEN: '', ANTHROPIC_BASE_URL: 'https://local.example.com' } },
+      )
+      expect(merged.env).toEqual({
+        ANTHROPIC_API_KEY: 'user-key',
+        ANTHROPIC_AUTH_TOKEN: '',
+        ANTHROPIC_BASE_URL: 'https://local.example.com',
+      })
+    })
+
+    it('pins the effective local-layer credential over the user layer for the session cwd', async () => {
+      const h = await makeHarness({
+        setup: (x) => {
+          x.claude.setSettings(SETTINGS_A)
+          x.claude.setLayer(
+            { scope: 'local', cwd: '/repo' },
+            {
+              env: {
+                ANTHROPIC_API_KEY: 'sk-local',
+                ANTHROPIC_AUTH_TOKEN: '',
+                ANTHROPIC_BASE_URL: '',
+              },
+            },
+          )
+        },
+      })
+      const session = await h.svc.createSession('claude-code', { cwd: '/repo' })
+      await session.whenConnected()
+
+      expect(authEnvOf(h.client.connected[0]!.agent.newSessionCalls)).toEqual({
+        ANTHROPIC_API_KEY: 'sk-local',
+        ANTHROPIC_AUTH_TOKEN: '',
+        ANTHROPIC_BASE_URL: '',
+      })
+    })
+
+    it('local empty-string shadows suppress a user-layer gateway pin', async () => {
+      const h = await makeHarness({
+        setup: (x) => {
+          x.claude.setSettings(SETTINGS_A)
+          x.claude.setLayer(
+            { scope: 'local', cwd: '/repo' },
+            {
+              env: {
+                ANTHROPIC_API_KEY: '',
+                ANTHROPIC_AUTH_TOKEN: '',
+                ANTHROPIC_BASE_URL: '',
+              },
+            },
+          )
+        },
+      })
+      const session = await h.svc.createSession('claude-code', { cwd: '/repo' })
+      await session.whenConnected()
+
+      expect(authEnvOf(h.client.connected[0]!.agent.newSessionCalls)).toBeUndefined()
+      expect(settingsOf(h.client.connected[0]!.agent.newSessionCalls)).toEqual({
+        useAutoModeDuringPlan: false,
+      })
+    })
+
+    it('ignores project and local auth env when the workspace is untrusted', async () => {
+      const h = await makeHarness({
+        trusted: false,
+        setup: (x) => {
+          x.claude.setSettings(SETTINGS_A)
+          x.claude.setLayer(
+            { scope: 'project', cwd: '/repo' },
+            {
+              env: {
+                ANTHROPIC_API_KEY: '',
+                ANTHROPIC_AUTH_TOKEN: 'project-token',
+                ANTHROPIC_BASE_URL: 'https://project.example.com',
+              },
+            },
+          )
+          x.claude.setLayer(
+            { scope: 'local', cwd: '/repo' },
+            {
+              env: {
+                ANTHROPIC_API_KEY: '',
+                ANTHROPIC_AUTH_TOKEN: 'local-token',
+                ANTHROPIC_BASE_URL: 'https://local.example.com',
+              },
+            },
+          )
+        },
+      })
+      const session = await h.svc.createSession('claude-code', { cwd: '/repo' })
+      await session.whenConnected()
+
+      expect(authEnvOf(h.client.connected[0]!.agent.newSessionCalls)).toEqual(SNAPSHOT_A)
+    })
+
+    it('resolves layers per session cwd', async () => {
+      const h = await makeHarness({
+        setup: (x) => {
+          x.claude.setSettings(SETTINGS_A)
+          x.claude.setLayer(
+            { scope: 'local', cwd: '/repo-a' },
+            {
+              env: {
+                ANTHROPIC_AUTH_TOKEN: 'tok-local-a',
+                ANTHROPIC_BASE_URL: 'https://gw-local-a.example.com',
+                ANTHROPIC_API_KEY: '',
+              },
+            },
+          )
+        },
+      })
+      const a = await h.svc.createSession('claude-code', { cwd: '/repo-a' })
+      await a.whenConnected()
+      const b = await h.svc.createSession('claude-code', { cwd: '/repo-b' })
+      await b.whenConnected()
+
+      expect(authEnvOf(h.client.connected[0]!.agent.newSessionCalls)).toEqual({
+        ANTHROPIC_API_KEY: '',
+        ANTHROPIC_AUTH_TOKEN: 'tok-local-a',
+        ANTHROPIC_BASE_URL: 'https://gw-local-a.example.com',
+      })
+      expect(authEnvOf(h.client.connected[1]!.agent.newSessionCalls)).toEqual(SNAPSHOT_A)
+    })
+
+    it('falls back to the user-layer snapshot when layer reads fail', async () => {
+      const h = await makeHarness({
+        setup: (x) => {
+          x.claude.setSettings(SETTINGS_A)
+          x.claude.failLayerReads = true
+        },
+      })
+      const session = await h.svc.createSession('claude-code', { cwd: '/repo' })
+      await session.whenConnected()
+
+      expect(authEnvOf(h.client.connected[0]!.agent.newSessionCalls)).toEqual(SNAPSHOT_A)
+    })
+
+    it('resume reads the session cwd layers rather than only user settings', async () => {
+      const h = await makeHarness({
+        stubOptions: { loadSession: true },
+        setup: (x) => {
+          x.claude.setLayer(
+            { scope: 'local', cwd: '/repo-resume' },
+            {
+              env: {
+                ANTHROPIC_API_KEY: '',
+                ANTHROPIC_AUTH_TOKEN: 'tok-local',
+                ANTHROPIC_BASE_URL: 'https://gw-local.example.com',
+              },
+            },
+          )
+        },
+      })
+      const session = await h.svc.createSession('claude-code', { cwd: '/repo-resume' })
+      await session.whenConnected()
+      await session.sendPrompt('first turn')
+      const durableId = session.sessionIdOnAgent.get()!
+      await h.svc.closeSession(session.id)
+      await h.svc.resumeSession(durableId)
+
+      const loads = h.client.connected.flatMap((c) => c.agent.loadSessionCalls)
+      expect(loads).toHaveLength(1)
+      expect(authEnvOf([loads[0]!])).toEqual({
+        ANTHROPIC_API_KEY: '',
+        ANTHROPIC_AUTH_TOKEN: 'tok-local',
+        ANTHROPIC_BASE_URL: 'https://gw-local.example.com',
+      })
+    })
   })
 })
 
@@ -10053,6 +10470,7 @@ describe('AcpSessionService — automated session permissions', () => {
       stubSubProjectService(),
       stubLastSessionCwdServiceForTest(),
       stubClaudeConfigService(),
+      stubCodexConfigService(),
     )
     services.push(svc)
     return { svc, client, permission, config }

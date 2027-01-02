@@ -13,6 +13,7 @@
 
 import type { Event } from '@universe-editor/platform'
 import type {
+  AgentConfigLayerTarget,
   ClaudeAuthStatus,
   ClaudeSettings,
   ClaudeSettingsPatch,
@@ -51,6 +52,10 @@ export interface IRemoteAgentConfigService {
    * (`~/.claude.json` + `~/.claude/settings.json`). Read-only.
    */
   claudeReadMcpServers(): Promise<Record<string, unknown>>
+  /** Project (`<cwd>/.claude/settings.json`) or local (`settings.local.json`) layer. */
+  claudeReadLayer(target: AgentConfigLayerTarget): Promise<ClaudeSettings>
+  claudePatchLayer(patch: ClaudeSettingsPatch, target: AgentConfigLayerTarget): Promise<void>
+  claudeConfigPathLayer(target: AgentConfigLayerTarget): Promise<string>
 
   // -- Codex (`~/.codex/config.toml` + `auth.json`) --
   codexRead(): Promise<CodexSettings>
@@ -62,6 +67,10 @@ export interface IRemoteAgentConfigService {
   codexReadUserMcpServers(): Promise<Record<string, unknown>>
   /** `[mcp_servers]` from `<cwd>/.codex/config.toml` on the remote host. */
   codexReadProjectMcpServers(cwd: string): Promise<Record<string, unknown>>
+  /** Project (`<cwd>/.codex/config.toml`) or local (`config.local.toml`) layer. */
+  codexReadLayer(target: AgentConfigLayerTarget): Promise<CodexSettings>
+  codexPatchLayer(patch: CodexSettingsPatch, target: AgentConfigLayerTarget): Promise<void>
+  codexConfigPathLayer(target: AgentConfigLayerTarget): Promise<string>
 
   /**
    * Probe `baseUrl` over HTTP from the remote host. Same semantics as the local

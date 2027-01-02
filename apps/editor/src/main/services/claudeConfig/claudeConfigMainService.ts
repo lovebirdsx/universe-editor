@@ -19,6 +19,7 @@ import {
   Disposable,
   Emitter,
   ILoggerService,
+  normalizeRemoteAuthority,
   RemoteChannels,
   type Event,
   type ILogger,
@@ -26,16 +27,22 @@ import {
 import {
   ClaudeConfigStore,
   ClaudeMcpConfigStore,
+  claudeLayerPath,
   defaultClaudeSettingsPath,
+  patchClaudeLayerFile,
   probeGatewayConnectivity,
+  readClaudeLayerFile,
+  ScopedAgentConfigWatcher,
   type IRemoteAgentConfigService,
 } from '@universe-editor/node-services'
 import type {
+  AgentConfigTarget,
   ClaudeAuthStatus,
   ClaudeSettings,
   ClaudeSettingsPatch,
   IClaudeConfigService,
 } from '../../../shared/ipc/claudeConfigService.js'
+import { requireLayerTarget } from '../agentConfig/layerTarget.js'
 import { resolveClaudeActiveAuth } from '../../../shared/ai/agentActiveAuth.js'
 import type { AgentActiveAuth } from '../../../shared/ai/agentActiveAuth.js'
 import type { IConfigLocationService } from '../../../shared/ipc/configLocationService.js'
@@ -48,6 +55,7 @@ export class ClaudeConfigMainService extends Disposable implements IClaudeConfig
   private readonly _logger: ILogger
   private readonly _local: ClaudeConfigStore
   private readonly _localMcp: ClaudeMcpConfigStore
+  private readonly _scopedWatcher: ScopedAgentConfigWatcher
   private readonly _settingsPath: string
   private readonly _remoteConfigSubscribed = new Set<string>()
 
@@ -82,6 +90,10 @@ export class ClaudeConfigMainService extends Disposable implements IClaudeConfig
     )
     this._register(this._local.onDidChangeConfig(() => this._onDidChangeConfig.fire()))
     this._register(this._localMcp.onDidChange(() => this._onDidChangeMcpConfig.fire()))
+    this._scopedWatcher = this._register(
+      new ScopedAgentConfigWatcher(loggerService !== undefined ? loggerService : undefined),
+    )
+    this._register(this._scopedWatcher.onDidChangeClaude(() => this._onDidChangeConfig.fire()))
   }
 
   async read(authority?: string): Promise<ClaudeSettings> {
@@ -100,6 +112,34 @@ export class ClaudeConfigMainService extends Disposable implements IClaudeConfig
   async configPath(authority?: string): Promise<string> {
     if (authority) return this._remoteService(authority).claudeConfigPath()
     return this._local.configPath()
+  }
+
+  async readLayer(target: AgentConfigTarget, authority?: string): Promise<ClaudeSettings> {
+    if (target.scope === 'user') return this.read(authority)
+    const layer = requireLayerTarget(target, authority ? 'remote' : 'local')
+    if (authority) return this._remoteService(authority).claudeReadLayer(layer)
+    this._scopedWatcher.watchClaude(layer.cwd)
+    return readClaudeLayerFile(layer)
+  }
+
+  async patchLayer(
+    patch: ClaudeSettingsPatch,
+    target: AgentConfigTarget,
+    authority?: string,
+  ): Promise<void> {
+    if (target.scope === 'user') return this.patch(patch, authority)
+    const layer = requireLayerTarget(target, authority ? 'remote' : 'local')
+    if (authority) return this._remoteService(authority).claudePatchLayer(patch, layer)
+    this._scopedWatcher.watchClaude(layer.cwd)
+    await patchClaudeLayerFile(layer, patch)
+    this._scopedWatcher.watchClaude(layer.cwd)
+  }
+
+  async configPathLayer(target: AgentConfigTarget, authority?: string): Promise<string> {
+    if (target.scope === 'user') return this.configPath(authority)
+    const layer = requireLayerTarget(target, authority ? 'remote' : 'local')
+    if (authority) return this._remoteService(authority).claudeConfigPathLayer(layer)
+    return claudeLayerPath(layer)
   }
 
   async readAuthStatus(authority?: string): Promise<ClaudeAuthStatus> {
@@ -140,8 +180,8 @@ export class ClaudeConfigMainService extends Disposable implements IClaudeConfig
       authority,
       RemoteChannels.AgentConfig,
     )
-    if (!this._remoteConfigSubscribed.has(authority)) {
-      this._remoteConfigSubscribed.add(authority)
+    if (!this._remoteConfigSubscribed.has(normalizeRemoteAuthority(authority))) {
+      this._remoteConfigSubscribed.add(normalizeRemoteAuthority(authority))
       this._register(service.onDidChangeClaudeConfig(() => this._onDidChangeConfig.fire()))
       this._register(service.onDidChangeClaudeMcpConfig(() => this._onDidChangeMcpConfig.fire()))
     }

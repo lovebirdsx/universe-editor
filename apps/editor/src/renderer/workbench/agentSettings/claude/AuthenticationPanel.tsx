@@ -16,7 +16,7 @@
  *      login" switches the credential to `@subscription`.
  *--------------------------------------------------------------------------------------------*/
 
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useMemo, useState, type ReactNode } from 'react'
 import { CheckCircle2, CircleAlert } from 'lucide-react'
 import {
   INotificationService,
@@ -26,15 +26,27 @@ import {
 } from '@universe-editor/platform'
 import { Button, Checkbox, Input, Select } from '@universe-editor/workbench-ui'
 import { useService } from '../../useService.js'
-import type { ClaudeAuthStatus } from '../../../../shared/ipc/claudeConfigService.js'
+import type {
+  AgentConfigScope,
+  ClaudeAuthStatus,
+} from '../../../../shared/ipc/claudeConfigService.js'
 import { AGENT_SUBSCRIPTION_AUTH } from '../../../../shared/ipc/claudeConfigService.js'
 import { deriveClaudeAuth } from '../../../../shared/ai/providerDerivation.js'
+import {
+  resolveClaudeActiveAuth,
+  type AgentActiveAuth,
+} from '../../../../shared/ai/agentActiveAuth.js'
 import { maskKey } from '../../../../shared/ai/maskKey.js'
 import type { UseClaudeConfig } from './useClaudeConfig.js'
 import { hasOneM } from '../../../services/acp/modelOneM.js'
 import { runClaudeLogin } from './claudeLogin.js'
 import { ConfigFileLink } from '../ConfigFileLink.js'
 import { useProviderRegistry } from '../useProviderRegistry.js'
+import {
+  AgentConfigLayerHint,
+  AgentConfigScopeBar,
+  type AgentConfigScopeState,
+} from '../AgentConfigScopeBar.js'
 import {
   DerivationError,
   GatewayProviderPicker,
@@ -45,8 +57,52 @@ import styles from '../AgentSettingsEditor.module.css'
 const API_KEY = 'ANTHROPIC_API_KEY'
 const AUTH_TOKEN = 'ANTHROPIC_AUTH_TOKEN'
 const BASE_URL = 'ANTHROPIC_BASE_URL'
+const SUBAGENT_MODEL = 'CLAUDE_CODE_SUBAGENT_MODEL'
+const AUTH_ENV_KEYS = [API_KEY, AUTH_TOKEN, BASE_URL] as const
 
 const CLAUDE_PROTOCOL = 'anthropic-messages' as const
+
+/** True when the layer's own env explicitly mentions any auth key (even blank). */
+function hasOwnAuthEnv(settings: UseClaudeConfig['settings']): boolean {
+  const env = settings.env
+  if (!env) return false
+  return AUTH_ENV_KEYS.some((key) => Object.prototype.hasOwnProperty.call(env, key))
+}
+
+/** The credential in effect for display, honoring the selected config layer. */
+function resolveDisplayAuth(
+  config: UseClaudeConfig,
+  providers: readonly AiResolvedProvider[],
+): AgentActiveAuth {
+  if (config.scope === 'user') return config.activeAuth
+  const resolved = resolveClaudeActiveAuth(config.effectiveSettings, config.authStatus, providers)
+  // An explicit local shadow (all keys written, possibly blank) means the user
+  // chose the subscription; surface it even when the OAuth login is absent.
+  if (config.scope === 'local' && resolved.kind !== 'provider' && hasOwnAuthEnv(config.settings)) {
+    return { kind: 'subscription' }
+  }
+  return resolved
+}
+
+function subscriptionDescription(scope: AgentConfigScope): string {
+  switch (scope) {
+    case 'project':
+      return localize(
+        'agentSettings.auth.subscription.desc.project',
+        'Credentials cannot be stored in the shared project layer; authentication is inherited from User or Local.',
+      )
+    case 'local':
+      return localize(
+        'agentSettings.auth.subscription.desc.local',
+        'Uses the shared Claude OAuth login below and writes empty credential env values to .claude/settings.local.json, shadowing inherited user credentials so the OAuth login is used.',
+      )
+    case 'user':
+      return localize(
+        'agentSettings.auth.subscription.desc',
+        'Uses the shared Claude OAuth login below — no credential env is written.',
+      )
+  }
+}
 
 /** Model candidates a resolved provider declares under the agent's protocol. */
 function candidateModels(provider: AiResolvedProvider | undefined): readonly string[] {
@@ -67,12 +123,28 @@ function pinCurrent(candidates: readonly string[], current: string): readonly st
   return [current, ...candidates]
 }
 
-export function AuthenticationPanel({ config }: { config: UseClaudeConfig }) {
-  const { authStatus, configPath, authority, activeAuth } = config
+export function AuthenticationPanel({
+  config,
+  scope,
+}: {
+  config: UseClaudeConfig
+  scope?: AgentConfigScopeState
+}) {
+  const { authStatus, configPath, authority } = config
+  const { providers } = useProviderRegistry()
+  const displayAuth = resolveDisplayAuth(config, providers)
+  const pathHint =
+    config.scope === 'user'
+      ? localize('agentSettings.auth.path.prefix', 'Active credential stored in')
+      : config.scope === 'project'
+        ? localize('agentSettings.auth.path.project', 'Project settings file')
+        : localize('agentSettings.auth.path.local', 'Local settings file (this machine only)')
 
   return (
     <div className={styles['panel']}>
-      <AuthenticationSection config={config} />
+      {scope && <AgentConfigScopeBar state={scope} />}
+
+      <AuthenticationSection config={config} providers={providers} displayAuth={displayAuth} />
 
       <section className={styles['section']}>
         <h2 className={styles['sectionTitle']}>
@@ -81,7 +153,8 @@ export function AuthenticationPanel({ config }: { config: UseClaudeConfig }) {
         <LoginForm
           authStatus={authStatus}
           authority={authority}
-          isActive={activeAuth.kind === 'subscription'}
+          scope={config.scope}
+          isActive={displayAuth.kind === 'subscription'}
           onUseLogin={() => void config.applyAuthentication(AGENT_SUBSCRIPTION_AUTH)}
           reloadAuthStatus={config.reloadAuthStatus}
         />
@@ -89,7 +162,7 @@ export function AuthenticationPanel({ config }: { config: UseClaudeConfig }) {
 
       {configPath && (
         <div className={styles['pathHint']}>
-          {localize('agentSettings.auth.path.prefix', 'Active credential stored in')}{' '}
+          {pathHint}{' '}
           <ConfigFileLink path={configPath} {...(authority !== undefined ? { authority } : {})} />
         </div>
       )}
@@ -97,44 +170,48 @@ export function AuthenticationPanel({ config }: { config: UseClaudeConfig }) {
   )
 }
 
-function AuthenticationSection({ config }: { config: UseClaudeConfig }) {
+function AuthenticationSection({
+  config,
+  providers,
+  displayAuth,
+}: {
+  config: UseClaudeConfig
+  providers: readonly AiResolvedProvider[]
+  displayAuth: AgentActiveAuth
+}) {
   const {
-    activeAuth,
     settings,
-    subagentModelEnv,
     applyAuthentication,
     setModel,
     setModelOneM,
     setSubagentModel,
     setSubagentModelOneM,
   } = config
-  const { providers } = useProviderRegistry()
   // The picker mirrors the credential actually in effect on disk — the entry it
   // matches, or the subscription login. A gateway credential matching no entry
   // is an external credential and stays unselected.
-  const authentication = useMemo(
+  const authentication =
+    displayAuth.kind === 'provider' && displayAuth.providerId !== undefined
+      ? displayAuth.providerId
+      : displayAuth.kind === 'subscription'
+        ? AGENT_SUBSCRIPTION_AUTH
+        : undefined
+  const external = displayAuth.kind === 'provider' && displayAuth.providerId === undefined
+  // Options come from the provider actually in effect; without one the rows are
+  // free-text inputs so a subscription/external setup can name any model id.
+  const effectiveProvider = useMemo(
     () =>
-      activeAuth.kind === 'provider' && activeAuth.providerId !== undefined
-        ? activeAuth.providerId
-        : activeAuth.kind === 'subscription'
-          ? AGENT_SUBSCRIPTION_AUTH
-          : undefined,
-    [activeAuth],
-  )
-  const external = activeAuth.kind === 'provider' && activeAuth.providerId === undefined
-
-  const resolved = useMemo(
-    () =>
-      authentication && authentication !== AGENT_SUBSCRIPTION_AUTH
-        ? providers.find((p) => p.id === authentication)
+      displayAuth.kind === 'provider' && displayAuth.providerId !== undefined
+        ? providers.find((p) => p.id === displayAuth.providerId)
         : undefined,
-    [authentication, providers],
+    [displayAuth, providers],
   )
-  const candidates = useMemo(() => candidateModels(resolved), [resolved])
-  // The rows show the EFFECTIVE ids from settings.json — the exact strings the
-  // agent reads. There is no separate stored pick to disagree with them.
+  const candidates = useMemo(() => candidateModels(effectiveProvider), [effectiveProvider])
+  const hasProviderOptions = effectiveProvider !== undefined
+  // The rows show the selected layer's RAW ids (what this layer writes) while
+  // the layer hint explains the effective/inherited value.
   const currentModel = settings.model ?? ''
-  const currentSubagent = subagentModelEnv ?? ''
+  const currentSubagent = settings.env?.[SUBAGENT_MODEL] ?? ''
   // A value the provider no longer offers must still be visible as an option,
   // not vanish while it is the one actually in effect.
   const modelOptions = useMemo(
@@ -172,16 +249,12 @@ function AuthenticationSection({ config }: { config: UseClaudeConfig }) {
             'agentSettings.auth.subscription',
             'Use Claude subscription login',
           )}
+          disabled={config.scope === 'project'}
         >
           {(selected) =>
             selected === undefined ? (
               authentication === AGENT_SUBSCRIPTION_AUTH ? (
-                <div className={styles['desc']}>
-                  {localize(
-                    'agentSettings.auth.subscription.desc',
-                    'Uses the shared Claude OAuth login below — no credential env is written.',
-                  )}
-                </div>
+                <div className={styles['desc']}>{subscriptionDescription(config.scope)}</div>
               ) : external ? null : (
                 <div className={styles['desc']}>
                   {localize(
@@ -191,23 +264,28 @@ function AuthenticationSection({ config }: { config: UseClaudeConfig }) {
                 </div>
               )
             ) : (
-              <>
-                <ClaudeDerivationPreview resolved={selected} />
-                <ModelPicks
-                  model={currentModel}
-                  subagent={currentSubagent}
-                  modelOptions={modelOptions}
-                  subagentOptions={subagentOptions}
-                  onModel={(m) => void setModel(m || undefined)}
-                  onModelOneM={(v) => void setModelOneM(v)}
-                  onSubagent={(m) => void setSubagentModel(m || undefined)}
-                  onSubagentOneM={(v) => void setSubagentModelOneM(v)}
-                />
-              </>
+              <ClaudeDerivationPreview resolved={selected} />
             )
           }
         </GatewayProviderPicker>
       </div>
+
+      {config.scope === 'project' && (
+        <div className={styles['desc']} data-testid="auth-scope-hint">
+          {localize(
+            'agentSettings.auth.scope.project.hint',
+            'Credentials cannot be stored in the shared project layer — authentication is inherited. Edit credentials in User or Local.',
+          )}
+        </div>
+      )}
+      {config.scope === 'local' && (
+        <div className={styles['desc']} data-testid="auth-scope-hint">
+          {localize(
+            'agentSettings.auth.scope.local.hint',
+            'Credentials are written to .claude/settings.local.json on this machine only and are not shared. Selecting the subscription shadows inherited user credentials with empty values so the OAuth login is used.',
+          )}
+        </div>
+      )}
 
       {external && (
         <div className={styles['desc']}>
@@ -217,24 +295,41 @@ function AuthenticationSection({ config }: { config: UseClaudeConfig }) {
           )}
         </div>
       )}
+
+      <ModelPicks
+        config={config}
+        model={currentModel}
+        subagent={currentSubagent}
+        modelOptions={modelOptions}
+        subagentOptions={subagentOptions}
+        hasProviderOptions={hasProviderOptions}
+        onModel={(m) => void setModel(m || undefined)}
+        onModelOneM={(v) => void setModelOneM(v)}
+        onSubagent={(m) => void setSubagentModel(m || undefined)}
+        onSubagentOneM={(v) => void setSubagentModelOneM(v)}
+      />
     </section>
   )
 }
 
 function ModelPicks({
+  config,
   model,
   subagent,
   modelOptions,
   subagentOptions,
+  hasProviderOptions,
   onModel,
   onModelOneM,
   onSubagent,
   onSubagentOneM,
 }: {
+  config: UseClaudeConfig
   model: string
   subagent: string
   modelOptions: readonly string[]
   subagentOptions: readonly string[]
+  hasProviderOptions: boolean
   onModel: (value: string) => void
   onModelOneM: (enabled: boolean) => void
   onSubagent: (value: string) => void
@@ -250,19 +345,41 @@ function ModelPicks({
         emptyLabel={localize('agentSettings.auth.form.model.none', 'Use default')}
         placeholder="claude-opus-4-8"
         testIdPrefix="model"
+        allowSelect={hasProviderOptions}
         onValue={onModel}
         onOneM={onModelOneM}
+        layerHint={
+          <AgentConfigLayerHint
+            scope={config.scope}
+            own={config.settings.model}
+            effective={config.effectiveSettings.model}
+            effectiveSource={config.effectiveSourceOf('model')}
+            inherited={config.inheritedSettings.model}
+            inheritedSource={config.inheritedSourceOf('model')}
+          />
+        }
       />
       <ModelPickRow
         label={localize('agentSettings.auth.form.subagentModel', 'Sub Agent Model')}
-        hint="env.CLAUDE_CODE_SUBAGENT_MODEL"
+        hint={`env.${SUBAGENT_MODEL}`}
         value={subagent}
         options={subagentOptions}
         emptyLabel={localize('agentSettings.auth.form.subagentModel.none', 'Unset')}
         placeholder="claude-sonnet-4-6"
         testIdPrefix="subagentModel"
+        allowSelect={hasProviderOptions}
         onValue={onSubagent}
         onOneM={onSubagentOneM}
+        layerHint={
+          <AgentConfigLayerHint
+            scope={config.scope}
+            own={config.settings.env?.[SUBAGENT_MODEL]}
+            effective={config.effectiveSettings.env?.[SUBAGENT_MODEL]}
+            effectiveSource={config.effectiveSourceOf(`env.${SUBAGENT_MODEL}`)}
+            inherited={config.inheritedSettings.env?.[SUBAGENT_MODEL]}
+            inheritedSource={config.inheritedSourceOf(`env.${SUBAGENT_MODEL}`)}
+          />
+        }
         // The pick outranks every other sub-agent model source (it sets the
         // CLI's force flag), so built-in helpers stop following the main model.
         note={localize(
@@ -283,6 +400,8 @@ function ModelPickRow({
   emptyLabel,
   placeholder,
   testIdPrefix,
+  allowSelect,
+  layerHint,
   onValue,
   onOneM,
 }: {
@@ -294,6 +413,8 @@ function ModelPickRow({
   emptyLabel: string
   placeholder: string
   testIdPrefix: string
+  allowSelect: boolean
+  layerHint?: ReactNode
   onValue: (value: string) => void
   onOneM: (enabled: boolean) => void
 }) {
@@ -307,7 +428,7 @@ function ModelPickRow({
       <label className={styles['label']}>{label}</label>
       {hint !== undefined && <span className={styles['desc']}>{hint}</span>}
       <div className={styles['modelRow']}>
-        {options.length > 0 ? (
+        {allowSelect && options.length > 0 ? (
           <Select
             className={styles['modelControl']}
             value={value}
@@ -343,6 +464,7 @@ function ModelPickRow({
           </span>
         )}
       </div>
+      {layerHint}
       {note !== undefined && <span className={styles['desc']}>{note}</span>}
     </div>
   )
@@ -380,12 +502,14 @@ function ClaudeDerivationPreview({ resolved }: { readonly resolved: AiResolvedPr
 function LoginForm({
   authStatus,
   authority,
+  scope,
   isActive,
   onUseLogin,
   reloadAuthStatus,
 }: {
   authStatus: ClaudeAuthStatus
   authority: string | undefined
+  scope: AgentConfigScope
   isActive: boolean
   onUseLogin: () => void
   reloadAuthStatus: UseClaudeConfig['reloadAuthStatus']
@@ -502,7 +626,7 @@ function LoginForm({
         <Button variant="ghost" onClick={() => void doLogin('console')}>
           {localize('agentSettings.auth.login.console', 'Log in with Anthropic Console')}
         </Button>
-        {overridden && (
+        {overridden && scope !== 'project' && (
           <Button variant="ghost" onClick={setAsCurrent}>
             {localize('agentSettings.auth.login.setCurrent', 'Use this login')}
           </Button>

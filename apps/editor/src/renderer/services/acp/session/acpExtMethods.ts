@@ -172,6 +172,13 @@ export const ACP_META_KEYS = {
    */
   codexNamespace: 'codex',
   modelKnownInCatalog: 'modelKnownInCatalog',
+  /**
+   * session/new + session/load + session/resume + session/fork `_meta.codex.localConfig`
+   * carrying `<cwd>/.codex/config.local.toml` (the editor-managed personal
+   * project layer the native Codex CLI never reads) as a plain JSON object.
+   * Only the codex fork consumes it; the claude fork ignores it.
+   */
+  localConfig: 'localConfig',
   /** usage_update _meta carrying the per-model cost breakdown. */
   modelBreakdown: '_universe/modelBreakdown',
   /** tool_call_update _meta carrying per-sub-agent token tally. */
@@ -203,6 +210,47 @@ export function readCodexModelKnownInCatalog(meta: unknown): boolean | undefined
     ACP_META_KEYS.modelKnownInCatalog
   ]
   return typeof value === 'boolean' ? value : undefined
+}
+
+/** Plain JSON-object check for `_meta` payloads (rejects null/arrays/primitives). */
+export function isPlainMetaObject(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const proto: unknown = Object.getPrototypeOf(value)
+  return proto === Object.prototype || proto === null
+}
+
+/**
+ * Read {@link ACP_META_KEYS.localConfig} off a handshake `_meta`
+ * (`_meta.codex.localConfig`). Absent or malformed values return `undefined` —
+ * a bad payload must never fail session creation.
+ */
+export function readCodexLocalConfigMeta(meta: unknown): Record<string, unknown> | undefined {
+  const codex = isPlainMetaObject(meta) ? meta[ACP_META_KEYS.codexNamespace] : undefined
+  if (!isPlainMetaObject(codex)) return undefined
+  const value = codex[ACP_META_KEYS.localConfig]
+  return isPlainMetaObject(value) ? value : undefined
+}
+
+/**
+ * Stamp the codex local-config layer onto a handshake `_meta`. Keeps every
+ * existing field; an explicit `_meta.codex.localConfig` already present wins,
+ * and empty/malformed payloads are ignored.
+ */
+export function withCodexLocalConfigMeta(
+  meta: Record<string, unknown>,
+  localConfig: unknown,
+): Record<string, unknown> {
+  if (!isPlainMetaObject(localConfig) || Object.keys(localConfig).length === 0) return meta
+  const existing = meta[ACP_META_KEYS.codexNamespace]
+  const codex = isPlainMetaObject(existing) ? existing : {}
+  if (codex[ACP_META_KEYS.localConfig] !== undefined) return meta
+  return {
+    ...meta,
+    [ACP_META_KEYS.codexNamespace]: {
+      ...codex,
+      [ACP_META_KEYS.localConfig]: localConfig,
+    },
+  }
 }
 
 /**

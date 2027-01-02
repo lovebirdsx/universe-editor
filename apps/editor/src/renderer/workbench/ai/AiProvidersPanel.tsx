@@ -23,6 +23,8 @@ import {
   StorageScope,
   UserDataFile,
   localize,
+  resolveModelConfiguration,
+  type AiLayerSettings,
   type AiAccountUsage,
   type AiModelKnowledge,
   type AiModelMetadata,
@@ -38,8 +40,10 @@ import { IAiRateMirror } from '../../services/ai/aiRateMirror.js'
 import { nextCopyKey } from '../../../shared/ai/modelKnowledgeEdit.js'
 import { effectiveUsageSource } from '../../../shared/ai/providerInheritance.js'
 import { AddProviderDialog } from './AddProviderDialog.js'
+import { AiConfigScopeBar, settingsTargetFor, useAiConfigScope } from './AiConfigScopeBar.js'
 import { PanelSection, useCollapseToggle } from './PanelSection.js'
 import { ProviderEntryCard, issueReasonLabel, type CardSectionId } from './ProviderEntryCard.js'
+import type { ModelConfigurationView } from './providerCard/ProtocolsSection.js'
 import type { UsageState } from './providerCard/usageState.js'
 import type { ProviderPatch } from './providerCard/useProviderField.js'
 import styles from './AiSettingsEditor.module.css'
@@ -78,9 +82,14 @@ export function AiProvidersPanel() {
   const editorGroups = useService(IEditorGroupsService)
   const instantiation = useService(IInstantiationService)
   const storage = useService(IStorageService)
+  const scope = useAiConfigScope()
+  const scopeKey = `${scope.layer}|${scope.context?.authority ?? ''}|${scope.context?.cwd ?? ''}`
 
   const [providers, setProviders] = useState<readonly AiProviderEntry[]>([])
   const [models, setModels] = useState<readonly AiModelMetadata[]>([])
+  const [layerState, setLayerState] = useState<
+    { readonly key: string; readonly settings: AiLayerSettings } | undefined
+  >(undefined)
   const [issues, setIssues] = useState<readonly AiProviderIssue[]>([])
   const [knowledge, setKnowledge] = useState<Readonly<Record<string, AiModelKnowledge>>>({})
   const [legacy, setLegacy] = useState(false)
@@ -106,8 +115,12 @@ export function AiProvidersPanel() {
    */
   const providersRef = useRef<readonly AiProviderEntry[]>([])
   const writeChain = useRef<Promise<unknown>>(Promise.resolve())
-  /** Monotonic guard so a stale model enumeration can never paint over a newer one. */
+  /**
+   * Monotonic guard so a stale model enumeration can never paint over a newer one.
+   */
   const modelsTokenRef = useRef(0)
+  /** Monotonic guard for scope-specific layer reads. */
+  const layerTokenRef = useRef(0)
   /** Set on unmount; async reload continuations skip setState once it flips. */
   const disposedRef = useRef(false)
   /** Bumped by every snapshot replacement so a stale getProviders can't clobber it. */
@@ -131,6 +144,7 @@ export function AiProvidersPanel() {
   useEffect(
     () => () => {
       modelsTokenRef.current++
+      layerTokenRef.current++
     },
     [],
   )
@@ -217,6 +231,23 @@ export function AiProvidersPanel() {
     void reload()
   }, [reload])
 
+  useEffect(() => {
+    const token = ++layerTokenRef.current
+    let active = true
+    void aiModel
+      .getLayerSettings(scope.layer, scope.context)
+      .then((settings) => {
+        if (!active || disposedRef.current || token !== layerTokenRef.current) return
+        setLayerState({ key: scopeKey, settings })
+      })
+      .catch((error) => {
+        console.debug('aiModels: layer settings read failed', error)
+      })
+    return () => {
+      active = false
+    }
+  }, [aiModel, scope.layer, scope.context, scopeKey, reloadToken])
+
   /**
    * Writes we sent that must not come back as an enumeration. Deleting an entry
    * cannot change the surviving entries' model lists (main caches them per entry),
@@ -240,6 +271,7 @@ export function AiProvidersPanel() {
         void reload()
       }),
       aiModel.onDidChangeRemote(() => void reload()),
+      aiModel.onDidChangeLayer(() => void reload()),
     ],
     [aiModel, reload],
   )
@@ -432,8 +464,31 @@ export function AiProvidersPanel() {
     void openInLockAwareGroup(editorGroups, input, { activate: true })
   }, [aiModel, editorGroups, enqueueWrite, instantiation, userData])
 
+  const getLayerModelConfiguration = useCallback(
+    async (modelId: string): Promise<ModelConfigurationView> => {
+      const settings =
+        layerState?.key === scopeKey
+          ? layerState.settings
+          : await aiModel.getLayerSettings(scope.layer, scope.context)
+      const schema = models.find((model) => model.id === modelId)?.configurationSchema
+      return {
+        effective: resolveModelConfiguration(schema, settings.effectiveModelSettings[modelId]),
+        raw: settings.modelSettings[modelId] ?? {},
+        sources: settings.modelSettingSources[modelId] ?? {},
+      }
+    },
+    [aiModel, models, scope.layer, scope.context, scopeKey, layerState],
+  )
+
   return (
     <div className={styles['panel']}>
+      <AiConfigScopeBar
+        scope={scope}
+        note={localize(
+          'aiConfig.note.providersGlobal',
+          'Providers, API keys and model knowledge are global. Per-model parameters use the selected scope.',
+        )}
+      />
       <div className={styles['panelToolbar']}>
         <Button onClick={() => setAddOpen(true)}>
           <Plus size={14} strokeWidth={2} className={styles['btnIcon']} />
@@ -543,9 +598,12 @@ export function AiProvidersPanel() {
                 onDuplicate={() => void duplicateProvider(index)}
                 onRefreshRemote={() => refreshProviderPrices(provider.id)}
                 onConfigure={(modelId, config) =>
-                  aiModel.setModelConfiguration(modelId, config).then(() => reload())
+                  aiModel
+                    .setModelConfiguration(modelId, config, settingsTargetFor(scope))
+                    .then(() => reload())
                 }
-                getConfiguration={(modelId) => aiModel.getModelConfiguration(modelId)}
+                configurationKey={scopeKey}
+                getConfiguration={getLayerModelConfiguration}
               />
             ))}
           </div>

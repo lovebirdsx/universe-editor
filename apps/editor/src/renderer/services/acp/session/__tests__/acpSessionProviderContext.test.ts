@@ -5,6 +5,8 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
   Event,
+  IWorkspaceTrustManagementService,
+  IWorkspaceService,
   type AiModelPricing,
   type AiProviderEntry,
   type AiRemoteSourceSpec,
@@ -16,8 +18,17 @@ import {
   type SessionProviderContext,
 } from '../acpSessionProviderContext.js'
 import type { IAiRateMirror } from '../../../ai/aiRateMirror.js'
-import type { IClaudeConfigService } from '../../../../../shared/ipc/claudeConfigService.js'
-import type { ICodexConfigService } from '../../../../../shared/ipc/codexConfigService.js'
+import type {
+  AgentConfigTarget,
+  ClaudeAuthStatus,
+  ClaudeSettings,
+  IClaudeConfigService,
+} from '../../../../../shared/ipc/claudeConfigService.js'
+import type {
+  CodexAuthStatus,
+  CodexSettings,
+  ICodexConfigService,
+} from '../../../../../shared/ipc/codexConfigService.js'
 import type { IExchangeRateService } from '../../../../../shared/ipc/services.js'
 import { StubLoggerService } from '../../../../__tests__/_helpers/stubLoggerService.js'
 
@@ -120,7 +131,17 @@ interface Harness {
   readonly codexActiveAuth: ReturnType<typeof vi.fn>
 }
 
-function harness(): Harness {
+interface HarnessOptions {
+  readonly claudeRead?: () => Promise<ClaudeSettings>
+  readonly claudeReadLayer?: (target: AgentConfigTarget) => Promise<ClaudeSettings>
+  readonly claudeAuthStatus?: () => Promise<ClaudeAuthStatus>
+  readonly codexRead?: () => Promise<CodexSettings>
+  readonly codexReadLayer?: (target: AgentConfigTarget) => Promise<CodexSettings>
+  readonly codexAuthStatus?: () => Promise<CodexAuthStatus>
+  readonly workspaceTrust?: IWorkspaceTrustManagementService
+}
+
+function harness(options: HarnessOptions = {}): Harness {
   const aiModel = {
     onDidChangeModels: Event.None,
     onDidChangeRemote: Event.None,
@@ -137,22 +158,48 @@ function harness(): Harness {
   const claudeConfig = {
     onDidChangeConfig: Event.None,
     resolveActiveAuth: claudeActiveAuth,
+    read: vi.fn(options.claudeRead ?? (async () => ({}))),
+    readLayer: vi.fn(options.claudeReadLayer ?? (async () => ({}))),
+    readAuthStatus: vi.fn(
+      options.claudeAuthStatus ?? (async () => ({ loggedIn: false, expired: false })),
+    ),
   } as unknown as IClaudeConfigService
   const codexConfig = {
     onDidChangeAuth: Event.None,
     resolveActiveAuth: codexActiveAuth,
+    read: vi.fn(options.codexRead ?? (async () => ({}))),
+    readLayer: vi.fn(options.codexReadLayer ?? (async () => ({}))),
+    readAuthStatus: vi.fn(
+      options.codexAuthStatus ?? (async () => ({ active: 'none', hasApiKey: false })),
+    ),
   } as unknown as ICodexConfigService
   const exchangeRate = {
     getUsdToCnyRate: vi.fn().mockResolvedValue({ rate: 7, source: 'live', fetchedAt: 0 }),
   } as unknown as IExchangeRateService
-  const service = new AcpSessionProviderContext(
-    aiModel,
-    rateMirror,
-    claudeConfig,
-    codexConfig,
-    exchangeRate,
-    new StubLoggerService(),
-  )
+  const workspace = {
+    current: null,
+    onDidChangeWorkspace: Event.None,
+  } as unknown as IWorkspaceService
+  const service =
+    options.workspaceTrust === undefined
+      ? new AcpSessionProviderContext(
+          aiModel,
+          rateMirror,
+          claudeConfig,
+          codexConfig,
+          exchangeRate,
+          new StubLoggerService(),
+        )
+      : new AcpSessionProviderContext(
+          aiModel,
+          rateMirror,
+          claudeConfig,
+          codexConfig,
+          exchangeRate,
+          new StubLoggerService(),
+          workspace,
+          options.workspaceTrust,
+        )
   return { service, claudeActiveAuth, codexActiveAuth }
 }
 
@@ -284,5 +331,93 @@ describe('AcpSessionProviderContext resolution', () => {
     expect(service.getProviderContext(CLAUDE)).toBeUndefined()
     expect(service.getProviderContext(CODEX)?.providerId).toBe('p2')
     service.dispose()
+  })
+
+  it('resolves claude provider attribution from the session working directory layers', async () => {
+    const { service } = harness({
+      claudeReadLayer: async (target) =>
+        target.scope === 'local' && target.cwd === '/repo'
+          ? {
+              env: {
+                ANTHROPIC_AUTH_TOKEN: 'sk-one',
+                ANTHROPIC_BASE_URL: 'https://gw1.example.com',
+              },
+            }
+          : {},
+    })
+
+    expect(service.getProviderContext(CLAUDE, undefined, '/repo')).toBeUndefined()
+    await vi.waitFor(() =>
+      expect(service.getProviderContext(CLAUDE, undefined, '/repo')?.providerId).toBe('p1'),
+    )
+    // Other directories and the host-level key stay unattributed.
+    expect(service.getProviderContext(CLAUDE, undefined, '/other')).toBeUndefined()
+    expect(service.getProviderContext(CLAUDE)).toBeUndefined()
+    service.dispose()
+  })
+
+  it('ignores workspace layers for provider attribution when untrusted', async () => {
+    const makeTrust = (trusted: boolean) =>
+      ({
+        isWorkspaceTrusted: () => trusted,
+        onDidChangeTrust: Event.None,
+      }) as unknown as IWorkspaceTrustManagementService
+    const layer = {
+      env: {
+        ANTHROPIC_AUTH_TOKEN: 'sk-one',
+        ANTHROPIC_BASE_URL: 'https://gw1.example.com',
+      },
+    }
+    const untrusted = harness({
+      claudeReadLayer: async () => layer,
+      codexReadLayer: async () => ({
+        model_provider: 'codex-gateway',
+        model_providers: {
+          'codex-gateway': {
+            base_url: 'https://gw2.example.com',
+            experimental_bearer_token: 'sk-two',
+          },
+        },
+      }),
+      workspaceTrust: makeTrust(false),
+    })
+    await untrusted.service.refresh()
+    expect(untrusted.service.getProviderContext(CLAUDE, undefined, '/repo')).toBeUndefined()
+    expect(untrusted.service.getProviderContext(CODEX, undefined, '/repo')).toBeUndefined()
+    untrusted.service.dispose()
+  })
+
+  it('gates codex local provider attribution on workspace trust', async () => {
+    const localLayer = {
+      model_provider: 'codex-gateway',
+      model_providers: {
+        'codex-gateway': {
+          base_url: 'https://gw2.example.com',
+          experimental_bearer_token: 'sk-two',
+        },
+      },
+    }
+    const makeTrust = (trusted: boolean) =>
+      ({
+        isWorkspaceTrusted: () => trusted,
+        onDidChangeTrust: Event.None,
+      }) as unknown as IWorkspaceTrustManagementService
+    const trusted = harness({
+      codexReadLayer: async (target) => (target.scope === 'local' ? localLayer : {}),
+      workspaceTrust: makeTrust(true),
+    })
+    expect(trusted.service.getProviderContext(CODEX, undefined, '/repo')).toBeUndefined()
+    await vi.waitFor(() =>
+      expect(trusted.service.getProviderContext(CODEX, undefined, '/repo')?.providerId).toBe('p2'),
+    )
+    trusted.service.dispose()
+
+    const untrusted = harness({
+      codexReadLayer: async (target) => (target.scope === 'local' ? localLayer : {}),
+      workspaceTrust: makeTrust(false),
+    })
+    await untrusted.service.refresh()
+    expect(untrusted.service.getProviderContext(CODEX, undefined, '/repo')).toBeUndefined()
+    untrusted.service.dispose()
   })
 })

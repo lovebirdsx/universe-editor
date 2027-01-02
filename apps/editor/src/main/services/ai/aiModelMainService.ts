@@ -24,17 +24,22 @@ import {
   Disposable,
   Emitter,
   type Event,
+  IFileService,
   type ILogger,
   ILoggerService,
   isCancellationError,
   mergeModelKnowledge,
   parseModelRef,
   PROBE_MODEL_CAP,
+  resolveModelConfiguration,
   resolveProviderEntries,
   transformErrorForSerialization,
+  URI,
   type AiAccountUsage,
   type AiActiveModelKind,
   type AiActiveModels,
+  type AiConfigLayer,
+  type AiLayerSettings,
   type AiMessage,
   type AiMessagePart,
   type AiModelConfiguration,
@@ -52,6 +57,8 @@ import {
   type AiResolvedProvider,
   type AiResponse,
   type AiSettingsFile,
+  type AiSettingsTarget,
+  type AiWorkspaceContext,
 } from '@universe-editor/platform'
 import { type ParseError, parse } from 'jsonc-parser'
 import { IConfigLocationService } from '../../../shared/ipc/configLocationService.js'
@@ -74,9 +81,26 @@ import { CatalogPricingSource } from './remote/catalogPricingSource.js'
 import { AiRemoteCache } from './remote/remoteCache.js'
 import { AiRemoteCoordinator } from './remote/remoteCoordinator.js'
 import { AiDebugRecorder, IAiDebugRecorderService } from './aiDebugRecorder.js'
-import { mutateAiSettingsFile } from './aiSettingsFile.js'
+import { mutateAiSettingsFile, readAiSettingsRoot } from './aiSettingsFile.js'
+import {
+  emptyLayerData,
+  layerWriteQueueKey,
+  localAiSettingsPath,
+  normalizeWorkspaceContext,
+  parseAiLayerRoot,
+  parseSettingsRootText,
+  resolveEffectiveActiveModels,
+  resolveEffectiveModelSettings,
+  resolveModelSettingSources,
+  tryParseSettingsRootText,
+  WORKSPACE_AI_SETTINGS_FILE,
+  workspaceAiSettingsDirUri,
+  workspaceAiSettingsUri,
+  type AiLayerData,
+} from './aiSettingsLayers.js'
 
 const AI_SETTINGS_FILE = 'aiSettings.json'
+let workspaceWriteTmpSeq = 0
 
 /**
  * Upper bound for one-shot metadata calls (model enumeration, token counting,
@@ -113,6 +137,7 @@ export class AiModelMainService extends Disposable implements IAiModelMainServic
   private readonly _logger: ILogger
   private readonly _registry = this._register(new AiModelRegistry())
   private readonly _configLocation: IConfigLocationService
+  private readonly _fileService: IFileService | undefined
 
   private readonly _remoteRegistry = new AiRemoteSourceRegistry()
   private readonly _remoteCache: AiRemoteCache
@@ -130,7 +155,12 @@ export class AiModelMainService extends Disposable implements IAiModelMainServic
   private readonly _onDidChangeActiveModel = this._register(new Emitter<AiActiveModelChangeEvent>())
   readonly onDidChangeActiveModel = this._onDidChangeActiveModel.event
 
+  private readonly _onDidChangeLayer = this._register(new Emitter<void>())
+  readonly onDidChangeLayer = this._onDidChangeLayer.event
+
   private readonly _inflight = new Map<string, CancellationTokenSource>()
+  /** Serializes read-modify-write cycles on workspace layer files. */
+  private readonly _layerWriteQueues = new Map<string, Promise<void>>()
   /** One-shot metadata calls in flight; cancelled on dispose so their fetches abort. */
   private readonly _metadataRequests = new Set<CancellationTokenSource>()
   private _providers: readonly AiProviderEntry[] = []
@@ -152,11 +182,13 @@ export class AiModelMainService extends Disposable implements IAiModelMainServic
     @IConfigLocationService configLocation: IConfigLocationService,
     @ILoggerService loggerService?: ILoggerService,
     @IAiDebugRecorderService private readonly _recorder?: AiDebugRecorder,
+    @IFileService fileService?: IFileService,
     cacheDir?: () => Promise<string>,
   ) {
     super()
     this._logger = createNamedLogger(loggerService, { id: 'aiModel', name: 'AI Model' })
     this._configLocation = configLocation
+    this._fileService = fileService
     this._remoteCache = new AiRemoteCache(cacheDir ?? getAiRemoteCacheDir, this._logger)
     this._remoteCoordinator = this._register(
       new AiRemoteCoordinator({
@@ -224,23 +256,51 @@ export class AiModelMainService extends Disposable implements IAiModelMainServic
     })
   }
 
-  async getModelConfiguration(modelId: string): Promise<AiModelConfiguration> {
+  async getModelConfiguration(
+    modelId: string,
+    context?: AiWorkspaceContext,
+  ): Promise<AiModelConfiguration> {
     await this._ready
     const schema = await this._schemaFor(modelId)
-    return mergeModelConfig(schema, this._modelSettings[modelId] ?? {})
+    const ctx = usableContext(context)
+    if (ctx === undefined) {
+      return resolveModelConfiguration(schema, this._modelSettings[modelId])
+    }
+    const layers = await this._readAllLayers(ctx)
+    const effective = resolveEffectiveModelSettings(layers.global, layers.workspace, layers.local)
+    return resolveModelConfiguration(schema, effective[modelId])
   }
 
-  async setModelConfiguration(modelId: string, config: AiModelConfiguration): Promise<void> {
+  async setModelConfiguration(
+    modelId: string,
+    config: AiModelConfiguration,
+    target?: AiSettingsTarget,
+  ): Promise<void> {
     await this._ready
     const schema = await this._schemaFor(modelId)
-    const cleaned = dropDefaults(config, schema)
+    const cleaned = dropDefaults(resolveModelConfiguration(undefined, config), schema)
+    const layer = targetLayer(target)
+    if (layer === 'global') {
+      const next: Record<string, AiModelConfiguration> = { ...this._modelSettings }
+      if (Object.keys(cleaned).length === 0) delete next[modelId]
+      else next[modelId] = cleaned
 
-    const next: Record<string, AiModelConfiguration> = { ...this._modelSettings }
-    if (Object.keys(cleaned).length === 0) delete next[modelId]
-    else next[modelId] = cleaned
-
-    await this._writeSettings({ modelSettings: next })
-    await this._reload()
+      await this._writeSettings({ modelSettings: next })
+      await this._reload()
+      this._onDidChangeLayer.fire()
+      return
+    }
+    const ctx = requireTargetContext(target)
+    await this._mutateLayerRoot(ctx, layer, (root) => {
+      const next: Record<string, AiModelConfiguration> = {
+        ...parseAiLayerRoot(root).modelSettings,
+      }
+      if (Object.keys(cleaned).length === 0) delete next[modelId]
+      else next[modelId] = cleaned
+      if (Object.keys(next).length > 0) root['modelSettings'] = next
+      else delete root['modelSettings']
+    })
+    this._onDidChangeLayer.fire()
   }
 
   async getProviders(): Promise<readonly AiProviderEntry[]> {
@@ -385,11 +445,14 @@ export class AiModelMainService extends Disposable implements IAiModelMainServic
     requestId: string,
     messages: readonly AiMessageDto[],
     options: AiRequestOptions,
+    context?: AiWorkspaceContext,
   ): Promise<void> {
     await this._ready
     const cts = new CancellationTokenSource()
     this._inflight.set(requestId, cts)
     const domainMessages = messages.map(reviveMessage)
+    // `context` stays outside `options`: AI Debug records options verbatim and
+    // workspace paths must never end up in a debug recording.
     this._recorder?.begin(requestId, domainMessages, options)
 
     try {
@@ -403,9 +466,22 @@ export class AiModelMainService extends Disposable implements IAiModelMainServic
       // Resolve straight off the model's own provider entry and reuse the metadata
       // it carries: enumerating the whole catalogue here would let one unreachable
       // endpoint add its timeout to every single request.
-      const modelConfiguration = mergeModelConfig(
+      let userSettings: AiModelConfiguration | undefined
+      const ctx = usableContext(context)
+      if (ctx === undefined) {
+        userSettings = this._modelSettings[options.modelId]
+      } else {
+        const layers = await this._readAllLayers(ctx)
+        const effective = resolveEffectiveModelSettings(
+          layers.global,
+          layers.workspace,
+          layers.local,
+        )
+        userSettings = effective[options.modelId]
+      }
+      const modelConfiguration = resolveModelConfiguration(
         resolved.metadata.configurationSchema,
-        this._modelSettings[options.modelId] ?? {},
+        userSettings,
       )
       const merged: AiRequestOptions = { ...options, modelConfiguration }
       this._pumpResponse(
@@ -422,26 +498,95 @@ export class AiModelMainService extends Disposable implements IAiModelMainServic
     this._inflight.get(requestId)?.cancel()
   }
 
-  async getActiveModel(kind: AiActiveModelKind): Promise<string | undefined> {
+  async getActiveModel(
+    kind: AiActiveModelKind,
+    context?: AiWorkspaceContext,
+  ): Promise<string | undefined> {
     await this._ready
-    return this._activeModels[kind]
+    const ctx = usableContext(context)
+    if (ctx === undefined) return this._activeModels[kind]
+    const layers = await this._readAllLayers(ctx)
+    const effective = resolveEffectiveActiveModels(layers.global, layers.workspace, layers.local)
+    return effective[kind]?.modelId
   }
 
-  async setActiveModel(kind: AiActiveModelKind, modelId: string | undefined): Promise<void> {
+  async setActiveModel(
+    kind: AiActiveModelKind,
+    modelId: string | undefined,
+    target?: AiSettingsTarget,
+  ): Promise<void> {
     await this._ready
-    const next: {
-      chat?: string
-      inlineCompletion?: string
-      commit?: string
-      sessionTitle?: string
-    } = {
-      ...this._activeModels,
+    // Over IPC a middle `undefined` (clearing with an explicit target) arrives as null.
+    const selected = typeof modelId === 'string' && modelId.trim().length > 0 ? modelId : undefined
+    const layer = targetLayer(target)
+    if (layer === 'global') {
+      const next: {
+        chat?: string
+        inlineCompletion?: string
+        commit?: string
+        sessionTitle?: string
+      } = {
+        ...this._activeModels,
+      }
+      if (selected === undefined) delete next[kind]
+      else next[kind] = selected
+      this._activeModels = next
+      await this._writeSettings({ activeModels: next })
+      this._onDidChangeActiveModel.fire({ kind })
+      this._onDidChangeLayer.fire()
+      return
     }
-    if (modelId === undefined) delete next[kind]
-    else next[kind] = modelId
-    this._activeModels = next
-    await this._writeSettings({ activeModels: next })
+    const ctx = requireTargetContext(target)
+    await this._mutateLayerRoot(ctx, layer, (root) => {
+      const next: {
+        chat?: string
+        inlineCompletion?: string
+        commit?: string
+        sessionTitle?: string
+      } = { ...parseAiLayerRoot(root).activeModels }
+      if (selected === undefined) delete next[kind]
+      else next[kind] = selected
+      if (hasAnyActive(next)) root['activeModels'] = next
+      else delete root['activeModels']
+    })
     this._onDidChangeActiveModel.fire({ kind })
+    this._onDidChangeLayer.fire()
+  }
+
+  async getLayerSettings(
+    layer: AiConfigLayer,
+    context?: AiWorkspaceContext,
+  ): Promise<AiLayerSettings> {
+    await this._ready
+    assertConfigLayer(layer)
+    const ctx = usableContext(context)
+    const global = this._globalLayer()
+    if (layer === 'global') {
+      const empty = emptyLayerData()
+      return {
+        layer,
+        activeModels: global.activeModels,
+        modelSettings: global.modelSettings,
+        effectiveActiveModels: resolveEffectiveActiveModels(global, empty, empty),
+        effectiveModelSettings: resolveEffectiveModelSettings(global, empty, empty),
+        modelSettingSources: resolveModelSettingSources(global, empty, empty),
+      }
+    }
+    if (ctx === undefined) {
+      throw new Error(`AI settings: a workspace context is required for layer '${layer}'`)
+    }
+    const workspace = await this._readWorkspaceLayer(ctx)
+    const local = layer === 'local' ? await this._readLocalLayer(ctx) : emptyLayerData()
+    const raw = layer === 'workspace' ? workspace : local
+    const overrides = layer === 'workspace' ? emptyLayerData() : local
+    return {
+      layer,
+      activeModels: raw.activeModels,
+      modelSettings: raw.modelSettings,
+      effectiveActiveModels: resolveEffectiveActiveModels(global, workspace, overrides),
+      effectiveModelSettings: resolveEffectiveModelSettings(global, workspace, overrides),
+      modelSettingSources: resolveModelSettingSources(global, workspace, overrides),
+    }
   }
 
   private async _schemaFor(modelId: string): Promise<AiModelConfigSchema | undefined> {
@@ -449,6 +594,128 @@ export class AiModelMainService extends Disposable implements IAiModelMainServic
       this._registry.resolveModel(modelId, token),
     )
     return resolved?.metadata.configurationSchema
+  }
+
+  private _globalLayer(): AiLayerData {
+    return { activeModels: this._activeModels, modelSettings: this._modelSettings }
+  }
+
+  private async _readAllLayers(context: AiWorkspaceContext): Promise<{
+    readonly global: AiLayerData
+    readonly workspace: AiLayerData
+    readonly local: AiLayerData
+  }> {
+    const [workspace, local] = await Promise.all([
+      this._readWorkspaceLayer(context),
+      this._readLocalLayer(context),
+    ])
+    return { global: this._globalLayer(), workspace, local }
+  }
+
+  private async _readWorkspaceLayer(context: AiWorkspaceContext): Promise<AiLayerData> {
+    if (this._fileService === undefined) return emptyLayerData()
+    try {
+      const text = await this._fileService.readFileText(workspaceAiSettingsUri(context))
+      return parseAiLayerRoot(parseSettingsRootText(text))
+    } catch (err) {
+      this._logger.debug('ai settings: workspace layer unavailable; treating as empty', err)
+      return emptyLayerData()
+    }
+  }
+
+  private async _readLocalLayer(context: AiWorkspaceContext): Promise<AiLayerData> {
+    try {
+      const { dir } = await this._configLocation.getInfo()
+      const root = await readAiSettingsRoot(localAiSettingsPath(dir, context))
+      return parseAiLayerRoot(root)
+    } catch (err) {
+      this._logger.debug('ai settings: local layer unavailable; treating as empty', err)
+      return emptyLayerData()
+    }
+  }
+
+  private async _mutateLayerRoot(
+    context: AiWorkspaceContext,
+    layer: 'workspace' | 'local',
+    mutate: (root: Record<string, unknown>) => void,
+  ): Promise<void> {
+    if (layer === 'local') {
+      const { dir } = await this._configLocation.getInfo()
+      await mutateAiSettingsFile(
+        localAiSettingsPath(dir, context),
+        mutate,
+        (error) => {
+          this._logger.warn(`ai settings: chmod 0600 failed: ${error.message}`)
+        },
+        { rejectCorrupt: true },
+      )
+      return
+    }
+    const fileService = this._fileService
+    if (fileService === undefined) {
+      throw new Error('AI settings: IFileService is required to write the workspace layer')
+    }
+    const uri = workspaceAiSettingsUri(context)
+    const dirUri = workspaceAiSettingsDirUri(context)
+    await this._enqueueLayerWrite(layerWriteQueueKey('workspace', context), async () => {
+      let root: Record<string, unknown> = {}
+      let text: string | undefined
+      try {
+        text = await fileService.readFileText(uri)
+      } catch (err) {
+        if (!isFileNotFoundError(err)) throw err
+      }
+      if (text !== undefined) {
+        const parsed = tryParseSettingsRootText(text)
+        if (!parsed.ok) {
+          throw new Error(
+            `AI settings: refusing to overwrite malformed workspace layer: ${uri.toString()}`,
+          )
+        }
+        root = parsed.root
+      }
+      mutate(root)
+      const content = `${JSON.stringify(root, null, 2)}\n`
+      await this._writeWorkspaceLayerAtomic(fileService, dirUri, uri, content)
+    })
+  }
+
+  private async _writeWorkspaceLayerAtomic(
+    fileService: IFileService,
+    dirUri: URI,
+    uri: URI,
+    content: string,
+  ): Promise<void> {
+    const tmpUri = URI.joinPath(
+      dirUri,
+      `.${WORKSPACE_AI_SETTINGS_FILE}.${process.pid}.${workspaceWriteTmpSeq++}.tmp`,
+    )
+    await fileService.createDirectory(dirUri)
+    await fileService.writeFile(tmpUri, content)
+    try {
+      await fileService.rename(tmpUri, uri, { overwrite: true })
+    } catch (err) {
+      try {
+        await fileService.delete(tmpUri)
+      } catch {
+        // Best-effort cleanup; the original failure is what matters.
+      }
+      throw err
+    }
+  }
+
+  private _enqueueLayerWrite(key: string, task: () => Promise<void>): Promise<void> {
+    const previous = this._layerWriteQueues.get(key) ?? Promise.resolve()
+    const next = previous.catch(() => undefined).then(task)
+    const settled = next.then(
+      () => undefined,
+      () => undefined,
+    )
+    this._layerWriteQueues.set(key, settled)
+    void settled.then(() => {
+      if (this._layerWriteQueues.get(key) === settled) this._layerWriteQueues.delete(key)
+    })
+    return next
   }
 
   private async _reload(): Promise<void> {
@@ -773,6 +1040,35 @@ function hasAnyActive(active: AiActiveModels): boolean {
   )
 }
 
+function usableContext(context: AiWorkspaceContext | undefined): AiWorkspaceContext | undefined {
+  return normalizeWorkspaceContext(context)
+}
+
+function isFileNotFoundError(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false
+  return (error as { code?: unknown }).code === 'ENOENT'
+}
+
+function targetLayer(target: AiSettingsTarget | undefined): AiConfigLayer {
+  const layer = target?.layer ?? 'global'
+  assertConfigLayer(layer)
+  return layer
+}
+
+function assertConfigLayer(layer: unknown): asserts layer is AiConfigLayer {
+  if (layer !== 'global' && layer !== 'workspace' && layer !== 'local') {
+    throw new Error(`AI settings: unknown config layer '${String(layer)}'`)
+  }
+}
+
+function requireTargetContext(target: AiSettingsTarget | undefined): AiWorkspaceContext {
+  const context = usableContext(target)
+  if (context === undefined) {
+    throw new Error('AI settings: a workspace context (cwd) is required for layer writes')
+  }
+  return context
+}
+
 function cloneEntry(p: AiProviderEntry): MutableEntry {
   return { ...p }
 }
@@ -781,20 +1077,6 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === 'object' && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : undefined
-}
-
-/** Schema default values overlaid by the user's stored settings. */
-function mergeModelConfig(
-  schema: AiModelConfigSchema | undefined,
-  userSettings: AiModelConfiguration,
-): AiModelConfiguration {
-  const out: Record<string, string | number | boolean> = {}
-  if (schema) {
-    for (const [key, prop] of Object.entries(schema)) {
-      if (prop.default !== undefined) out[key] = prop.default
-    }
-  }
-  return { ...out, ...userSettings }
 }
 
 /** Drop keys whose value equals the schema default, so the file stays minimal. */

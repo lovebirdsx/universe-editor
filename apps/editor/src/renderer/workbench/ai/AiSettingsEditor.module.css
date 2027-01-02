@@ -446,6 +446,11 @@
   font-size: var(--font-size-base);
 }
 
+.configInherited {
+  font-size: var(--font-size-xs);
+  color: var(--vscode-editor-mutedForeground);
+}
+
 .configDesc {
   font-size: var(--font-size-xs);
   color: var(--vscode-editor-mutedForeground);
@@ -461,6 +466,77 @@
   gap: var(--spacing-4);
 }
 
+/* -- layered settings scope bar ---------------------------------------- */
+
+.scopeBar {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-3);
+  padding: var(--spacing-4) var(--spacing-5);
+  border: 1px solid var(--vscode-workbench-border);
+  border-radius: var(--radius-md);
+  background: var(--vscode-workbench-surface);
+}
+
+.scopeRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-4);
+  flex-wrap: wrap;
+}
+
+.scopeTabs {
+  display: flex;
+  gap: var(--spacing-1);
+  padding: 2px;
+  border: 1px solid var(--vscode-workbench-border);
+  border-radius: var(--radius-sm);
+  background: var(--vscode-editor-background);
+}
+
+.scopeTab {
+  padding: var(--spacing-1) var(--spacing-4);
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--vscode-editor-foreground);
+  font-size: var(--font-size-sm);
+  cursor: pointer;
+}
+
+.scopeTab:hover:not(:disabled) {
+  background: var(--vscode-list-hoverBackground);
+}
+
+.scopeTab:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.scopeTabActive,
+.scopeTabActive:hover:not(:disabled) {
+  background: var(--vscode-list-activeSelectionBackground);
+  color: var(--vscode-list-activeSelectionForeground);
+}
+
+.scopeTarget {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-3);
+}
+
+.scopeTargetLabel {
+  font-size: var(--font-size-xs);
+  color: var(--vscode-editor-mutedForeground);
+}
+
+.scopeHint,
+.scopeNote {
+  font-size: var(--font-size-xs);
+  color: var(--vscode-editor-mutedForeground);
+}
+
 /* -- feature → model rows ----------------------------------------------- */
 
 .featureList {
@@ -472,23 +548,40 @@
   list-style: none;
 }
 
+.featureItem {
+  display: flex;
+  align-items: center;
+}
+
 .featureRow {
   display: flex;
   align-items: center;
-  gap: var(--spacing-5);
+  gap: var(--spacing-3);
   width: 100%;
-  padding: var(--spacing-5) var(--spacing-6);
+  padding: var(--spacing-5) var(--spacing-5) var(--spacing-5) var(--spacing-6);
   border: 1px solid var(--vscode-workbench-border);
   border-radius: var(--radius-md);
   background: var(--vscode-workbench-surface);
   color: inherit;
-  text-align: left;
-  cursor: pointer;
 }
 
 .featureRow:hover {
   background: var(--vscode-list-hoverBackground);
   border-color: var(--vscode-focusBorder);
+}
+
+.featurePick {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-5);
+  min-width: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
 }
 
 .featureIcon {
@@ -529,6 +622,11 @@
 .featureUnset {
   font-size: var(--font-size-base);
   font-style: italic;
+  color: var(--vscode-editor-mutedForeground);
+}
+
+.featureInherited {
+  font-size: var(--font-size-base);
   color: var(--vscode-editor-mutedForeground);
 }
 

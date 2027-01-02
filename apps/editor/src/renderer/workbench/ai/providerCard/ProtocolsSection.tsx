@@ -18,7 +18,7 @@
  *  is the same thing the resolver would have computed, made explicit.
  *--------------------------------------------------------------------------------------------*/
 
-import { useCallback, useMemo, useState, type JSX, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type JSX, type ReactNode } from 'react'
 import {
   ChevronDown,
   ChevronRight,
@@ -34,6 +34,7 @@ import {
   AI_WIRE_PROTOCOLS,
   composeModelId,
   localize,
+  type AiConfigLayer,
   type AiModelConfiguration,
   type AiModelKnowledge,
   type AiModelMetadata,
@@ -57,12 +58,24 @@ import {
   staticFirstProtocols,
 } from '../../../../shared/ai/protocolMapEdit.js'
 import { effectiveConnection, findInherited } from '../../../../shared/ai/providerInheritance.js'
+import { aiConfigLayerLabel } from '../AiConfigScopeBar.js'
 import { InheritanceNote } from './ConnectionFields.js'
 import { ModelRefEditor } from './ModelRefEditor.js'
 import { ProbeModelsDialog } from './ProbeModelsDialog.js'
 import styles from '../AiSettingsEditor.module.css'
 
 type ProtocolMode = 'discover' | 'static'
+
+/**
+ * What the model-configuration form shows: the effective value resolved through
+ * the selected layer (schema defaults + lower layers + this layer), the raw
+ * values actually stored in this layer, and the layer that supplied each key.
+ */
+export interface ModelConfigurationView {
+  readonly effective: AiModelConfiguration
+  readonly raw: AiModelConfiguration
+  readonly sources: Readonly<Record<string, AiConfigLayer>>
+}
 
 interface ProtocolsSectionProps {
   readonly aiModel: IAiModelService
@@ -80,7 +93,9 @@ interface ProtocolsSectionProps {
   readonly filter: string
   readonly onChange: (map: AiProtocolMap | undefined) => void
   readonly onConfigure: (modelId: string, config: AiModelConfiguration) => Promise<void>
-  readonly getConfiguration: (modelId: string) => Promise<AiModelConfiguration>
+  readonly getConfiguration: (modelId: string) => Promise<ModelConfigurationView>
+  /** Scope/target identity; changing it remounts model rows so drafts never leak across layers. */
+  readonly configurationKey?: string
   /** True when this protocol block is collapsed; keyed per provider+protocol by the panel. */
   readonly isCollapsed: (protocol: AiWireProtocol) => boolean
   readonly onToggleCollapsed: (protocol: AiWireProtocol) => void
@@ -118,6 +133,7 @@ export function ProtocolsSection({
   onChange,
   onConfigure,
   getConfiguration,
+  configurationKey,
   isCollapsed,
   onToggleCollapsed,
 }: ProtocolsSectionProps) {
@@ -378,7 +394,7 @@ export function ProtocolsSection({
                         .filter((m) => matches(m.channelModel, m.name, m.family, query))
                         .map((model) => (
                           <ModelRow
-                            key={model.id}
+                            key={`${model.id}|${configurationKey ?? ''}`}
                             wireName={model.channelModel}
                             model={model}
                             onConfigure={onConfigure}
@@ -449,7 +465,7 @@ export function ProtocolsSection({
                         }
                         return (
                           <ModelRow
-                            key={rowId}
+                            key={`${rowId}|${configurationKey ?? ''}`}
                             wireName={wire}
                             knowledgeRef={key !== wire ? key : undefined}
                             model={model}
@@ -542,7 +558,7 @@ interface ModelRowProps {
   readonly onEdit?: (() => void) | undefined
   readonly onRemove?: (() => void) | undefined
   readonly onConfigure: (modelId: string, config: AiModelConfiguration) => Promise<void>
-  readonly getConfiguration: (modelId: string) => Promise<AiModelConfiguration>
+  readonly getConfiguration: (modelId: string) => Promise<ModelConfigurationView>
 }
 
 function ModelRow({
@@ -555,15 +571,63 @@ function ModelRow({
   getConfiguration,
 }: ModelRowProps) {
   const [expanded, setExpanded] = useState(false)
+  const [view, setView] = useState<ModelConfigurationView | undefined>(undefined)
   const [draft, setDraft] = useState<Record<string, string | number | boolean>>({})
+  const requestRef = useRef(0)
+  const aliveRef = useRef(true)
   const schema = model?.configurationSchema
   const hasSchema = schema !== undefined && Object.keys(schema).length > 0
 
+  useEffect(() => {
+    aliveRef.current = true
+    return () => {
+      aliveRef.current = false
+      requestRef.current++
+    }
+  }, [])
+
   const toggleConfigure = useCallback(async () => {
     if (model === undefined) return
-    if (!expanded) setDraft({ ...(await getConfiguration(model.id)) })
-    setExpanded((v) => !v)
+    if (expanded) {
+      setExpanded(false)
+      return
+    }
+    const seq = ++requestRef.current
+    try {
+      const next = await getConfiguration(model.id)
+      if (!aliveRef.current || seq !== requestRef.current) return
+      setView(next)
+      setDraft({ ...next.effective })
+      setExpanded(true)
+    } catch (error) {
+      console.debug('aiModels: model configuration read failed', error)
+    }
   }, [expanded, getConfiguration, model])
+
+  const setField = useCallback((key: string, value: string | number | boolean) => {
+    setDraft((current) => ({ ...current, [key]: value }))
+  }, [])
+
+  const save = useCallback(() => {
+    if (model === undefined || view === undefined) return
+    const cleaned: Record<string, string | number | boolean> = {}
+    for (const [key, value] of Object.entries(view.raw)) {
+      if (value !== '') cleaned[key] = value
+    }
+    for (const [key, value] of Object.entries(draft)) {
+      if (Object.is(value, view.effective[key])) continue
+      if (value === '') delete cleaned[key]
+      else cleaned[key] = value
+    }
+    void onConfigure(model.id, cleaned).then(
+      () => {
+        if (aliveRef.current) setExpanded(false)
+      },
+      (error) => {
+        console.debug('aiModels: model configuration save failed', error)
+      },
+    )
+  }, [draft, model, onConfigure, view])
 
   return (
     <li className={styles['modelRow']}>
@@ -618,10 +682,15 @@ function ModelRow({
         )}
       </div>
 
-      {expanded && model !== undefined && schema !== undefined && (
+      {expanded && model !== undefined && schema !== undefined && view !== undefined && (
         <div className={styles['configForm']}>
           {Object.entries(schema).map(([key, prop]) => {
             const value = draft[key]
+            const source = view.sources[key]
+            const inherited =
+              view.raw[key] === undefined &&
+              source !== undefined &&
+              Object.is(value, view.effective[key])
             let control: JSX.Element
             if (prop.type === 'enum' && prop.enum) {
               control = (
@@ -632,7 +701,7 @@ function ModelRow({
                     { value: '', label: localize('aiModels.config.unset', '(default)') },
                     ...prop.enum.map((opt) => ({ value: opt, label: opt })),
                   ]}
-                  onChange={(next) => setDraft((d) => ({ ...d, [key]: next }))}
+                  onChange={(next) => setField(key, next)}
                 />
               )
             } else if (prop.type === 'boolean') {
@@ -640,7 +709,7 @@ function ModelRow({
                 <Checkbox
                   checked={Boolean(value)}
                   aria-label={key}
-                  onChange={(checked) => setDraft((d) => ({ ...d, [key]: checked }))}
+                  onChange={(checked) => setField(key, checked)}
                 />
               )
             } else if (prop.type === 'number') {
@@ -650,8 +719,9 @@ function ModelRow({
                   value={value === undefined ? '' : String(value)}
                   aria-label={key}
                   onChange={(e) => {
-                    const n = Number(e.target.value)
-                    setDraft((d) => ({ ...d, [key]: Number.isNaN(n) ? '' : n }))
+                    const raw = e.target.value
+                    const n = Number(raw)
+                    setField(key, raw === '' || Number.isNaN(n) ? '' : n)
                   }}
                 />
               )
@@ -660,7 +730,7 @@ function ModelRow({
                 <Input
                   value={value === undefined ? '' : String(value)}
                   aria-label={key}
-                  onChange={(e) => setDraft((d) => ({ ...d, [key]: e.target.value }))}
+                  onChange={(e) => setField(key, e.target.value)}
                 />
               )
             }
@@ -668,6 +738,17 @@ function ModelRow({
               <div key={key} className={styles['configRow']}>
                 <div className={styles['configMeta']}>
                   <span className={styles['configKey']}>{key}</span>
+                  {inherited && (
+                    <span
+                      className={styles['configInherited']}
+                      data-testid={`ai-model-config-inherited-${key}`}
+                    >
+                      {localize('aiModels.config.inherited', 'Inherited: {value} ({layer})', {
+                        value: String(view.effective[key] ?? ''),
+                        layer: aiConfigLayerLabel(source),
+                      })}
+                    </span>
+                  )}
                   {prop.description && (
                     <span className={styles['configDesc']}>{prop.description}</span>
                   )}
@@ -677,16 +758,7 @@ function ModelRow({
             )
           })}
           <div className={styles['configActions']}>
-            <Button
-              size="sm"
-              onClick={() => {
-                const cleaned: Record<string, string | number | boolean> = {}
-                for (const [k, v] of Object.entries(draft)) {
-                  if (v !== '' && v !== undefined) cleaned[k] = v
-                }
-                void onConfigure(model.id, cleaned).then(() => setExpanded(false))
-              }}
-            >
+            <Button size="sm" onClick={save}>
               {localize('aiModels.config.save', 'Save')}
             </Button>
             <Button size="sm" variant="ghost" onClick={() => setExpanded(false)}>

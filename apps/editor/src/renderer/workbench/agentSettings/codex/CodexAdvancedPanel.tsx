@@ -13,6 +13,12 @@ import { Plus, Trash2 } from 'lucide-react'
 import { localize } from '@universe-editor/platform'
 import { Input, IconButton, Select, Toggle } from '@universe-editor/workbench-ui'
 import type { CodexCredentialStore } from '../../../../shared/ipc/codexConfigService.js'
+import {
+  AgentConfigLayerHint,
+  AgentConfigScopeBar,
+  type AgentConfigScopeState,
+} from '../AgentConfigScopeBar.js'
+import { isCodexCredentialKey } from '../agentConfigLayers.js'
 import type { UseCodexConfig } from './useCodexConfig.js'
 import styles from '../AgentSettingsEditor.module.css'
 
@@ -34,7 +40,20 @@ function isScalar(value: unknown): value is string | number | boolean {
   return typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean'
 }
 
-export function CodexAdvancedPanel({ config }: { config: UseCodexConfig }) {
+function credentialReservedMessage(): string {
+  return localize(
+    'codexSettings.customKeys.credentialReserved',
+    'Credential keys are not allowed in the shared project layer. Move them to the user or local layer, or use the Authentication panel.',
+  )
+}
+
+export function CodexAdvancedPanel({
+  config,
+  scope,
+}: {
+  config: UseCodexConfig
+  scope?: AgentConfigScopeState
+}) {
   const { settings, patch } = config
 
   const customEntries = Object.entries(settings).filter(
@@ -43,6 +62,8 @@ export function CodexAdvancedPanel({ config }: { config: UseCodexConfig }) {
 
   return (
     <div className={styles['panel']}>
+      {scope && <AgentConfigScopeBar state={scope} />}
+
       <section className={styles['section']}>
         <div className={styles['field']}>
           <label className={styles['label']}>
@@ -68,6 +89,14 @@ export function CodexAdvancedPanel({ config }: { config: UseCodexConfig }) {
               })
             }
           />
+          <AgentConfigLayerHint
+            scope={config.scope}
+            own={settings.cli_auth_credentials_store}
+            effective={config.effectiveSettings.cli_auth_credentials_store}
+            effectiveSource={config.effectiveSourceOf('cli_auth_credentials_store')}
+            inherited={config.inheritedSettings.cli_auth_credentials_store}
+            inheritedSource={config.inheritedSourceOf('cli_auth_credentials_store')}
+          />
         </div>
 
         <div className={styles['fieldRow']}>
@@ -76,6 +105,14 @@ export function CodexAdvancedPanel({ config }: { config: UseCodexConfig }) {
               {localize('codexSettings.hideReasoning', 'Hide agent reasoning')}
             </span>
             <span className={styles['desc']}>{'config.toml hide_agent_reasoning'}</span>
+            <AgentConfigLayerHint
+              scope={config.scope}
+              own={settings.hide_agent_reasoning}
+              effective={config.effectiveSettings.hide_agent_reasoning}
+              effectiveSource={config.effectiveSourceOf('hide_agent_reasoning')}
+              inherited={config.inheritedSettings.hide_agent_reasoning}
+              inheritedSource={config.inheritedSourceOf('hide_agent_reasoning')}
+            />
           </div>
           <Toggle
             checked={settings.hide_agent_reasoning === true}
@@ -85,7 +122,11 @@ export function CodexAdvancedPanel({ config }: { config: UseCodexConfig }) {
         </div>
       </section>
 
-      <CustomKeyEditor entries={customEntries} patch={patch} />
+      <CustomKeyEditor
+        entries={customEntries}
+        patch={patch}
+        restricted={config.scope === 'project'}
+      />
     </div>
   )
 }
@@ -93,20 +134,28 @@ export function CodexAdvancedPanel({ config }: { config: UseCodexConfig }) {
 function CustomKeyEditor({
   entries,
   patch,
+  restricted,
 }: {
   entries: readonly [string, string | number | boolean][]
   patch: UseCodexConfig['patch']
+  restricted: boolean
 }) {
   const [newKey, setNewKey] = useState('')
   const [newValue, setNewValue] = useState('')
+  const [error, setError] = useState<string | undefined>(undefined)
 
   const addEntry = useCallback(() => {
     const k = newKey.trim()
     if (!k) return
+    if (restricted && isCodexCredentialKey(k)) {
+      setError(credentialReservedMessage())
+      return
+    }
+    setError(undefined)
     void patch({ [k]: newValue })
     setNewKey('')
     setNewValue('')
-  }, [newKey, newValue, patch])
+  }, [newKey, newValue, patch, restricted])
 
   return (
     <section className={styles['section']}>
@@ -126,8 +175,16 @@ function CustomKeyEditor({
           <Input
             className={styles['envValue']}
             defaultValue={String(value)}
+            disabled={restricted && isCodexCredentialKey(key)}
             onBlur={(e) => {
-              if (e.target.value !== String(value)) void patch({ [key]: e.target.value })
+              if (restricted && isCodexCredentialKey(key)) {
+                setError(credentialReservedMessage())
+                return
+              }
+              if (e.target.value !== String(value)) {
+                setError(undefined)
+                void patch({ [key]: e.target.value })
+              }
             }}
           />
           <IconButton
@@ -144,13 +201,19 @@ function CustomKeyEditor({
           className={styles['envKey']}
           value={newKey}
           placeholder={localize('codexSettings.customKeys.key', 'key')}
-          onChange={(e) => setNewKey(e.target.value)}
+          onChange={(e) => {
+            setNewKey(e.target.value)
+            setError(undefined)
+          }}
         />
         <Input
           className={styles['envValue']}
           value={newValue}
           placeholder={localize('codexSettings.customKeys.value', 'value')}
-          onChange={(e) => setNewValue(e.target.value)}
+          onChange={(e) => {
+            setNewValue(e.target.value)
+            setError(undefined)
+          }}
           onKeyDown={(e) => {
             if (e.key === 'Enter') {
               e.preventDefault()
@@ -162,6 +225,11 @@ function CustomKeyEditor({
           <Plus size={15} strokeWidth={2} />
         </IconButton>
       </div>
+      {error !== undefined && (
+        <div className={styles['fieldError']} role="alert">
+          {error}
+        </div>
+      )}
     </section>
   )
 }

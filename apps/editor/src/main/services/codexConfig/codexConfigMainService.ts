@@ -19,6 +19,7 @@ import {
   Disposable,
   Emitter,
   ILoggerService,
+  normalizeRemoteAuthority,
   RemoteChannels,
   type Event,
   type ILogger,
@@ -26,17 +27,23 @@ import {
 import {
   CodexConfigStore,
   CodexMcpConfigStore,
+  codexLayerPath,
   defaultCodexConfigPath,
+  patchCodexLayerFile,
   probeGatewayConnectivity,
+  readCodexLayerFile,
+  ScopedAgentConfigWatcher,
   type IRemoteAgentConfigService,
 } from '@universe-editor/node-services'
 import type {
+  AgentConfigTarget,
   CodexAuthStatus,
   CodexCredentialIntent,
   CodexSettings,
   CodexSettingsPatch,
   ICodexConfigService,
 } from '../../../shared/ipc/codexConfigService.js'
+import { requireLayerTarget } from '../agentConfig/layerTarget.js'
 import { resolveCodexActiveAuth } from '../../../shared/ai/agentActiveAuth.js'
 import type { AgentActiveAuth } from '../../../shared/ai/agentActiveAuth.js'
 import type { IConfigLocationService } from '../../../shared/ipc/configLocationService.js'
@@ -49,6 +56,7 @@ export class CodexConfigMainService extends Disposable implements ICodexConfigSe
   private readonly _logger: ILogger
   private readonly _local: CodexConfigStore
   private readonly _localMcp: CodexMcpConfigStore
+  private readonly _scopedWatcher: ScopedAgentConfigWatcher
   private readonly _configPath: string
   private readonly _remoteAuthSubscribed = new Set<string>()
 
@@ -81,6 +89,10 @@ export class CodexConfigMainService extends Disposable implements ICodexConfigSe
     )
     this._register(this._local.onDidChangeAuth(() => this._onDidChangeAuth.fire()))
     this._register(this._localMcp.onDidChange(() => this._onDidChangeMcpConfig.fire()))
+    this._scopedWatcher = this._register(
+      new ScopedAgentConfigWatcher(loggerService !== undefined ? loggerService : undefined),
+    )
+    this._register(this._scopedWatcher.onDidChangeCodex(() => this._onDidChangeAuth.fire()))
   }
 
   async read(authority?: string): Promise<CodexSettings> {
@@ -107,6 +119,34 @@ export class CodexConfigMainService extends Disposable implements ICodexConfigSe
   async configPath(authority?: string): Promise<string> {
     if (authority) return this._remoteService(authority).codexConfigPath()
     return this._local.configPath()
+  }
+
+  async readLayer(target: AgentConfigTarget, authority?: string): Promise<CodexSettings> {
+    if (target.scope === 'user') return this.read(authority)
+    const layer = requireLayerTarget(target, authority ? 'remote' : 'local')
+    if (authority) return this._remoteService(authority).codexReadLayer(layer)
+    this._scopedWatcher.watchCodex(layer.cwd)
+    return readCodexLayerFile(layer)
+  }
+
+  async patchLayer(
+    patch: CodexSettingsPatch,
+    target: AgentConfigTarget,
+    authority?: string,
+  ): Promise<void> {
+    if (target.scope === 'user') return this.patch(patch, authority)
+    const layer = requireLayerTarget(target, authority ? 'remote' : 'local')
+    if (authority) return this._remoteService(authority).codexPatchLayer(patch, layer)
+    this._scopedWatcher.watchCodex(layer.cwd)
+    await patchCodexLayerFile(layer, patch)
+    this._scopedWatcher.watchCodex(layer.cwd)
+  }
+
+  async configPathLayer(target: AgentConfigTarget, authority?: string): Promise<string> {
+    if (target.scope === 'user') return this.configPath(authority)
+    const layer = requireLayerTarget(target, authority ? 'remote' : 'local')
+    if (authority) return this._remoteService(authority).codexConfigPathLayer(layer)
+    return codexLayerPath(layer)
   }
 
   async readAuthStatus(authority?: string): Promise<CodexAuthStatus> {
@@ -152,8 +192,8 @@ export class CodexConfigMainService extends Disposable implements ICodexConfigSe
       authority,
       RemoteChannels.AgentConfig,
     )
-    if (!this._remoteAuthSubscribed.has(authority)) {
-      this._remoteAuthSubscribed.add(authority)
+    if (!this._remoteAuthSubscribed.has(normalizeRemoteAuthority(authority))) {
+      this._remoteAuthSubscribed.add(normalizeRemoteAuthority(authority))
       this._register(service.onDidChangeCodexAuth(() => this._onDidChangeAuth.fire()))
       this._register(service.onDidChangeCodexMcpConfig(() => this._onDidChangeMcpConfig.fire()))
     }

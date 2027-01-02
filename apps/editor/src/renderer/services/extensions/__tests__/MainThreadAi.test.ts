@@ -21,6 +21,7 @@ import { MainThreadAi } from '../MainThreadAi.js'
 const fakeAi: IAiModelService = {
   _serviceBrand: undefined,
   onDidChangeModels: Event.None,
+  onDidChangeLayer: Event.None,
   onDidChangeActiveModel: Event.None,
   onDidChangeInlineCompletionModel: Event.None,
   onDidChangeCommitModel: Event.None,
@@ -38,6 +39,17 @@ const fakeAi: IAiModelService = {
   ): AiResponse => {
     throw new Error('sync main fail')
   },
+  getActiveModel: () => Promise.resolve(undefined),
+  setActiveModel: () => Promise.resolve(),
+  getLayerSettings: () =>
+    Promise.resolve({
+      layer: 'global' as const,
+      activeModels: {},
+      modelSettings: {},
+      effectiveActiveModels: {},
+      effectiveModelSettings: {},
+      modelSettingSources: {},
+    }),
   getActiveModelId: () => Promise.resolve(undefined),
   setActiveModelId: (_modelId: string | undefined) => Promise.resolve(),
   getInlineCompletionModelId: () => Promise.resolve(undefined),

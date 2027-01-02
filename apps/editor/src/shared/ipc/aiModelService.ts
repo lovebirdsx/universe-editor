@@ -19,6 +19,8 @@ import { createDecorator } from '@universe-editor/platform'
 import type {
   AiAccountUsage,
   AiActiveModelKind,
+  AiConfigLayer,
+  AiLayerSettings,
   AiMessageRole,
   AiModelConfiguration,
   AiModelKnowledge,
@@ -31,11 +33,21 @@ import type {
   AiRateTableSnapshot,
   AiRequestOptions,
   AiResponseChunk,
+  AiSettingsTarget,
+  AiWorkspaceContext,
   Event,
   SerializedError,
 } from '@universe-editor/platform'
 
 /** Serializable form of AiMessagePart (image data as base64 instead of bytes). */
+export type {
+  AiActiveModelResolution,
+  AiConfigLayer,
+  AiLayerSettings,
+  AiSettingsTarget,
+  AiWorkspaceContext,
+} from '@universe-editor/platform'
+
 export type AiMessagePartDto =
   | { readonly type: 'text'; readonly value: string }
   | { readonly type: 'image'; readonly mimeType: string; readonly dataBase64: string }
@@ -66,7 +78,9 @@ export interface AiActiveModelChangeEvent {
  * Transport-level main service. `on*` properties are bridged to `listen` by
  * ProxyChannel; everything else is a `call`. Provider entries, per-model config
  * and the active model selections are read by main directly from aiSettings.json —
- * no renderer push.
+ * no renderer push. Context parameters are explicit workspace descriptors rather
+ * than being carried on AiRequestOptions, keeping local paths out of AI Debug
+ * recordings.
  */
 export interface IAiModelMainService {
   readonly _serviceBrand: undefined
@@ -76,6 +90,7 @@ export interface IAiModelMainService {
   readonly onDidChangeModels: Event<void>
   readonly onDidChangeActiveModel: Event<AiActiveModelChangeEvent>
   readonly onDidChangeRemote: Event<void>
+  readonly onDidChangeLayer: Event<void>
 
   getModels(): Promise<readonly AiModelMetadata[]>
   selectModels(selector: AiModelSelector): Promise<readonly string[]>
@@ -88,19 +103,34 @@ export interface IAiModelMainService {
     requestId: string,
     messages: readonly AiMessageDto[],
     options: AiRequestOptions,
+    context?: AiWorkspaceContext,
   ): Promise<void>
   /** Cancel an in-flight request — aborts the underlying network call in main. */
   cancelRequest(requestId: string): Promise<void>
 
-  /** The active model id for a slot, or undefined if none. */
-  getActiveModel(kind: AiActiveModelKind): Promise<string | undefined>
-  /** Set the active model id for a slot (writes aiSettings.json, fires onDidChangeActiveModel). */
-  setActiveModel(kind: AiActiveModelKind, modelId: string | undefined): Promise<void>
+  /** The active model id for a slot, resolved across layers when context is given. */
+  getActiveModel(kind: AiActiveModelKind, context?: AiWorkspaceContext): Promise<string | undefined>
+  /** Set the active model id for a slot; target omitted means the global layer. */
+  setActiveModel(
+    kind: AiActiveModelKind,
+    modelId: string | undefined,
+    target?: AiSettingsTarget,
+  ): Promise<void>
 
-  /** Resolved per-model configuration (schema default → user settings). */
-  getModelConfiguration(modelId: string): Promise<AiModelConfiguration>
-  /** Persist per-model configuration into aiSettings.json (defaults dropped). */
-  setModelConfiguration(modelId: string, config: AiModelConfiguration): Promise<void>
+  /** Raw settings of one layer plus the effective merged values and their sources. */
+  getLayerSettings(layer: AiConfigLayer, context?: AiWorkspaceContext): Promise<AiLayerSettings>
+
+  /** Resolved per-model configuration (schema default → global → workspace → local). */
+  getModelConfiguration(
+    modelId: string,
+    context?: AiWorkspaceContext,
+  ): Promise<AiModelConfiguration>
+  /** Persist per-model configuration; target omitted means the global layer. */
+  setModelConfiguration(
+    modelId: string,
+    config: AiModelConfiguration,
+    target?: AiSettingsTarget,
+  ): Promise<void>
 
   /** The persisted provider entries backing aiSettings.json (apiKey inline). */
   getProviders(): Promise<readonly AiProviderEntry[]>

@@ -37,10 +37,15 @@ import {
   type Event,
   type ILogger,
   IAiModelService,
+  IWorkspaceTrustManagementService,
 } from '@universe-editor/platform'
 import { resolveModelPricing } from '../../../../shared/ai/resolveProviderPricing.js'
 import { findProviderById } from '../../../../shared/ai/providerDerivation.js'
 import type { AgentActiveAuth } from '../../../../shared/ai/agentActiveAuth.js'
+import {
+  resolveEffectiveClaude,
+  resolveEffectiveCodex,
+} from '../../../../shared/ai/effectiveAgentConfig.js'
 import { IClaudeConfigService } from '../../../../shared/ipc/claudeConfigService.js'
 import { ICodexConfigService } from '../../../../shared/ipc/codexConfigService.js'
 import { IExchangeRateService } from '../../../../shared/ipc/services.js'
@@ -97,10 +102,15 @@ export interface IAcpSessionProviderContext {
   readonly onDidChangeContext: Event<void>
   /**
    * Synchronous read of the cached context for an agent on one host (undefined =
-   * unknown, or a binding with no provider to attribute). A cold key resolves in
-   * the background and reports via {@link onDidChangeContext}.
+   * unknown, or a binding with no provider to attribute). `cwd` selects the
+   * session's project/local layers; omitted keeps host-level resolution. A cold
+   * key resolves in the background and reports via {@link onDidChangeContext}.
    */
-  getProviderContext(agentId: string, authority?: string): SessionProviderContext | undefined
+  getProviderContext(
+    agentId: string,
+    authority?: string,
+    cwd?: string,
+  ): SessionProviderContext | undefined
   /** Re-resolve every key seen so far, in the background. */
   refresh(): Promise<void>
 }
@@ -109,9 +119,13 @@ export const IAcpSessionProviderContext = createDecorator<IAcpSessionProviderCon
   'acpSessionProviderContext',
 )
 
-/** Cache key. `\0` cannot occur in an agent id or an authority. */
-function contextKey(agentId: string, authority: string | undefined): string {
-  return `${agentId}\0${authority ?? ''}`
+/** Cache key. `\0` cannot occur in an agent id, authority or cwd. */
+function contextKey(
+  agentId: string,
+  authority: string | undefined,
+  cwd: string | undefined,
+): string {
+  return `${agentId}\0${authority ?? ''}\0${cwd ?? ''}`
 }
 
 export class AcpSessionProviderContext extends Disposable implements IAcpSessionProviderContext {
@@ -119,8 +133,11 @@ export class AcpSessionProviderContext extends Disposable implements IAcpSession
 
   private readonly _logger: ILogger
   private readonly _cache = new Map<string, SessionProviderContext | undefined>()
-  /** Every (agent, authority) pair asked about so far — what `refresh()` recomputes. */
-  private readonly _known = new Map<string, { agentId: string; authority: string | undefined }>()
+  /** Every (agent, authority, cwd) triple asked about so far — what `refresh()` recomputes. */
+  private readonly _known = new Map<
+    string,
+    { agentId: string; authority: string | undefined; cwd: string | undefined }
+  >()
   private _refreshing: Promise<void> | undefined
   /**
    * A key registered while a refresh was already in flight. That refresh snapshots
@@ -154,6 +171,16 @@ export class AcpSessionProviderContext extends Disposable implements IAcpSession
     workspace: IWorkspaceService,
   )
   constructor(
+    aiModel: IAiModelService,
+    rateMirror: IAiRateMirror,
+    claudeConfig: IClaudeConfigService,
+    codexConfig: ICodexConfigService,
+    exchangeRate: IExchangeRateService,
+    loggerService: ILoggerService,
+    workspace: IWorkspaceService,
+    workspaceTrust: IWorkspaceTrustManagementService,
+  )
+  constructor(
     @IAiModelService private readonly _aiModel: IAiModelService,
     @IAiRateMirror private readonly _rateMirror: IAiRateMirror,
     @IClaudeConfigService private readonly _claudeConfig: IClaudeConfigService,
@@ -161,6 +188,8 @@ export class AcpSessionProviderContext extends Disposable implements IAcpSession
     @IExchangeRateService private readonly _exchangeRate: IExchangeRateService,
     @ILoggerService loggerService: ILoggerService,
     @IWorkspaceService private readonly _workspace?: IWorkspaceService,
+    @IWorkspaceTrustManagementService
+    private readonly _workspaceTrust?: IWorkspaceTrustManagementService,
   ) {
     super()
     this._logger = createNamedLogger(loggerService, {
@@ -174,13 +203,20 @@ export class AcpSessionProviderContext extends Disposable implements IAcpSession
     this._register(this._aiModel.onDidChangeRemote(() => void this.refresh()))
     this._register(this._codexConfig.onDidChangeAuth(() => void this.refresh()))
     this._register(this._claudeConfig.onDidChangeConfig(() => void this.refresh()))
+    if (this._workspaceTrust !== undefined) {
+      this._register(this._workspaceTrust.onDidChangeTrust(() => void this.refresh()))
+    }
     this._warmCurrentWindow()
   }
 
-  getProviderContext(agentId: string, authority?: string): SessionProviderContext | undefined {
-    const key = contextKey(agentId, authority)
+  getProviderContext(
+    agentId: string,
+    authority?: string,
+    cwd?: string,
+  ): SessionProviderContext | undefined {
+    const key = contextKey(agentId, authority, cwd)
     if (!this._known.has(key)) {
-      this._known.set(key, { agentId, authority })
+      this._known.set(key, { agentId, authority, cwd })
       if (this._refreshing !== undefined) this._knownGrewDuringRefresh = true
       void this.refresh()
     }
@@ -205,8 +241,10 @@ export class AcpSessionProviderContext extends Disposable implements IAcpSession
     const seed = (): void => {
       const authority = currentRemoteAuthority(this._workspace?.current)
       for (const agentId of [CLAUDE_AGENT_ID, CODEX_AGENT_ID]) {
-        const key = contextKey(agentId, authority)
-        if (!this._known.has(key)) this._known.set(key, { agentId, authority })
+        const key = contextKey(agentId, authority, undefined)
+        if (!this._known.has(key)) {
+          this._known.set(key, { agentId, authority, cwd: undefined })
+        }
       }
       void this.refresh()
     }
@@ -243,8 +281,8 @@ export class AcpSessionProviderContext extends Disposable implements IAcpSession
     }
     const cnyPerUsd = await this._resolveCnyPerUsd()
     const next = new Map<string, SessionProviderContext | undefined>()
-    for (const [key, { agentId, authority }] of this._known) {
-      next.set(key, await this._resolveAgent(agentId, authority, providers, cnyPerUsd))
+    for (const [key, { agentId, authority, cwd }] of this._known) {
+      next.set(key, await this._resolveAgent(agentId, authority, cwd, providers, cnyPerUsd))
     }
     this._cache.clear()
     for (const [key, value] of next) this._cache.set(key, value)
@@ -270,11 +308,12 @@ export class AcpSessionProviderContext extends Disposable implements IAcpSession
   private async _resolveAgent(
     agentId: string,
     authority: string | undefined,
+    cwd: string | undefined,
     providers: readonly AiResolvedProvider[],
     cnyPerUsd: number | undefined,
   ): Promise<SessionProviderContext | undefined> {
     const where = authority ?? 'local'
-    const activeAuth = await this._resolveActiveAuth(agentId, authority)
+    const activeAuth = await this._resolveActiveAuth(agentId, authority, cwd, providers)
     if (activeAuth === undefined) return undefined
     if (activeAuth.kind !== 'provider') {
       this._logger.debug(`${agentId}@${where} runs on ${activeAuth.kind}; no provider attribution`)
@@ -303,15 +342,29 @@ export class AcpSessionProviderContext extends Disposable implements IAcpSession
   private async _resolveActiveAuth(
     agentId: string,
     authority: string | undefined,
+    cwd: string | undefined,
+    providers: readonly AiResolvedProvider[],
   ): Promise<AgentActiveAuth | undefined> {
-    const service =
-      agentId === CLAUDE_AGENT_ID
-        ? this._claudeConfig
-        : agentId === CODEX_AGENT_ID
-          ? this._codexConfig
-          : undefined
-    if (service === undefined) return undefined
     try {
+      const workspaceTrusted = this._workspaceTrust?.isWorkspaceTrusted() ?? true
+      if (cwd !== undefined && workspaceTrusted) {
+        if (agentId === CLAUDE_AGENT_ID) {
+          return (await resolveEffectiveClaude(this._claudeConfig, providers, cwd, authority))
+            .activeAuth
+        }
+        if (agentId === CODEX_AGENT_ID) {
+          return (await resolveEffectiveCodex(this._codexConfig, providers, cwd, authority, true))
+            .activeAuth
+        }
+        return undefined
+      }
+      const service =
+        agentId === CLAUDE_AGENT_ID
+          ? this._claudeConfig
+          : agentId === CODEX_AGENT_ID
+            ? this._codexConfig
+            : undefined
+      if (service === undefined) return undefined
       return await service.resolveActiveAuth(authority)
     } catch (err) {
       this._logger.warn(`resolveActiveAuth(${agentId}) failed: ${(err as Error).message}`)

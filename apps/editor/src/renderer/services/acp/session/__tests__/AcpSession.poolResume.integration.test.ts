@@ -96,6 +96,7 @@ import { stubAcpModelCandidateService } from './stubAcpModelCandidateService.js'
 import { stubSubProjectService } from './stubSubProjectService.js'
 import { stubLastSessionCwdServiceForTest } from './stubLastSessionCwdService.js'
 import { stubClaudeConfigService } from './stubClaudeConfigService.js'
+import { stubCodexConfigService } from './stubCodexConfigService.js'
 import { stubWindowsService } from './stubWindowsService.js'
 import { StubLoggerService } from '../../../../__tests__/_helpers/stubLoggerService.js'
 
@@ -526,6 +527,7 @@ function build(storage: FakeStorage): Built {
     stubSubProjectService(),
     stubLastSessionCwdServiceForTest(),
     stubClaudeConfigService(),
+    stubCodexConfigService(),
   )
   return {
     client,

@@ -691,7 +691,9 @@ async function bootstrapWorkbench(): Promise<void> {
   const aiModelMainProxy = ProxyChannel.toService<IAiModelMainService>(
     ipcService.getChannel(ServiceChannels.AiModel),
   )
-  const aiModelService = workbenchStore.add(new AiModelClientService(aiModelMainProxy))
+  const aiModelService = workbenchStore.add(
+    new AiModelClientService(aiModelMainProxy, workspaceService),
+  )
   services.set(IAiModelService, aiModelService)
   services.set(IAiRateMirror, aiModelService)
 

@@ -3,13 +3,11 @@
  *  CodexAuthenticationPanel — the "Authentication" category. Two parts:
  *
  *   1. Authentication — the picker mirrors which credential is actually in
- *      effect, reverse-looked up from disk (`activeAuth`): a provider entry (a
+ *      effect for the selected layer: user scope reads host `activeAuth`, while
+ *      project/local resolve the effective merged config. A provider entry is a
  *      self-contained `[model_providers.codex-gateway]` block +
- *      `model_provider = "codex-gateway"`), or `@subscription` (the shared
- *      ChatGPT login via auth.json). The model pick is structured from the
- *      selected provider's candidates and reads config.toml `model`. A gateway
- *      credential matching no provider entry is shown as an unattributed
- *      external credential.
+ *      `model_provider = "codex-gateway"`; `@subscription` is the shared ChatGPT
+ *      login via auth.json. The model field always edits the raw selected layer.
  *
  *   2. Log in with ChatGPT — the single shared OAuth login (`codex login`, run via
  *      the official Codex CLI), stored in `~/.codex/auth.json`. Shows live status.
@@ -26,12 +24,21 @@ import {
 import { Button, Input, Select } from '@universe-editor/workbench-ui'
 import { useService } from '../../useService.js'
 import { AGENT_SUBSCRIPTION_AUTH } from '../../../../shared/ipc/claudeConfigService.js'
+import {
+  resolveCodexActiveAuth,
+  type AgentActiveAuth,
+} from '../../../../shared/ai/agentActiveAuth.js'
 import { deriveCodexGateway } from '../../../../shared/ai/providerDerivation.js'
 import { maskKey } from '../../../../shared/ai/maskKey.js'
 import type { UseCodexConfig } from './useCodexConfig.js'
 import { runCodexLogin } from './codexLogin.js'
 import { ConfigFileLink, getSiblingConfigPath } from '../ConfigFileLink.js'
 import { useProviderRegistry } from '../useProviderRegistry.js'
+import {
+  AgentConfigLayerHint,
+  AgentConfigScopeBar,
+  type AgentConfigScopeState,
+} from '../AgentConfigScopeBar.js'
 import {
   DerivationError,
   GatewayProviderPicker,
@@ -58,22 +65,48 @@ function pinCurrent(candidates: readonly string[], current: string): readonly st
   return [current, ...candidates]
 }
 
-export function CodexAuthenticationPanel({ config }: { config: UseCodexConfig }) {
+export function CodexAuthenticationPanel({
+  config,
+  scope,
+}: {
+  config: UseCodexConfig
+  scope?: AgentConfigScopeState
+}) {
+  const { providers } = useProviderRegistry()
+  const layerScope = config.scope
+  const { activeAuth, effectiveSettings, authStatus } = config
+  const localModelProvider = config.settings.model_provider
+  const effectiveAuth = useMemo<AgentActiveAuth>(() => {
+    if (layerScope === 'user') return activeAuth
+    const resolved = resolveCodexActiveAuth(effectiveSettings, authStatus, providers)
+    // An explicit local `model_provider = "openai"` (written when picking the
+    // subscription) stays visible even when the user is not logged in.
+    if (layerScope === 'local' && resolved.kind !== 'provider' && localModelProvider === 'openai') {
+      return { kind: 'subscription' }
+    }
+    return resolved
+  }, [layerScope, activeAuth, effectiveSettings, authStatus, providers, localModelProvider])
+
   const { configPath, authority } = config
-  const authPath = configPath ? getSiblingConfigPath(configPath, 'auth.json') : undefined
+  const isUserScope = layerScope === 'user'
+  // auth.json is host user-level; only the user layer has a meaningful sibling path.
+  const authPath =
+    isUserScope && configPath ? getSiblingConfigPath(configPath, 'auth.json') : undefined
 
   return (
     <div className={styles['panel']}>
-      <AuthenticationSection config={config} />
+      {scope && <AgentConfigScopeBar state={scope} />}
+
+      <AuthenticationSection config={config} providers={providers} effectiveAuth={effectiveAuth} />
 
       <section className={styles['section']}>
         <h2 className={styles['sectionTitle']}>
           {localize('codexSettings.auth.login', 'Log in with ChatGPT')}
         </h2>
-        <LoginForm config={config} />
+        <LoginForm config={config} effectiveAuth={effectiveAuth} />
       </section>
 
-      {configPath && authPath && (
+      {configPath && isUserScope && authPath && (
         <div className={styles['pathHint']}>
           {localize('codexSettings.auth.path.settingsPrefix', 'Settings in')}{' '}
           <ConfigFileLink path={configPath} {...(authority !== undefined ? { authority } : {})} />
@@ -85,26 +118,40 @@ export function CodexAuthenticationPanel({ config }: { config: UseCodexConfig })
           />
         </div>
       )}
+      {configPath && !isUserScope && (
+        <div className={styles['pathHint']}>
+          {layerScope === 'local'
+            ? localize('codexSettings.auth.path.localSettingsPrefix', 'Local settings in')
+            : localize('codexSettings.auth.path.projectSettingsPrefix', 'Project settings in')}{' '}
+          <ConfigFileLink path={configPath} {...(authority !== undefined ? { authority } : {})} />
+        </div>
+      )}
     </div>
   )
 }
 
-function AuthenticationSection({ config }: { config: UseCodexConfig }) {
-  const { activeAuth, settings, applyAuthentication, setModel } = config
-  const { providers } = useProviderRegistry()
-  // The picker mirrors the credential actually in effect on disk — the entry it
-  // matches, or the subscription login. A gateway credential matching no entry
-  // is an external credential and stays unselected.
+function AuthenticationSection({
+  config,
+  providers,
+  effectiveAuth,
+}: {
+  config: UseCodexConfig
+  providers: readonly AiResolvedProvider[]
+  effectiveAuth: AgentActiveAuth
+}) {
+  const { settings, applyAuthentication, setModel } = config
+  const layerScope = config.scope
+  // The picker mirrors the credential actually in effect for this layer.
   const authentication = useMemo(
     () =>
-      activeAuth.kind === 'provider' && activeAuth.providerId !== undefined
-        ? activeAuth.providerId
-        : activeAuth.kind === 'subscription'
+      effectiveAuth.kind === 'provider' && effectiveAuth.providerId !== undefined
+        ? effectiveAuth.providerId
+        : effectiveAuth.kind === 'subscription'
           ? AGENT_SUBSCRIPTION_AUTH
           : undefined,
-    [activeAuth],
+    [effectiveAuth],
   )
-  const external = activeAuth.kind === 'provider' && activeAuth.providerId === undefined
+  const external = effectiveAuth.kind === 'provider' && effectiveAuth.providerId === undefined
 
   const resolved = useMemo(
     () =>
@@ -114,8 +161,8 @@ function AuthenticationSection({ config }: { config: UseCodexConfig }) {
     [authentication, providers],
   )
   const candidates = useMemo(() => candidateModels(resolved), [resolved])
-  // The row shows the EFFECTIVE id from config.toml — the exact string the
-  // agent reads; a value the provider no longer offers stays pinned on top.
+  // The row shows the RAW id in the selected layer — the value `setModel`
+  // writes; a value the provider no longer offers stays pinned on top.
   const currentModel = settings.model ?? ''
   const modelOptions = useMemo(
     () => pinCurrent(candidates, currentModel),
@@ -134,6 +181,22 @@ function AuthenticationSection({ config }: { config: UseCodexConfig }) {
     [applyAuthentication, setModel, providers, currentModel],
   )
 
+  const subscriptionDescription =
+    layerScope === 'local'
+      ? localize(
+          'codexSettings.auth.subscription.desc.local',
+          'Uses the shared ChatGPT login below on this machine and writes local `model_provider = "openai"`, bypassing inherited user gateway credentials.',
+        )
+      : layerScope === 'project'
+        ? localize(
+            'codexSettings.auth.subscription.desc.project',
+            'Inherited from the User or Local layer — the built-in openai provider runs on the shared ChatGPT login.',
+          )
+        : localize(
+            'codexSettings.auth.subscription.desc',
+            'Uses the shared ChatGPT login below — the built-in openai provider runs on the OAuth tokens.',
+          )
+
   return (
     <section className={styles['section']}>
       <h2 className={styles['sectionTitle']}>
@@ -149,6 +212,7 @@ function AuthenticationSection({ config }: { config: UseCodexConfig }) {
           protocol={CODEX_PROTOCOL}
           value={authentication ?? ''}
           onChange={(value) => void onAuthChange(value)}
+          disabled={layerScope === 'project'}
           subscriptionLabel={localize(
             'codexSettings.auth.subscription',
             'Use ChatGPT subscription login',
@@ -157,44 +221,62 @@ function AuthenticationSection({ config }: { config: UseCodexConfig }) {
           {(selected) =>
             selected === undefined ? (
               external ? null : (
-                <div className={styles['desc']}>
-                  {localize(
-                    'codexSettings.auth.subscription.desc',
-                    'Uses the shared ChatGPT login below — the built-in openai provider runs on the OAuth tokens.',
-                  )}
-                </div>
+                <div className={styles['desc']}>{subscriptionDescription}</div>
               )
             ) : (
-              <>
-                <CodexDerivationPreview resolved={selected} />
-                <div className={styles['field']}>
-                  <label className={styles['label']}>
-                    {localize('codexSettings.auth.form.model', 'Model')}
-                  </label>
-                  {modelOptions.length > 0 ? (
-                    <Select
-                      value={currentModel}
-                      options={[
-                        {
-                          value: '',
-                          label: localize('codexSettings.auth.form.model.none', 'Use default'),
-                        },
-                        ...modelOptions.map((m) => ({ value: m, label: m })),
-                      ]}
-                      onChange={(v) => void setModel(v || undefined)}
-                    />
-                  ) : (
-                    <Input
-                      value={currentModel}
-                      placeholder="gpt-5.5"
-                      onChange={(e) => void setModel(e.target.value || undefined)}
-                    />
-                  )}
-                </div>
-              </>
+              <CodexDerivationPreview resolved={selected} />
             )
           }
         </GatewayProviderPicker>
+        {layerScope === 'project' && (
+          <div className={styles['desc']}>
+            {localize(
+              'codexSettings.auth.projectLayer.hint',
+              'Credentials cannot be stored in the shared project layer. Authentication is inherited — edit it in the User or Local layer.',
+            )}
+          </div>
+        )}
+        {layerScope === 'local' && (
+          <div className={styles['desc']}>
+            {localize(
+              'codexSettings.auth.localLayer.hint',
+              'Credentials are written to `.codex/config.local.toml` — this machine only, editor-only, not shared. Choosing the subscription rewrites local `model_provider = "openai"` so inherited user gateway credentials are bypassed.',
+            )}
+          </div>
+        )}
+      </div>
+
+      <div className={styles['field']}>
+        <label className={styles['label']}>
+          {localize('codexSettings.auth.form.model', 'Model')}
+        </label>
+        {modelOptions.length > 0 ? (
+          <Select
+            value={currentModel}
+            options={[
+              {
+                value: '',
+                label: localize('codexSettings.auth.form.model.none', 'Use default'),
+              },
+              ...modelOptions.map((m) => ({ value: m, label: m })),
+            ]}
+            onChange={(v) => void setModel(v || undefined)}
+          />
+        ) : (
+          <Input
+            value={currentModel}
+            placeholder="gpt-5.5"
+            onChange={(e) => void setModel(e.target.value || undefined)}
+          />
+        )}
+        <AgentConfigLayerHint
+          scope={config.scope}
+          own={config.settings.model}
+          effective={config.effectiveSettings.model}
+          effectiveSource={config.effectiveSourceOf('model')}
+          inherited={config.inheritedSettings.model}
+          inheritedSource={config.inheritedSourceOf('model')}
+        />
       </div>
 
       {external && (
@@ -232,16 +314,24 @@ function CodexDerivationPreview({ resolved }: { readonly resolved: AiResolvedPro
   )
 }
 
-function LoginForm({ config }: { config: UseCodexConfig }) {
+function LoginForm({
+  config,
+  effectiveAuth,
+}: {
+  config: UseCodexConfig
+  effectiveAuth: AgentActiveAuth
+}) {
   const notification = useService(INotificationService)
   const login = runCodexLogin()
-  const { authStatus, activeAuth, reloadAuthStatus, applyAuthentication } = config
+  const { authStatus, reloadAuthStatus, applyAuthentication } = config
+  const layerScope = config.scope
   const chatgpt = authStatus.chatgpt
   const signedIn = !!chatgpt && !chatgpt.expired
-  // ChatGPT is actually in effect only when resolveActiveAuth reports the
-  // subscription kind (a gateway provider overrides it even while signed in).
-  const chatgptActive = activeAuth.kind === 'subscription'
+  // ChatGPT is actually in effect only when the layer-effective auth is the
+  // subscription (a gateway provider overrides it even while signed in).
+  const chatgptActive = effectiveAuth.kind === 'subscription'
   const overridden = signedIn && !chatgptActive
+  const canWriteAuth = layerScope !== 'project'
   const [refreshing, setRefreshing] = useState(false)
 
   const doRefresh = useCallback(async () => {
@@ -273,12 +363,12 @@ function LoginForm({ config }: { config: UseCodexConfig }) {
     setTimeout(() => {
       void (async () => {
         const status = await reloadAuthStatus()
-        if (status.chatgpt && !status.chatgpt.expired) {
+        if (status.chatgpt && !status.chatgpt.expired && layerScope !== 'project') {
           await applyAuthentication(AGENT_SUBSCRIPTION_AUTH)
         }
       })()
     }, 4000)
-  }, [login, reloadAuthStatus, applyAuthentication])
+  }, [login, reloadAuthStatus, applyAuthentication, layerScope])
 
   const setAsCurrent = useCallback(async () => {
     await applyAuthentication(AGENT_SUBSCRIPTION_AUTH)
@@ -343,7 +433,7 @@ function LoginForm({ config }: { config: UseCodexConfig }) {
         <Button onClick={() => void doLogin()}>
           {localize('codexSettings.auth.login.start', 'Log in with ChatGPT')}
         </Button>
-        {overridden && (
+        {overridden && canWriteAuth && (
           <Button variant="ghost" onClick={() => void setAsCurrent()}>
             {localize('codexSettings.auth.login.setCurrent', 'Use this login')}
           </Button>

@@ -287,6 +287,7 @@ describe('ClaudeConfigMainService — remote checkGatewayConnectivity', () => {
     readonly onDidChangeCodexMcpConfig: Event<void> = Event.None
     probeResult = true
     probeCalls = 0
+    layerCalls: Array<{ method: string; arg: unknown }> = []
 
     claudeRead(): Promise<ClaudeSettings> {
       return Promise.resolve({})
@@ -296,6 +297,18 @@ describe('ClaudeConfigMainService — remote checkGatewayConnectivity', () => {
     }
     claudeConfigPath(): Promise<string> {
       return Promise.resolve('/home/u/.claude/settings.json')
+    }
+    claudeReadLayer(target: unknown): Promise<ClaudeSettings> {
+      this.layerCalls.push({ method: 'claudeReadLayer', arg: target })
+      return Promise.resolve({ model: 'remote-layer' })
+    }
+    claudePatchLayer(patch: unknown, target: unknown): Promise<void> {
+      this.layerCalls.push({ method: 'claudePatchLayer', arg: { patch, target } })
+      return Promise.resolve()
+    }
+    claudeConfigPathLayer(target: unknown): Promise<string> {
+      this.layerCalls.push({ method: 'claudeConfigPathLayer', arg: target })
+      return Promise.resolve('/remote/.claude/settings.json')
     }
     claudeReadAuthStatus(): Promise<ClaudeAuthStatus> {
       return Promise.resolve({ loggedIn: false, expired: false })
@@ -320,6 +333,15 @@ describe('ClaudeConfigMainService — remote checkGatewayConnectivity', () => {
     }
     codexConfigPath(): Promise<string> {
       return Promise.resolve('/home/u/.codex/config.toml')
+    }
+    codexReadLayer(): Promise<CodexSettings> {
+      return Promise.resolve({})
+    }
+    codexPatchLayer(): Promise<void> {
+      return Promise.resolve()
+    }
+    codexConfigPathLayer(): Promise<string> {
+      return Promise.resolve('/remote/.codex/config.toml')
     }
     codexReadAuthStatus(): Promise<CodexAuthStatus> {
       return Promise.resolve({ active: 'none', hasApiKey: false })
@@ -416,5 +438,101 @@ describe('ClaudeConfigMainService — remote checkGatewayConnectivity', () => {
       { authority: 'host', channel: RemoteChannels.AgentConfig },
     ])
     expect(remote.configSubscriptions).toBe(1)
+  })
+
+  it('reads and patches project/local files under the given cwd', async () => {
+    const dir = mkTempDir('claude-config-layers-')
+    dirs.push(dir)
+    const svc = new ClaudeConfigMainService(join(dir, 'settings.json'))
+    svcs.push(svc)
+    const cwd = join(dir, 'project')
+    const projectTarget = { scope: 'project' as const, cwd }
+    const localTarget = { scope: 'local' as const, cwd }
+
+    await svc.patchLayer({ model: 'project-model' }, projectTarget)
+    await svc.patchLayer({ env: { FOO: '1' } }, localTarget)
+
+    expect(await fs.readFile(join(cwd, '.claude', 'settings.json'), 'utf8')).toBe(
+      `${JSON.stringify({ model: 'project-model' }, null, 2)}\n`,
+    )
+    expect(await fs.readFile(join(cwd, '.claude', 'settings.local.json'), 'utf8')).toBe(
+      `${JSON.stringify({ env: { FOO: '1' } }, null, 2)}\n`,
+    )
+    expect(await svc.readLayer(projectTarget)).toEqual({ model: 'project-model' })
+    expect(await svc.readLayer(localTarget)).toEqual({ env: { FOO: '1' } })
+    expect(await svc.configPathLayer(localTarget)).toBe(join(cwd, '.claude', 'settings.local.json'))
+  })
+
+  it('delegates the user target to the host-level file', async () => {
+    const dir = mkTempDir('claude-config-layers-')
+    dirs.push(dir)
+    const settingsPath = join(dir, 'settings.json')
+    const svc = new ClaudeConfigMainService(settingsPath)
+    svcs.push(svc)
+    await svc.patch({ model: 'user-model' })
+    expect(await svc.readLayer({ scope: 'user' })).toEqual({ model: 'user-model' })
+    await svc.patchLayer({ language: 'french' }, { scope: 'user' })
+    expect(await svc.read()).toEqual({ model: 'user-model', language: 'french' })
+    expect(await svc.configPathLayer({ scope: 'user' })).toBe(settingsPath)
+  })
+
+  it('rejects a relative or empty cwd for local layers', async () => {
+    const dir = mkTempDir('claude-config-layers-')
+    dirs.push(dir)
+    const svc = new ClaudeConfigMainService(join(dir, 'settings.json'))
+    svcs.push(svc)
+    await expect(svc.readLayer({ scope: 'project', cwd: 'relative/dir' })).rejects.toThrow(
+      /absolute path/,
+    )
+    await expect(svc.readLayer({ scope: 'local', cwd: '' })).rejects.toThrow(/working directory/)
+    await expect(svc.readLayer({ scope: 'project', cwd: '/tmp/a\0b' })).rejects.toThrow(
+      /working directory/,
+    )
+    await expect(svc.readLayer({ scope: 'project', cwd: '/tmp/../etc' })).rejects.toThrow(
+      /must not contain/,
+    )
+  })
+
+  it('routes project/local layer calls to the remote host when an authority is given', async () => {
+    const remote = new FakeRemoteAgentConfigService()
+    const dir = mkTempDir('claude-config-remote-')
+    dirs.push(dir)
+    const { connService } = makeRemoteService(remote)
+    const svc = new ClaudeConfigMainService(
+      join(dir, 'settings.json'),
+      undefined,
+      undefined,
+      connService,
+    )
+    svcs.push(svc)
+
+    const target = { scope: 'local' as const, cwd: '/remote/proj' }
+    expect(await svc.readLayer(target, 'host')).toEqual({ model: 'remote-layer' })
+    await svc.patchLayer({ model: 'x' }, target, 'host')
+    expect(await svc.configPathLayer(target, 'host')).toBe('/remote/.claude/settings.json')
+    expect(remote.layerCalls).toEqual([
+      { method: 'claudeReadLayer', arg: target },
+      { method: 'claudePatchLayer', arg: { patch: { model: 'x' }, target } },
+      { method: 'claudeConfigPathLayer', arg: target },
+    ])
+  })
+
+  it('rejects a non-POSIX cwd for remote layers', async () => {
+    const remote = new FakeRemoteAgentConfigService()
+    const dir = mkTempDir('claude-config-remote-')
+    dirs.push(dir)
+    const { connService } = makeRemoteService(remote)
+    const svc = new ClaudeConfigMainService(
+      join(dir, 'settings.json'),
+      undefined,
+      undefined,
+      connService,
+    )
+    svcs.push(svc)
+
+    await expect(
+      svc.readLayer({ scope: 'project', cwd: 'X:/workspace/proj' }, 'host'),
+    ).rejects.toThrow(/absolute path/)
+    expect(remote.layerCalls).toEqual([])
   })
 })

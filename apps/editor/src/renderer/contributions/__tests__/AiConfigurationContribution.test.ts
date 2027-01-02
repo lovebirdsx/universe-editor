@@ -8,9 +8,25 @@
  *  realistic aiSettings.json object against the built schema.
  *--------------------------------------------------------------------------------------------*/
 
-import { describe, expect, it } from 'vitest'
-import type { IJSONSchema } from '@universe-editor/platform'
-import { buildSchema } from '../AiConfigurationContribution.js'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import {
+  Emitter,
+  Event,
+  JSONContributionRegistry,
+  URI,
+  type AiModelMetadata,
+  type IAiModelService,
+  type IJSONSchema,
+  type IUserDataFilesService,
+  type IWorkspace,
+  type IWorkspaceService,
+} from '@universe-editor/platform'
+import {
+  AiConfigurationContribution,
+  WORKSPACE_AI_SETTINGS_FILE_MATCH,
+  buildSchema,
+  buildWorkspaceSchema,
+} from '../AiConfigurationContribution.js'
 
 /**
  * A minimal JSON-Schema validator covering the subset this schema uses. Real
@@ -187,5 +203,177 @@ describe('AiConfigurationContribution.buildSchema', () => {
     expect(chat?.enum).toBeUndefined()
     const withIds = buildSchema(MODEL_IDS).properties?.activeModels?.properties?.chat
     expect(withIds?.enum).toEqual(MODEL_IDS)
+  })
+})
+
+describe('AiConfigurationContribution.buildWorkspaceSchema', () => {
+  it('accepts only activeModels and modelSettings and validates a layer file', () => {
+    const schema = buildWorkspaceSchema(MODEL_IDS)
+    expect(Object.keys(schema.properties ?? {})).toEqual(['modelSettings', 'activeModels'])
+    expect(schema.additionalProperties).toBe(false)
+    expect(schema.properties?.activeModels?.properties?.chat?.enum).toEqual(MODEL_IDS)
+
+    const layer = {
+      modelSettings: { 'acme-gbl/anthropic-messages/acme-chat-pro': { temperature: 0.3 } },
+      activeModels: { chat: 'acme-gbl/anthropic-messages/acme-chat-pro' },
+    }
+    expect(validate(schema, layer, '$')).toEqual([])
+    expect(validate(schema, { providers: [], apiKey: 'secret' }, '$')).toContain(
+      "$: unexpected property 'providers'",
+    )
+  })
+})
+
+describe('AiConfigurationContribution workspace schema registration', () => {
+  class FakeWorkspace {
+    private readonly _onDidChange = new Emitter<IWorkspace | null>()
+    readonly onDidChangeWorkspace = this._onDidChange.event
+    current: IWorkspace | null
+
+    constructor(folder?: URI) {
+      this.current = folder ? { folder, name: 'workspace' } : null
+    }
+
+    setFolder(folder: URI | null): void {
+      this.current = folder ? { folder, name: 'workspace' } : null
+      this._onDidChange.fire(this.current)
+    }
+  }
+
+  const disposables: { dispose(): void }[] = []
+  afterEach(() => {
+    for (const d of disposables.splice(0)) d.dispose()
+  })
+
+  async function settle(): Promise<void> {
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  }
+
+  function workspaceSchema() {
+    return JSONContributionRegistry.getContributions().find(
+      (c) => c.uri === 'universe-editor://schemas/ai/workspace-settings',
+    )
+  }
+
+  const MODELS: readonly AiModelMetadata[] = [
+    {
+      id: MODEL_IDS[0]!,
+      providerId: 'acme-gbl',
+      protocol: 'anthropic-messages',
+      channelModel: 'acme-chat-pro',
+      name: 'Acme Chat Pro',
+      family: 'acme',
+      maxInputTokens: 1,
+      maxOutputTokens: 1,
+      capabilities: { streaming: true },
+    },
+  ]
+
+  function makeContribution(
+    workspace: FakeWorkspace,
+    getModels: () => Promise<readonly AiModelMetadata[]> = async () => MODELS,
+  ): AiConfigurationContribution {
+    const aiModel = {
+      onDidChangeModels: Event.None,
+      getModels,
+    } as unknown as IAiModelService
+    const userDataFiles = {
+      getFileUri: async () => null,
+    } as unknown as IUserDataFilesService
+    const configLocation = {
+      onDidChangeConfigDir: Event.None,
+    } as unknown as ConstructorParameters<typeof AiConfigurationContribution>[2]
+    return new AiConfigurationContribution(
+      aiModel,
+      userDataFiles,
+      configLocation,
+      workspace as unknown as IWorkspaceService,
+    )
+  }
+
+  it('tracks the current workspace file and refreshes on workspace switch', async () => {
+    const workspace = new FakeWorkspace(URI.file('/work/first'))
+    const contribution = makeContribution(workspace)
+    disposables.push(contribution)
+    await settle()
+
+    expect(workspaceSchema()?.fileMatch).toEqual([WORKSPACE_AI_SETTINGS_FILE_MATCH])
+    expect(workspaceSchema()?.schema.properties?.providers).toBeUndefined()
+
+    workspace.setFolder(URI.file('/work/second'))
+    await settle()
+    expect(workspaceSchema()?.fileMatch).toEqual([WORKSPACE_AI_SETTINGS_FILE_MATCH])
+
+    workspace.setFolder(null)
+    await settle()
+    expect(workspaceSchema()).toBeUndefined()
+  })
+
+  it('still registers the workspace schema when model enumeration rejects', async () => {
+    const workspace = new FakeWorkspace(URI.file('/work/first'))
+    const getModels = vi.fn(async () => {
+      throw new Error('enumeration failed')
+    })
+    const contribution = makeContribution(workspace, getModels)
+    disposables.push(contribution)
+    await settle()
+
+    expect(getModels).toHaveBeenCalled()
+    const schema = workspaceSchema()
+    expect(schema?.fileMatch).toEqual([WORKSPACE_AI_SETTINGS_FILE_MATCH])
+    expect(schema?.schema.properties?.modelSettings).toBeTruthy()
+    expect(schema?.schema.properties?.activeModels).toBeTruthy()
+  })
+
+  it('registers a schema before a slow model enumeration completes', async () => {
+    const workspace = new FakeWorkspace(URI.file('/work/first'))
+    let resolveModels!: (models: readonly AiModelMetadata[]) => void
+    const getModels = vi.fn(
+      () =>
+        new Promise<readonly AiModelMetadata[]>((resolve) => {
+          resolveModels = resolve
+        }),
+    )
+    const contribution = makeContribution(workspace, getModels)
+    disposables.push(contribution)
+    await settle()
+
+    expect(workspaceSchema()?.fileMatch).toEqual([WORKSPACE_AI_SETTINGS_FILE_MATCH])
+    expect(getModels).toHaveBeenCalled()
+
+    resolveModels(MODELS)
+    await settle()
+    expect(workspaceSchema()?.schema.properties?.activeModels?.properties?.chat?.enum).toEqual([
+      MODEL_IDS[0],
+    ])
+  })
+
+  it('ignores a stale model enumeration after switching workspaces', async () => {
+    const workspace = new FakeWorkspace(URI.file('/work/first'))
+    const resolvers: Array<(models: readonly AiModelMetadata[]) => void> = []
+    const getModels = vi.fn(
+      () =>
+        new Promise<readonly AiModelMetadata[]>((resolve) => {
+          resolvers.push(resolve)
+        }),
+    )
+    const contribution = makeContribution(workspace, getModels)
+    disposables.push(contribution)
+    await settle()
+    expect(resolvers).toHaveLength(1)
+
+    workspace.setFolder(URI.file('/work/second'))
+    await settle()
+    expect(resolvers).toHaveLength(2)
+
+    // The first (stale) enumeration resolves last with a different model.
+    resolvers[1]!(MODELS)
+    await settle()
+    resolvers[0]!([{ ...MODELS[0]!, id: 'stale/provider/old-model', channelModel: 'old-model' }])
+    await settle()
+
+    expect(workspaceSchema()?.schema.properties?.activeModels?.properties?.chat?.enum).toEqual([
+      MODEL_IDS[0],
+    ])
   })
 })

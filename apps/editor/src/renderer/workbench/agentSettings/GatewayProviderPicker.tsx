@@ -57,6 +57,7 @@ export function GatewayProviderPicker({
   value,
   onChange,
   subscriptionLabel,
+  disabled,
   children,
 }: {
   readonly providers: readonly AiResolvedProvider[]
@@ -65,6 +66,8 @@ export function GatewayProviderPicker({
   readonly value: string
   readonly onChange: (value: string) => void
   readonly subscriptionLabel: string
+  /** Keep the picker readable (e.g. a shared layer) while blocking changes. */
+  readonly disabled?: boolean
   readonly children: (resolved: AiResolvedProvider | undefined) => ReactNode
 }) {
   const aiModel = useService(IAiModelService)
@@ -192,6 +195,7 @@ export function GatewayProviderPicker({
           className={styles['providerSelect']}
           value={value}
           options={selectOptions}
+          disabled={disabled ?? false}
           onChange={onChange}
         />
         <VerifyDot state={verify} />

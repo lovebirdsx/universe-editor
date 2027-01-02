@@ -16,6 +16,7 @@ import {
   type IDisposable,
   IUserDataFilesService,
   IWorkbenchContribution,
+  IWorkspaceService,
   JSONContributionRegistry,
   MutableDisposable,
   UserDataFile,
@@ -25,6 +26,12 @@ import { IConfigLocationService } from '../../shared/ipc/configLocationService.j
 import { schemaFileMatchForUri } from '../services/preferences/schemaFileMatch.js'
 
 const AI_SETTINGS_SCHEMA_URI = 'universe-editor://schemas/ai/settings'
+const WORKSPACE_AI_SETTINGS_SCHEMA_URI = 'universe-editor://schemas/ai/workspace-settings'
+/**
+ * Workspace and sub-project layers share the `.universe-editor/aiSettings.json`
+ * name, so a glob matches the workspace root and any nested project directory.
+ */
+export const WORKSPACE_AI_SETTINGS_FILE_MATCH = '**/.universe-editor/aiSettings.json'
 
 const WIRE_PROTOCOLS = ['openai-chat', 'openai-responses', 'anthropic-messages', 'ollama'] as const
 
@@ -157,7 +164,7 @@ const PROVIDER_ENTRY_SCHEMA: IJSONSchema = {
   },
 }
 
-export function buildSchema(modelIds: readonly string[]): IJSONSchema {
+function activeModelsSchema(modelIds: readonly string[]): IJSONSchema {
   // Omit the enum when there are no models — an empty enum would mark every
   // value invalid. With ids present, suggest them while still allowing a
   // hand-typed id (Monaco treats enum as suggestions + a warning, not a hard
@@ -166,6 +173,46 @@ export function buildSchema(modelIds: readonly string[]): IJSONSchema {
     type: 'string',
     ...(modelIds.length > 0 ? { enum: [...modelIds] } : {}),
   }
+  return {
+    type: 'object',
+    additionalProperties: false,
+    description: 'The active model selection for each feature.',
+    properties: {
+      chat: { ...modelRef, description: 'Active model id for chat.' },
+      inlineCompletion: {
+        ...modelRef,
+        description: 'Active model id for inline (ghost-text) completions.',
+      },
+      commit: {
+        ...modelRef,
+        description: 'Active model id for commit message generation.',
+      },
+      sessionTitle: {
+        ...modelRef,
+        description: 'Active model id for AI session title generation.',
+      },
+    },
+  }
+}
+
+/** Shared `.universe-editor/aiSettings.json` only carries overrides, never providers or keys. */
+export function buildWorkspaceSchema(modelIds: readonly string[]): IJSONSchema {
+  return {
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      modelSettings: {
+        type: 'object',
+        description:
+          'Per-model configuration overrides, layered over global settings for this workspace.',
+        additionalProperties: { type: 'object' },
+      },
+      activeModels: activeModelsSchema(modelIds),
+    },
+  }
+}
+
+export function buildSchema(modelIds: readonly string[]): IJSONSchema {
   return {
     type: 'object',
     additionalProperties: false,
@@ -187,26 +234,7 @@ export function buildSchema(modelIds: readonly string[]): IJSONSchema {
           'Per-model configuration, keyed by full model id (providerId/protocol/channelModel).',
         additionalProperties: { type: 'object' },
       },
-      activeModels: {
-        type: 'object',
-        additionalProperties: false,
-        description: 'The active model selection for each feature.',
-        properties: {
-          chat: { ...modelRef, description: 'Active model id for chat.' },
-          inlineCompletion: {
-            ...modelRef,
-            description: 'Active model id for inline (ghost-text) completions.',
-          },
-          commit: {
-            ...modelRef,
-            description: 'Active model id for commit message generation.',
-          },
-          sessionTitle: {
-            ...modelRef,
-            description: 'Active model id for AI session title generation.',
-          },
-        },
-      },
+      activeModels: activeModelsSchema(modelIds),
       agentSettings: {
         type: 'object',
         description:
@@ -231,11 +259,15 @@ export function buildSchema(modelIds: readonly string[]): IJSONSchema {
 
 export class AiConfigurationContribution extends Disposable implements IWorkbenchContribution {
   private readonly _schema = this._register(new MutableDisposable<IDisposable>())
+  private readonly _workspaceSchema = this._register(new MutableDisposable<IDisposable>())
+  private _refreshSeq = 0
+  private _lastModelIds: readonly string[] = []
 
   constructor(
     @IAiModelService private readonly _aiModel: IAiModelService,
     @IUserDataFilesService private readonly _userDataFiles: IUserDataFilesService,
     @IConfigLocationService private readonly _configLocation: IConfigLocationService,
+    @IWorkspaceService private readonly _workspace: IWorkspaceService,
   ) {
     super()
     void this._refresh()
@@ -243,20 +275,56 @@ export class AiConfigurationContribution extends Disposable implements IWorkbenc
     // aiSettings.json lives in the active config dir, so retarget the exact
     // fileMatch when that dir moves.
     this._register(this._configLocation.onDidChangeConfigDir(() => void this._refresh()))
+    this._register(this._workspace.onDidChangeWorkspace(() => void this._refresh()))
   }
 
   private async _refresh(): Promise<void> {
-    const components = await this._userDataFiles.getFileUri(UserDataFile.AiSettings)
-    if (!components) {
-      this._schema.clear()
+    const seq = ++this._refreshSeq
+    // Clear a stale workspace schema immediately; a slow model sweep must not keep it alive.
+    if (!this._workspace.current?.folder) this._workspaceSchema.clear()
+    // Register with the last known ids right away so a slow / failing enumeration
+    // never blocks schema registration.
+    await this._registerSchemas(seq, this._lastModelIds)
+    let ids: readonly string[]
+    try {
+      ids = (await this._aiModel.getModels()).filter(isEditorSelectable).map((m) => m.id)
+    } catch (error) {
+      console.debug('aiConfiguration: model enumeration failed; keeping previous schema', error)
       return
     }
-    const fileMatch = schemaFileMatchForUri(components)
-    const ids = (await this._aiModel.getModels()).filter(isEditorSelectable).map((m) => m.id)
-    this._schema.value = JSONContributionRegistry.registerSchema({
-      uri: AI_SETTINGS_SCHEMA_URI,
-      fileMatch: [fileMatch],
-      schema: buildSchema(ids),
+    if (seq !== this._refreshSeq) return
+    if (
+      ids.length === this._lastModelIds.length &&
+      ids.every((id, index) => id === this._lastModelIds[index])
+    ) {
+      return
+    }
+    this._lastModelIds = ids
+    await this._registerSchemas(seq, ids)
+  }
+
+  private async _registerSchemas(seq: number, ids: readonly string[]): Promise<void> {
+    const components = await this._userDataFiles.getFileUri(UserDataFile.AiSettings)
+    if (seq !== this._refreshSeq) return
+    if (!components) {
+      this._schema.clear()
+    } else {
+      const fileMatch = schemaFileMatchForUri(components)
+      this._schema.value = JSONContributionRegistry.registerSchema({
+        uri: AI_SETTINGS_SCHEMA_URI,
+        fileMatch: [fileMatch],
+        schema: buildSchema(ids),
+      })
+    }
+    const folder = this._workspace.current?.folder
+    if (!folder) {
+      this._workspaceSchema.clear()
+      return
+    }
+    this._workspaceSchema.value = JSONContributionRegistry.registerSchema({
+      uri: WORKSPACE_AI_SETTINGS_SCHEMA_URI,
+      fileMatch: [WORKSPACE_AI_SETTINGS_FILE_MATCH],
+      schema: buildWorkspaceSchema(ids),
     })
   }
 }

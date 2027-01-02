@@ -547,6 +547,7 @@ describe('CodexConfigMainService — remote resolveActiveAuth', () => {
     readonly onDidChangeCodexMcpConfig: Event<void> = Event.None
     codexSettings: CodexSettings = {}
     codexAuthStatus: CodexAuthStatus = { active: 'none', hasApiKey: false }
+    layerCalls: Array<{ method: string; arg: unknown }> = []
 
     claudeRead(): Promise<ClaudeSettings> {
       return Promise.resolve({})
@@ -562,6 +563,15 @@ describe('CodexConfigMainService — remote resolveActiveAuth', () => {
     }
     claudeReadMcpServers(): Promise<Record<string, unknown>> {
       return Promise.resolve({})
+    }
+    claudeReadLayer(): Promise<ClaudeSettings> {
+      return Promise.resolve({})
+    }
+    claudePatchLayer(): Promise<void> {
+      return Promise.resolve()
+    }
+    claudeConfigPathLayer(): Promise<string> {
+      return Promise.resolve('/remote/.claude/settings.json')
     }
     codexReadUserMcpServers(): Promise<Record<string, unknown>> {
       return Promise.resolve({})
@@ -580,6 +590,18 @@ describe('CodexConfigMainService — remote resolveActiveAuth', () => {
     }
     codexConfigPath(): Promise<string> {
       return Promise.resolve('/home/u/.codex/config.toml')
+    }
+    codexReadLayer(target: unknown): Promise<CodexSettings> {
+      this.layerCalls.push({ method: 'codexReadLayer', arg: target })
+      return Promise.resolve({ model: 'remote-layer' })
+    }
+    codexPatchLayer(patch: unknown, target: unknown): Promise<void> {
+      this.layerCalls.push({ method: 'codexPatchLayer', arg: { patch, target } })
+      return Promise.resolve()
+    }
+    codexConfigPathLayer(target: unknown): Promise<string> {
+      this.layerCalls.push({ method: 'codexConfigPathLayer', arg: target })
+      return Promise.resolve('/remote/.codex/config.local.toml')
     }
     codexReadAuthStatus(): Promise<CodexAuthStatus> {
       return Promise.resolve(this.codexAuthStatus)
@@ -702,5 +724,67 @@ describe('CodexConfigMainService — remote resolveActiveAuth', () => {
       { authority: 'host', channel: RemoteChannels.AgentConfig },
     ])
     expect(remote.authSubscriptions).toBe(1)
+  })
+
+  it('reads and patches project/local config files under the given cwd', async () => {
+    const dir = mkTempDir('codex-config-layers-')
+    dirs.push(dir)
+    const svc = new CodexConfigMainService(join(dir, 'config.toml'))
+    svcs.push(svc)
+    const cwd = join(dir, 'project')
+    const projectTarget = { scope: 'project' as const, cwd }
+    const localTarget = { scope: 'local' as const, cwd }
+
+    await svc.patchLayer({ model: 'project-model' }, projectTarget)
+    await svc.patchLayer({ model: 'local-model' }, localTarget)
+
+    expect(await svc.readLayer(projectTarget)).toEqual({ model: 'project-model' })
+    expect(await svc.readLayer(localTarget)).toEqual({ model: 'local-model' })
+    expect(await svc.configPathLayer(localTarget)).toBe(join(cwd, '.codex', 'config.local.toml'))
+
+    const localRaw = await fs.readFile(join(cwd, '.codex', 'config.local.toml'), 'utf8')
+    expect(localRaw).toContain('Managed by Universe Editor')
+    expect(localRaw).toContain('仅在 Universe Editor 中生效')
+    const projectRaw = await fs.readFile(join(cwd, '.codex', 'config.toml'), 'utf8')
+    expect(projectRaw).not.toContain('Managed by Universe Editor')
+  })
+
+  it('delegates the user target to the host-level file', async () => {
+    const dir = mkTempDir('codex-config-layers-')
+    dirs.push(dir)
+    const configPath = join(dir, 'config.toml')
+    const svc = new CodexConfigMainService(configPath)
+    svcs.push(svc)
+    await svc.patch({ model: 'user-model' })
+    expect(await svc.readLayer({ scope: 'user' })).toEqual({ model: 'user-model' })
+    await svc.patchLayer({ model_reasoning_effort: 'high' }, { scope: 'user' })
+    expect(await svc.read()).toEqual({ model: 'user-model', model_reasoning_effort: 'high' })
+    expect(await svc.configPathLayer({ scope: 'user' })).toBe(configPath)
+  })
+
+  it('rejects a relative or empty cwd for local layers', async () => {
+    const dir = mkTempDir('codex-config-layers-')
+    dirs.push(dir)
+    const svc = new CodexConfigMainService(join(dir, 'config.toml'))
+    svcs.push(svc)
+    await expect(svc.readLayer({ scope: 'project', cwd: 'relative/dir' })).rejects.toThrow(
+      /absolute path/,
+    )
+    await expect(svc.readLayer({ scope: 'local', cwd: '' })).rejects.toThrow(/working directory/)
+  })
+
+  it('routes project/local layer calls to the remote host when an authority is given', async () => {
+    const remote = new FakeRemoteAgentConfigService()
+    const { svc } = await makeRemoteService(remote)
+
+    const target = { scope: 'local' as const, cwd: '/remote/proj' }
+    expect(await svc.readLayer(target, 'host')).toEqual({ model: 'remote-layer' })
+    await svc.patchLayer({ model: 'x' }, target, 'host')
+    expect(await svc.configPathLayer(target, 'host')).toBe('/remote/.codex/config.local.toml')
+    expect(remote.layerCalls).toEqual([
+      { method: 'codexReadLayer', arg: target },
+      { method: 'codexPatchLayer', arg: { patch: { model: 'x' }, target } },
+      { method: 'codexConfigPathLayer', arg: target },
+    ])
   })
 })

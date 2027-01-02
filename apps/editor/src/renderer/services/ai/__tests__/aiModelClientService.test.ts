@@ -5,14 +5,19 @@
  *  (persisted in aiSettings.json). Stubs the main transport.
  *--------------------------------------------------------------------------------------------*/
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   CancellationTokenSource,
   Emitter,
+  Event,
   getTextResponse,
   transformErrorForSerialization,
   AiMessageRole,
+  REMOTE_SCHEME,
+  URI,
   type AiAccountUsage,
+  type AiConfigLayer,
+  type AiLayerSettings,
   type AiMessage,
   type AiModelConfiguration,
   type AiModelKnowledge,
@@ -20,16 +25,42 @@ import {
   type AiProviderIssue,
   type AiProviderVerifyResult,
   type AiRateTableSnapshot,
+  type AiRequestOptions,
+  type AiSettingsTarget,
+  type AiWorkspaceContext,
   type IDisposable,
+  type IRecentWorkspace,
+  type IWorkspace,
+  type IWorkspaceService,
 } from '@universe-editor/platform'
 import { AiModelClientService } from '../aiModelClientService.js'
 import type {
   AiActiveModelChangeEvent,
   AiChunkEvent,
   AiEndEvent,
+  AiMessageDto,
   IAiModelMainService,
 } from '../../../../shared/ipc/aiModelService.js'
 import type { AiActiveModelKind } from '@universe-editor/platform'
+
+class FakeWorkspace implements IWorkspaceService {
+  declare readonly _serviceBrand: undefined
+  readonly onDidChangeWorkspaceEmitter = new Emitter<IWorkspace | null>()
+  readonly onDidChangeWorkspace = this.onDidChangeWorkspaceEmitter.event
+  readonly onDidChangeRecent = Event.None
+  readonly recent: readonly IRecentWorkspace[] = []
+  readonly whenReady = Promise.resolve()
+  current: IWorkspace | null = null
+  openFolder = vi.fn(async () => {})
+  closeFolder = vi.fn(async () => {})
+  removeRecent = vi.fn(async () => {})
+  clearRecent = vi.fn(async () => {})
+
+  setFolder(folder: URI | null): void {
+    this.current = folder ? { folder, name: 'workspace' } : null
+    this.onDidChangeWorkspaceEmitter.fire(this.current)
+  }
+}
 
 class FakeMain implements IAiModelMainService {
   declare readonly _serviceBrand: undefined
@@ -38,6 +69,7 @@ class FakeMain implements IAiModelMainService {
   readonly onDidEndRequestEmitter = new Emitter<AiEndEvent>()
   readonly onDidChangeModelsEmitter = new Emitter<void>()
   readonly onDidChangeActiveModelEmitter = new Emitter<AiActiveModelChangeEvent>()
+  readonly onDidChangeLayerEmitter = new Emitter<void>()
   readonly onDidChangeRemoteEmitter = new Emitter<void>()
 
   // Wrap the chunk/end events so tests can observe whether the transport
@@ -64,11 +96,25 @@ class FakeMain implements IAiModelMainService {
 
   readonly onDidChangeModels = this.onDidChangeModelsEmitter.event
   readonly onDidChangeActiveModel = this.onDidChangeActiveModelEmitter.event
+  readonly onDidChangeLayer = this.onDidChangeLayerEmitter.event
   readonly onDidChangeRemote = this.onDidChangeRemoteEmitter.event
 
   startedRequestId: string | undefined
+  startedRequestContext: AiWorkspaceContext | undefined
   cancelledRequestId: string | undefined
   providers: readonly AiProviderEntry[] = []
+  activeModelCalls: Array<{
+    kind: AiActiveModelKind
+    context: AiWorkspaceContext | undefined
+  }> = []
+  activeModelTargets: Array<{
+    kind: AiActiveModelKind
+    modelId: string | undefined
+    target: AiSettingsTarget | undefined
+  }> = []
+  layerSettingsCalls: Array<{ layer: AiConfigLayer; context: AiWorkspaceContext | undefined }> = []
+  modelConfigContexts: Array<AiWorkspaceContext | undefined> = []
+  modelConfigTargets: Array<{ modelId: string; target: AiSettingsTarget | undefined }> = []
   readonly activeModels: {
     chat?: string
     inlineCompletion?: string
@@ -88,27 +134,66 @@ class FakeMain implements IAiModelMainService {
   computeTokenLength() {
     return Promise.resolve(0)
   }
-  getActiveModel(kind: AiActiveModelKind): Promise<string | undefined> {
+  getActiveModel(
+    kind: AiActiveModelKind,
+    context?: AiWorkspaceContext,
+  ): Promise<string | undefined> {
+    this.activeModelCalls.push({ kind, context })
     return Promise.resolve(this.activeModels[kind])
   }
-  setActiveModel(kind: AiActiveModelKind, modelId: string | undefined): Promise<void> {
-    if (modelId === undefined) delete this.activeModels[kind]
-    else this.activeModels[kind] = modelId
-    this.onDidChangeActiveModelEmitter.fire({ kind })
+  setActiveModel(
+    kind: AiActiveModelKind,
+    modelId: string | undefined,
+    target?: AiSettingsTarget,
+  ): Promise<void> {
+    this.activeModelTargets.push({ kind, modelId, target })
+    if (target === undefined || target.layer === 'global') {
+      if (modelId === undefined) delete this.activeModels[kind]
+      else this.activeModels[kind] = modelId
+      this.onDidChangeActiveModelEmitter.fire({ kind })
+    }
+    this.onDidChangeLayerEmitter.fire()
     return Promise.resolve()
   }
-  startRequest(requestId: string): Promise<void> {
+  getLayerSettings(layer: AiConfigLayer, context?: AiWorkspaceContext): Promise<AiLayerSettings> {
+    this.layerSettingsCalls.push({ layer, context })
+    return Promise.resolve({
+      layer,
+      activeModels: {},
+      modelSettings: {},
+      effectiveActiveModels: {},
+      effectiveModelSettings: {},
+      modelSettingSources: {},
+    })
+  }
+  startRequest(
+    requestId: string,
+    _messages: readonly AiMessageDto[],
+    _options: AiRequestOptions,
+    context?: AiWorkspaceContext,
+  ): Promise<void> {
     this.startedRequestId = requestId
+    this.startedRequestContext = context
     return Promise.resolve()
   }
   cancelRequest(requestId: string): Promise<void> {
     this.cancelledRequestId = requestId
     return Promise.resolve()
   }
-  getModelConfiguration(): Promise<AiModelConfiguration> {
+  getModelConfiguration(
+    _modelId: string,
+    context?: AiWorkspaceContext,
+  ): Promise<AiModelConfiguration> {
+    this.modelConfigContexts.push(context)
     return Promise.resolve({})
   }
-  setModelConfiguration(): Promise<void> {
+  setModelConfiguration(
+    modelId: string,
+    _config: AiModelConfiguration,
+    target?: AiSettingsTarget,
+  ): Promise<void> {
+    this.modelConfigTargets.push({ modelId, target })
+    this.onDidChangeLayerEmitter.fire()
     return Promise.resolve()
   }
   getProviders(): Promise<readonly AiProviderEntry[]> {
@@ -170,7 +255,7 @@ function flush() {
 describe('AiModelClientService', () => {
   it('proxies the active chat model id to main (persisted in aiSettings.json)', async () => {
     const main = new FakeMain()
-    const client = new AiModelClientService(main)
+    const client = new AiModelClientService(main, new FakeWorkspace())
 
     expect(await client.getActiveModelId()).toBeUndefined()
 
@@ -186,7 +271,7 @@ describe('AiModelClientService', () => {
 
   it('proxies the inline-completion model id to main, independent of chat', async () => {
     const main = new FakeMain()
-    const client = new AiModelClientService(main)
+    const client = new AiModelClientService(main, new FakeWorkspace())
 
     await client.setInlineCompletionModelId('ollama/default/qwen2.5-coder')
     expect(await client.getInlineCompletionModelId()).toBe('ollama/default/qwen2.5-coder')
@@ -198,7 +283,7 @@ describe('AiModelClientService', () => {
 
   it('dispatches main change events to the matching facade event by kind', async () => {
     const main = new FakeMain()
-    const client = new AiModelClientService(main)
+    const client = new AiModelClientService(main, new FakeWorkspace())
     let chat = 0
     let inline = 0
     client.onDidChangeActiveModel(() => chat++)
@@ -216,7 +301,7 @@ describe('AiModelClientService', () => {
 
   it('reassembles chunk events keyed by requestId into a clean stream', async () => {
     const main = new FakeMain()
-    const client = new AiModelClientService(main)
+    const client = new AiModelClientService(main, new FakeWorkspace())
 
     const token = new CancellationTokenSource()
     const response = client.sendRequest(userMsg, { modelId: 'm' }, token.token)
@@ -235,7 +320,7 @@ describe('AiModelClientService', () => {
 
   it('routes cancellation back to main with the same requestId', async () => {
     const main = new FakeMain()
-    const client = new AiModelClientService(main)
+    const client = new AiModelClientService(main, new FakeWorkspace())
 
     const token = new CancellationTokenSource()
     const response = client.sendRequest(userMsg, { modelId: 'm' }, token.token)
@@ -253,7 +338,7 @@ describe('AiModelClientService', () => {
 
   it('revives a serialized error from the end event into the result rejection', async () => {
     const main = new FakeMain()
-    const client = new AiModelClientService(main)
+    const client = new AiModelClientService(main, new FakeWorkspace())
 
     const token = new CancellationTokenSource()
     const response = client.sendRequest(userMsg, { modelId: 'm' }, token.token)
@@ -274,7 +359,7 @@ describe('AiModelClientService', () => {
   // under the client so disposing it (or the singleton root) releases them.
   it('releases transport subscriptions of an in-flight request on dispose', async () => {
     const main = new FakeMain()
-    const client = new AiModelClientService(main)
+    const client = new AiModelClientService(main, new FakeWorkspace())
 
     const token = new CancellationTokenSource()
     const response = client.sendRequest(userMsg, { modelId: 'm' }, token.token)
@@ -290,7 +375,7 @@ describe('AiModelClientService', () => {
 
   it('drops the request subscriptions from the client store once the stream ends', async () => {
     const main = new FakeMain()
-    const client = new AiModelClientService(main)
+    const client = new AiModelClientService(main, new FakeWorkspace())
     const storeSize = () =>
       (client as unknown as { _store: { _toDispose: Set<IDisposable> } })._store._toDispose.size
     const before = storeSize()
@@ -304,6 +389,117 @@ describe('AiModelClientService', () => {
     await getTextResponse(response)
     expect(main.transportSubs.every((s) => s.disposed)).toBe(true)
     expect(storeSize()).toBe(before)
+    client.dispose()
+  })
+
+  it('attaches the current workspace as default context and lets an explicit context override it', async () => {
+    const main = new FakeMain()
+    const workspace = new FakeWorkspace()
+    const folder = URI.file('/work/project')
+    workspace.current = { folder, name: 'project' }
+    const client = new AiModelClientService(main, workspace)
+
+    await client.getActiveModel('chat')
+    expect(main.activeModelCalls.at(-1)).toEqual({
+      kind: 'chat',
+      context: { cwd: '/work/project' },
+    })
+
+    await client.getLayerSettings('workspace')
+    expect(main.layerSettingsCalls.at(-1)).toEqual({
+      layer: 'workspace',
+      context: { cwd: '/work/project' },
+    })
+
+    await client.getModelConfiguration('acme/ollama/m')
+    expect(main.modelConfigContexts.at(-1)).toEqual({ cwd: '/work/project' })
+
+    const explicit = { cwd: '/work/sub', authority: 'ssh-remote+dev' }
+    await client.getActiveModel('chat', explicit)
+    expect(main.activeModelCalls.at(-1)?.context).toEqual(explicit)
+
+    const token = new CancellationTokenSource()
+    const response = client.sendRequest(userMsg, { modelId: 'm' }, token.token)
+    await flush()
+    expect(main.startedRequestContext).toEqual({ cwd: '/work/project' })
+    main.onDidEndRequestEmitter.fire({ requestId: main.startedRequestId! })
+    await getTextResponse(response)
+    client.dispose()
+  })
+
+  it('normalizes a remote folder authority into the default context', async () => {
+    const main = new FakeMain()
+    const workspace = new FakeWorkspace()
+    workspace.current = {
+      folder: URI.from({ scheme: REMOTE_SCHEME, authority: 'wsl+Ubuntu', path: '/srv/repo' }),
+      name: 'repo',
+    }
+    const client = new AiModelClientService(main, workspace)
+
+    await client.getActiveModel('chat')
+    expect(main.activeModelCalls.at(-1)?.context).toEqual({
+      cwd: '/srv/repo',
+      authority: 'wsl+ubuntu',
+    })
+    client.dispose()
+  })
+
+  it('recomputes the default context and refreshes listeners on workspace change', async () => {
+    const main = new FakeMain()
+    const workspace = new FakeWorkspace()
+    const client = new AiModelClientService(main, workspace)
+    let layers = 0
+    let active = 0
+    client.onDidChangeLayer(() => layers++)
+    client.onDidChangeActiveModel(() => active++)
+    client.onDidChangeInlineCompletionModel(() => active++)
+    client.onDidChangeCommitModel(() => active++)
+    client.onDidChangeSessionTitleModel(() => active++)
+
+    workspace.setFolder(URI.file('/work/first'))
+    expect(layers).toBe(1)
+    expect(active).toBe(4)
+    await client.getActiveModel('chat')
+    expect(main.activeModelCalls.at(-1)?.context).toEqual({ cwd: '/work/first' })
+
+    workspace.setFolder(URI.file('/work/second'))
+    expect(layers).toBe(2)
+    await client.getActiveModel('chat')
+    expect(main.activeModelCalls.at(-1)?.context).toEqual({ cwd: '/work/second' })
+
+    workspace.setFolder(null)
+    await client.getActiveModel('chat')
+    expect(main.activeModelCalls.at(-1)?.context).toBeUndefined()
+    client.dispose()
+  })
+
+  it('forwards layer write targets and dispatches main layer changes', async () => {
+    const main = new FakeMain()
+    const workspace = new FakeWorkspace()
+    const client = new AiModelClientService(main, workspace)
+    let layers = 0
+    client.onDidChangeLayer(() => layers++)
+
+    const target: AiSettingsTarget = {
+      layer: 'workspace',
+      cwd: '/work/project',
+      authority: 'ssh-remote+dev',
+    }
+    await client.setActiveModel('chat', 'acme/ollama/m', target)
+    expect(main.activeModelTargets.at(-1)).toEqual({
+      kind: 'chat',
+      modelId: 'acme/ollama/m',
+      target,
+    })
+
+    await client.setModelConfiguration('acme/ollama/m', { temperature: 0.2 }, target)
+    expect(main.modelConfigTargets.at(-1)).toEqual({
+      modelId: 'acme/ollama/m',
+      target,
+    })
+
+    main.onDidChangeLayerEmitter.fire()
+    expect(layers).toBe(3)
     client.dispose()
   })
 })

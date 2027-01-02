@@ -8,6 +8,7 @@ import {
   buildModelConfigSchema,
   composeModelId,
   parseModelRef,
+  resolveModelConfiguration,
 } from '../../ai/aiModelConfiguration.js'
 
 describe('parseModelRef', () => {
@@ -82,5 +83,47 @@ describe('buildModelConfigSchema', () => {
     )
     expect(Object.keys(schema ?? {}).sort()).toEqual(['temperature', 'top_k'])
     expect(schema?.top_k).toEqual({ type: 'number', default: 40 })
+  })
+})
+
+describe('resolveModelConfiguration', () => {
+  const schema = {
+    temperature: { type: 'number' as const, default: 1 },
+    maxTokens: { type: 'number' as const, default: 256 },
+    reasoningEffort: { type: 'string' as const },
+  }
+
+  it('starts from schema defaults and applies layers in ascending priority', () => {
+    expect(
+      resolveModelConfiguration(
+        schema,
+        undefined,
+        { temperature: 0.5, maxTokens: 100 },
+        { temperature: 0.2, reasoningEffort: 'high' },
+      ),
+    ).toEqual({
+      temperature: 0.2,
+      maxTokens: 100,
+      reasoningEffort: 'high',
+    })
+  })
+
+  it('returns an empty object when no schema or layers exist', () => {
+    expect(resolveModelConfiguration(undefined)).toEqual({})
+    expect(resolveModelConfiguration(undefined, undefined, {})).toEqual({})
+  })
+
+  it('ignores non-primitive, non-finite and prototype-polluting layer entries', () => {
+    const unsafe = JSON.parse(
+      '{"maxTokens": 100, "nested": {"x": 1}, "list": [1], "__proto__": {"polluted": true}}',
+    ) as Record<string, unknown>
+    expect(
+      resolveModelConfiguration(undefined, {
+        ...unsafe,
+        temperature: Number.NaN,
+        seed: undefined,
+      } as never),
+    ).toEqual({ maxTokens: 100 })
+    expect(({} as Record<string, unknown>)['polluted']).toBeUndefined()
   })
 })

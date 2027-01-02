@@ -8,6 +8,7 @@
 import type { CancellationToken } from '../base/cancellation.js'
 import type { Event } from '../base/event.js'
 import { createDecorator } from '../di/instantiation.js'
+import type { AiActiveModelKind, AiActiveModels } from './aiModelConfiguration.js'
 import type {
   AiMessage,
   AiModelConfiguration,
@@ -39,6 +40,51 @@ export interface AiRateTableSnapshot {
   readonly fetchedAt: number
 }
 
+/**
+ * Workspace context used to resolve layered AI settings and to target their
+ * writes. `cwd` is a host path on the workspace's machine; `authority` is set
+ * when the workspace is remote. Context is passed as its own argument and never
+ * rides on AiRequestOptions, so AI Debug recordings cannot pick up local paths.
+ */
+export interface AiWorkspaceContext {
+  readonly cwd: string
+  readonly authority?: string
+}
+
+/** Settings layers, lowest to highest priority: global < workspace < local. */
+export type AiConfigLayer = 'global' | 'workspace' | 'local'
+
+/** A write target naming both the layer and the workspace directory it applies to. */
+export type AiSettingsTarget = AiWorkspaceContext & { readonly layer: AiConfigLayer }
+
+/** An effective active-model slot plus the layer that supplied it. */
+export interface AiActiveModelResolution {
+  readonly modelId: string
+  readonly source: AiConfigLayer
+}
+
+/**
+ * Raw settings stored in one layer, paired with the effective values resolved
+ * through that layer (layers up to and including `layer` apply: global for
+ * `global`, global + workspace for `workspace`, all three for `local`). Higher
+ * layers are excluded so editing a layer shows its own resolution instead of
+ * lower layers "inheriting" from a layer above them.
+ */
+export interface AiLayerSettings {
+  readonly layer: AiConfigLayer
+  readonly activeModels: AiActiveModels
+  readonly modelSettings: Readonly<Record<string, AiModelConfiguration>>
+  readonly effectiveActiveModels: Readonly<
+    Partial<Record<AiActiveModelKind, AiActiveModelResolution>>
+  >
+  readonly effectiveModelSettings: Readonly<Record<string, AiModelConfiguration>>
+  /**
+   * For every key of {@link effectiveModelSettings}, the layer that supplied it.
+   * Keys absent from `modelSettingSources` fall back to the schema default.
+   */
+  readonly modelSettingSources: Readonly<Record<string, Readonly<Record<string, AiConfigLayer>>>>
+}
+
 export interface IAiModelService {
   readonly _serviceBrand: undefined
 
@@ -60,6 +106,12 @@ export interface IAiModelService {
   /** Fires when remote sources (rates / usage) change. */
   readonly onDidChangeRemote: Event<void>
 
+  /**
+   * Fires when any settings layer is written (global, workspace or local) or
+   * when the workspace changes, which changes how layers resolve.
+   */
+  readonly onDidChangeLayer: Event<void>
+
   /** List currently available models (resolved, with metadata). */
   getModels(): Promise<readonly AiModelMetadata[]>
 
@@ -76,41 +128,62 @@ export interface IAiModelService {
   /**
    * Issue a request. Returns a clean stream + final-result promise.
    * Cancellation via `token` propagates across the process boundary and aborts
-   * the underlying network request.
+   * the underlying network request. `context` selects the layered per-model
+   * configuration; it is not embedded in `options`.
    */
   sendRequest(
     messages: readonly AiMessage[],
     options: AiRequestOptions,
     token: CancellationToken,
+    context?: AiWorkspaceContext,
   ): AiResponse
 
   /** Count tokens for `text` under `modelId` (to trim context to maxInputTokens). */
   computeTokenLength(modelId: string, text: string, token: CancellationToken): Promise<number>
 
+  /** The active model id for a slot, resolved across layers when context is given. */
+  getActiveModel(kind: AiActiveModelKind, context?: AiWorkspaceContext): Promise<string | undefined>
+  /** Set the active model id for a slot; target defaults to the global layer. */
+  setActiveModel(
+    kind: AiActiveModelKind,
+    modelId: string | undefined,
+    target?: AiSettingsTarget,
+  ): Promise<void>
+
+  /** Raw settings of one layer plus the effective merged values and their sources. */
+  getLayerSettings(layer: AiConfigLayer, context?: AiWorkspaceContext): Promise<AiLayerSettings>
+
   /** The active chat model id, or undefined if none (persisted in aiSettings.json by main). */
-  getActiveModelId(): Promise<string | undefined>
+  getActiveModelId(context?: AiWorkspaceContext): Promise<string | undefined>
   /** Set the active chat model id (persisted in aiSettings.json by main). */
-  setActiveModelId(modelId: string | undefined): Promise<void>
+  setActiveModelId(modelId: string | undefined, target?: AiSettingsTarget): Promise<void>
 
   /** The active inline-completion model id, or undefined if none (persisted in aiSettings.json by main). */
-  getInlineCompletionModelId(): Promise<string | undefined>
+  getInlineCompletionModelId(context?: AiWorkspaceContext): Promise<string | undefined>
   /** Set the active inline-completion model id (persisted in aiSettings.json by main). */
-  setInlineCompletionModelId(modelId: string | undefined): Promise<void>
+  setInlineCompletionModelId(modelId: string | undefined, target?: AiSettingsTarget): Promise<void>
 
   /** The active commit-message model id, or undefined if none (persisted in aiSettings.json by main). */
-  getCommitModelId(): Promise<string | undefined>
+  getCommitModelId(context?: AiWorkspaceContext): Promise<string | undefined>
   /** Set the active commit-message model id (persisted in aiSettings.json by main). */
-  setCommitModelId(modelId: string | undefined): Promise<void>
+  setCommitModelId(modelId: string | undefined, target?: AiSettingsTarget): Promise<void>
 
   /** The active session-title model id, or undefined if none (persisted in aiSettings.json by main). */
-  getSessionTitleModelId(): Promise<string | undefined>
+  getSessionTitleModelId(context?: AiWorkspaceContext): Promise<string | undefined>
   /** Set the active session-title model id (persisted in aiSettings.json by main). */
-  setSessionTitleModelId(modelId: string | undefined): Promise<void>
+  setSessionTitleModelId(modelId: string | undefined, target?: AiSettingsTarget): Promise<void>
 
-  /** Resolved per-model configuration (schema default → user settings). */
-  getModelConfiguration(modelId: string): Promise<AiModelConfiguration>
-  /** Persist per-model configuration; values equal to the schema default are dropped. */
-  setModelConfiguration(modelId: string, config: AiModelConfiguration): Promise<void>
+  /** Resolved per-model configuration (schema default → global → workspace → local). */
+  getModelConfiguration(
+    modelId: string,
+    context?: AiWorkspaceContext,
+  ): Promise<AiModelConfiguration>
+  /** Persist per-model configuration into aiSettings.json; target defaults to global. */
+  setModelConfiguration(
+    modelId: string,
+    config: AiModelConfiguration,
+    target?: AiSettingsTarget,
+  ): Promise<void>
 
   /** The persisted provider entries backing aiSettings.json (apiKey included, never logged). */
   getProviders(): Promise<readonly AiProviderEntry[]>

@@ -19,6 +19,9 @@ import type { Event } from '@universe-editor/platform'
 import type { AgentActiveAuth } from '../ai/agentActiveAuth.js'
 
 export type {
+  AgentConfigLayerTarget,
+  AgentConfigScope,
+  AgentConfigTarget,
   CodexApprovalPolicy,
   CodexAuthStatus,
   CodexCredentialIntent,
@@ -29,6 +32,7 @@ export type {
   CodexSettingsPatch,
 } from '@universe-editor/node-services'
 import type {
+  AgentConfigTarget,
   CodexAuthStatus,
   CodexCredentialIntent,
   CodexSettings,
@@ -37,6 +41,9 @@ import type {
 import { AGENT_SUBSCRIPTION_AUTH } from './claudeConfigService.js'
 
 export { AGENT_SUBSCRIPTION_AUTH }
+
+/** Provider id the editor writes for a self-contained Codex gateway. */
+export const CODEX_GATEWAY_PROVIDER_ID = 'codex-gateway'
 
 export interface ICodexConfigService {
   readonly _serviceBrand: undefined
@@ -70,6 +77,26 @@ export interface ICodexConfigService {
    * `authority` selects a remote host; absent → the local host.
    */
   configPath(authority?: string): Promise<string>
+  /**
+   * Read a project (`<cwd>/.codex/config.toml`) or local
+   * (`<cwd>/.codex/config.local.toml`) layer; `scope: 'user'` delegates to
+   * {@link read}. Returns `{}` when the file is absent or malformed.
+   */
+  readLayer(target: AgentConfigTarget, authority?: string): Promise<CodexSettings>
+  /**
+   * Merge `patch` into the selected layer file atomically. The local file is
+   * editor-managed (the CLI ignores it) and carries a header comment saying so;
+   * it may carry provider credentials (machine-local only). The shared project
+   * layer must never store credentials — the renderer strips them before write.
+   * `scope: 'user'` delegates to {@link patch}.
+   */
+  patchLayer(
+    patch: CodexSettingsPatch,
+    target: AgentConfigTarget,
+    authority?: string,
+  ): Promise<void>
+  /** Absolute path of the selected layer file. `scope: 'user'` delegates to {@link configPath}. */
+  configPathLayer(target: AgentConfigTarget, authority?: string): Promise<string>
   /**
    * Read login status from the sibling `auth.json`. Returns
    * `{ active: 'none', hasApiKey: false }` when the file is absent or malformed.

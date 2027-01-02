@@ -21,8 +21,17 @@ import {
   ClaudeMcpConfigStore,
   CodexConfigStore,
   CodexMcpConfigStore,
+  claudeLayerPath,
+  codexLayerPath,
+  patchClaudeLayerFile,
+  patchCodexLayerFile,
   probeGatewayConnectivity,
+  readClaudeLayerFile,
+  readCodexLayerFile,
   resolveCodexAuthMode,
+  ScopedAgentConfigWatcher,
+  validateLayerCwd,
+  type AgentConfigLayerTarget,
   type IRemoteAgentConfigService,
 } from '@universe-editor/node-services'
 import type {
@@ -47,6 +56,7 @@ export class RemoteAgentConfigService extends Disposable implements IRemoteAgent
   private readonly _claudeMcp: ClaudeMcpConfigStore
   private readonly _codex: CodexConfigStore
   private readonly _codexMcp: CodexMcpConfigStore
+  private readonly _scopedWatcher: ScopedAgentConfigWatcher
   private readonly _logger: { createLogger(channel: ILogChannel): ILogger } | undefined
 
   private readonly _onDidChangeCodexAuth = this._register(new Emitter<void>())
@@ -97,6 +107,13 @@ export class RemoteAgentConfigService extends Disposable implements IRemoteAgent
         ...(logger !== undefined ? { logger } : {}),
       }),
     )
+    this._scopedWatcher = this._register(
+      new ScopedAgentConfigWatcher(logger !== undefined ? logger : undefined),
+    )
+    this._register(
+      this._scopedWatcher.onDidChangeClaude(() => this._onDidChangeClaudeConfig.fire()),
+    )
+    this._register(this._scopedWatcher.onDidChangeCodex(() => this._onDidChangeCodexAuth.fire()))
     this._register(this._codex.onDidChangeAuth(() => this._onDidChangeCodexAuth.fire()))
     this._register(this._claude.onDidChangeConfig(() => this._onDidChangeClaudeConfig.fire()))
     this._register(this._claudeMcp.onDidChange(() => this._onDidChangeClaudeMcpConfig.fire()))
@@ -126,6 +143,23 @@ export class RemoteAgentConfigService extends Disposable implements IRemoteAgent
   claudeReadMcpServers(): Promise<Record<string, unknown>> {
     return this._claudeMcp.readMcpServers()
   }
+  async claudeReadLayer(target: AgentConfigLayerTarget): Promise<ClaudeSettings> {
+    const layer = this._layerTarget(target)
+    this._scopedWatcher.watchClaude(layer.cwd)
+    return readClaudeLayerFile(layer)
+  }
+  async claudePatchLayer(
+    patch: ClaudeSettingsPatch,
+    target: AgentConfigLayerTarget,
+  ): Promise<void> {
+    const layer = this._layerTarget(target)
+    this._scopedWatcher.watchClaude(layer.cwd)
+    await patchClaudeLayerFile(layer, patch)
+    this._scopedWatcher.watchClaude(layer.cwd)
+  }
+  async claudeConfigPathLayer(target: AgentConfigLayerTarget): Promise<string> {
+    return claudeLayerPath(this._layerTarget(target))
+  }
 
   codexRead(): Promise<CodexSettings> {
     return this._codex.read()
@@ -147,6 +181,25 @@ export class RemoteAgentConfigService extends Disposable implements IRemoteAgent
   }
   codexReadProjectMcpServers(cwd: string): Promise<Record<string, unknown>> {
     return this._codexMcp.readProjectMcpServers(cwd)
+  }
+  async codexReadLayer(target: AgentConfigLayerTarget): Promise<CodexSettings> {
+    const layer = this._layerTarget(target)
+    this._scopedWatcher.watchCodex(layer.cwd)
+    return readCodexLayerFile(layer)
+  }
+  async codexPatchLayer(patch: CodexSettingsPatch, target: AgentConfigLayerTarget): Promise<void> {
+    const layer = this._layerTarget(target)
+    this._scopedWatcher.watchCodex(layer.cwd)
+    await patchCodexLayerFile(layer, patch)
+    this._scopedWatcher.watchCodex(layer.cwd)
+  }
+  async codexConfigPathLayer(target: AgentConfigLayerTarget): Promise<string> {
+    return codexLayerPath(this._layerTarget(target))
+  }
+
+  private _layerTarget(target: AgentConfigLayerTarget): AgentConfigLayerTarget {
+    const cwd = validateLayerCwd(target.cwd, 'posix')
+    return cwd === target.cwd ? target : { ...target, cwd }
   }
 
   checkGatewayConnectivity(baseUrl: string): Promise<boolean> {

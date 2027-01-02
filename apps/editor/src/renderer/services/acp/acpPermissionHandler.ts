@@ -7,8 +7,9 @@
  *  a global modal. This helper only:
  *    - decides whether a request can be silently approved against
  *      `acp.permissions.autoApprove`
- *    - records an `allow_always` decision back into the Memory layer of the
- *      same setting (so subsequent matching requests short-circuit too).
+ *    - records an `allow_always` decision back into the Project layer of the
+ *      same setting when a workspace is open (User layer otherwise), so
+ *      subsequent matching requests short-circuit too.
  *--------------------------------------------------------------------------------------------*/
 
 import {
@@ -16,6 +17,8 @@ import {
   createDecorator,
   IConfigurationService,
   InstantiationType,
+  IWorkspaceService,
+  IWorkspaceTrustManagementService,
   registerSingleton,
 } from '@universe-editor/platform'
 import type { RequestPermissionRequest, RequestPermissionResponse } from '@agentclientprotocol/sdk'
@@ -28,7 +31,10 @@ export interface IAcpPermissionHandler {
    * when the request must be presented to the user.
    */
   tryAutoApprove(params: RequestPermissionRequest): RequestPermissionResponse | undefined
-  /** Persist `kind` into the Memory layer of `acp.permissions.autoApprove`. */
+  /**
+   * Persist `kind` into the Project layer (workspace open) or User layer
+   * (no workspace) of `acp.permissions.autoApprove`.
+   */
   persistAllow(kind: string): void
 }
 
@@ -37,7 +43,18 @@ export const IAcpPermissionHandler = createDecorator<IAcpPermissionHandler>('acp
 export class AcpPermissionHandler implements IAcpPermissionHandler {
   declare readonly _serviceBrand: undefined
 
-  constructor(@IConfigurationService private readonly _config: IConfigurationService) {}
+  constructor(config: IConfigurationService, workspace: IWorkspaceService)
+  constructor(
+    config: IConfigurationService,
+    workspace: IWorkspaceService,
+    workspaceTrust: IWorkspaceTrustManagementService,
+  )
+  constructor(
+    @IConfigurationService private readonly _config: IConfigurationService,
+    @IWorkspaceService private readonly _workspace: IWorkspaceService,
+    @IWorkspaceTrustManagementService
+    private readonly _workspaceTrust?: IWorkspaceTrustManagementService,
+  ) {}
 
   tryAutoApprove(params: RequestPermissionRequest): RequestPermissionResponse | undefined {
     const kind = params.toolCall.kind
@@ -49,18 +66,57 @@ export class AcpPermissionHandler implements IAcpPermissionHandler {
   }
 
   persistAllow(kind: string): void {
-    const current = this._config.get<unknown>('acp.permissions.autoApprove')
-    const list = Array.isArray(current)
-      ? current.filter((s): s is string => typeof s === 'string')
-      : []
-    if (list.includes(kind)) return
-    this._config.update('acp.permissions.autoApprove', [...list, kind], ConfigurationTarget.Memory)
+    const allowList = this._allowList()
+    if (allowList.has(kind)) return
+    const workspace = this._workspace.current
+    if (workspace && this._workspaceTrustGrantsProjectAccess()) {
+      const projectList = this._projectAllowList()
+      if (projectList.includes(kind)) return
+      this._config.update(
+        'acp.permissions.autoApprove',
+        [...projectList, kind],
+        ConfigurationTarget.Project,
+      )
+      return
+    }
+    const userList = this._userAllowList()
+    if (userList.includes(kind)) return
+    this._config.update(
+      'acp.permissions.autoApprove',
+      [...userList, kind],
+      ConfigurationTarget.User,
+    )
   }
 
   private _allowList(): ReadonlySet<string> {
-    const raw = this._config.get<unknown>('acp.permissions.autoApprove')
-    if (!Array.isArray(raw)) return new Set()
-    return new Set(raw.filter((s): s is string => typeof s === 'string'))
+    if (this._workspace.current && !this._workspaceTrustGrantsProjectAccess()) {
+      return new Set(this._userAllowList())
+    }
+    return new Set(this._stringList(this._config.get<unknown>('acp.permissions.autoApprove')))
+  }
+
+  private _projectAllowList(): string[] {
+    return this._stringList(
+      this._config.getLayerSnapshot(ConfigurationTarget.Project)['acp.permissions.autoApprove'],
+    )
+  }
+
+  private _userAllowList(): string[] {
+    return this._stringList(
+      this._config.getValueForTarget<unknown>(
+        'acp.permissions.autoApprove',
+        ConfigurationTarget.User,
+      ),
+    )
+  }
+
+  private _workspaceTrustGrantsProjectAccess(): boolean {
+    return this._workspaceTrust?.isWorkspaceTrusted() ?? true
+  }
+
+  private _stringList(raw: unknown): string[] {
+    if (!Array.isArray(raw)) return []
+    return raw.filter((s): s is string => typeof s === 'string')
   }
 }
 

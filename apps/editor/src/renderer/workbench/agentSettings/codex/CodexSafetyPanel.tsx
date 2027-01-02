@@ -11,6 +11,11 @@ import type {
   CodexApprovalPolicy,
   CodexSandboxMode,
 } from '../../../../shared/ipc/codexConfigService.js'
+import {
+  AgentConfigLayerHint,
+  AgentConfigScopeBar,
+  type AgentConfigScopeState,
+} from '../AgentConfigScopeBar.js'
 import type { UseCodexConfig } from './useCodexConfig.js'
 import styles from '../AgentSettingsEditor.module.css'
 
@@ -27,11 +32,19 @@ const SANDBOX_MODES: readonly CodexSandboxMode[] = [
   'danger-full-access',
 ]
 
-export function CodexSafetyPanel({ config }: { config: UseCodexConfig }) {
+export function CodexSafetyPanel({
+  config,
+  scope,
+}: {
+  config: UseCodexConfig
+  scope?: AgentConfigScopeState
+}) {
   const { settings, patch } = config
 
   return (
     <div className={styles['panel']}>
+      {scope && <AgentConfigScopeBar state={scope} />}
+
       <section className={styles['section']}>
         <div className={styles['field']}>
           <label className={styles['label']}>
@@ -54,6 +67,14 @@ export function CodexSafetyPanel({ config }: { config: UseCodexConfig }) {
             onChange={(v) =>
               void patch({ approval_policy: v === '' ? null : (v as CodexApprovalPolicy) })
             }
+          />
+          <AgentConfigLayerHint
+            scope={config.scope}
+            own={settings.approval_policy}
+            effective={config.effectiveSettings.approval_policy}
+            effectiveSource={config.effectiveSourceOf('approval_policy')}
+            inherited={config.inheritedSettings.approval_policy}
+            inheritedSource={config.inheritedSourceOf('approval_policy')}
           />
         </div>
 
@@ -78,6 +99,14 @@ export function CodexSafetyPanel({ config }: { config: UseCodexConfig }) {
             onChange={(v) =>
               void patch({ sandbox_mode: v === '' ? null : (v as CodexSandboxMode) })
             }
+          />
+          <AgentConfigLayerHint
+            scope={config.scope}
+            own={settings.sandbox_mode}
+            effective={config.effectiveSettings.sandbox_mode}
+            effectiveSource={config.effectiveSourceOf('sandbox_mode')}
+            inherited={config.inheritedSettings.sandbox_mode}
+            inheritedSource={config.inheritedSourceOf('sandbox_mode')}
           />
         </div>
       </section>

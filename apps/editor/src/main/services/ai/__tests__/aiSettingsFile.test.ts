@@ -107,4 +107,21 @@ describe('aiSettingsFile atomic write', () => {
     expect(await readAiSettingsRoot(path)).toEqual({})
     expect(await readFile(path, 'utf8')).toBe('{ not json')
   })
+
+  it('refuses a corrupt mutation with rejectCorrupt and leaves the file untouched', async () => {
+    const { writeFile } =
+      await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')
+    await writeFile(path, '{ not json', 'utf8')
+    await expect(
+      mutateAiSettingsFile(
+        path,
+        (root) => {
+          root['x'] = 1
+        },
+        undefined,
+        { rejectCorrupt: true },
+      ),
+    ).rejects.toThrow(/malformed/)
+    expect(await readFile(path, 'utf8')).toBe('{ not json')
+  })
 })

@@ -8,7 +8,7 @@ Agent Client Protocol（ACP）客户端层。基于 `@agentclientprotocol/sdk` v
 
 ## 文件归位
 
-- **协议装配 / 网关**：`acpClientService.ts`（进程启动 + `ClientSideConnection` 装配 + refcount 连接池 + fs/terminal/permission 网关；**含 NUL 字节，改动前先读 [cases-acp-client-service.md](cases-acp-client-service.md)**）、`acpAgentRegistry.ts`（内置预设 + `acp.agents` 合并 + PATH 探测）、`acpPathPolicy.ts`（沙盒纯函数：cwd 相对性 + 敏感前缀拒绝）、`acpPermissionHandler.ts`（自动批准 + Memory 持久化）、`acpElicitationForm.ts`（elicitation → 表单模型）、`sdkHostStream.ts`（字符串 → Uint8Array IO 适配）
+- **协议装配 / 网关**：`acpClientService.ts`（进程启动 + `ClientSideConnection` 装配 + refcount 连接池 + fs/terminal/permission 网关；**含 NUL 字节，改动前先读 [cases-acp-client-service.md](cases-acp-client-service.md)**）、`acpAgentRegistry.ts`（内置预设 + `acp.agents` 合并 + PATH 探测）、`acpPathPolicy.ts`（沙盒纯函数：cwd 相对性 + 敏感前缀拒绝）、`acpPermissionHandler.ts`（自动批准 + 分层持久化）、`acpElicitationForm.ts`（elicitation → 表单模型）、`sdkHostStream.ts`（字符串 → Uint8Array IO 适配）
 - **MCP**：`acpMcpServers.ts`（配置 → wire 规范化 + 门控）、`mcpServerEnablementService.ts`（默认启停）、`agentMcpConfigService.ts`（agent 配置路由）、`mcp/`（重放调试器 [cases-mcp-debug.md](cases-mcp-debug.md)）
 - **输入框**：@/# 药丸引用见 [cases-prompt-ref-pills.md](cases-prompt-ref-pills.md)，图片输入见 [cases-prompt-images.md](cases-prompt-images.md)，Monaco 编排见 [cases-prompt-input-monaco.md](cases-prompt-input-monaco.md)；`promptContext.ts`（选区上下文组装）、`sessionScope.ts`
 - **其余工具**：`persistedStateBase.ts`（双桶持久化基类）、`markdownRenderer.ts` / `markdownIncremental.ts` / `mentionFileSearch.ts` / `ansi.ts` / `filePathLink.ts` / `chatFindMatcher.ts` / `commandWrapper.ts` / `agentIconData.ts` / `agentNotificationIcon.ts` / `acpProtocolTracer.ts`、`acpModelCandidateService.ts` / `acpModelCandidates.ts` / `modelOneM.ts` / `configOptionLabel.ts` / `aiFixConfig.ts` / `sideTaskConfig.ts` / `aiFixPrompt.ts`（职责见文件名）
@@ -52,7 +52,7 @@ Agent Client Protocol（ACP）客户端层。基于 `@agentclientprotocol/sdk` v
 
 ## 套路 ACP-D：调整自动批准 / 权限策略
 
-`acpPermissionHandler.ts`：`tryAutoApprove(params)` 决策、`persistAllow(kind)` 写回 `acp.permissions.autoApprove`（Memory）。UI 端 `PermissionCard` 只展示 SDK 给的 `options[]`。`kind` 是不透明字符串，**新代码必须用 SDK `ToolKind` 的 10 个值**（见易踩坑 #2）。
+`acpPermissionHandler.ts`：`tryAutoApprove(params)` 决策、`persistAllow(kind)` 写回 `acp.permissions.autoApprove`（受信工作区只追 Project 原始列表、不复制 User；无工作区或不受信走 User；数组按层覆盖）。UI 端 `PermissionCard` 只展示 SDK 给的 `options[]`。`kind` 是不透明字符串，**新代码必须用 SDK `ToolKind` 的 10 个值**（见易踩坑 #2）。
 
 **例外：`switch_mode`（ExitPlanMode / codex 计划审查）永不走静默自动批准、也不被 `persistAllow` 记住**（守卫在 `onRequestPermission`）。人工会话按 `acp.plan.autoExecute`，自动化 Claude plan 固定 bypass；仅在本次 options 里才附 `autoResolve`，否则回人工卡。选项契约（Claude `exit-plan-*` / codex `implement_plan`）见 `session/planAutoExecute.ts`。倒计时可打断，勿静默短路。
 
@@ -68,10 +68,10 @@ Agent Client Protocol（ACP）客户端层。基于 `@agentclientprotocol/sdk` v
 
 用户配置 `acp.mcpServers`（schema 在 `contributions/AgentsContributions.ts`），在 `createSession`/`resumeSession` 里经两步纯函数（`acpMcpServers.ts`）后透传给 `newSession`/`loadSession`：
 
-1. `normalizeMcpServers(raw, onWarn)`：把 **Record 风格**（key=server name，`env`/`headers` 用 Record）或**旧数组格式**统一成 ACP wire `McpServer[]`。坏条目**跳过 + warn 不抛错**。
+1. `normalizeMcpServers(raw, onWarn)`：把 **Record 风格**（key=name，`env`/`headers` 为 Record）或**旧数组格式**统一成 ACP wire `McpServer[]`。坏条目**跳过 + warn 不抛错**。
 2. `filterMcpServersByCapabilities(servers, caps)`：读 `agentCapabilities?.mcpCapabilities`，agent 不通告的 http/sse 进 `dropped`；stdio 是基线**恒留**。`_warnDroppedMcpServers` 逐条 warn + 一次汇总通知。
 
-agent 端（`vendor/claude-agent-acp`）把 wire 的 `env`/`headers` 数组还原成 Record 喂 Claude Agent SDK——连接/工具发现全由 SDK 管。命令入口：`Agents: Open MCP Settings`（`agentActions.ts`）。
+agent 端（`vendor/claude-agent-acp`）把 wire 的 `env`/`headers` 数组还原成 Record 喂 Claude Agent SDK。命令入口：`Agents: Open MCP Settings`（`agentActions.ts`）。
 
 **默认启用集语义（MCP 定义池 = 分层合并 + 每会话过滤，细节见 [cases-mcp-enablement.md](cases-mcp-enablement.md)）**：
 - **八层优先级（低→高）**：extension → agent-user → VSCodeUser → User → VSCodeWorkspace → Project → Memory → agent-project（`.mcp.json` / `<cwd>/.codex/config.toml`）。
@@ -80,8 +80,8 @@ agent 端（`vendor/claude-agent-acp`）把 wire 的 `env`/`headers` 数组还�
 - **union 同名跨 agent 条目（`sharedWith`）**：`filterPoolForSession` 凭它放行，否则同名条目在另一方的 picker 里会彻底消失（尽管该方 wire 路径包含它）。
 - **UI 消费 per-agent 视图统一入口 `filterPoolForSession(pool, agentId)`**（`acpMcpServers.ts`）：picker / ConfigOptionsBar / ConfigBarOverflowMenu / 手机桥共用。
 - **扩展贡献层**（`contributes.mcpServers`）：`IExtensionMcpServersService` 从 manifest DTO 解析 raw record，**绝不写 settings.json**——卸载/禁用即消失。v1 仅 stdio。
-- **默认启用集 = 池中全部非 `disabled` 条目**：`disabled` 注解来自 **`IMcpServerEnablementService`**（`acp.mcpServerEnablement`，GLOBAL/WORKSPACE 双 scope），定义条目里的 `disabled` 字段一律失效。UI 共用 **`McpEnablementToggles`**（工作区级开关**三态**，坑见 cases）。两条 wire 路径 `await Promise.all([extensionMcp.whenReady, mcpEnablement.whenReady])` 消除冷启动竞态。
-- **picker 左侧勾选只是会话级 pin**（`setSessionMcpServers`），只影响当前会话，**绝不写回默认**（sticky 机制已删）。resume/fork 选择瀑布：history 行 `mcpServerNames`（undefined=跟随默认）→ 否则 `null`（非 disabled 全集）。
+- **默认启用集 = 池中全部非 `disabled` 条目**：`disabled` 注解来自 **`IMcpServerEnablementService`**（`acp.mcpServerEnablement`，GLOBAL/WORKSPACE 双 scope），定义条目里的 `disabled` 字段一律失效。UI 共用 **`McpEnablementToggles`**（工作区级开关**三态**）。两条 wire 路径 `await Promise.all([extensionMcp.whenReady, mcpEnablement.whenReady])` 消除冷启动竞态。
+- **picker 左侧勾选只是会话级 pin**（`setSessionMcpServers`），只影响当前会话，**绝不写回默认**。resume/fork 选择瀑布：history 行 `mcpServerNames`（undefined=跟随默认）→ 否则 `null`（非 disabled 全集）。
 
 ## 测试模式
 
@@ -93,7 +93,7 @@ agent 端（`vendor/claude-agent-acp`）把 wire 的 `env`/`headers` 数组还�
 
 `AcpSessionHistory`（`key='acp.sessionHistory'`，`schemaVersion=6`）走 `PersistedStateBase` **双桶策略**：有 workspace → `WORKSPACE`（每区独立 100 条 LRU）；空窗口 → `GLOBAL` 兜底。切换由 `onDidChangeWorkspaceScope` 驱动 `_reload()` + `onWorkspaceSwap()` 恢复 active id。payload `deleted` 墓碑阻止 sweep/重载复活已删 id。`AcpAgentDefaults`、`AcpLastSessionCwd` 同样双桶。条目形状 `{ id, agentId, sessionIdOnAgent, title, cwd, createdAt, lastUsedAt, configOptions? }`。
 
-**只存字符串元数据**——无 ContentBlock / SessionUpdate 落盘；恢复时拿 `sessionIdOnAgent` 调 `loadSession` 重放历史。旧版本 GLOBAL 桶数据启动时一次性 purge（不迁移）。
+**只存字符串元数据**——无 ContentBlock / SessionUpdate 落盘；恢复时拿 `sessionIdOnAgent` 调 `loadSession` 重放历史。旧版本 GLOBAL 桶数据启动时一次性 purge。
 
 ## SDK 关键约定（易踩坑清单）
 

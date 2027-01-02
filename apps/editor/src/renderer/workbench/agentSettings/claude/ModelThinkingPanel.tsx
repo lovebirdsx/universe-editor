@@ -11,6 +11,11 @@ import { X } from 'lucide-react'
 import { localize } from '@universe-editor/platform'
 import { Input, Select, Toggle } from '@universe-editor/workbench-ui'
 import type { ClaudeEffortLevel } from '../../../../shared/ipc/claudeConfigService.js'
+import {
+  AgentConfigLayerHint,
+  AgentConfigScopeBar,
+  type AgentConfigScopeState,
+} from '../AgentConfigScopeBar.js'
 import type { UseClaudeConfig } from './useClaudeConfig.js'
 import styles from '../AgentSettingsEditor.module.css'
 
@@ -29,7 +34,13 @@ const FABLE_MODEL_ID = 'claude-fable-5[1m]'
 const FABLE_MODEL_NAME = 'Fable 5'
 const FABLE_MODEL_DESC = 'Claude Fable 5'
 
-export function ModelThinkingPanel({ config }: { config: UseClaudeConfig }) {
+export function ModelThinkingPanel({
+  config,
+  scope,
+}: {
+  config: UseClaudeConfig
+  scope?: AgentConfigScopeState
+}) {
   const { settings, patch } = config
 
   // Local mirror for free-text inputs so typing stays responsive; written on blur.
@@ -65,6 +76,8 @@ export function ModelThinkingPanel({ config }: { config: UseClaudeConfig }) {
 
   return (
     <div className={styles['panel']}>
+      {scope && <AgentConfigScopeBar state={scope} />}
+
       <section className={styles['section']}>
         <div className={styles['field']}>
           <label className={styles['label']}>
@@ -83,6 +96,14 @@ export function ModelThinkingPanel({ config }: { config: UseClaudeConfig }) {
             onChange={(e) => setModel(e.target.value)}
             onBlur={() => commitText('model', model)}
           />
+          <AgentConfigLayerHint
+            scope={config.scope}
+            own={settings.model}
+            effective={config.effectiveSettings.model}
+            effectiveSource={config.effectiveSourceOf('model')}
+            inherited={config.inheritedSettings.model}
+            inheritedSource={config.inheritedSourceOf('model')}
+          />
         </div>
 
         <div className={styles['fieldRow']}>
@@ -96,6 +117,14 @@ export function ModelThinkingPanel({ config }: { config: UseClaudeConfig }) {
                 'Append Claude Fable 5 as a selectable model without changing the default (env.ANTHROPIC_CUSTOM_MODEL_OPTION). Availability still depends on your account/plan.',
               )}
             </span>
+            <AgentConfigLayerHint
+              scope={config.scope}
+              own={settings.env?.[CUSTOM_MODEL_KEY]}
+              effective={config.effectiveSettings.env?.[CUSTOM_MODEL_KEY]}
+              effectiveSource={config.effectiveSourceOf(`env.${CUSTOM_MODEL_KEY}`)}
+              inherited={config.inheritedSettings.env?.[CUSTOM_MODEL_KEY]}
+              inheritedSource={config.inheritedSourceOf(`env.${CUSTOM_MODEL_KEY}`)}
+            />
           </div>
           <Toggle
             checked={showFable}
@@ -121,6 +150,14 @@ export function ModelThinkingPanel({ config }: { config: UseClaudeConfig }) {
             onChange={(e) => setLanguage(e.target.value)}
             onBlur={() => commitText('language', language)}
           />
+          <AgentConfigLayerHint
+            scope={config.scope}
+            own={settings.language}
+            effective={config.effectiveSettings.language}
+            effectiveSource={config.effectiveSourceOf('language')}
+            inherited={config.inheritedSettings.language}
+            inheritedSource={config.inheritedSourceOf('language')}
+          />
         </div>
       </section>
 
@@ -138,6 +175,14 @@ export function ModelThinkingPanel({ config }: { config: UseClaudeConfig }) {
                 'When off, thinking is disabled (Settings.alwaysThinkingEnabled).',
               )}
             </span>
+            <AgentConfigLayerHint
+              scope={config.scope}
+              own={settings.alwaysThinkingEnabled}
+              effective={config.effectiveSettings.alwaysThinkingEnabled}
+              effectiveSource={config.effectiveSourceOf('alwaysThinkingEnabled')}
+              inherited={config.inheritedSettings.alwaysThinkingEnabled}
+              inheritedSource={config.inheritedSourceOf('alwaysThinkingEnabled')}
+            />
           </div>
           <Toggle
             checked={settings.alwaysThinkingEnabled !== false}
@@ -162,6 +207,14 @@ export function ModelThinkingPanel({ config }: { config: UseClaudeConfig }) {
               void patch({ effortLevel: v === '' ? null : (v as ClaudeEffortLevel) })
             }
           />
+          <AgentConfigLayerHint
+            scope={config.scope}
+            own={settings.effortLevel}
+            effective={config.effectiveSettings.effortLevel}
+            effectiveSource={config.effectiveSourceOf('effortLevel')}
+            inherited={config.inheritedSettings.effortLevel}
+            inheritedSource={config.inheritedSourceOf('effortLevel')}
+          />
         </div>
 
         <div className={styles['fieldRow']}>
@@ -175,6 +228,14 @@ export function ModelThinkingPanel({ config }: { config: UseClaudeConfig }) {
                 'Display summarized thinking (Settings.showThinkingSummaries).',
               )}
             </span>
+            <AgentConfigLayerHint
+              scope={config.scope}
+              own={settings.showThinkingSummaries}
+              effective={config.effectiveSettings.showThinkingSummaries}
+              effectiveSource={config.effectiveSourceOf('showThinkingSummaries')}
+              inherited={config.inheritedSettings.showThinkingSummaries}
+              inheritedSource={config.inheritedSourceOf('showThinkingSummaries')}
+            />
           </div>
           <Toggle
             checked={settings.showThinkingSummaries === true}
@@ -227,6 +288,14 @@ function AvailableModels({ config }: { config: UseClaudeConfig }) {
           'Restrict the model picker to these ids (Settings.availableModels). Empty = all models.',
         )}
       </div>
+      <AgentConfigLayerHint
+        scope={config.scope}
+        own={settings.availableModels}
+        effective={config.effectiveSettings.availableModels}
+        effectiveSource={config.effectiveSourceOf('availableModels')}
+        inherited={config.inheritedSettings.availableModels}
+        inheritedSource={config.inheritedSourceOf('availableModels')}
+      />
       {models.length > 0 && (
         <div className={styles['tagList']}>
           {models.map((m) => (

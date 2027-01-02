@@ -546,6 +546,42 @@ describe('AnthropicMessagesProvider', () => {
     expect(bodyOf(fetchMock, 2).max_tokens).toBe(4096)
   })
 
+  it('does not let modelConfiguration forge framing body fields', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockImplementation(
+        () =>
+          new Promise((resolve) => resolve(new Response(streamFromChunks([]), { status: 200 }))),
+      )
+    vi.stubGlobal('fetch', fetchMock)
+    const provider = new AnthropicMessagesProvider()
+    const cts = new CancellationTokenSource()
+
+    await getTextResponse(
+      provider.sendRequest(
+        userMessages,
+        {
+          modelId: MODEL_ID,
+          modelConfiguration: {
+            model: 'forged-model',
+            stream: false,
+            system: 'forged system',
+            messages: [],
+            maxTokens: 200,
+          } as unknown as Readonly<Record<string, string | number | boolean>>,
+        },
+        makeProvider({ apiKey: 'sk-test' }),
+        cts.token,
+      ),
+    )
+    const body = bodyOf(fetchMock, 0)
+    expect(body.model).toBe('claude-sonnet-5')
+    expect(body.stream).toBe(true)
+    expect(body.system).toBeUndefined()
+    expect(body.messages).toHaveLength(1)
+    expect(body.max_tokens).toBe(200)
+  })
+
   const LANE_MODEL_ID = 'anthropic/anthropic-messages/deepseek-v4-flash[1m]'
 
   it('keeps the [1m] lane suffix on the official endpoint', async () => {

@@ -27,6 +27,7 @@
 import {
   IAiModelService,
   InstantiationType,
+  IWorkspaceTrustManagementService,
   createDecorator,
   registerSingleton,
   resolveProviderEntries,
@@ -34,6 +35,10 @@ import {
   type AiWireProtocol,
 } from '@universe-editor/platform'
 import type { AgentActiveAuth } from '../../../shared/ai/agentActiveAuth.js'
+import {
+  resolveEffectiveClaude,
+  resolveEffectiveCodex,
+} from '../../../shared/ai/effectiveAgentConfig.js'
 import { IClaudeConfigService } from '../../../shared/ipc/claudeConfigService.js'
 import { ICodexConfigService } from '../../../shared/ipc/codexConfigService.js'
 import {
@@ -73,12 +78,18 @@ export interface IAcpModelCandidateService {
   /**
    * Model candidates (id + known context window) to advertise for a session of
    * `agentId` running on `authority` (undefined = the local host), plus the
-   * agent's own configured pick and the user's declared context windows. No
-   * candidates for agents with no editor-side credential model (user-defined
-   * agents), and none when the host runs on a subscription or an external
-   * credential (the agent's own catalogue is already correct there).
+   * agent's own configured pick and the user's declared context windows. `cwd`
+   * resolves the selected working directory's project/local layers; without it
+   * only the user layer applies. No candidates for agents with no editor-side
+   * credential model (user-defined agents), and none when the host runs on a
+   * subscription or an external credential (the agent's own catalogue is
+   * already correct there).
    */
-  extraModelsForAgent(agentId: string, authority?: string): Promise<AcpAgentModelCandidates>
+  extraModelsForAgent(
+    agentId: string,
+    authority?: string,
+    cwd?: string,
+  ): Promise<AcpAgentModelCandidates>
 }
 
 export const IAcpModelCandidateService = createDecorator<IAcpModelCandidateService>(
@@ -88,14 +99,38 @@ export const IAcpModelCandidateService = createDecorator<IAcpModelCandidateServi
 export class AcpModelCandidateService implements IAcpModelCandidateService {
   declare readonly _serviceBrand: undefined
 
+  constructor(ai: IAiModelService, claude: IClaudeConfigService, codex: ICodexConfigService)
+  constructor(
+    ai: IAiModelService,
+    claude: IClaudeConfigService,
+    codex: ICodexConfigService,
+    workspaceTrust: IWorkspaceTrustManagementService,
+  )
   constructor(
     @IAiModelService private readonly _ai: IAiModelService,
     @IClaudeConfigService private readonly _claude: IClaudeConfigService,
     @ICodexConfigService private readonly _codex: ICodexConfigService,
+    @IWorkspaceTrustManagementService
+    private readonly _workspaceTrust?: IWorkspaceTrustManagementService,
   ) {}
 
-  async extraModelsForAgent(agentId: string, authority?: string): Promise<AcpAgentModelCandidates> {
+  async extraModelsForAgent(
+    agentId: string,
+    authority?: string,
+    cwd?: string,
+  ): Promise<AcpAgentModelCandidates> {
+    const workspaceTrusted = this._workspaceTrust?.isWorkspaceTrusted() ?? true
     if (agentId === 'claude-code') {
+      if (cwd !== undefined && workspaceTrusted) {
+        const providers = await this._providers()
+        const { activeAuth, settings } = await resolveEffectiveClaude(
+          this._claude,
+          providers,
+          cwd,
+          authority,
+        )
+        return this._resolve(activeAuth, CLAUDE_AGENT_PROTOCOL, settings.model, providers)
+      }
       const [activeAuth, settings] = await Promise.all([
         this._claude.resolveActiveAuth(authority),
         this._claude.read(authority),
@@ -104,6 +139,23 @@ export class AcpModelCandidateService implements IAcpModelCandidateService {
       return this._resolve(activeAuth, CLAUDE_AGENT_PROTOCOL, settings.model)
     }
     if (agentId === 'codex') {
+      if (cwd !== undefined && workspaceTrusted) {
+        const providers = await this._providers()
+        const { activeAuth, settings } = await resolveEffectiveCodex(
+          this._codex,
+          providers,
+          cwd,
+          authority,
+          true,
+        )
+        const model = settings['model']
+        return this._resolve(
+          activeAuth,
+          CODEX_AGENT_PROTOCOL,
+          typeof model === 'string' ? model : undefined,
+          providers,
+        )
+      }
       const [activeAuth, settings] = await Promise.all([
         this._codex.resolveActiveAuth(authority),
         this._codex.read(authority),
@@ -122,9 +174,10 @@ export class AcpModelCandidateService implements IAcpModelCandidateService {
     activeAuth: AgentActiveAuth,
     protocol: AiWireProtocol,
     pick: string | undefined,
+    providers?: readonly AiResolvedProvider[],
   ): Promise<AcpAgentModelCandidates> {
     const [provider, userKnowledge] = await Promise.all([
-      this._findProvider(activeAuth),
+      this._findProvider(activeAuth, providers),
       this._ai.getUserModelKnowledge(),
     ])
     // The provider declaration is the only window source a handshake can
@@ -137,18 +190,24 @@ export class AcpModelCandidateService implements IAcpModelCandidateService {
     }
   }
 
-  /** The resolved provider in effect on that host, or undefined for a
-   *  subscription / an external credential / an id that no longer exists. */
-  private async _findProvider(
-    activeAuth: AgentActiveAuth,
-  ): Promise<AiResolvedProvider | undefined> {
-    const providerId = activeAuth.kind === 'provider' ? activeAuth.providerId : undefined
-    if (providerId === undefined) return undefined
+  private async _providers(): Promise<readonly AiResolvedProvider[]> {
     const [entries, knowledge] = await Promise.all([
       this._ai.getProviders(),
       this._ai.getModelKnowledge(),
     ])
-    return resolveProviderEntries(entries, knowledge).providers.find((p) => p.id === providerId)
+    return resolveProviderEntries(entries, knowledge).providers
+  }
+
+  /** The resolved provider in effect on that host, or undefined for a
+   *  subscription / an external credential / an id that no longer exists. */
+  private async _findProvider(
+    activeAuth: AgentActiveAuth,
+    providers?: readonly AiResolvedProvider[],
+  ): Promise<AiResolvedProvider | undefined> {
+    const providerId = activeAuth.kind === 'provider' ? activeAuth.providerId : undefined
+    if (providerId === undefined) return undefined
+    const resolved = providers ?? (await this._providers())
+    return resolved.find((p) => p.id === providerId)
   }
 }
 

@@ -8,6 +8,21 @@
  *  Only auth *status* ever crosses a process boundary — never the tokens / keys.
  *--------------------------------------------------------------------------------------------*/
 
+/** Agent-config scope: user/host, project-shared (in repo), or local-personal. */
+export type AgentConfigScope = 'user' | 'project' | 'local'
+
+/** Target for a project/local agent-config file; user scope lives on the host paths. */
+export interface AgentConfigLayerTarget {
+  readonly scope: 'project' | 'local'
+  /** Native host path of the working directory the layer applies to. */
+  readonly cwd: string
+}
+
+/** Target accepted by the renderer-facing config services (user needs no cwd). */
+export type AgentConfigTarget =
+  | { readonly scope: 'user' }
+  | { readonly scope: 'project' | 'local'; readonly cwd: string }
+
 /** Effort levels supported by the Claude Agent SDK (`Settings.effortLevel`). */
 export type ClaudeEffortLevel = 'low' | 'medium' | 'high' | 'xhigh'
 

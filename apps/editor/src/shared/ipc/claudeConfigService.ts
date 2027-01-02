@@ -22,12 +22,16 @@ import type { Event } from '@universe-editor/platform'
 import type { AgentActiveAuth } from '../ai/agentActiveAuth.js'
 
 export type {
+  AgentConfigLayerTarget,
+  AgentConfigScope,
+  AgentConfigTarget,
   ClaudeAuthStatus,
   ClaudeEffortLevel,
   ClaudeSettings,
   ClaudeSettingsPatch,
 } from '@universe-editor/node-services'
 import type {
+  AgentConfigTarget,
   ClaudeAuthStatus,
   ClaudeSettings,
   ClaudeSettingsPatch,
@@ -66,6 +70,24 @@ export interface IClaudeConfigService {
    * `authority` selects a remote host; absent → the local host.
    */
   configPath(authority?: string): Promise<string>
+  /**
+   * Read a project (`<cwd>/.claude/settings.json`) or local
+   * (`<cwd>/.claude/settings.local.json`) layer; `scope: 'user'` delegates to
+   * {@link read}. Returns `{}` when the file is absent or malformed.
+   */
+  readLayer(target: AgentConfigTarget, authority?: string): Promise<ClaudeSettings>
+  /**
+   * Merge `patch` into the selected layer file atomically. The shared project
+   * layer never stores credentials — callers must not send auth env keys here.
+   * `scope: 'user'` delegates to {@link patch}.
+   */
+  patchLayer(
+    patch: ClaudeSettingsPatch,
+    target: AgentConfigTarget,
+    authority?: string,
+  ): Promise<void>
+  /** Absolute path of the selected layer file. `scope: 'user'` delegates to {@link configPath}. */
+  configPathLayer(target: AgentConfigTarget, authority?: string): Promise<string>
   /**
    * Read login status from the sibling `.credentials.json`. Returns
    * `{ loggedIn: false, expired: false }` when the file is absent or malformed.

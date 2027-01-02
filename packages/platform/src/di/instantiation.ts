@@ -56,13 +56,15 @@ export const IInstantiationService = createDecorator<IInstantiationService>('ins
  * `IFoo | undefined`) count as service arguments too.
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-export type GetLeadingNonServiceArgs<TArgs extends any[]> = TArgs extends []
-  ? []
-  : TArgs extends [...infer TFirst, BrandedService]
-    ? GetLeadingNonServiceArgs<TFirst>
-    : TArgs extends [...infer TFirst, BrandedService | undefined]
+export type GetLeadingNonServiceArgs<TArgs extends any[]> = number extends TArgs['length']
+  ? TArgs
+  : TArgs extends []
+    ? []
+    : TArgs extends [...infer TFirst, BrandedService]
       ? GetLeadingNonServiceArgs<TFirst>
-      : TArgs
+      : TArgs extends [...infer TFirst, (BrandedService | undefined)?]
+        ? GetLeadingNonServiceArgs<TFirst>
+        : TArgs
 
 export interface IInstantiationService {
   readonly _serviceBrand: undefined

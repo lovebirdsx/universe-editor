@@ -13,7 +13,7 @@
 
 import { chmod, mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
-import { parse } from 'jsonc-parser'
+import { parse, type ParseError } from 'jsonc-parser'
 
 const queues = new Map<string, Promise<void>>()
 let tmpSeq = 0
@@ -33,6 +33,34 @@ export async function readAiSettingsRoot(path: string): Promise<Record<string, u
 }
 
 /**
+ * Strict root read for layer mutations: a missing file is an empty root, but a
+ * non-ENOENT read failure or malformed content throws so the caller never
+ * overwrites a file it could not safely parse (e.g. a transient read error or a
+ * hand-edit with a syntax error).
+ */
+export async function readAiSettingsRootStrict(path: string): Promise<Record<string, unknown>> {
+  let raw: string
+  try {
+    raw = await readFile(path, 'utf8')
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') return {}
+    throw err
+  }
+  if (raw.trim() === '') return {}
+  const errors: ParseError[] = []
+  const parsed: unknown = parse(raw, errors, { allowTrailingComma: true })
+  const record = asRecord(parsed)
+  if (errors.length > 0 || record === undefined) {
+    throw new Error(`AI settings: refusing to overwrite malformed file: ${path}`)
+  }
+  return record
+}
+
+export interface MutateAiSettingsOptions {
+  readonly rejectCorrupt?: boolean
+}
+
+/**
  * Serialized read-modify-write: reads the current root, applies `mutate`, and
  * atomically writes the result. Concurrent callers for the same path are queued
  * so neither can clobber the other's update.
@@ -41,9 +69,13 @@ export async function mutateAiSettingsFile(
   path: string,
   mutate: (root: Record<string, unknown>) => void,
   onChmodError?: (error: Error) => void,
+  options?: MutateAiSettingsOptions,
 ): Promise<void> {
   await enqueue(path, async () => {
-    const root = await readAiSettingsRoot(path)
+    const root =
+      options?.rejectCorrupt === true
+        ? await readAiSettingsRootStrict(path)
+        : await readAiSettingsRoot(path)
     mutate(root)
     await atomicWrite(path, root, onChmodError)
   })

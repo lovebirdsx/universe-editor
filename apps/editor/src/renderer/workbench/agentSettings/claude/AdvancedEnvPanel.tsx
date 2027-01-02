@@ -15,6 +15,11 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Plus, Trash2 } from 'lucide-react'
 import { localize } from '@universe-editor/platform'
 import { Input, IconButton, Toggle } from '@universe-editor/workbench-ui'
+import {
+  AgentConfigLayerHint,
+  AgentConfigScopeBar,
+  type AgentConfigScopeState,
+} from '../AgentConfigScopeBar.js'
 import type { UseClaudeConfig } from './useClaudeConfig.js'
 import styles from '../AgentSettingsEditor.module.css'
 
@@ -37,7 +42,13 @@ const SUBAGENT_MODEL_KEYS = new Set([
   'CLAUDE_CODE_SUBAGENT_MODEL_FORCE',
 ])
 
-export function AdvancedEnvPanel({ config }: { config: UseClaudeConfig }) {
+export function AdvancedEnvPanel({
+  config,
+  scope,
+}: {
+  config: UseClaudeConfig
+  scope?: AgentConfigScopeState
+}) {
   const { settings, patch } = config
   const env = useMemo(() => settings.env ?? {}, [settings.env])
 
@@ -60,6 +71,8 @@ export function AdvancedEnvPanel({ config }: { config: UseClaudeConfig }) {
 
   return (
     <div className={styles['panel']}>
+      {scope && <AgentConfigScopeBar state={scope} />}
+
       <section className={styles['section']}>
         <div className={styles['fieldRow']}>
           <div className={styles['radioBody']}>
@@ -67,6 +80,14 @@ export function AdvancedEnvPanel({ config }: { config: UseClaudeConfig }) {
               {localize('agentSettings.promptCaching', 'Enable 1h prompt caching')}
             </span>
             <span className={styles['desc']}>{`env.${PROMPT_CACHING_KEY}`}</span>
+            <AgentConfigLayerHint
+              scope={config.scope}
+              own={env[PROMPT_CACHING_KEY]}
+              effective={config.effectiveSettings.env?.[PROMPT_CACHING_KEY]}
+              effectiveSource={config.effectiveSourceOf(`env.${PROMPT_CACHING_KEY}`)}
+              inherited={config.inheritedSettings.env?.[PROMPT_CACHING_KEY]}
+              inheritedSource={config.inheritedSourceOf(`env.${PROMPT_CACHING_KEY}`)}
+            />
           </div>
           <Toggle
             checked={env[PROMPT_CACHING_KEY] === '1' || env[PROMPT_CACHING_KEY] === 'true'}
@@ -91,6 +112,14 @@ export function AdvancedEnvPanel({ config }: { config: UseClaudeConfig }) {
               setEnv(AUTO_COMPACT_KEY, trimmed === '' ? null : trimmed)
             }}
           />
+          <AgentConfigLayerHint
+            scope={config.scope}
+            own={env[AUTO_COMPACT_KEY]}
+            effective={config.effectiveSettings.env?.[AUTO_COMPACT_KEY]}
+            effectiveSource={config.effectiveSourceOf(`env.${AUTO_COMPACT_KEY}`)}
+            inherited={config.inheritedSettings.env?.[AUTO_COMPACT_KEY]}
+            inheritedSource={config.inheritedSourceOf(`env.${AUTO_COMPACT_KEY}`)}
+          />
         </div>
       </section>
 
@@ -108,10 +137,21 @@ function CustomEnvEditor({
 }) {
   const [newKey, setNewKey] = useState('')
   const [newValue, setNewValue] = useState('')
+  const [error, setError] = useState<string | undefined>(undefined)
 
   const addEntry = useCallback(() => {
     const k = newKey.trim()
     if (!k) return
+    if (AUTH_ENV_KEYS.has(k)) {
+      setError(
+        localize(
+          'agentSettings.customEnv.authReserved',
+          'Authentication keys are managed by the Authentication panel and cannot be added here.',
+        ),
+      )
+      return
+    }
+    setError(undefined)
     onSet(k, newValue)
     setNewKey('')
     setNewValue('')
@@ -153,13 +193,19 @@ function CustomEnvEditor({
           className={styles['envKey']}
           value={newKey}
           placeholder={localize('agentSettings.customEnv.key', 'KEY')}
-          onChange={(e) => setNewKey(e.target.value)}
+          onChange={(e) => {
+            setNewKey(e.target.value)
+            setError(undefined)
+          }}
         />
         <Input
           className={styles['envValue']}
           value={newValue}
           placeholder={localize('agentSettings.customEnv.value', 'value')}
-          onChange={(e) => setNewValue(e.target.value)}
+          onChange={(e) => {
+            setNewValue(e.target.value)
+            setError(undefined)
+          }}
           onKeyDown={(e) => {
             if (e.key === 'Enter') {
               e.preventDefault()
@@ -174,6 +220,11 @@ function CustomEnvEditor({
           <Plus size={15} strokeWidth={2} />
         </IconButton>
       </div>
+      {error !== undefined && (
+        <div className={styles['fieldError']} role="alert">
+          {error}
+        </div>
+      )}
     </section>
   )
 }

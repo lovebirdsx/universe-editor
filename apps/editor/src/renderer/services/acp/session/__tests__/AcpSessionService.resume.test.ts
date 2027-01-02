@@ -89,6 +89,7 @@ import { stubAcpModelCandidateService } from './stubAcpModelCandidateService.js'
 import { stubSubProjectService } from './stubSubProjectService.js'
 import { stubLastSessionCwdServiceForTest } from './stubLastSessionCwdService.js'
 import { stubClaudeConfigService } from './stubClaudeConfigService.js'
+import { stubCodexConfigService } from './stubCodexConfigService.js'
 import type { IAcpModelCandidateService } from '../../acpModelCandidateService.js'
 import { stubWindowsService } from './stubWindowsService.js'
 import { StubLoggerService } from '../../../../__tests__/_helpers/stubLoggerService.js'
@@ -501,6 +502,7 @@ function buildService(
     stubSubProjectService(),
     stubLastSessionCwdServiceForTest(),
     stubClaudeConfigService(),
+    stubCodexConfigService(),
   )
   return { svc, client, history, agentDefaults, notifications, storage, config }
 }
@@ -1735,6 +1737,7 @@ describe('AcpSessionService.resumeSession — editor-restart race', () => {
       stubSubProjectService(),
       stubLastSessionCwdServiceForTest(),
       stubClaudeConfigService(),
+      stubCodexConfigService(),
     )
     // Kick off history hydration but DO NOT await — race the resume call.
     void history.initialize()
@@ -1872,6 +1875,7 @@ describe('AcpSessionService.tryRestoreActiveSession', () => {
       stubSubProjectService(),
       stubLastSessionCwdServiceForTest(),
       stubClaudeConfigService(),
+      stubCodexConfigService(),
     )
     expect(svc.activeSession.get()).toBeUndefined()
     await svc.tryRestoreActiveSession()
@@ -1948,6 +1952,7 @@ describe('AcpSessionService.tryRestoreActiveSession', () => {
       stubSubProjectService(),
       stubLastSessionCwdServiceForTest(),
       stubClaudeConfigService(),
+      stubCodexConfigService(),
     )
     // Let _loadPendingRestore() resolve.
     await Promise.resolve()
@@ -2022,6 +2027,7 @@ describe('AcpSessionService.tryRestoreActiveSession', () => {
       stubSubProjectService(),
       stubLastSessionCwdServiceForTest(),
       stubClaudeConfigService(),
+      stubCodexConfigService(),
     )
     await Promise.resolve()
     await svc.tryRestoreActiveSession()
@@ -2098,6 +2104,7 @@ describe('AcpSessionService.tryRestoreActiveSession', () => {
       stubSubProjectService(),
       stubLastSessionCwdServiceForTest(),
       stubClaudeConfigService(),
+      stubCodexConfigService(),
     )
     await Promise.resolve()
     await Promise.all([svc.tryRestoreActiveSession(), svc.tryRestoreActiveSession()])

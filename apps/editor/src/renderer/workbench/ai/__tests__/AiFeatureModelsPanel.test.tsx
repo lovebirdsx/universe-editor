@@ -8,15 +8,30 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { act, cleanup, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import {
   Emitter,
+  Event,
   IAiModelService,
-  ICommandService,
+  IQuickInputService,
+  IWorkspaceService,
   InstantiationService,
   ServiceCollection,
+  URI,
+  type AiActiveModelKind,
+  type AiActiveModels,
+  type AiConfigLayer,
+  type AiLayerSettings,
   type AiModelMetadata,
+  type AiSettingsTarget,
+  type AiWorkspaceContext,
+  type IRecentWorkspace,
+  type IWorkspace,
 } from '@universe-editor/platform'
+import {
+  ISubProjectService,
+  type SubProjectScope,
+} from '../../../services/acp/session/acpSubProjectService.js'
 import { AiFeatureModelsPanel } from '../AiFeatureModelsPanel.js'
 import { ServicesContext } from '../../useService.js'
 
@@ -41,22 +56,107 @@ interface ActiveSlots {
   sessionTitle?: string | undefined
 }
 
+function slotKey(kind: AiActiveModelKind): keyof ActiveSlots {
+  return kind === 'inlineCompletion' ? 'inline' : kind
+}
+
+function toActiveModels(slots: ActiveSlots): AiActiveModels {
+  return {
+    ...(slots.chat !== undefined ? { chat: slots.chat } : {}),
+    ...(slots.inline !== undefined ? { inlineCompletion: slots.inline } : {}),
+    ...(slots.commit !== undefined ? { commit: slots.commit } : {}),
+    ...(slots.sessionTitle !== undefined ? { sessionTitle: slots.sessionTitle } : {}),
+  }
+}
+
+class FakeWorkspace {
+  readonly onDidChangeWorkspaceEmitter = new Emitter<IWorkspace | null>()
+  readonly onDidChangeWorkspace = this.onDidChangeWorkspaceEmitter.event
+  readonly onDidChangeRecent = Event.None
+  readonly recent: readonly IRecentWorkspace[] = []
+  readonly whenReady = Promise.resolve()
+  current: IWorkspace | null
+  openFolder = vi.fn(async () => {})
+  closeFolder = vi.fn(async () => {})
+  removeRecent = vi.fn(async () => {})
+  clearRecent = vi.fn(async () => {})
+
+  constructor(folder?: URI) {
+    this.current = folder ? { folder, name: 'workspace' } : null
+  }
+}
+
 class FakeAiModelService {
   private readonly _onDidChangeModels = new Emitter<void>()
   private readonly _onDidChangeActiveModel = new Emitter<void>()
   private readonly _onDidChangeInlineCompletionModel = new Emitter<void>()
   private readonly _onDidChangeCommitModel = new Emitter<void>()
   private readonly _onDidChangeSessionTitleModel = new Emitter<void>()
+  private readonly _onDidChangeLayer = new Emitter<void>()
   readonly onDidChangeModels = this._onDidChangeModels.event
   readonly onDidChangeActiveModel = this._onDidChangeActiveModel.event
   readonly onDidChangeInlineCompletionModel = this._onDidChangeInlineCompletionModel.event
   readonly onDidChangeCommitModel = this._onDidChangeCommitModel.event
   readonly onDidChangeSessionTitleModel = this._onDidChangeSessionTitleModel.event
+  readonly onDidChangeLayer = this._onDidChangeLayer.event
 
   models: readonly AiModelMetadata[] = []
   active: ActiveSlots = {}
+  layerActive: Record<'workspace' | 'local', ActiveSlots> = { workspace: {}, local: {} }
+
+  private _effective(layer: AiConfigLayer = 'local'): AiLayerSettings['effectiveActiveModels'] {
+    const effective: Partial<
+      Record<AiActiveModelKind, { modelId: string; source: AiConfigLayer }>
+    > = {}
+    const priority: readonly AiConfigLayer[] =
+      layer === 'global'
+        ? ['global']
+        : layer === 'workspace'
+          ? ['workspace', 'global']
+          : ['local', 'workspace', 'global']
+    for (const kind of ['chat', 'inlineCompletion', 'commit', 'sessionTitle'] as const) {
+      for (const source of priority) {
+        const slots = source === 'global' ? this.active : this.layerActive[source]
+        const value = slots[slotKey(kind)]
+        if (value !== undefined) {
+          effective[kind] = { modelId: value, source }
+          break
+        }
+      }
+    }
+    return effective
+  }
 
   getModels = vi.fn(async () => this.models)
+  getLayerSettings = vi.fn(
+    async (layer: AiConfigLayer, _context?: AiWorkspaceContext): Promise<AiLayerSettings> => {
+      const global = toActiveModels(this.active)
+      const workspace = toActiveModels(this.layerActive.workspace)
+      const local = toActiveModels(this.layerActive.local)
+      return {
+        layer,
+        activeModels: layer === 'global' ? global : layer === 'workspace' ? workspace : local,
+        modelSettings: {},
+        effectiveActiveModels: this._effective(layer),
+        effectiveModelSettings: {},
+        modelSettingSources: {},
+      }
+    },
+  )
+  getActiveModel = vi.fn(async (kind: AiActiveModelKind) => this._effective()[kind]?.modelId)
+  setActiveModel = vi.fn(
+    async (
+      kind: AiActiveModelKind,
+      modelId: string | undefined,
+      target?: AiSettingsTarget,
+    ): Promise<void> => {
+      const layer = target?.layer ?? 'global'
+      const slots = layer === 'global' ? this.active : this.layerActive[layer]
+      if (modelId === undefined) delete slots[slotKey(kind)]
+      else slots[slotKey(kind)] = modelId
+      this._onDidChangeLayer.fire()
+    },
+  )
   getActiveModelId = vi.fn(async () => this.active.chat)
   getInlineCompletionModelId = vi.fn(async () => this.active.inline)
   getCommitModelId = vi.fn(async () => this.active.commit)
@@ -74,17 +174,40 @@ async function flushEffects(): Promise<void> {
   await act(async () => {})
 }
 
-function renderPanel(aiModel: FakeAiModelService, commands = { executeCommand: vi.fn() }) {
+interface RenderOptions {
+  readonly workspace?: FakeWorkspace
+  readonly subProjects?: readonly SubProjectScope[]
+  readonly pick?: (items: readonly unknown[], options?: unknown) => Promise<unknown>
+}
+
+function renderPanel(aiModel: FakeAiModelService, options: RenderOptions = {}) {
   const services = new ServiceCollection()
   services.set(IAiModelService, aiModel as unknown as IAiModelService)
-  services.set(ICommandService, commands as unknown as ICommandService)
+  services.set(IQuickInputService, {
+    pick: vi.fn(options.pick ?? (async () => undefined)),
+  } as unknown as IQuickInputService)
+  services.set(
+    IWorkspaceService,
+    (options.workspace ?? new FakeWorkspace()) as unknown as IWorkspaceService,
+  )
+  if (options.subProjects !== undefined) {
+    const scopes = options.subProjects
+    services.set(ISubProjectService, {
+      _serviceBrand: undefined,
+      getScopes: async () => [...scopes],
+      getHydratableConfiguredScopes: async () => [...scopes],
+      detectForResource: async () => undefined,
+      detectActiveProject: async () => undefined,
+      onDidChange: Event.None,
+    } as unknown as ISubProjectService)
+  }
   const inst = new InstantiationService(services)
   const utils = render(<AiFeatureModelsPanel />, {
     wrapper: ({ children }) => (
       <ServicesContext.Provider value={inst}>{children}</ServicesContext.Provider>
     ),
   })
-  return { ...utils, aiModel, commands }
+  return { ...utils, aiModel }
 }
 
 /** The value cell of the row whose feature label is `label`. */
@@ -199,5 +322,205 @@ describe('AiFeatureModelsPanel', () => {
     await flushEffects()
     expect(valueOf('Chat').textContent).toContain('Qwen3 Coder')
     expect(valueOf('Chat').textContent).not.toContain('Unavailable')
+  })
+
+  it('disables workspace and local scopes when no workspace is open', async () => {
+    const aiModel = new FakeAiModelService()
+    renderPanel(aiModel)
+    await flushEffects()
+
+    expect(screen.getByTestId('ai-config-scope-workspace')).toHaveProperty('disabled', true)
+    expect(screen.getByTestId('ai-config-scope-local')).toHaveProperty('disabled', true)
+    expect(screen.getByTestId('ai-config-scope-hint')).toBeTruthy()
+    expect(screen.queryByTestId('ai-config-scope-dir')).toBeNull()
+  })
+
+  it('shows the inherited global model and effective source for an empty workspace layer', async () => {
+    const aiModel = new FakeAiModelService()
+    aiModel.active = { chat: ACME_MODEL.id }
+    aiModel.models = [ACME_MODEL]
+    const workspace = new FakeWorkspace(URI.file('/work/project'))
+
+    renderPanel(aiModel, { workspace })
+    await flushEffects()
+    fireEvent.click(screen.getByTestId('ai-config-scope-workspace'))
+    await flushEffects()
+
+    expect(aiModel.getLayerSettings).toHaveBeenLastCalledWith('workspace', {
+      cwd: '/work/project',
+    })
+    const value = valueOf('Chat')
+    expect(value.textContent).toContain('Inherited from Global: Qwen3 Coder')
+    expect(screen.getByTestId('ai-feature-source-chat').textContent).toContain('Effective: Global')
+  })
+
+  it('lets the local layer inherit from the workspace layer', async () => {
+    const aiModel = new FakeAiModelService()
+    aiModel.layerActive.workspace = { chat: ACME_MODEL.id }
+    aiModel.models = [ACME_MODEL]
+    const workspace = new FakeWorkspace(URI.file('/work/project'))
+
+    renderPanel(aiModel, { workspace })
+    await flushEffects()
+    fireEvent.click(screen.getByTestId('ai-config-scope-local'))
+    await flushEffects()
+
+    expect(aiModel.getLayerSettings).toHaveBeenLastCalledWith('local', { cwd: '/work/project' })
+    expect(valueOf('Chat').textContent).toContain('Inherited from Workspace: Qwen3 Coder')
+    expect(screen.getByTestId('ai-feature-source-chat').textContent).toContain(
+      'Effective: Workspace',
+    )
+  })
+
+  it('global scope shows its own layer value and never inherits from workspace or local', async () => {
+    const aiModel = new FakeAiModelService()
+    aiModel.layerActive.workspace = { chat: ACME_MODEL.id }
+    aiModel.layerActive.local = { commit: ACME_MODEL.id }
+    aiModel.models = [ACME_MODEL]
+    const workspace = new FakeWorkspace(URI.file('/work/project'))
+
+    renderPanel(aiModel, { workspace })
+    await flushEffects()
+
+    expect(aiModel.getLayerSettings).toHaveBeenLastCalledWith('global', { cwd: '/work/project' })
+    expect(valueOf('Chat').textContent).toContain('Not set')
+    expect(valueOf('Commit Message').textContent).toContain('Not set')
+    expect(screen.queryByText(/Inherited from (Workspace|Local)/)).toBeNull()
+    expect(screen.queryByTestId('ai-feature-source-chat')).toBeNull()
+  })
+
+  it('global scope labels a global selection as effective and keeps it when higher layers override', async () => {
+    const aiModel = new FakeAiModelService()
+    aiModel.active = { chat: ACME_MODEL.id }
+    aiModel.layerActive.workspace = { chat: 'other/ollama/other-model' }
+    aiModel.models = [ACME_MODEL]
+    const workspace = new FakeWorkspace(URI.file('/work/project'))
+
+    renderPanel(aiModel, { workspace })
+    await flushEffects()
+
+    expect(valueOf('Chat').textContent).toContain('Qwen3 Coder')
+    expect(screen.getByTestId('ai-feature-source-chat').textContent).toContain('Effective: Global')
+    expect(valueOf('Chat').textContent).not.toContain('Inherited')
+  })
+
+  it('ignores a stale getLayerSettings result after switching scopes', async () => {
+    const aiModel = new FakeAiModelService()
+    aiModel.models = [ACME_MODEL]
+    const gates: Array<(settings: AiLayerSettings) => void> = []
+    aiModel.getLayerSettings = vi.fn(
+      (layer: AiConfigLayer) =>
+        new Promise<AiLayerSettings>((resolve) => {
+          gates.push((settings) => resolve({ ...settings, layer }))
+        }),
+    )
+    const workspace = new FakeWorkspace(URI.file('/work/project'))
+
+    renderPanel(aiModel, { workspace })
+    await flushEffects()
+    const mountCalls = gates.length
+
+    fireEvent.click(screen.getByTestId('ai-config-scope-workspace'))
+    await flushEffects()
+    fireEvent.click(screen.getByTestId('ai-config-scope-local'))
+    await flushEffects()
+    expect(gates).toHaveLength(mountCalls + 2)
+
+    const base: AiLayerSettings = {
+      layer: 'local',
+      activeModels: {},
+      modelSettings: {},
+      effectiveActiveModels: {},
+      effectiveModelSettings: {},
+      modelSettingSources: {},
+    }
+    // The newer local read lands first with a configured model…
+    gates[gates.length - 1]!({
+      ...base,
+      activeModels: { chat: ACME_MODEL.id },
+      effectiveActiveModels: { chat: { modelId: ACME_MODEL.id, source: 'local' } },
+    })
+    await flushEffects()
+    expect(valueOf('Chat').textContent).toContain('Qwen3 Coder')
+
+    // …then the stale workspace read answers empty; it must not overwrite local.
+    gates[gates.length - 2]!({ ...base, layer: 'workspace' })
+    await flushEffects()
+    expect(valueOf('Chat').textContent).toContain('Qwen3 Coder')
+    expect(valueOf('Chat').textContent).not.toContain('Not set')
+  })
+
+  it('writes a picked model to the selected layer and target folder', async () => {
+    const aiModel = new FakeAiModelService()
+    aiModel.models = [ACME_MODEL]
+    const workspace = new FakeWorkspace(URI.file('/work/project'))
+
+    renderPanel(aiModel, {
+      workspace,
+      pick: async () => ({ modelId: ACME_MODEL.id }),
+    })
+    await flushEffects()
+    fireEvent.click(screen.getByTestId('ai-config-scope-workspace'))
+    await flushEffects()
+    fireEvent.click(screen.getByTestId('ai-feature-row-chat'))
+    await flushEffects()
+
+    expect(aiModel.setActiveModel).toHaveBeenCalledWith('chat', ACME_MODEL.id, {
+      layer: 'workspace',
+      cwd: '/work/project',
+    })
+  })
+
+  it('clears an override from the selected non-global layer', async () => {
+    const aiModel = new FakeAiModelService()
+    aiModel.layerActive.workspace = { chat: ACME_MODEL.id }
+    aiModel.models = [ACME_MODEL]
+    const workspace = new FakeWorkspace(URI.file('/work/project'))
+
+    renderPanel(aiModel, { workspace })
+    await flushEffects()
+    fireEvent.click(screen.getByTestId('ai-config-scope-workspace'))
+    await flushEffects()
+    fireEvent.click(screen.getByTestId('ai-feature-clear-chat'))
+    await flushEffects()
+
+    expect(aiModel.setActiveModel).toHaveBeenCalledWith('chat', undefined, {
+      layer: 'workspace',
+      cwd: '/work/project',
+    })
+  })
+
+  it('lets the target folder be picked from sub-project scopes', async () => {
+    const aiModel = new FakeAiModelService()
+    aiModel.models = [ACME_MODEL]
+    const workspace = new FakeWorkspace(URI.file('/work/project'))
+    const subProjects: readonly SubProjectScope[] = [
+      { cwd: '/work/project', source: 'workspace', label: 'Workspace root' },
+      { cwd: '/work/project/packages/app', source: 'configured', label: 'packages/app' },
+    ]
+
+    renderPanel(aiModel, {
+      workspace,
+      subProjects,
+      pick: async () => ({ modelId: ACME_MODEL.id }),
+    })
+    await flushEffects()
+    await flushEffects()
+    fireEvent.click(screen.getByTestId('ai-config-scope-workspace'))
+    await flushEffects()
+
+    fireEvent.click(screen.getByTestId('ai-config-scope-dir'))
+    fireEvent.click(screen.getByRole('option', { name: 'packages/app' }))
+    await flushEffects()
+
+    expect(aiModel.getLayerSettings).toHaveBeenLastCalledWith('workspace', {
+      cwd: '/work/project/packages/app',
+    })
+    fireEvent.click(screen.getByTestId('ai-feature-row-chat'))
+    await flushEffects()
+    expect(aiModel.setActiveModel).toHaveBeenCalledWith('chat', ACME_MODEL.id, {
+      layer: 'workspace',
+      cwd: '/work/project/packages/app',
+    })
   })
 })

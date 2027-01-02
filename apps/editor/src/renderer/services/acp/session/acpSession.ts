@@ -3637,6 +3637,14 @@ export class AcpSession extends Disposable implements IAcpSession {
     const quotedText = row?.sideTaskOf !== undefined ? row.sideTaskQuote : undefined
     const title = await this._titleService.generateTitle(source, agentText, {
       ...(quotedText !== undefined ? { context: { quotedText } } : {}),
+      ...(this.cwd !== undefined
+        ? {
+            workspaceContext: {
+              cwd: this.cwd,
+              ...(this.authority !== undefined ? { authority: this.authority } : {}),
+            },
+          }
+        : {}),
     })
     if (title === undefined) {
       // No model configured / unavailable, or an unusable response — let the
@@ -4635,7 +4643,11 @@ export class AcpSession extends Disposable implements IAcpSession {
         if (observedModel !== undefined) this._lastUsageModel = observedModel
         const tx = this._batchedTx()
         const prev = this.usage.get()
-        const ctx = this._providerContext?.getProviderContext(this.agentId, this.authority)
+        const ctx = this._providerContext?.getProviderContext(
+          this.agentId,
+          this.authority,
+          this.cwd,
+        )
         // Agents that don't report authoritative cost (Codex) estimate it locally
         // from the session-cumulative per-model token counts stamped on every
         // usage_update. Take the latest snapshot — it already folds in every call,
@@ -4879,7 +4891,7 @@ export class AcpSession extends Disposable implements IAcpSession {
    * No-op for agents that report real cost (Claude — no strategy registered).
    */
   private _ingestPromptResponse(response: PromptResponse): void {
-    const ctx = this._providerContext?.getProviderContext(this.agentId, this.authority)
+    const ctx = this._providerContext?.getProviderContext(this.agentId, this.authority, this.cwd)
     const estimate = this._costStrategy?.fromPromptResponse(response, ctx)
     if (estimate == null) return
 
@@ -4906,7 +4918,7 @@ export class AcpSession extends Disposable implements IAcpSession {
    */
   private _priceSubagentStats(stats: AcpSubagentStats): AcpSubagentStats {
     if (stats.model === undefined) return stats
-    const ctx = this._providerContext?.getProviderContext(this.agentId, this.authority)
+    const ctx = this._providerContext?.getProviderContext(this.agentId, this.authority, this.cwd)
     const pricing = priceSessionModel(stats.model, ctx).pricing
     if (pricing === undefined) {
       console.debug(`[acp-cost] subagent model rate unknown: ${stats.model}`)

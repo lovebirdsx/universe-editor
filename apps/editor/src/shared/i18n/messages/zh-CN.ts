@@ -3095,6 +3095,7 @@ export const ZH_CN_MESSAGES: MessageMap = {
   'aiModels.config.save': '保存',
   'aiModels.config.cancel': '取消',
   'aiModels.config.unset': '（默认）',
+  'aiModels.config.inherited': '继承：{value}（{layer}）',
 
   // provider entry card
   'aiModels.instance.remove.remove': '移除',
@@ -3307,6 +3308,17 @@ export const ZH_CN_MESSAGES: MessageMap = {
   'aiModels.httpJson.raw.save': '保存',
   'aiModels.httpJson.raw.cancel': '取消',
 
+  // --- AI: settings scope ---
+  'aiConfig.layer.global': '全局',
+  'aiConfig.layer.workspace': '工作区',
+  'aiConfig.layer.local': '本机',
+  'aiConfig.scope.workspaceRoot': '工作区根目录',
+  'aiConfig.scope.layers': '设置作用域',
+  'aiConfig.scope.directory': '目标目录',
+  'aiConfig.scope.noWorkspace': '打开文件夹后才能使用工作区或本机设置；全局设置始终生效。',
+  'aiConfig.note.providersGlobal':
+    '供应商、API 密钥与模型知识库始终为全局配置；下方各模型参数使用所选作用域。',
+
   // --- AI: feature models panel ---
   'aiFeatures.chat': '对话',
   'aiFeatures.chat.desc': 'Agent 会话与对话补全使用的模型。',
@@ -3318,6 +3330,11 @@ export const ZH_CN_MESSAGES: MessageMap = {
   'aiFeatures.sessionTitle.desc': '为 Agent 会话生成友好标题使用的模型。',
   'aiFeatures.unavailable': '不可用',
   'aiFeatures.unset': '未设置',
+  'aiFeatures.inheritGlobal': '继承全局：{model}',
+  'aiFeatures.inheritedFrom': '继承{source}：{model}',
+  'aiFeatures.source': '生效来源：{source}',
+  'aiFeatures.clearOverride': '清除该层覆盖',
+  'aiFeatures.pick.placeholder': '选择{feature}模型（{layer}）',
 
   // --- AI: settings help (markdown) ---
   'aiSettings.help.features': [
@@ -4172,6 +4189,17 @@ export const ZH_CN_MESSAGES: MessageMap = {
   'agentSettings.auth.subscription': '使用 Claude 订阅登录',
   'agentSettings.auth.subscription.desc':
     '使用下方共享的 Claude OAuth 登录 —— 不会写入任何凭据环境变量。',
+  'agentSettings.auth.subscription.desc.local':
+    '使用下方共享的 Claude OAuth 登录，并把空的凭据环境变量写入 .claude/settings.local.json，以覆盖继承的用户层凭据并使用 OAuth 登录。',
+  'agentSettings.auth.subscription.desc.project':
+    '共享项目层不能存储凭据；认证从用户层或本机层继承。',
+  'agentSettings.auth.path.local': '本机设置文件（仅此电脑）',
+  'agentSettings.auth.path.project': '项目设置文件',
+  'agentSettings.auth.project.readOnly': '共享项目层不能存储凭据。请在用户层或本机层编辑。',
+  'agentSettings.auth.scope.local.hint':
+    '凭据会写入本机的 .claude/settings.local.json，不会共享。选择订阅会用空值覆盖继承的用户层凭据，从而使用 OAuth 登录。',
+  'agentSettings.auth.scope.project.hint':
+    '共享项目层不能存储凭据 —— 认证将被继承。请在用户层或本机层编辑凭据。',
   'agentSettings.auth.title': '身份验证',
   'agentSettings.auth.path.prefix': '活跃凭据存储于',
   'agentSettings.auth.save': '保存',
@@ -4190,6 +4218,7 @@ export const ZH_CN_MESSAGES: MessageMap = {
   'agentSettings.claude.nav': 'Claude 设置分类',
   'agentSettings.customEnv': '自定义环境变量',
   'agentSettings.customEnv.add': '添加变量',
+  'agentSettings.customEnv.authReserved': '认证相关的环境变量由认证面板管理，不能在此添加。',
   'agentSettings.customEnv.desc': '额外写入 settings.json env 区块的条目，会在 Agent 启动时应用。',
   'agentSettings.customEnv.key': 'KEY',
   'agentSettings.customEnv.remove': '移除 {key}',
@@ -4220,6 +4249,26 @@ export const ZH_CN_MESSAGES: MessageMap = {
   'agentSettings.planPermission.personalOnly':
     '这是个人设置：只读用户级配置（工作区/项目里的同名值一律忽略），保存在编辑器自己的 settings.json 里，绝不写入 ~/.claude/settings.json。',
   'agentSettings.promptCaching': '启用 1 小时提示词缓存',
+  'agentSettings.scope.directory': '工作目录',
+  'agentSettings.scope.effective': '生效值：{value}（{source}）',
+  'agentSettings.scope.effectiveNoSource': '生效值：{value}',
+  'agentSettings.scope.inherited': '继承值：{value}（{source}）',
+  'agentSettings.scope.inheritedNoSource': '继承值：{value}',
+  'agentSettings.scope.layer': '配置层',
+  'agentSettings.scope.local': '本机（仅此电脑）',
+  'agentSettings.scope.local.desc':
+    '保存在工作目录中，仅本机生效且不共享。此层允许保存凭据与 API 密钥。',
+  'agentSettings.scope.local.short': '本机',
+  'agentSettings.scope.noWorkspace': '打开工作区文件夹后才能使用项目或本机层。',
+  'agentSettings.scope.project': '项目（工作目录共享）',
+  'agentSettings.scope.project.desc':
+    '保存在工作目录中，随仓库共享。此层不能存储凭据，请在用户层或本机层编辑。',
+  'agentSettings.scope.project.short': '项目',
+  'agentSettings.scope.target.configured': '已配置的项目',
+  'agentSettings.scope.target.detected': '检测到的项目',
+  'agentSettings.scope.user': '用户（此主机）',
+  'agentSettings.scope.user.short': '用户',
+  'agentSettings.scope.workspaceRoot': '工作区根目录',
   'agentSettings.showThinkingSummaries': '显示思考摘要',
   'agentSettings.showThinkingSummaries.desc':
     '显示摘要后的思考内容（Settings.showThinkingSummaries）。',
@@ -4399,6 +4448,19 @@ export const ZH_CN_MESSAGES: MessageMap = {
   'codexSettings.auth.subscription': '使用 ChatGPT 订阅登录',
   'codexSettings.auth.subscription.desc':
     '使用下方共享的 ChatGPT 登录 —— 内置的 openai provider 依赖这些 OAuth token 运行。',
+  'codexSettings.auth.subscription.desc.local':
+    '在本机使用下方共享的 ChatGPT 登录，并写入本机 `model_provider = "openai"`，绕过继承的用户层网关凭据。',
+  'codexSettings.auth.subscription.desc.project':
+    '继承自用户层或本机层 —— 内置 openai provider 依赖共享的 ChatGPT 登录运行。',
+  'codexSettings.auth.path.localSettingsPrefix': '本机设置位于',
+  'codexSettings.auth.path.projectSettingsPrefix': '项目设置位于',
+  'codexSettings.auth.projectLayer.hint':
+    '共享项目层不能保存凭据。认证继承自下层 —— 请在用户层或本机层编辑。',
+  'codexSettings.auth.localLayer.hint':
+    '凭据写入 `.codex/config.local.toml` —— 仅本机有效、仅供编辑器使用、不共享。选择订阅会重写本机 `model_provider = "openai"`，以绕过继承的用户层网关凭据。',
+  'codexSettings.auth.projectWriteBlocked':
+    '共享项目层不能保存凭据。请切换到用户层或本机层更改认证。',
+  'codexSettings.auth.localLayerUnavailable': '本机认证需要打开工作区文件夹。',
   'codexSettings.auth.title': '身份验证',
   'codexSettings.auth.use': '使用',
   'codexSettings.category.advanced': '高级',
@@ -4412,6 +4474,8 @@ export const ZH_CN_MESSAGES: MessageMap = {
     'config.toml `cli_auth_credentials_store` - Codex 保存凭据的位置："file"（auth.json）、"keyring"（系统存储）或 "auto"。',
   'codexSettings.customKeys': '其他配置键',
   'codexSettings.customKeys.add': '添加键',
+  'codexSettings.customKeys.credentialReserved':
+    '共享项目层不允许写入凭据键，请改到用户层、本机层或认证面板配置。',
   'codexSettings.customKeys.desc':
     '额外写入 config.toml 顶层的键。值以文本存储；嵌套表不会显示在这里。',
   'codexSettings.customKeys.key': 'key',

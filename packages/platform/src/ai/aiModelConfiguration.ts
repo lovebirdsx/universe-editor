@@ -124,6 +124,44 @@ export function bareModelName(
   return modelId.startsWith(prefix) ? modelId.slice(prefix.length) : modelId
 }
 
+/**
+ * Resolve per-model configuration from a schema and one or more layers in
+ * ascending priority (later layers override earlier ones). Values from a layer
+ * update only the keys they define, so a workspace override does not erase a
+ * global setting it does not mention.
+ */
+export function resolveModelConfiguration(
+  schema: AiModelConfigSchema | undefined,
+  ...layers: readonly (AiModelConfiguration | undefined)[]
+): AiModelConfiguration {
+  const out: Record<string, string | number | boolean> = {}
+  if (schema) {
+    for (const [key, prop] of Object.entries(schema)) {
+      if (prop.default !== undefined) out[key] = prop.default
+    }
+  }
+  for (const layer of layers) {
+    if (!layer) continue
+    for (const [key, value] of Object.entries(layer)) {
+      if (!isSafeConfigurationKey(key) || !isSafeConfigurationValue(value)) continue
+      out[key] = value
+    }
+  }
+  return out
+}
+
+function isSafeConfigurationKey(key: string): boolean {
+  return key !== '__proto__' && key !== 'constructor' && key !== 'prototype'
+}
+
+function isSafeConfigurationValue(value: unknown): value is string | number | boolean {
+  return (
+    typeof value === 'string' ||
+    (typeof value === 'number' && Number.isFinite(value)) ||
+    typeof value === 'boolean'
+  )
+}
+
 export function buildModelConfigSchema(
   knowledge: AiModelKnowledge,
   base?: AiModelConfigSchema,

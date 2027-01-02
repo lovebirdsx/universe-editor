@@ -65,7 +65,7 @@ export function decideAutomatedPermission(
 /**
  * The options an automated session's permission card may offer. `allow_always`
  * entries are hidden: choosing one would call `persistAllow` and leak a durable
- * rule into the user's `acp.permissions.autoApprove` memory layer.
+ * rule into the user's `acp.permissions.autoApprove` settings.
  */
 export function visibleAutomatedPermissionOptions<T extends { readonly kind?: string }>(
   options: readonly T[],

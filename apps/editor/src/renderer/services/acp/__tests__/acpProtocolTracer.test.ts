@@ -221,6 +221,10 @@ describe('AcpProtocolTracer', () => {
     tracer.traceOutboundChunk(
       `{"method":"session/new","params":{"env":{"ANTHROPIC_AUTH_TOKEN":"${secret}\n`,
     )
+    tracer.traceOutboundChunk(
+      `{"method":"session/new","params":{"_meta":{"codex":{"localConfig":` +
+        `{"model_providers":{"gw":{"experimental_bearer_token":"${secret}"}}}}}}} broken\n`,
+    )
     expect(channel.getText()).not.toContain(secret)
     expect(channel.getText()).toContain('<unparseable>')
     expect(logger.infoLines.some((l) => l.includes(secret))).toBe(false)
@@ -340,5 +344,45 @@ describe('redactForTrace', () => {
     expect(redacted['apiKey']).toBe('<redacted>')
     expect(redacted['authToken']).toBe('<redacted>')
     expect(redacted['env']).toEqual({ ANTHROPIC_API_KEY: '', ANTHROPIC_AUTH_TOKEN: '' })
+  })
+
+  it('masks codex localConfig provider/MCP credentials recursively without masking token counts', () => {
+    const redacted = redactForTrace({
+      codex: {
+        localConfig: {
+          model_providers: {
+            gw: {
+              base_url: 'https://gw.example.com',
+              experimental_bearer_token: 'gw-secret',
+            },
+          },
+          mcp_servers: {
+            fs: { env: { GITHUB_TOKEN: 'gh-secret', LEGACY_PASSWORD: 'pw-secret' } },
+          },
+        },
+      },
+      usage: { inputTokens: 12, maxOutputTokens: 100, token: 'top-secret' },
+    }) as {
+      codex: {
+        localConfig: {
+          model_providers: Record<string, Record<string, unknown>>
+          mcp_servers: Record<string, { env: Record<string, unknown> }>
+        }
+      }
+      usage: Record<string, unknown>
+    }
+    expect(redacted.codex.localConfig.model_providers['gw']).toEqual({
+      base_url: 'https://gw.example.com',
+      experimental_bearer_token: '<redacted>',
+    })
+    expect(redacted.codex.localConfig.mcp_servers['fs']?.env).toEqual({
+      GITHUB_TOKEN: '<redacted>',
+      LEGACY_PASSWORD: '<redacted>',
+    })
+    expect(redacted.usage).toEqual({
+      inputTokens: 12,
+      maxOutputTokens: 100,
+      token: '<redacted>',
+    })
   })
 })

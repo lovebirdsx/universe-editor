@@ -465,10 +465,10 @@ node .claude/skills/swarm-triage/scripts/swarm.mjs approve <reviewId> --url <swa
 
 | 机制 | 手动会话 | 自动化会话 |
 | --- | --- | --- |
-| 个人自动批准（`acp.permissions.autoApprove` / 按工具类型的自动放行） | 生效 | **不应用** |
+| 自动批准（`acp.permissions.autoApprove`，含工作区/用户设置） | 生效 | **不应用** |
 | 计划权限策略（`agentSettings.claude.planPermissionPolicy`） | 生效 | 固定 **Skip**（只约束计划制定期间；只代选一次性允许、不写规则） |
 | 计划审批卡倒计时（`acp.plan.autoExecute`） | 生效 | Claude plan 会话**固定以 `bypassPermissions` 继续**，不读个人设置；3 秒倒计时可暂停/取消 |
-| 「始终允许」选项 | 提供 | **隐藏**，也不会写回你的个人规则 |
+| 「始终允许」选项 | 提供 | **隐藏**，也不会写回任何自动批准规则（工作区或用户级） |
 | 写入本次运行目录（`runDir`）的文件 | 正常审批 | 满足条件时**自动允许一次** |
 
 「写入运行目录自动允许」的条件是：工具调用类型为**编辑（写文件）**，请求明确列出了目标路径、所有路径都在 `runDir` 下，且路径里不含 `..`。读文件、执行命令、删除 / 移动文件等其它请求仍然会走审批卡。这个自动放行不解析符号链接；保守模式下创建符号链接本身需要执行命令、而命令仍要人工审批，因此无人值守时 Agent 无法先伪造一个再借它越界。`plan`（计划完成后自动进入 bypass）与 `bypassPermissions` 触发器没有这层命令审批保护，runDir 路径检查只防误写，不是安全边界。

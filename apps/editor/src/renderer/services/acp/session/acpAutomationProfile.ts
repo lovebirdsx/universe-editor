@@ -96,7 +96,7 @@ export function createRestoredAutomationProfile(
 /**
  * The options an automated session's permission card may offer. `allow_always`
  * entries are hidden: choosing one would call `persistAllow` and leak a durable
- * rule into the user's personal auto-approval memory layer.
+ * rule into the workspace (or user) auto-approval config layer.
  */
 export function visibleAutomationPermissionOptions<T extends { readonly kind?: string }>(
   options: readonly T[],

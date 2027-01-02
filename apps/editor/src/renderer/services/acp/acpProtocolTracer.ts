@@ -245,19 +245,28 @@ const MAX_TRACE_STRING = 2048
  */
 function printablePrefix(line: string): string {
   const masked = line.replace(
-    /("(?:ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN|apiKey|authToken)"\s*:\s*")[^"]*("|$)/g,
-    '$1$2',
+    /("(?:[^"\\]|\\.)*"\s*:\s*")(?:[^"\\]|\\.)*("|$)/g,
+    (match, prefix: string, quote: string) => {
+      const keyMatch = /^"((?:[^"\\]|\\.)*)"/.exec(prefix)
+      return keyMatch !== null && isSecretKey(keyMatch[1]!) ? `${prefix}${quote}` : match
+    },
   )
   return masked.slice(0, 200)
 }
 
 /**
  * Credential fields that must never reach the trace channel. The auth env rides
- * on every Claude handshake now (see `_meta.claudeCode.options.settings.env`), so
- * masking at serialization is the one place that covers new/load/resume/fork
- * alike. Empty values stay as-is — an empty pin is "no credential", not a secret.
+ * on every Claude handshake now (see `_meta.claudeCode.options.settings.env`) and
+ * Codex localConfig may carry provider/MCP tokens, so masking at serialization
+ * is the one place that covers new/load/resume/fork alike. Empty values stay as-is
+ * — an empty pin is "no credential", not a secret.
  */
-const SECRET_KEYS = new Set(['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'apiKey', 'authToken'])
+const SECRET_KEY_RE =
+  /(?:^|[._-])(?:api[_-]?key|apikey|bearer[_-]?token|auth[_-]?token|access[_-]?token|refresh[_-]?token|secret(?:[_-]?key)?|password|credentials?|authorization|token)$/i
+
+function isSecretKey(key: string): boolean {
+  return SECRET_KEY_RE.test(key)
+}
 
 /**
  * Replaces base64 image/audio payloads, credential values and any oversized
@@ -283,7 +292,7 @@ export function redactForTrace(v: unknown, seen = new WeakSet<object>()): unknow
     const value = src[key]
     if (isMedia && key === 'data' && typeof value === 'string') {
       out[key] = `<base64 ${value.length} chars>`
-    } else if (SECRET_KEYS.has(key) && typeof value === 'string' && value !== '') {
+    } else if (isSecretKey(key) && typeof value === 'string' && value !== '') {
       out[key] = '<redacted>'
     } else {
       out[key] = redactForTrace(value, seen)

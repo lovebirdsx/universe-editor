@@ -119,7 +119,15 @@ export class AcpSessionAutoRenameService implements IAcpSessionAutoRenameService
 
     const previousTitle =
       resolveLiveSessionTitle(this._history, this._sessions, sessionId) ?? session.title
-    const result = await this._titleService.generateConversationTitle(transcript)
+    const result =
+      session.cwd !== undefined
+        ? await this._titleService.generateConversationTitle(transcript, {
+            workspaceContext: {
+              cwd: session.cwd,
+              ...(session.authority !== undefined ? { authority: session.authority } : {}),
+            },
+          })
+        : await this._titleService.generateConversationTitle(transcript)
     if (result.kind === 'no-model' || result.kind === 'failed') return result
     if (result.title === previousTitle) return { kind: 'unchanged', title: result.title }
     if (!this._sessions.renameSession(sessionId, result.title)) return { kind: 'unavailable' }

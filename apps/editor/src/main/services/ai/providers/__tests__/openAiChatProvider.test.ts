@@ -232,6 +232,39 @@ describe('OpenAiChatProvider', () => {
     expect(sentBody.top_k).toBe(20)
   })
 
+  it('does not let modelConfiguration forge framing body fields', async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(new Response(streamFromChunks(['data: [DONE]\n']), { status: 200 }))
+    const provider = new OpenAiChatProvider()
+    const cts = new CancellationTokenSource()
+
+    const response = provider.sendRequest(
+      userMessages,
+      {
+        modelId: MODEL_ID,
+        modelConfiguration: {
+          model: 'forged-model',
+          stream: false,
+          stream_options: { include_usage: false },
+          messages: [],
+          temperature: 0.3,
+        } as unknown as Readonly<Record<string, string | number | boolean>>,
+      },
+      makeProvider({ apiKey: 'sk-test' }),
+      cts.token,
+    )
+    await getTextResponse(response)
+
+    const [, init] = fetchSpy.mock.calls[0]!
+    const sentBody = JSON.parse((init as RequestInit).body as string)
+    expect(sentBody.model).toBe('gpt-4o')
+    expect(sentBody.stream).toBe(true)
+    expect(sentBody.stream_options).toEqual({ include_usage: true })
+    expect(sentBody.messages).toHaveLength(1)
+    expect(sentBody.temperature).toBe(0.3)
+  })
+
   it('surfaces cancellation as a CancellationError', async () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation((_url, init) => {
       const signal = (init as RequestInit | undefined)?.signal

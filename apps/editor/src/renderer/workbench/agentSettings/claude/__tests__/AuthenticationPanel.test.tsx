@@ -24,7 +24,11 @@ import {
 import { IClaudeBinaryService } from '../../../../../shared/ipc/claudeBinaryService.js'
 import { ITerminalManagerService } from '../../../../services/terminal/TerminalManagerService.js'
 import type { AgentActiveAuth } from '../../../../../shared/ai/agentActiveAuth.js'
-import type { ClaudeAuthStatus } from '../../../../../shared/ipc/claudeConfigService.js'
+import type {
+  AgentConfigScope,
+  ClaudeAuthStatus,
+} from '../../../../../shared/ipc/claudeConfigService.js'
+import type { AgentConfigScopeState } from '../../AgentConfigScopeBar.js'
 import { ServicesContext } from '../../../useService.js'
 import { AuthenticationPanel } from '../AuthenticationPanel.js'
 import type { UseClaudeConfig } from '../useClaudeConfig.js'
@@ -48,16 +52,24 @@ function makeConfig(
   activeAuth: AgentActiveAuth,
   effective: { model?: string; subagentModel?: string } = {},
   authStatus: ClaudeAuthStatus = { loggedIn: false, expired: false },
+  overrides: Partial<UseClaudeConfig> = {},
 ): UseClaudeConfig {
   const env: Record<string, string> = {}
   if (effective.subagentModel !== undefined) {
     env['CLAUDE_CODE_SUBAGENT_MODEL'] = effective.subagentModel
   }
+  const settings = { env, ...(effective.model !== undefined ? { model: effective.model } : {}) }
   return {
-    settings: { env, ...(effective.model !== undefined ? { model: effective.model } : {}) },
+    settings,
     loaded: true,
     configPath: '',
     authority: undefined,
+    scope: 'user',
+    layerSettings: { user: settings, project: {}, local: {} },
+    effectiveSettings: settings,
+    inheritedSettings: {},
+    effectiveSourceOf: () => undefined,
+    inheritedSourceOf: () => undefined,
     authStatus,
     activeAuth,
     subagentModelEnv: effective.subagentModel,
@@ -69,6 +81,22 @@ function makeConfig(
     setModelOneM: vi.fn(async () => {}),
     setSubagentModel: vi.fn(async () => {}),
     setSubagentModelOneM: vi.fn(async () => {}),
+    ...overrides,
+  }
+}
+
+function makeScopeState(
+  scope: AgentConfigScope,
+  cwd = scope === 'user' ? undefined : '/repo',
+): AgentConfigScopeState {
+  return {
+    scope,
+    cwd,
+    authority: undefined,
+    scopes: [{ cwd: '/repo', source: 'workspace', label: 'Workspace root' }],
+    workspaceAvailable: true,
+    setScope: vi.fn(),
+    setTarget: vi.fn(),
   }
 }
 
@@ -84,7 +112,7 @@ function makeAiModel(entries: readonly AiProviderEntry[]) {
   return { aiModel, verifyProvider }
 }
 
-function renderPanel(config: UseClaudeConfig, aiModel: unknown) {
+function renderPanel(config: UseClaudeConfig, aiModel: unknown, scope?: AgentConfigScopeState) {
   const services = new ServiceCollection()
   services.set(IAiModelService, aiModel as IAiModelService)
   services.set(INotificationService, { notify: vi.fn() } as unknown as INotificationService)
@@ -99,11 +127,14 @@ function renderPanel(config: UseClaudeConfig, aiModel: unknown) {
   services.set(ILayoutService, {} as unknown as ILayoutService)
   services.set(IViewsService, {} as unknown as IViewsService)
   const inst = new InstantiationService(services)
-  return render(<AuthenticationPanel config={config} />, {
-    wrapper: ({ children }) => (
-      <ServicesContext.Provider value={inst}>{children}</ServicesContext.Provider>
-    ),
-  })
+  return render(
+    <AuthenticationPanel config={config} {...(scope !== undefined ? { scope } : {})} />,
+    {
+      wrapper: ({ children }) => (
+        <ServicesContext.Provider value={inst}>{children}</ServicesContext.Provider>
+      ),
+    },
+  )
 }
 
 async function flushEffects(): Promise<void> {
@@ -298,5 +329,231 @@ describe('AuthenticationPanel login form', () => {
 
     expect(screen.queryByRole('button', { name: 'Use this login' })).toBeNull()
     expect(screen.queryByText('In use')).toBeNull()
+  })
+})
+
+describe('AuthenticationPanel configuration layers', () => {
+  const MODEL_ENTRY: AiProviderEntry = {
+    id: 'gw',
+    apiKey: 'sk-ant-secret-key-123',
+    baseUrl: 'https://gw.example.com',
+    protocolMap: { 'anthropic-messages': ['claude-a', 'claude-b'] },
+  }
+  const USER_GATEWAY_ENV = {
+    ANTHROPIC_AUTH_TOKEN: 'sk-ant-secret-key-123',
+    ANTHROPIC_BASE_URL: 'https://gw.example.com',
+  }
+
+  function scopedConfig(
+    scope: AgentConfigScope,
+    overrides: Partial<UseClaudeConfig> = {},
+  ): UseClaudeConfig {
+    return makeConfig(
+      { kind: 'none' },
+      {},
+      { loggedIn: false, expired: false },
+      {
+        scope,
+        configPath:
+          scope === 'local' ? '/repo/.claude/settings.local.json' : '/repo/.claude/settings.json',
+        ...(scope === 'user' ? {} : { settings: {} }),
+        ...overrides,
+      },
+    )
+  }
+
+  it('disables provider editing in the project layer and keeps the model row editable', async () => {
+    const { aiModel } = makeAiModel([GW_ENTRY])
+    const config = scopedConfig('project', {
+      settings: {},
+      effectiveSettings: { env: USER_GATEWAY_ENV },
+      inheritedSettings: { env: USER_GATEWAY_ENV },
+      layerSettings: {
+        user: { env: USER_GATEWAY_ENV },
+        project: {},
+        local: {},
+      },
+    })
+    renderPanel(config, aiModel, makeScopeState('project'))
+    await flushEffects()
+    await flushEffects()
+
+    expect(screen.getByTestId('agent-config-scope-bar')).toBeTruthy()
+    expect(
+      screen.getByText(/Credentials cannot be stored in the shared project layer/),
+    ).toBeTruthy()
+    expect(screen.getByText(/Project settings file/)).toBeTruthy()
+    expect(screen.queryByText(/Active credential stored in/)).toBeNull()
+    // The provider picker mirrors the inherited auth but cannot be changed here.
+    const providerTrigger = screen.getByText('gw').closest('button')
+    expect(providerTrigger?.hasAttribute('disabled')).toBe(true)
+
+    // Model selection still writes through to the project layer.
+    const modelInput = screen.getByPlaceholderText('claude-opus-4-8')
+    fireEvent.change(modelInput, { target: { value: 'project-model' } })
+    expect(config.setModel).toHaveBeenCalledWith('project-model')
+  })
+
+  it('edits provider and model rows in the local layer, with local shadow hints', async () => {
+    const { aiModel } = makeAiModel([MODEL_ENTRY])
+    const config = scopedConfig('local', {
+      settings: {},
+      effectiveSettings: { env: USER_GATEWAY_ENV },
+      inheritedSettings: { env: USER_GATEWAY_ENV },
+      layerSettings: {
+        user: { env: USER_GATEWAY_ENV },
+        project: {},
+        local: {},
+      },
+    })
+    renderPanel(config, aiModel, makeScopeState('local'))
+    await flushEffects()
+    await flushEffects()
+
+    expect(
+      screen.getByText(/Credentials are written to \.claude\/settings\.local\.json/),
+    ).toBeTruthy()
+    expect(screen.getByText(/Local settings file/)).toBeTruthy()
+    const providerTrigger = screen.getByText('gw').closest('button')
+    expect(providerTrigger?.hasAttribute('disabled')).toBe(false)
+
+    // Model choices come from the provider actually in effect.
+    const comboboxes = screen.getAllByRole('combobox')
+    const modelSelect = comboboxes[comboboxes.length - 1]!
+    fireEvent.click(modelSelect)
+    expect(screen.getByRole('option', { name: 'claude-a' })).toBeTruthy()
+    expect(screen.getByRole('option', { name: 'claude-b' })).toBeTruthy()
+  })
+
+  it('applies a provider selection in the local layer', async () => {
+    const { aiModel } = makeAiModel([GW_ENTRY])
+    const config = scopedConfig('local', { settings: {}, effectiveSettings: {} })
+    renderPanel(config, aiModel, makeScopeState('local'))
+    await flushEffects()
+    await flushEffects()
+
+    const providerTrigger = screen
+      .getAllByRole('combobox')
+      .find((el) => el.textContent?.includes('Select a provider'))
+    expect(providerTrigger).toBeTruthy()
+    fireEvent.click(providerTrigger!)
+    fireEvent.click(screen.getByRole('option', { name: 'gw' }))
+    expect(config.applyAuthentication).toHaveBeenCalledWith('gw')
+  })
+
+  it('renders model and sub-agent rows under subscription with free-text inputs', async () => {
+    const { aiModel } = makeAiModel([MODEL_ENTRY])
+    renderPanel(
+      makeConfig(
+        { kind: 'subscription' },
+        { model: 'custom-model', subagentModel: 'custom-subagent' },
+      ),
+      aiModel,
+    )
+    await flushEffects()
+    await flushEffects()
+
+    expect(screen.getByText('Model')).toBeTruthy()
+    expect(screen.getByText('Sub Agent Model')).toBeTruthy()
+    expect((screen.getByPlaceholderText('claude-opus-4-8') as HTMLInputElement).value).toBe(
+      'custom-model',
+    )
+    expect((screen.getByPlaceholderText('claude-sonnet-4-6') as HTMLInputElement).value).toBe(
+      'custom-subagent',
+    )
+    expect(screen.getByText(/Uses the shared Claude OAuth login below/)).toBeTruthy()
+  })
+
+  it('shows layer hints for model and sub-agent rows from the selected layer', async () => {
+    const { aiModel } = makeAiModel([GW_ENTRY])
+    const config = scopedConfig('local', {
+      settings: {},
+      effectiveSettings: {
+        model: 'effective-model',
+        env: { CLAUDE_CODE_SUBAGENT_MODEL: 'effective-sub' },
+      },
+      inheritedSettings: {
+        model: 'inherited-model',
+        env: { CLAUDE_CODE_SUBAGENT_MODEL: 'inherited-sub' },
+      },
+      effectiveSourceOf: (key) =>
+        key === 'model' || key === 'env.CLAUDE_CODE_SUBAGENT_MODEL' ? 'project' : undefined,
+      inheritedSourceOf: (key) =>
+        key === 'model' || key === 'env.CLAUDE_CODE_SUBAGENT_MODEL' ? 'user' : undefined,
+    })
+    renderPanel(config, aiModel, makeScopeState('local'))
+    await flushEffects()
+    await flushEffects()
+
+    expect(screen.getByText('Inherited: inherited-model (User)')).toBeTruthy()
+    expect(screen.getByText('Effective: effective-model (Project)')).toBeTruthy()
+    expect(screen.getByText('Inherited: inherited-sub (User)')).toBeTruthy()
+    expect(screen.getByText('Effective: effective-sub (Project)')).toBeTruthy()
+    expect(screen.getAllByTestId('agent-config-layer-hint')).toHaveLength(2)
+  })
+
+  it('shows the local subscription description when the local layer shadows user credentials', async () => {
+    const { aiModel } = makeAiModel([GW_ENTRY])
+    const config = scopedConfig('local', {
+      settings: {
+        env: { ANTHROPIC_API_KEY: '', ANTHROPIC_AUTH_TOKEN: '', ANTHROPIC_BASE_URL: '' },
+      },
+      effectiveSettings: {
+        env: { ANTHROPIC_API_KEY: '', ANTHROPIC_AUTH_TOKEN: '', ANTHROPIC_BASE_URL: '' },
+      },
+      inheritedSettings: { env: USER_GATEWAY_ENV },
+      activeAuth: { kind: 'provider', providerId: 'gw' },
+    })
+    renderPanel(config, aiModel, makeScopeState('local'))
+    await flushEffects()
+    await flushEffects()
+
+    expect(screen.getByText('Use Claude subscription login')).toBeTruthy()
+    expect(
+      screen.getByText(/writes empty credential env values to \.claude\/settings\.local\.json/),
+    ).toBeTruthy()
+  })
+
+  it('uses the inherited project auth for display and hides "Use this login"', async () => {
+    const { aiModel } = makeAiModel([MODEL_ENTRY])
+    const config = scopedConfig('project', {
+      authStatus: { loggedIn: true, expired: false },
+      settings: {},
+      effectiveSettings: { env: USER_GATEWAY_ENV },
+      inheritedSettings: { env: USER_GATEWAY_ENV },
+      layerSettings: {
+        user: { env: USER_GATEWAY_ENV },
+        project: {},
+        local: {},
+      },
+    })
+    renderPanel(config, aiModel, makeScopeState('project'))
+    await flushEffects()
+    await flushEffects()
+
+    expect(screen.getByText('gw')).toBeTruthy()
+    expect(screen.getByText(/provider credential is currently taking precedence/)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Use this login' })).toBeNull()
+  })
+
+  it('offers "Use this login" in the local layer when signed in but a provider wins', async () => {
+    const { aiModel } = makeAiModel([MODEL_ENTRY])
+    const config = scopedConfig('local', {
+      authStatus: { loggedIn: true, expired: false },
+      settings: {},
+      effectiveSettings: { env: USER_GATEWAY_ENV },
+      inheritedSettings: { env: USER_GATEWAY_ENV },
+      layerSettings: {
+        user: { env: USER_GATEWAY_ENV },
+        project: {},
+        local: {},
+      },
+    })
+    renderPanel(config, aiModel, makeScopeState('local'))
+    await flushEffects()
+    await flushEffects()
+
+    expect(screen.getByText(/provider credential is currently taking precedence/)).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Use this login' })).toBeTruthy()
   })
 })

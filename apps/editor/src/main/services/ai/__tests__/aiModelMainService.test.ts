@@ -9,7 +9,8 @@
  *  selections are read from a temp aiSettings.json.
  *--------------------------------------------------------------------------------------------*/
 
-import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import {
@@ -19,6 +20,7 @@ import {
   CancellationError,
   DeferredPromise,
   Emitter,
+  FileSystemError,
   LogLevel,
   type AiRequestOptions,
   type AiRequestResult,
@@ -26,11 +28,15 @@ import {
   type AiResponseChunk,
   type AiWireProtocol,
   type CancellationToken,
+  IFileService,
+  REMOTE_SCHEME,
   type IAiModelProvider,
   type ILoggerService,
+  URI,
 } from '@universe-editor/platform'
 import { AiDebugRecorder } from '../aiDebugRecorder.js'
 import { AiModelMainService } from '../aiModelMainService.js'
+import { localAiSettingsKey } from '../aiSettingsLayers.js'
 import { AiRemoteCache } from '../remote/remoteCache.js'
 import { IConfigLocationService } from '../../../../shared/ipc/configLocationService.js'
 import type { LogMainService } from '../../log/logMainService.js'
@@ -56,23 +62,97 @@ function makeConfigLocation(dir: string): IConfigLocationService {
   }
 }
 
-function makeService(providers: readonly unknown[]): AiModelMainService {
+interface FakeFileService {
+  readonly service: IFileService
+  readonly files: Map<string, string>
+  readonly reads: string[]
+  readonly createdDirectories: string[]
+  readonly writes: { uri: string; content: string }[]
+  readonly renames: { source: string; target: string; overwrite: boolean }[]
+}
+
+function makeFakeFileService(initial?: Readonly<Record<string, string>>): FakeFileService {
+  const files = new Map<string, string>()
+  for (const [uri, content] of Object.entries(initial ?? {})) {
+    files.set(URI.parse(uri).toString(), content)
+  }
+  const reads: string[] = []
+  const createdDirectories: string[] = []
+  const writes: { uri: string; content: string }[] = []
+  const renames: { source: string; target: string; overwrite: boolean }[] = []
+  const service = {
+    _serviceBrand: undefined,
+    readFileText: async (resource: URI): Promise<string> => {
+      const key = resource.toString()
+      reads.push(key)
+      const content = files.get(key)
+      if (content === undefined) throw new FileSystemError(`ENOENT: ${key}`, 'ENOENT')
+      return content
+    },
+    writeFile: async (resource: URI, content: Uint8Array | string): Promise<void> => {
+      const text = typeof content === 'string' ? content : new TextDecoder().decode(content)
+      const key = resource.toString()
+      files.set(key, text)
+      writes.push({ uri: key, content: text })
+    },
+    createDirectory: async (resource: URI): Promise<void> => {
+      createdDirectories.push(resource.toString())
+    },
+    rename: async (
+      source: URI,
+      target: URI,
+      opts?: { readonly overwrite?: boolean },
+    ): Promise<void> => {
+      const from = source.toString()
+      const to = target.toString()
+      const content = files.get(from)
+      if (content === undefined) throw new FileSystemError(`ENOENT: ${from}`, 'ENOENT')
+      if (files.has(to) && opts?.overwrite !== true) {
+        throw new FileSystemError(`EEXIST: ${to}`, 'EEXIST')
+      }
+      files.set(to, content)
+      files.delete(from)
+      renames.push({ source: from, target: to, overwrite: opts?.overwrite === true })
+    },
+    delete: async (resource: URI): Promise<void> => {
+      files.delete(resource.toString())
+    },
+  } as unknown as IFileService
+  return { service, files, reads, createdDirectories, writes, renames }
+}
+
+function makeService(
+  providers: readonly unknown[],
+  fileService: FakeFileService = makeFakeFileService(),
+): AiModelMainService {
   const dir = mkTempDir('ai-settings-test-')
   writeFileSync(join(dir, 'aiSettings.json'), JSON.stringify({ providers }), 'utf8')
-  return new AiModelMainService(makeConfigLocation(dir), undefined, undefined, async () =>
-    join(dir, 'ai-remote-cache'),
+  return new AiModelMainService(
+    makeConfigLocation(dir),
+    undefined,
+    undefined,
+    fileService.service,
+    async () => join(dir, 'ai-remote-cache'),
   )
 }
 
 /** Like makeService but writes a raw aiSettings.json body (for parse/legacy tests). */
-function makeServiceFromFile(body: string): { service: AiModelMainService; dir: string } {
+function makeServiceFromFile(
+  body: string,
+  fileService: FakeFileService = makeFakeFileService(),
+): { service: AiModelMainService; dir: string; fileService: FakeFileService } {
   const dir = mkTempDir('ai-settings-test-')
   writeFileSync(join(dir, 'aiSettings.json'), body, 'utf8')
   return {
-    service: new AiModelMainService(makeConfigLocation(dir), undefined, undefined, async () =>
-      join(dir, 'ai-remote-cache'),
+    service: new AiModelMainService(
+      makeConfigLocation(dir),
+      undefined,
+      undefined,
+      fileService.service,
+      async () => join(dir, 'ai-remote-cache'),
     ),
     dir,
+    fileService,
   }
 }
 
@@ -249,6 +329,7 @@ describe('AiModelMainService', () => {
         getLevel: () => spyLogger.level,
       },
       undefined,
+      makeFakeFileService().service,
       async () => join(dir, 'ai-remote-cache'),
     )
     addProvider(
@@ -709,6 +790,7 @@ describe('AiModelMainService', () => {
       makeConfigLocation(dir),
       undefined,
       undefined,
+      makeFakeFileService().service,
       async () => join(dir, 'ai-remote-cache'),
     )
 
@@ -1234,6 +1316,7 @@ describe('AiModelMainService', () => {
       makeConfigLocation(dir),
       logService,
       recorder,
+      makeFakeFileService().service,
       async () => join(dir, 'ai-remote-cache'),
     )
 
@@ -1287,5 +1370,678 @@ describe('AiModelMainService', () => {
 
     recorder.dispose()
     service.dispose()
+  })
+
+  function workspaceLayerUri(cwd: string): string {
+    return URI.joinPath(URI.file(cwd), '.universe-editor', 'aiSettings.json').toString()
+  }
+
+  function localLayerPath(configDir: string, authority: string | undefined, cwd: string): string {
+    const key = localAiSettingsKey({ cwd, ...(authority !== undefined ? { authority } : {}) })
+    return join(configDir, 'ai-workspace', `${key}.json`)
+  }
+
+  describe('AiModelMainService layered settings', () => {
+    const CTX = { cwd: '/work/project' }
+    const WORKSPACE_TARGET = { layer: 'workspace' as const, cwd: '/work/project' }
+    const LOCAL_TARGET = { layer: 'local' as const, cwd: '/work/project' }
+
+    it('merges global < workspace < local for reads and reports raw + effective layer settings', async () => {
+      const dir = mkTempDir('ai-settings-layers-')
+      writeFileSync(
+        join(dir, 'aiSettings.json'),
+        JSON.stringify({
+          providers: [{ id: 'fake', protocolMap: { ollama: ['m'] } }],
+          activeModels: { chat: 'global-chat', commit: 'global-commit' },
+          modelSettings: { 'fake/ollama/m': { maxTokens: 100, temperature: 0.1 } },
+        }),
+        'utf8',
+      )
+      const localFile = localLayerPath(dir, undefined, CTX.cwd)
+      mkdirSync(join(dir, 'ai-workspace'), { recursive: true })
+      writeFileSync(
+        localFile,
+        JSON.stringify({
+          activeModels: { chat: 'local-chat' },
+          modelSettings: { 'fake/ollama/m': { maxTokens: 50 } },
+        }),
+        'utf8',
+      )
+      const wsUri = workspaceLayerUri(CTX.cwd)
+      const fileService = makeFakeFileService({
+        [wsUri]: JSON.stringify({
+          activeModels: { chat: 'workspace-chat', inlineCompletion: 'workspace-inline' },
+          modelSettings: { 'fake/ollama/m': { temperature: 0.4 } },
+          providers: [{ id: 'ignored', apiKey: 'sk-LAYER-SECRET' }],
+          models: { m: { name: 'ignored' } },
+        }),
+      })
+      const service = new AiModelMainService(
+        makeConfigLocation(dir),
+        undefined,
+        undefined,
+        fileService.service,
+        async () => join(dir, 'ai-remote-cache'),
+      )
+
+      expect(await service.getActiveModel('chat', CTX)).toBe('local-chat')
+      expect(await service.getActiveModel('inlineCompletion', CTX)).toBe('workspace-inline')
+      expect(await service.getActiveModel('commit', CTX)).toBe('global-commit')
+      expect(await service.getActiveModel('sessionTitle', CTX)).toBeUndefined()
+      expect(await service.getActiveModel('chat')).toBe('global-chat')
+
+      const workspaceSettings = await service.getLayerSettings('workspace', CTX)
+      expect(workspaceSettings.activeModels).toEqual({
+        chat: 'workspace-chat',
+        inlineCompletion: 'workspace-inline',
+      })
+      expect(workspaceSettings.modelSettings).toEqual({
+        'fake/ollama/m': { temperature: 0.4 },
+      })
+      expect(workspaceSettings.effectiveActiveModels).toEqual({
+        chat: { modelId: 'workspace-chat', source: 'workspace' },
+        inlineCompletion: { modelId: 'workspace-inline', source: 'workspace' },
+        commit: { modelId: 'global-commit', source: 'global' },
+      })
+      expect(workspaceSettings.effectiveModelSettings).toEqual({
+        'fake/ollama/m': { maxTokens: 100, temperature: 0.4 },
+      })
+      expect(workspaceSettings.modelSettingSources).toEqual({
+        'fake/ollama/m': { maxTokens: 'global', temperature: 'workspace' },
+      })
+
+      const localSettings = await service.getLayerSettings('local', CTX)
+      expect(localSettings.modelSettings).toEqual({
+        'fake/ollama/m': { maxTokens: 50 },
+      })
+      expect(localSettings.effectiveActiveModels).toEqual({
+        chat: { modelId: 'local-chat', source: 'local' },
+        inlineCompletion: { modelId: 'workspace-inline', source: 'workspace' },
+        commit: { modelId: 'global-commit', source: 'global' },
+      })
+      expect(localSettings.effectiveModelSettings).toEqual({
+        'fake/ollama/m': { maxTokens: 50, temperature: 0.4 },
+      })
+      expect(localSettings.modelSettingSources).toEqual({
+        'fake/ollama/m': { maxTokens: 'local', temperature: 'workspace' },
+      })
+
+      const globalSettings = await service.getLayerSettings('global', CTX)
+      expect(globalSettings.modelSettings).toEqual({
+        'fake/ollama/m': { maxTokens: 100, temperature: 0.1 },
+      })
+      expect(globalSettings.effectiveActiveModels).toEqual({
+        chat: { modelId: 'global-chat', source: 'global' },
+        commit: { modelId: 'global-commit', source: 'global' },
+      })
+      expect(globalSettings.effectiveModelSettings).toEqual({
+        'fake/ollama/m': { maxTokens: 100, temperature: 0.1 },
+      })
+      expect(globalSettings.modelSettingSources).toEqual({
+        'fake/ollama/m': { maxTokens: 'global', temperature: 'global' },
+      })
+
+      expect(await service.getModelConfiguration('fake/ollama/m', CTX)).toMatchObject({
+        maxTokens: 50,
+        temperature: 0.4,
+      })
+      expect(await service.getModelConfiguration('fake/ollama/m')).toMatchObject({
+        maxTokens: 100,
+        temperature: 0.1,
+      })
+
+      await expect(service.getLayerSettings('workspace')).rejects.toThrow(/workspace context/)
+      await expect(service.getLayerSettings('local')).rejects.toThrow(/workspace context/)
+
+      // Reading layers never creates workspace directories/files or writes secrets.
+      expect(fileService.reads).toContain(wsUri)
+      expect(fileService.createdDirectories).toEqual([])
+      expect(fileService.writes).toEqual([])
+      service.dispose()
+    })
+
+    it('reads remote workspace files via REMOTE_SCHEME and keys local files by authority + cwd', async () => {
+      const dir = mkTempDir('ai-settings-layers-')
+      writeFileSync(
+        join(dir, 'aiSettings.json'),
+        JSON.stringify({ providers: [], activeModels: { chat: 'global-chat' } }),
+        'utf8',
+      )
+      const ctx = { cwd: '/srv/repo', authority: 'wsl+Ubuntu' }
+      const remoteFolder = URI.from({
+        scheme: REMOTE_SCHEME,
+        authority: 'wsl+ubuntu',
+        path: '/srv/repo',
+      })
+      const remoteUri = URI.joinPath(remoteFolder, '.universe-editor', 'aiSettings.json').toString()
+      const localFile = localLayerPath(dir, 'wsl+Ubuntu', ctx.cwd)
+      mkdirSync(join(dir, 'ai-workspace'), { recursive: true })
+      writeFileSync(localFile, JSON.stringify({ activeModels: { chat: 'remote-local' } }), 'utf8')
+      const fileService = makeFakeFileService({
+        [remoteUri]: JSON.stringify({ activeModels: { chat: 'remote-workspace' } }),
+      })
+      const service = new AiModelMainService(
+        makeConfigLocation(dir),
+        undefined,
+        undefined,
+        fileService.service,
+        async () => join(dir, 'ai-remote-cache'),
+      )
+
+      expect(await service.getActiveModel('chat', ctx)).toBe('remote-local')
+      const workspaceSettings = await service.getLayerSettings('workspace', ctx)
+      expect(workspaceSettings.activeModels).toEqual({ chat: 'remote-workspace' })
+      expect(remoteUri.startsWith(`${REMOTE_SCHEME}://wsl+ubuntu/`)).toBe(true)
+      expect(fileService.reads).toContain(remoteUri)
+      expect(fileService.createdDirectories).toEqual([])
+      expect(fileService.writes).toEqual([])
+      service.dispose()
+    })
+
+    it('degrades missing or malformed layer files to empty and ignores unsupported fields', async () => {
+      const dir = mkTempDir('ai-settings-layers-')
+      writeFileSync(join(dir, 'aiSettings.json'), JSON.stringify({ providers: [] }), 'utf8')
+      const wsUri = workspaceLayerUri(CTX.cwd)
+      const fileService = makeFakeFileService({ [wsUri]: '{ not valid json' })
+      const service = new AiModelMainService(
+        makeConfigLocation(dir),
+        undefined,
+        undefined,
+        fileService.service,
+        async () => join(dir, 'ai-remote-cache'),
+      )
+
+      expect((await service.getLayerSettings('workspace', CTX)).activeModels).toEqual({})
+      expect(await service.getActiveModel('chat', CTX)).toBeUndefined()
+      expect(fileService.createdDirectories).toEqual([])
+      expect(fileService.writes).toEqual([])
+
+      fileService.files.set(
+        wsUri,
+        JSON.stringify({
+          activeModels: ['bad'],
+          modelSettings: 'bad',
+          providers: [{ id: 'p', apiKey: 'sk-SECRET' }],
+        }),
+      )
+      const malformed = await service.getLayerSettings('workspace', CTX)
+      expect(malformed.activeModels).toEqual({})
+      expect(malformed.modelSettings).toEqual({})
+      expect(await service.getActiveModel('chat', CTX)).toBeUndefined()
+      service.dispose()
+    })
+
+    it('writes the workspace layer via IFileService, preserves unknown keys and clears empty objects', async () => {
+      const dir = mkTempDir('ai-settings-layers-')
+      const globalBody = JSON.stringify({
+        providers: [{ id: 'fake', apiKey: 'sk-SENTINEL-GLOBAL', protocolMap: { ollama: ['m'] } }],
+        activeModels: { chat: 'global-chat' },
+        modelSettings: { 'fake/ollama/m': { maxTokens: 100 } },
+      })
+      writeFileSync(join(dir, 'aiSettings.json'), globalBody, 'utf8')
+      const wsUri = workspaceLayerUri(CTX.cwd)
+      const fileService = makeFakeFileService({
+        [wsUri]: JSON.stringify({
+          activeModels: { commit: 'keep-commit' },
+          modelSettings: { 'fake/ollama/m': { maxTokens: 9 } },
+          customTop: { keep: true },
+        }),
+      })
+      const service = new AiModelMainService(
+        makeConfigLocation(dir),
+        undefined,
+        undefined,
+        fileService.service,
+        async () => join(dir, 'ai-remote-cache'),
+      )
+      addProvider(service, FAKE_PROTOCOL, fakeProvider({ models: [] }).provider)
+      const activeEvents: string[] = []
+      let layerEvents = 0
+      service.onDidChangeActiveModel((e) => activeEvents.push(e.kind))
+      service.onDidChangeLayer(() => layerEvents++)
+
+      await service.setActiveModel('chat', 'workspace-chat', WORKSPACE_TARGET)
+      expect(activeEvents).toEqual(['chat'])
+      expect(layerEvents).toBe(1)
+      expect(fileService.createdDirectories).toEqual([
+        URI.joinPath(URI.file(CTX.cwd), '.universe-editor').toString(),
+      ])
+      expect(fileService.writes).toHaveLength(1)
+      expect(fileService.writes[0]?.uri).toContain('/.aiSettings.json.')
+      expect(fileService.writes[0]?.uri.endsWith('.tmp')).toBe(true)
+      expect(fileService.renames).toEqual([
+        {
+          source: fileService.writes[0]?.uri,
+          target: wsUri,
+          overwrite: true,
+        },
+      ])
+      expect(fileService.writes[0]?.content).not.toContain('sk-SENTINEL-GLOBAL')
+      expect(JSON.parse(fileService.writes[0]!.content)).toEqual({
+        activeModels: { commit: 'keep-commit', chat: 'workspace-chat' },
+        modelSettings: { 'fake/ollama/m': { maxTokens: 9 } },
+        customTop: { keep: true },
+      })
+      expect(readFileSync(join(dir, 'aiSettings.json'), 'utf8')).toBe(globalBody)
+      expect(await service.getActiveModel('chat')).toBe('global-chat')
+      expect(await service.getActiveModel('chat', CTX)).toBe('workspace-chat')
+
+      await service.setModelConfiguration('fake/ollama/m', { maxTokens: 256 }, WORKSPACE_TARGET)
+      expect(layerEvents).toBe(2)
+      expect(activeEvents).toEqual(['chat'])
+      expect(JSON.parse(fileService.writes[1]!.content)).toEqual({
+        activeModels: { commit: 'keep-commit', chat: 'workspace-chat' },
+        modelSettings: { 'fake/ollama/m': { maxTokens: 256 } },
+        customTop: { keep: true },
+      })
+
+      // Middle `undefined` crosses IPC as null when a target follows it.
+      await service.setActiveModel('chat', null as unknown as undefined, WORKSPACE_TARGET)
+      expect(JSON.parse(fileService.writes[2]!.content).activeModels).toEqual({
+        commit: 'keep-commit',
+      })
+      await service.setActiveModel('commit', undefined, WORKSPACE_TARGET)
+      const noActive = JSON.parse(fileService.writes[3]!.content)
+      expect('activeModels' in noActive).toBe(false)
+      expect(noActive.customTop).toEqual({ keep: true })
+
+      await service.setModelConfiguration('fake/ollama/m', {}, WORKSPACE_TARGET)
+      const clearedConfig = JSON.parse(fileService.writes[4]!.content)
+      expect('modelSettings' in clearedConfig).toBe(false)
+      expect(clearedConfig.customTop).toEqual({ keep: true })
+      expect(activeEvents).toEqual(['chat', 'chat', 'commit'])
+      expect(layerEvents).toBe(5)
+      service.dispose()
+    })
+
+    it('serializes concurrent workspace layer writes without losing either update', async () => {
+      const dir = mkTempDir('ai-settings-layers-')
+      writeFileSync(join(dir, 'aiSettings.json'), JSON.stringify({ providers: [] }), 'utf8')
+      const fileService = makeFakeFileService()
+      const service = new AiModelMainService(
+        makeConfigLocation(dir),
+        undefined,
+        undefined,
+        fileService.service,
+        async () => join(dir, 'ai-remote-cache'),
+      )
+
+      await Promise.all([
+        service.setActiveModel('chat', 'w-chat', WORKSPACE_TARGET),
+        service.setActiveModel('commit', 'w-commit', WORKSPACE_TARGET),
+      ])
+      expect(JSON.parse(fileService.writes.at(-1)!.content).activeModels).toEqual({
+        chat: 'w-chat',
+        commit: 'w-commit',
+      })
+      service.dispose()
+    })
+
+    it('rejects illegal contexts on writes and ignores them on reads', async () => {
+      const { service, dir, fileService } = makeServiceFromFile(
+        JSON.stringify({ providers: [], activeModels: { chat: 'global-chat' } }),
+      )
+      await expect(
+        service.setActiveModel('chat', 'x', { layer: 'workspace', cwd: '' }),
+      ).rejects.toThrow(/workspace context/)
+      await expect(
+        service.setActiveModel('chat', 'x', { layer: 'workspace', cwd: 'relative' }),
+      ).rejects.toThrow(/workspace context/)
+      await expect(
+        service.setActiveModel('chat', 'x', { layer: 'local', cwd: '/work/../etc' }),
+      ).rejects.toThrow(/workspace context/)
+      await expect(
+        service.setActiveModel('chat', 'x', { layer: 'local', cwd: '/work/\0bad' }),
+      ).rejects.toThrow(/workspace context/)
+      await expect(
+        service.setActiveModel('chat', 'x', {
+          layer: 'local',
+          cwd: 'C:\\repo',
+          authority: 'wsl+Ubuntu',
+        }),
+      ).rejects.toThrow(/workspace context/)
+      expect(fileService.writes).toEqual([])
+      expect(existsSync(join(dir, 'ai-workspace'))).toBe(false)
+
+      expect(await service.getActiveModel('chat', { cwd: '../relative' })).toBe('global-chat')
+      await expect(service.getLayerSettings('workspace', { cwd: '../relative' })).rejects.toThrow(
+        /workspace context/,
+      )
+      service.dispose()
+    })
+
+    it('normalizes local-layer keys across spellings, authorities and directories', async () => {
+      const dir = mkTempDir('ai-settings-layers-')
+      writeFileSync(join(dir, 'aiSettings.json'), JSON.stringify({ providers: [] }), 'utf8')
+      const service = new AiModelMainService(
+        makeConfigLocation(dir),
+        undefined,
+        undefined,
+        makeFakeFileService().service,
+        async () => join(dir, 'ai-remote-cache'),
+      )
+
+      await service.setActiveModel('chat', 'local-a', {
+        layer: 'local',
+        cwd: '/work/project/',
+      })
+      expect(await service.getActiveModel('chat', { cwd: '/work/./project' })).toBe('local-a')
+      await service.setActiveModel('commit', 'local-b', {
+        layer: 'local',
+        cwd: '/work/project',
+      })
+      await service.setActiveModel('chat', 'remote-a', {
+        layer: 'local',
+        cwd: '/srv/repo/',
+        authority: 'wsl+Ubuntu',
+      })
+      expect(
+        await service.getActiveModel('chat', { cwd: '/srv/repo', authority: 'wsl+ubuntu' }),
+      ).toBe('remote-a')
+      await service.setActiveModel('chat', 'elsewhere', {
+        layer: 'local',
+        cwd: '/work/other',
+      })
+
+      const files = await readdir(join(dir, 'ai-workspace'))
+      expect(files).toHaveLength(3)
+      const projectFile = localLayerPath(dir, undefined, '/work/project')
+      expect(JSON.parse(readFileSync(projectFile, 'utf8')).activeModels).toEqual({
+        chat: 'local-a',
+        commit: 'local-b',
+      })
+      service.dispose()
+    })
+
+    it('does not overwrite the workspace layer on a non-ENOENT read failure', async () => {
+      const dir = mkTempDir('ai-settings-layers-')
+      writeFileSync(join(dir, 'aiSettings.json'), JSON.stringify({ providers: [] }), 'utf8')
+      const fileService = makeFakeFileService()
+      vi.spyOn(fileService.service, 'readFileText').mockRejectedValue(
+        new FileSystemError('permission denied', 'EACCES'),
+      )
+      const service = new AiModelMainService(
+        makeConfigLocation(dir),
+        undefined,
+        undefined,
+        fileService.service,
+        async () => join(dir, 'ai-remote-cache'),
+      )
+
+      await expect(service.setActiveModel('chat', 'w-chat', WORKSPACE_TARGET)).rejects.toThrow(
+        'permission denied',
+      )
+      expect(fileService.writes).toEqual([])
+      expect(fileService.renames).toEqual([])
+      service.dispose()
+    })
+
+    it('refuses to overwrite a malformed workspace layer', async () => {
+      const dir = mkTempDir('ai-settings-layers-')
+      writeFileSync(join(dir, 'aiSettings.json'), JSON.stringify({ providers: [] }), 'utf8')
+      const wsUri = workspaceLayerUri(CTX.cwd)
+      const fileService = makeFakeFileService({ [wsUri]: '{ broken' })
+      const service = new AiModelMainService(
+        makeConfigLocation(dir),
+        undefined,
+        undefined,
+        fileService.service,
+        async () => join(dir, 'ai-remote-cache'),
+      )
+
+      await expect(service.setActiveModel('chat', 'w-chat', WORKSPACE_TARGET)).rejects.toThrow(
+        /malformed/,
+      )
+      expect(fileService.files.get(wsUri)).toBe('{ broken')
+      expect(fileService.writes).toEqual([])
+      expect(fileService.renames).toEqual([])
+      service.dispose()
+    })
+
+    it('refuses to overwrite a malformed local layer', async () => {
+      const dir = mkTempDir('ai-settings-layers-')
+      writeFileSync(join(dir, 'aiSettings.json'), JSON.stringify({ providers: [] }), 'utf8')
+      const localFile = localLayerPath(dir, undefined, CTX.cwd)
+      mkdirSync(join(dir, 'ai-workspace'), { recursive: true })
+      writeFileSync(localFile, '{ broken', 'utf8')
+      const service = new AiModelMainService(
+        makeConfigLocation(dir),
+        undefined,
+        undefined,
+        makeFakeFileService().service,
+        async () => join(dir, 'ai-remote-cache'),
+      )
+
+      await expect(service.setActiveModel('chat', 'local-chat', LOCAL_TARGET)).rejects.toThrow(
+        /malformed/,
+      )
+      expect(readFileSync(localFile, 'utf8')).toBe('{ broken')
+      service.dispose()
+    })
+
+    it('writes the local personal layer under configDir/ai-workspace with stable hash and 0600', async () => {
+      const dir = mkTempDir('ai-settings-layers-')
+      writeFileSync(
+        join(dir, 'aiSettings.json'),
+        JSON.stringify({
+          providers: [
+            { id: 'fake', apiKey: 'sk-LOCAL-GLOBAL-SECRET', protocolMap: { ollama: ['m'] } },
+          ],
+        }),
+        'utf8',
+      )
+      const localFile = localLayerPath(dir, undefined, CTX.cwd)
+      mkdirSync(join(dir, 'ai-workspace'), { recursive: true })
+      writeFileSync(localFile, JSON.stringify({ customTop: { keep: true } }), 'utf8')
+      const service = new AiModelMainService(
+        makeConfigLocation(dir),
+        undefined,
+        undefined,
+        makeFakeFileService().service,
+        async () => join(dir, 'ai-remote-cache'),
+      )
+      let layerEvents = 0
+      service.onDidChangeLayer(() => layerEvents++)
+
+      await Promise.all([
+        service.setActiveModel('chat', 'local-chat', LOCAL_TARGET),
+        service.setActiveModel('commit', 'local-commit', LOCAL_TARGET),
+      ])
+      expect(existsSync(localFile)).toBe(true)
+      const content = readFileSync(localFile, 'utf8')
+      expect(content).not.toContain('sk-LOCAL-GLOBAL-SECRET')
+      expect(JSON.parse(content)).toEqual({
+        customTop: { keep: true },
+        activeModels: { chat: 'local-chat', commit: 'local-commit' },
+      })
+      if (process.platform !== 'win32') {
+        expect(statSync(localFile).mode & 0o777).toBe(0o600)
+      }
+      expect(layerEvents).toBe(2)
+      expect(await service.getActiveModel('chat')).toBeUndefined()
+      expect(await service.getActiveModel('chat', CTX)).toBe('local-chat')
+
+      await service.setActiveModel('chat', undefined, LOCAL_TARGET)
+      expect(JSON.parse(readFileSync(localFile, 'utf8')).activeModels).toEqual({
+        commit: 'local-commit',
+      })
+      await service.setActiveModel('commit', undefined, LOCAL_TARGET)
+      const cleared = readFileSync(localFile, 'utf8')
+      expect(cleared).not.toContain('sk-LOCAL-GLOBAL-SECRET')
+      expect(JSON.parse(cleared)).toEqual({ customTop: { keep: true } })
+      expect(layerEvents).toBe(4)
+      service.dispose()
+    })
+
+    it('fires onDidChangeLayer after global writes and never on layer reads', async () => {
+      const { service } = makeServiceFromFile(
+        JSON.stringify({ providers: [{ id: 'fake', protocolMap: { ollama: ['m'] } }] }),
+      )
+      addProvider(service, FAKE_PROTOCOL, fakeProvider({ models: [] }).provider)
+      let layerEvents = 0
+      service.onDidChangeLayer(() => layerEvents++)
+
+      await service.getActiveModel('chat', CTX)
+      await service.getLayerSettings('workspace', CTX)
+      await service.getLayerSettings('global', CTX)
+      expect(layerEvents).toBe(0)
+
+      await service.setActiveModel('chat', 'fake/ollama/m')
+      expect(layerEvents).toBe(1)
+      await service.setModelConfiguration('fake/ollama/m', { maxTokens: 5 })
+      expect(layerEvents).toBe(2)
+      await service.setActiveModel('chat', 'fake/ollama/m', {
+        layer: 'global',
+        cwd: CTX.cwd,
+      })
+      expect(layerEvents).toBe(3)
+      service.dispose()
+    })
+
+    it('applies layered modelSettings to requests without putting context into options or AI Debug', async () => {
+      const SENTINEL = 'sk-SENTINEL-REQUEST-9f3a'
+      const dir = mkTempDir('ai-settings-layers-')
+      const sessionDir = mkTempDir('ai-debug-session-')
+      writeFileSync(
+        join(dir, 'aiSettings.json'),
+        JSON.stringify({
+          providers: [{ id: 'fake', apiKey: SENTINEL, protocolMap: { ollama: ['m'] } }],
+          modelSettings: { 'fake/ollama/m': { maxTokens: 100 } },
+        }),
+        'utf8',
+      )
+      const wsUri = workspaceLayerUri(CTX.cwd)
+      const fileService = makeFakeFileService({
+        [wsUri]: JSON.stringify({ modelSettings: { 'fake/ollama/m': { maxTokens: 321 } } }),
+      })
+      const logEntries: string[] = []
+      class SpyLogger extends AbstractLogger {
+        protected override _log(_level: LogLevel, message: string): void {
+          logEntries.push(message)
+        }
+      }
+      const spyLogger = new SpyLogger()
+      const logService: ILoggerService = {
+        _serviceBrand: undefined,
+        createLogger: () => spyLogger,
+        setLevel: (level) => spyLogger.setLevel(level),
+        getLevel: () => spyLogger.level,
+      }
+      const recorder = new AiDebugRecorder(
+        { getSessionDir: () => sessionDir } as unknown as LogMainService,
+        logService,
+      )
+      const service = new AiModelMainService(
+        makeConfigLocation(dir),
+        logService,
+        recorder,
+        fileService.service,
+        async () => join(dir, 'ai-remote-cache'),
+      )
+      const handle = fakeProvider({
+        run: (source, result) => {
+          source.emitOne({ type: 'text', value: 'layer reply' })
+          source.resolve()
+          result.complete({})
+        },
+      })
+      addProvider(service, FAKE_PROTOCOL, handle.provider)
+
+      const ended = collectEnd(service)
+      await service.startRequest(
+        'ctx-guard',
+        userMsg,
+        { modelId: 'fake/ollama/m', temperature: 0.9 },
+        CTX,
+      )
+      await ended
+
+      const options = handle.lastOptions()
+      expect(options?.modelConfiguration).toMatchObject({ maxTokens: 321 })
+      expect('context' in (options ?? {})).toBe(false)
+      expect(JSON.stringify(options)).not.toContain(CTX.cwd)
+
+      const path = join(sessionDir, 'ai-debug.jsonl')
+      await waitForFile(path)
+      const recordText = readFileSync(path, 'utf8')
+      expect(recordText).toContain('ctx-guard')
+      expect(recordText).not.toContain(CTX.cwd)
+      expect(recordText).not.toContain(SENTINEL)
+      const summaries = recorder.listRecords()
+      expect(summaries).toHaveLength(1)
+      expect(JSON.stringify(summaries)).not.toContain(CTX.cwd)
+      const full = recorder.getRecord(summaries[0]!.id)
+      expect(JSON.stringify(full)).not.toContain(CTX.cwd)
+      expect(JSON.stringify(full)).not.toContain(SENTINEL)
+      expect(logEntries.join('\n')).not.toContain(CTX.cwd)
+
+      // A later layer write must never copy global provider secrets into the shared file.
+      await service.setActiveModel('chat', 'fake/ollama/m', WORKSPACE_TARGET)
+      const written = fileService.writes.at(-1)?.content ?? ''
+      expect(written).not.toContain(SENTINEL)
+      expect(written).not.toContain('apiKey')
+      expect(written).not.toContain('providers')
+      expect(JSON.parse(written)).toEqual({
+        modelSettings: { 'fake/ollama/m': { maxTokens: 321 } },
+        activeModels: { chat: 'fake/ollama/m' },
+      })
+      recorder.dispose()
+      service.dispose()
+    })
+
+    it('rejects unknown runtime layers and ignores malformed layer entries', async () => {
+      const dir = mkTempDir('ai-settings-layers-')
+      writeFileSync(
+        join(dir, 'aiSettings.json'),
+        JSON.stringify({ providers: [], activeModels: { chat: 'global-chat' } }),
+        'utf8',
+      )
+      const wsUri = workspaceLayerUri(CTX.cwd)
+      const fileService = makeFakeFileService({
+        [wsUri]: JSON.stringify({
+          activeModels: { chat: '   ', commit: 'workspace-commit' },
+          modelSettings: {
+            'fake/ollama/m': {
+              maxTokens: 120,
+              nested: { injected: true },
+              list: [1],
+            },
+          },
+        }),
+      })
+      const service = new AiModelMainService(
+        makeConfigLocation(dir),
+        undefined,
+        undefined,
+        fileService.service,
+        async () => join(dir, 'ai-remote-cache'),
+      )
+
+      // A blank layer value must not shadow the global selection.
+      expect(await service.getActiveModel('chat', CTX)).toBe('global-chat')
+      expect(await service.getActiveModel('commit', CTX)).toBe('workspace-commit')
+      expect((await service.getLayerSettings('workspace', CTX)).modelSettings).toEqual({
+        'fake/ollama/m': { maxTokens: 120 },
+      })
+
+      await expect(service.getLayerSettings('bogus' as never, CTX)).rejects.toThrow(
+        /unknown config layer/,
+      )
+      await expect(
+        service.setActiveModel('chat', 'x', { layer: 'bogus', cwd: CTX.cwd } as never),
+      ).rejects.toThrow(/unknown config layer/)
+      await expect(
+        service.setModelConfiguration('fake/ollama/m', { maxTokens: 1 }, {
+          layer: 'bogus',
+          cwd: CTX.cwd,
+        } as never),
+      ).rejects.toThrow(/unknown config layer/)
+
+      await service.setActiveModel('chat', '  ', WORKSPACE_TARGET)
+      expect(JSON.parse(fileService.writes.at(-1)?.content ?? '{}').activeModels).toEqual({
+        commit: 'workspace-commit',
+      })
+      service.dispose()
+    })
   })
 })

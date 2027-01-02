@@ -28,6 +28,10 @@
  *     path string (not a URI): the renderer injects it verbatim as an env var
  *     (CLAUDE_CODE_EXECUTABLE / CODEX_PATH) into a process spawned on that same
  *     remote host, so no URI transform is needed or applied.
+ *   - AgentConfig layer targets carry the working directory as a remote-native
+ *     path string (not a URI): the remote server reads `<cwd>/.claude` or
+ *     `<cwd>/.codex` on its own filesystem, same as the existing
+ *     `codexReadProjectMcpServers(cwd)`.
  *   - the extension-host RPC contracts `IMainThreadFs` (every `$`-method takes a
  *     path) and `IMainThreadWindow.defaultUri` carry bare host-native path
  *     strings. A remote workspace runs its host on the remote server, so those
@@ -81,8 +85,14 @@ import type { WatcherHostRequest, WatcherHostResponse } from '../files/watcherPr
  * silent fallback to the client host's paths. Restart the daemon after
  * upgrading: an old daemon fails the handshake with
  * `protocol version 15 != 16`.
+ * v16 → v17: the agentConfig channel gains the project/local layer methods
+ * (`claudeReadLayer` / `claudePatchLayer` / `claudeConfigPathLayer` and their
+ * codex counterparts). An older daemon answers them with an unknown-method
+ * error, so a remote workspace could never edit its `<cwd>/.claude` /
+ * `<cwd>/.codex` layers. Restart the daemon after upgrading: an old daemon
+ * fails the handshake with `protocol version 16 != 17`.
  */
-export const REMOTE_PROTOCOL_VERSION = 16
+export const REMOTE_PROTOCOL_VERSION = 17
 
 /** Scheme of remote workspace resources: `remote-ssh://<authority>/<path>`. */
 export const REMOTE_SCHEME = 'remote-ssh'

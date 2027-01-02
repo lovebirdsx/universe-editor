@@ -7,8 +7,10 @@ import {
   Emitter,
   Severity,
   observableValue,
+  type IAiModelService,
   type INotificationService,
   type ISettableObservable,
+  type IWorkspaceTrustManagementService,
 } from '@universe-editor/platform'
 import type { SessionConfigOption } from '@agentclientprotocol/sdk'
 import type { ICodexConfigService } from '../../../../../shared/ipc/codexConfigService.js'
@@ -159,6 +161,87 @@ describe('AcpCodexAutoReviewGuard availability', () => {
 
     expect(service.getAutoReviewAvailability(CODEX)).toBe('available')
     expect(service.getAutoReviewAvailability(CODEX, REMOTE)).toBe('unavailable')
+    service.dispose()
+  })
+
+  it('resolves the provider from a trusted directory local layer', async () => {
+    const resolveActiveAuth = vi.fn().mockResolvedValue({ kind: 'subscription' })
+    const codexConfig = {
+      onDidChangeAuth: new Emitter<void>().event,
+      resolveActiveAuth,
+      read: vi.fn(async () => ({ model_provider: 'openai' })),
+      readLayer: vi.fn(async (target: { scope: string }) =>
+        target.scope === 'local'
+          ? {
+              model_provider: 'gw',
+              model_providers: {
+                gw: {
+                  base_url: 'https://gw.example.com',
+                  experimental_bearer_token: 'ak-1',
+                },
+              },
+            }
+          : {},
+      ),
+      readAuthStatus: vi.fn(async () => ({ active: 'chatgpt', hasApiKey: false })),
+    } as unknown as ICodexConfigService
+    const aiModel = {
+      getProviders: vi.fn(async () => []),
+      getModelKnowledge: vi.fn(async () => ({})),
+    } as unknown as IAiModelService
+    const notifications = { notify: vi.fn(), dismiss: vi.fn() } as unknown as INotificationService
+    const trust = {
+      isWorkspaceTrusted: () => true,
+    } as unknown as IWorkspaceTrustManagementService
+    const service = new AcpCodexAutoReviewGuard(
+      codexConfig,
+      notifications,
+      new StubLoggerService(),
+      aiModel,
+      trust,
+    )
+
+    expect(service.getAutoReviewAvailability(CODEX, undefined, '/repo')).toBe('unknown')
+    await service.refresh()
+    expect(service.getAutoReviewAvailability(CODEX, undefined, '/repo')).toBe('unavailable')
+    expect(resolveActiveAuth).not.toHaveBeenCalled()
+    service.dispose()
+  })
+
+  it('ignores directory layers when the workspace is untrusted', async () => {
+    const resolveActiveAuth = vi.fn().mockResolvedValue({ kind: 'subscription' })
+    const codexConfig = {
+      onDidChangeAuth: new Emitter<void>().event,
+      resolveActiveAuth,
+      read: vi.fn(async () => ({ model_provider: 'openai' })),
+      readLayer: vi.fn(async () => ({
+        model_provider: 'gw',
+        model_providers: {
+          gw: { base_url: 'https://gw.example.com', experimental_bearer_token: 'ak-1' },
+        },
+      })),
+      readAuthStatus: vi.fn(async () => ({ active: 'chatgpt', hasApiKey: false })),
+    } as unknown as ICodexConfigService
+    const aiModel = {
+      getProviders: vi.fn(async () => []),
+      getModelKnowledge: vi.fn(async () => ({})),
+    } as unknown as IAiModelService
+    const notifications = { notify: vi.fn(), dismiss: vi.fn() } as unknown as INotificationService
+    const trust = {
+      isWorkspaceTrusted: () => false,
+    } as unknown as IWorkspaceTrustManagementService
+    const service = new AcpCodexAutoReviewGuard(
+      codexConfig,
+      notifications,
+      new StubLoggerService(),
+      aiModel,
+      trust,
+    )
+
+    service.getAutoReviewAvailability(CODEX, undefined, '/repo')
+    await service.refresh()
+    expect(service.getAutoReviewAvailability(CODEX, undefined, '/repo')).toBe('available')
+    expect(resolveActiveAuth).toHaveBeenCalledWith(undefined)
     service.dispose()
   })
 

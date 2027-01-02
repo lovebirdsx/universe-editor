@@ -99,7 +99,7 @@ function renderSection({
       filter=""
       onChange={onChange}
       onConfigure={vi.fn(async (_id: string, _c: AiModelConfiguration) => {})}
-      getConfiguration={vi.fn(async (_id: string) => ({}))}
+      getConfiguration={vi.fn(async (_id: string) => ({ effective: {}, raw: {}, sources: {} }))}
       isCollapsed={isCollapsed}
       onToggleCollapsed={onToggleCollapsed}
     />

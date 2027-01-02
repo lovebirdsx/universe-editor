@@ -149,4 +149,5 @@ e2e 探针：`installFakeInlineEdit(s,e,text)`（**仅 `context.includeInlineEdi
 
 - 文本来自 `IAiModelService.sendRequest(...)`（main 实现、ProxyChannel 暴露），`getTextResponse` 合并流。
 - 补全模型 id 与 chat 模型 id 是两套（`activeModels.inlineCompletion` vs `activeModels.chat`，ACP 走自己的配置），改「选模型」时别串台。
-- 加新 AI provider（让模型列表多出可选项）见 apps/editor/CLAUDE.md 套路 I。红线：密钥明文存 `aiSettings.json` provider 条目 `apiKey` 字段（POSIX chmod 0600），绝不进日志 / AI Debug，UI 掩码显示。
+- 加新 AI provider 见 apps/editor/CLAUDE.md 套路 I。红线：密钥明文存全局 `aiSettings.json` 的 `apiKey`（0600），绝不进日志/AI Debug，UI 掩码。
+- AI 配置分层（main `aiSettingsLayers.ts`）：`activeModels`/`modelSettings` 有 global/workspace/local，provider/密钥/知识库仅全局；`IAiModelService` 可带 `AiWorkspaceContext {cwd, authority?}`（独立参数，**不进 `AiRequestOptions`/AI Debug**）；UI 见 `workbench/ai/CLAUDE.md`。

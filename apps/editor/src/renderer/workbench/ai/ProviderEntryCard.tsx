@@ -42,7 +42,7 @@ import { ConnectionFields } from './providerCard/ConnectionFields.js'
 import { ExtendsField } from './providerCard/ExtendsField.js'
 import { HeaderAction } from './providerCard/HeaderAction.js'
 import { IssuesSection } from './providerCard/IssuesSection.js'
-import { ProtocolsSection } from './providerCard/ProtocolsSection.js'
+import { ProtocolsSection, type ModelConfigurationView } from './providerCard/ProtocolsSection.js'
 import { RemoteSourceFields } from './providerCard/RemoteSourceFields.js'
 import { SavedIndicator } from './providerCard/SavedIndicator.js'
 import { SettingRow } from './providerCard/SettingRow.js'
@@ -88,7 +88,9 @@ interface ProviderEntryCardProps {
   readonly onDuplicate: () => void
   readonly onRefreshRemote: () => Promise<void>
   readonly onConfigure: (modelId: string, config: AiModelConfiguration) => Promise<void>
-  readonly getConfiguration: (modelId: string) => Promise<AiModelConfiguration>
+  readonly getConfiguration: (modelId: string) => Promise<ModelConfigurationView>
+  /** Changes whenever the settings scope/target changes; resets open config forms. */
+  readonly configurationKey?: string
 }
 
 export type CardSectionId = 'pricing' | 'usage' | 'protocols'
@@ -120,6 +122,7 @@ export function ProviderEntryCard({
   onRefreshRemote,
   onConfigure,
   getConfiguration,
+  configurationKey,
 }: ProviderEntryCardProps) {
   const { setField, stamp, saved } = useProviderField(updateEntry)
   const { connect } = useAutoVerify(aiModel, provider, allProviders, storage)
@@ -327,6 +330,7 @@ export function ProviderEntryCard({
               onChange={(map) => void setField('protocolMap', map)}
               onConfigure={onConfigure}
               getConfiguration={getConfiguration}
+              {...(configurationKey !== undefined ? { configurationKey } : {})}
               isCollapsed={isProtocolCollapsed}
               onToggleCollapsed={onToggleProtocol}
             />

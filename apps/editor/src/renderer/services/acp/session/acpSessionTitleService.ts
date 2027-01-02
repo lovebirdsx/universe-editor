@@ -26,6 +26,7 @@ import {
   getTextResponse,
   localize,
   registerSingleton,
+  type AiWorkspaceContext,
   type CancellationToken,
   type ILogger,
 } from '@universe-editor/platform'
@@ -50,7 +51,11 @@ export interface IAcpSessionTitleService {
   generateTitle(
     userText: string,
     agentText: string,
-    options?: { token?: CancellationToken; context?: AcpSessionTitleContext },
+    options?: {
+      token?: CancellationToken
+      context?: AcpSessionTitleContext
+      workspaceContext?: AiWorkspaceContext
+    },
   ): Promise<string | undefined>
   /**
    * Produce a short title (<= ~6 words) summarizing the recent conversation
@@ -59,7 +64,7 @@ export interface IAcpSessionTitleService {
    */
   generateConversationTitle(
     transcript: string,
-    options?: { token?: CancellationToken },
+    options?: { token?: CancellationToken; workspaceContext?: AiWorkspaceContext },
   ): Promise<ConversationTitleResult>
 }
 
@@ -117,9 +122,14 @@ export class AcpSessionTitleService implements IAcpSessionTitleService {
   async generateTitle(
     userText: string,
     agentText: string,
-    options?: { token?: CancellationToken; context?: AcpSessionTitleContext },
+    options?: {
+      token?: CancellationToken
+      context?: AcpSessionTitleContext
+      workspaceContext?: AiWorkspaceContext
+    },
   ): Promise<string | undefined> {
-    const modelId = await this._resolveModelId()
+    const workspaceContext = options?.workspaceContext
+    const modelId = await this._resolveModelId(workspaceContext)
     if (!modelId) return undefined
 
     const user = clip(userText, MAX_INPUT_CHARS)
@@ -135,6 +145,7 @@ export class AcpSessionTitleService implements IAcpSessionTitleService {
         buildTitlePrompt(user, agent, quote),
         cts.token,
         'session title generation',
+        workspaceContext,
       )
       if (raw === undefined) return undefined
       const title = sanitizeTitle(raw)
@@ -152,11 +163,12 @@ export class AcpSessionTitleService implements IAcpSessionTitleService {
 
   async generateConversationTitle(
     transcript: string,
-    options?: { token?: CancellationToken },
+    options?: { token?: CancellationToken; workspaceContext?: AiWorkspaceContext },
   ): Promise<ConversationTitleResult> {
     const input = transcript.trim()
     if (input.length === 0) return { kind: 'failed' }
-    const modelId = await this._resolveConversationModelId()
+    const workspaceContext = options?.workspaceContext
+    const modelId = await this._resolveConversationModelId(workspaceContext)
     if (modelId === undefined) return { kind: 'no-model' }
 
     const cts = new CancellationTokenSource(options?.token)
@@ -167,6 +179,7 @@ export class AcpSessionTitleService implements IAcpSessionTitleService {
         buildConversationTitlePrompt(input),
         cts.token,
         'conversation title generation',
+        workspaceContext,
       )
       if (raw === undefined) return { kind: 'failed' }
       const title = sanitizeTitle(raw)
@@ -188,6 +201,7 @@ export class AcpSessionTitleService implements IAcpSessionTitleService {
     userPrompt: string,
     token: CancellationToken,
     label: string,
+    workspaceContext?: AiWorkspaceContext,
   ): Promise<string | undefined> {
     try {
       const response = this._aiModel.sendRequest(
@@ -197,6 +211,7 @@ export class AcpSessionTitleService implements IAcpSessionTitleService {
         ],
         { modelId, maxTokens: 32, temperature: 0.2, purpose: 'session-title' },
         token,
+        workspaceContext,
       )
       return await getTextResponse(response)
     } catch (err) {
@@ -211,8 +226,10 @@ export class AcpSessionTitleService implements IAcpSessionTitleService {
   }
 
   /** Returns the configured session-title model id only if it is currently available. */
-  private async _resolveModelId(): Promise<string | undefined> {
-    const chosen = await this._aiModel.getSessionTitleModelId()
+  private async _resolveModelId(
+    workspaceContext?: AiWorkspaceContext,
+  ): Promise<string | undefined> {
+    const chosen = await this._aiModel.getSessionTitleModelId(workspaceContext)
     if (!chosen) {
       this._logger.debug('no session-title model configured; skipping title generation')
       await this._maybeShowNoModelHint()
@@ -228,8 +245,10 @@ export class AcpSessionTitleService implements IAcpSessionTitleService {
   }
 
   /** Like {@link _resolveModelId}, but never fires the once-only no-model hint. */
-  private async _resolveConversationModelId(): Promise<string | undefined> {
-    const chosen = await this._aiModel.getSessionTitleModelId()
+  private async _resolveConversationModelId(
+    workspaceContext?: AiWorkspaceContext,
+  ): Promise<string | undefined> {
+    const chosen = await this._aiModel.getSessionTitleModelId(workspaceContext)
     if (!chosen) return undefined
     if (!(await this._aiModel.hasModel(chosen))) return undefined
     return chosen

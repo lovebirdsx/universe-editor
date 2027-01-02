@@ -46,6 +46,18 @@ const PARAM_TO_BODY: Readonly<Record<string, string>> = {
   reasoningEffort: 'reasoning_effort',
 }
 
+const RESERVED_BODY_KEYS: ReadonlySet<string> = new Set([
+  'model',
+  'stream',
+  'stream_options',
+  'messages',
+  'tools',
+  'tool_choice',
+  'functions',
+  'function_call',
+  'response_format',
+])
+
 interface OpenAiModelEntry {
   readonly id: string
 }
@@ -210,10 +222,12 @@ function buildChatBody(
   }
   // Per-model configuration first, then per-request options override it. Known
   // keys map to their snake_case body field; any other key is passed through
-  // under its own name.
+  // under its own name — except framing fields a workspace layer must not forge.
   const cfg = options.modelConfiguration ?? {}
   for (const [key, value] of Object.entries(cfg)) {
-    body[PARAM_TO_BODY[key] ?? key] = value
+    const target = PARAM_TO_BODY[key] ?? key
+    if (RESERVED_BODY_KEYS.has(target)) continue
+    body[target] = value
   }
   if (options.temperature !== undefined) body.temperature = options.temperature
   if (options.maxTokens !== undefined) body.max_tokens = options.maxTokens
