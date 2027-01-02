@@ -104,7 +104,7 @@ export class LanguageServicePrewarmContribution
             minimum: 128,
             description: localize(
               'settings.js/ts.tsserver.maxMemory',
-              'The maximum amount of memory (in MB) the TypeScript server may use. Raise this if the TypeScript language server crashes with out-of-memory on large projects (a crash notification will point here). Applies when the server (re)starts.',
+              'The maximum amount of memory (in MB) the TypeScript server may use. Raise this if the TypeScript language server crashes with out-of-memory on large projects (a crash notification will point here). The bundled Electron runtime caps the V8 heap at ~4096 MB, so larger values have no effect. Applies when the server (re)starts.',
             ),
           },
         },

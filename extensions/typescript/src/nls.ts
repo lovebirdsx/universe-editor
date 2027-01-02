@@ -6,8 +6,13 @@ const ZH_CN: Readonly<Record<string, string>> = {
   'ts.status.starting.tooltip': '正在启动 TypeScript 语言服务…（{server}）',
   'ts.status.error.tooltip': 'TypeScript 语言服务启动失败（{server}）',
   'ts.status.version': '版本',
-  'ts.oom.notification':
-    'TypeScript 语言服务内存不足（上限 {limitMb} MB）。请在设置中调大 "js/ts.tsserver.maxMemory"。',
+  'ts.oom.notification': 'TypeScript 语言服务内存不足（上限 {limitMb} MB）。{hint}',
+  'ts.oom.notification.native':
+    'TypeScript 语言服务（tsgo）内存不足——请缩小工程/tsconfig 范围后重新启动。',
+  'ts.oom.hint.raise':
+    '可在设置中调大 "js/ts.tsserver.maxMemory"（最高约 {capMb} MB，内置 Electron 运行时会在该值钳制 V8 堆）。',
+  'ts.oom.hint.atCap':
+    '内置 Electron 运行时的 V8 堆上限约为 {capMb} MB，继续调大 "js/ts.tsserver.maxMemory" 不会生效——可改用 "js/ts.experimental.useTsgo"（Go 原生语言服务器）或缩小工程范围。',
   'ts.btn.openLog': '打开 TypeScript 日志',
   'ts.restart.progress': '正在重启 TypeScript 语言服务…',
   'ts.restart.failed': '重启 TypeScript 语言服务失败：{message}',

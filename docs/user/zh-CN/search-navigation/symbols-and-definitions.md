@@ -79,15 +79,15 @@ Markdown 的工作区符号打开项目后立即可用。TypeScript 不一样—
 
 > 提示：这只影响"打开文件前"工作区符号是否就绪；无论是否预热，打开某个 `.ts` 文件后，它所属项目的符号都会正常可搜。
 
-**TypeScript 服务内存上限**：超大项目（例如包含几十 MB 生成的 `.d.ts`）在加载时可能超出 TypeScript 服务默认的 3072 MB 内存上限而崩溃重启——发生时会弹出通知提示。在[设置](../customization/settings.md)里调大 `js/ts.tsserver.maxMemory`（单位 MB）即可：
+**TypeScript 服务内存上限**：超大项目（例如包含几十 MB 生成的 `.d.ts`）在加载时可能超出 TypeScript 服务默认的 3072 MB 内存上限而崩溃重启——发生时会弹出通知提示。在[设置](../customization/settings.md)里调大 `js/ts.tsserver.maxMemory`（单位 MB）即可（默认 3072，最高约 4096）：
 
 ```json
 {
-  "js/ts.tsserver.maxMemory": 8192
+  "js/ts.tsserver.maxMemory": 4096
 }
 ```
 
-修改后无需重启编辑器：TypeScript 服务下次（重）启动时自动生效。
+内置的 Electron 运行时会钳制 V8 堆上限：设置为 4096 以上不会生效。若已达到上限仍提示内存不足，可缩小 `tsconfig.json` 的 `include` 范围，或改用 Go 原生语言服务器（在设置里打开 `"js/ts.experimental.useTsgo": true`，实验性；需重启窗口才生效）。修改 `js/ts.tsserver.maxMemory` 后无需重启编辑器：TypeScript 服务下次（重）启动时自动生效。短时间内连续多次内存不足时自动重启会暂停；调整内存上限或缩小工程范围后，执行 `TypeScript: Restart TS Server`（`typescript.restartTsServer`）即可恢复（切换 `useTsgo` 仍需重启窗口）。
 
 ## 转到定义、引用与速览
 

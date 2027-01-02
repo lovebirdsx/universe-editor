@@ -135,6 +135,12 @@ const ENV_DENYLIST: readonly string[] = [
 const MAX_CRASH_RESTARTS = 3
 const CRASH_WINDOW_MS = 60_000
 
+/** V8 heap ceiling actually enforced by the Electron runtime tsserver runs on.
+ *  `--max-old-space-size` values above this are silently clamped (~4092 MB;
+ *  Electron reports a 4192 MB heap limit), so an OOM restart loop cannot be
+ *  escaped by raising `js/ts.tsserver.maxMemory` past it. */
+export const ELECTRON_HEAP_CAP_MB = 4096
+
 /** After the `initialize` handshake, how long to wait for tsserver to begin
  *  loading a project before declaring the server ready anyway. Covers workspaces
  *  with no TS/JS project (nothing ever loads) without hanging the spinner. */
@@ -162,6 +168,31 @@ const LARGE_DOC_LOG_CHARS = 1024 * 1024
 
 /** Recent tsserver stderr lines kept for the crash report in `_onProcGone`. */
 const STDERR_TAIL_LINES = 10
+
+/** Non-stack stderr lines (e.g. "Error: tsserver process has exited ...") kept
+ *  separately: TLS dumps 10+ stack frames on a tsserver exit, which pushes the
+ *  headline out of the 10-line tail window. */
+const STDERR_HEAD_LINES = 5
+
+/** tsserver's own stderr reaches us via LSP `window/logMessage` (TLS forwards
+ *  `onStdErr` through `tsserverLogger`), never via the TLS process stderr. Keep
+ *  error/warning lines so crash/OOM evidence survives; a V8 OOM chunk carries
+ *  GC preamble lines before the FATAL line, so split multi-line messages. */
+const SERVER_LOG_TAIL_LINES = 40
+const SERVER_LOG_LINE_CHARS = 400
+const GONE_SERVER_ERROR_LINES = 5
+
+/** OOM crashes spaced further apart than this are not part of one streak. */
+const OOM_STREAK_WINDOW_MS = 10 * 60_000
+
+/** Textual OOM evidence — Electron-as-node OOM surfaces as exit code 1 and/or
+ *  the V8 FATAL text on tsserver stderr (forwarded via window/logMessage). */
+const OOM_EVIDENCE_RE =
+  /exit code:\s*134|exited\. code:\s*134|out of memory|allocation failed|reached heap limit/i
+
+/** LSP `MessageType`: Error = 1, Warning = 2. */
+const LSP_MESSAGE_TYPE_ERROR = 1
+const LSP_MESSAGE_TYPE_WARNING = 2
 
 /** Debounce between a document change and a pull-diagnostic request. Only used
  *  when the server speaks LSP 3.17 pull diagnostics (diagnosticProvider) and
@@ -364,6 +395,14 @@ export class LspClient {
   /** Called (at most once per client) when the server dies with an OOM signature. */
   private _onServerOOM: ((limitMb: number) => void) | undefined
   private _oomNotified = false
+  /** Consecutive OOM crashes inside OOM_STREAK_WINDOW_MS; a slow OOM loop
+   *  (replay → reload → crash) slips through the rolling crash window, so this
+   *  streak pauses auto-restart after MAX_CRASH_RESTARTS. */
+  private _oomRestartCount = 0
+  private _lastOomAt = 0
+  /** Set when the OOM streak trips; blocks `_ready()` from respawning on the
+   *  next user request until an explicit `restart()`. */
+  private _oomPaused = false
   /** Heap cap actually applied to the running server; refreshed from the setting
    *  on every (re)start, so raising it takes effect on the next crash-restart. */
   private _maxTsServerMemoryMb = MAX_TSSERVER_MEMORY_MB
@@ -388,6 +427,10 @@ export class LspClient {
   /** Rolling tail of tsserver stderr, attached to the crash report so OOM
    *  evidence ("JavaScript heap out of memory") lands next to the exit code. */
   private readonly _stderrTail: string[] = []
+  private readonly _stderrHead: string[] = []
+  /** Rolling buffer of tsserver error/warning messages received via
+   *  `window/logMessage` (tsserver stderr is forwarded there, not to TLS stderr). */
+  private readonly _serverLogTail: string[] = []
 
   /** In-flight project-load progress tokens (from `window/workDoneProgress`, title
    *  "Initializing JS/TS…"). Non-empty ⇒ tsserver is still building a program, so
@@ -1339,6 +1382,9 @@ export class LspClient {
     }
     // A fresh server gets a fresh OOM notification.
     this._oomNotified = false
+    this._oomRestartCount = 0
+    this._lastOomAt = 0
+    this._oomPaused = false
     this._starting = this._start()
     await this._starting
   }
@@ -1348,6 +1394,11 @@ export class LspClient {
   }
 
   private async _ready(): Promise<MessageConnection> {
+    if (this._oomPaused) {
+      throw new Error(
+        'TypeScript language server paused after repeated out-of-memory crashes — fix the memory cap or project scope, then run "typescript.restartTsServer"',
+      )
+    }
     if (!this._starting) this._starting = this._start()
     await this._starting
     if (!this._conn) throw new Error('typescript language server is not running')
@@ -1356,6 +1407,11 @@ export class LspClient {
 
   private async _start(): Promise<void> {
     this._setState('starting')
+    // Evidence buffers belong to the previous process; a crash report must not
+    // mix them into the fresh connection's forensics.
+    this._stderrTail.length = 0
+    this._stderrHead.length = 0
+    this._serverLogTail.length = 0
     if (this._getMaxTsServerMemoryMb) {
       try {
         const mb = await this._getMaxTsServerMemoryMb()
@@ -1403,17 +1459,19 @@ export class LspClient {
     this._proc = proc
 
     proc.stderr.on('data', (buf: Buffer) => {
+      if (this._proc !== proc) return
       const text = buf.toString('utf8')
       for (const line of text.split('\n')) {
         const trimmed = line.trim()
-        if (!trimmed) continue
-        this._stderrTail.push(trimmed.slice(0, 400))
-        if (this._stderrTail.length > STDERR_TAIL_LINES) this._stderrTail.shift()
-        this._log.verbose(`server stderr: ${trimmed}`)
+        if (trimmed) this._recordStderrLine(trimmed)
       }
     })
     proc.on('error', (err) => this._onProcGone(proc, `error ${err.message}`))
-    proc.on('exit', (code, signal) => this._onProcGone(proc, `exit code=${code} signal=${signal}`))
+    // 'exit' can fire before the stdio pipes drain; defer one turn so the last
+    // stderr lines / window/logMessage notifications make it into the report.
+    proc.on('exit', (code, signal) => {
+      setImmediate(() => this._onProcGone(proc, `exit code=${code} signal=${signal}`))
+    })
 
     const conn = createMessageConnection(
       new StreamMessageReader(proc.stdout),
@@ -1421,8 +1479,9 @@ export class LspClient {
     )
     this._conn = conn
 
-    conn.onNotification('window/logMessage', (params: { message: string }) => {
-      this._log.verbose(`server: ${params.message}`)
+    conn.onNotification('window/logMessage', (params: { type?: number; message: string }) => {
+      if (this._proc !== proc) return
+      this._recordServerLogMessage(params.type, params.message)
     })
     conn.onNotification('textDocument/publishDiagnostics', (params: PublishDiagnosticsParams) => {
       this._onDiagnostics({
@@ -1677,13 +1736,42 @@ export class LspClient {
     }
   }
 
-  private _onProcGone(proc: ChildProcessWithoutNullStreams, reason: string): void {
-    if (this._proc !== proc) return // stale event from an already-replaced process
-    this._clearConnection()
-    if (this._disposed) return
+  /** Record one line of the language-server wrapper's own stderr. */
+  private _recordStderrLine(line: string): void {
+    const full = line.trim()
+    if (!full) return
+    const capped = full.slice(0, 400)
+    this._stderrTail.push(capped)
+    if (this._stderrTail.length > STDERR_TAIL_LINES) this._stderrTail.shift()
+    // Stack frames flood the tail window; keep non-stack headlines ("Error:
+    // tsserver process has exited ...") separately so they survive.
+    if (!/^\s*at\s/.test(capped) && !/^Node\.js v/.test(capped)) {
+      this._stderrHead.push(capped)
+      if (this._stderrHead.length > STDERR_HEAD_LINES) this._stderrHead.shift()
+    }
+    this._log.verbose(`server stderr: ${full}`)
+  }
+
+  /** Record an LSP `window/logMessage`. tsserver's own stderr (including V8 OOM
+   *  text, delivered as a multi-line chunk after GC preamble lines) arrives here
+   *  via TLS's tsserverLogger, never on TLS stderr. */
+  private _recordServerLogMessage(type: number | undefined, message: string): void {
+    this._log.verbose(`server: ${message}`)
+    if (type !== LSP_MESSAGE_TYPE_ERROR && type !== LSP_MESSAGE_TYPE_WARNING) return
+    const severity = type === LSP_MESSAGE_TYPE_ERROR ? 'error' : 'warn'
+    for (const raw of message.split(/\r?\n/)) {
+      const line = raw.trim()
+      if (!line) continue
+      this._serverLogTail.push(`${severity}: ${line.slice(0, SERVER_LOG_LINE_CHARS)}`)
+      if (this._serverLogTail.length > SERVER_LOG_TAIL_LINES) this._serverLogTail.shift()
+    }
+  }
+
+  private _formatGoneMessage(reason: string): string {
     // Forensics: which docs were open (and how big), which projects they anchor,
-    // plus the last stderr lines — enough to tell an OOM on a huge file from a
-    // plain tsserver bug, and which projects the restart replay will re-prime.
+    // plus the last stderr lines and tsserver's own error messages — enough to
+    // tell an OOM on a huge file from a plain tsserver bug, and which projects
+    // the restart replay will re-prime.
     const docs = [...this._open]
       .map(([uri, doc]) => {
         const project = this._attributeProject(uri)
@@ -1696,19 +1784,67 @@ export class LspClient {
         return `${uri}${tags ? ` (${tags})` : ''} chars=${doc.hostDoc.getText().length}`
       })
       .join(', ')
-    const goneMessage = `server gone (${reason}); restarts in window=${this._restartTimestamps.length}; openDocs=[${docs}]; stderrTail=${JSON.stringify(this._stderrTail)}`
+    // Keep the trailing errors plus any OOM evidence lines that sit earlier in
+    // a long V8 fatal chunk and would otherwise be cut from the report.
+    const picked = this._serverLogTail.slice(-GONE_SERVER_ERROR_LINES)
+    const oomLines = this._serverLogTail.filter((m) => OOM_EVIDENCE_RE.test(m)).slice(-2)
+    const serverErrors = [...new Set([...picked, ...oomLines])]
+    const extra = [
+      ...(this._stderrHead.length > 0 ? [`stderrHead=${JSON.stringify(this._stderrHead)}`] : []),
+      ...(serverErrors.length > 0 ? [`serverErrors=${JSON.stringify(serverErrors)}`] : []),
+    ]
+    return `server gone (${reason}); restarts in window=${this._restartTimestamps.length}; openDocs=[${docs}]; stderrTail=${JSON.stringify(this._stderrTail)}${extra.length > 0 ? `; ${extra.join('; ')}` : ''}`
+  }
+
+  private _isOomCrash(): boolean {
+    const evidence = [...this._stderrHead, ...this._stderrTail, ...this._serverLogTail].join('\n')
+    return OOM_EVIDENCE_RE.test(evidence)
+  }
+
+  private _oomMessage(): string {
+    if (this._spec.kind === 'native') {
+      return 'tsserver (tsgo) ran out of memory — the Go language server has no memory-cap setting; narrow the project/tsconfig scope'
+    }
+    const cap = this._maxTsServerMemoryMb
+    if (cap >= ELECTRON_HEAP_CAP_MB) {
+      return `tsserver ran out of memory (cap ${cap} MB) — the Electron runtime caps the V8 heap at ~${ELECTRON_HEAP_CAP_MB} MB, so higher "js/ts.tsserver.maxMemory" values have no effect; narrow the project scope or switch to "js/ts.experimental.useTsgo"`
+    }
+    return `tsserver ran out of memory (cap ${cap} MB) — raise "js/ts.tsserver.maxMemory" in settings (up to ~${ELECTRON_HEAP_CAP_MB} MB; the Electron runtime caps it)`
+  }
+
+  private _onProcGone(proc: ChildProcessWithoutNullStreams, reason: string): void {
+    if (this._proc !== proc) return // stale event from an already-replaced process
+    this._clearConnection()
+    if (this._disposed) return
+    const goneMessage = this._formatGoneMessage(reason)
     this._log.error(goneMessage)
     reportUnexpectedError(new Error(goneMessage))
-    // OOM signature: tsserver aborts with 134 (V8 heap limit) and the wrapper CLI
-    // reports it on stderr before exiting itself. Surface the actionable fix once.
-    const stderrText = this._stderrTail.join('\n')
-    if (/exit code: 134|out of memory|allocation failed/i.test(stderrText)) {
-      const oomMessage = `tsserver ran out of memory (cap ${this._maxTsServerMemoryMb} MB) — raise "js/ts.tsserver.maxMemory" in settings`
+    // OOM signature: the V8 fatal text (on tsserver stderr via window/logMessage)
+    // or an explicit exit 134. Surface the actionable fix once, and pause a slow
+    // OOM restart loop (replay → reload → crash) after consecutive rounds.
+    if (this._isOomCrash()) {
+      const oomMessage = this._oomMessage()
       this._log.error(oomMessage)
       reportUnexpectedError(new Error(oomMessage))
       if (!this._oomNotified) {
         this._oomNotified = true
         this._onServerOOM?.(this._maxTsServerMemoryMb)
+      }
+      const now = Date.now()
+      if (now - this._lastOomAt > OOM_STREAK_WINDOW_MS) this._oomRestartCount = 0
+      this._lastOomAt = now
+      this._oomRestartCount++
+      if (this._oomRestartCount > MAX_CRASH_RESTARTS) {
+        this._oomPaused = true
+        this._setState('error')
+        const hint =
+          this._spec.kind === 'native'
+            ? 'narrow the project/tsconfig scope or run "typescript.restartTsServer"'
+            : `raise "js/ts.tsserver.maxMemory" (max ~${ELECTRON_HEAP_CAP_MB} MB), switch to "js/ts.experimental.useTsgo", or run "typescript.restartTsServer"`
+        this._log.error(
+          `server gone (${reason}); out of memory ${this._oomRestartCount} times in a row, auto-restart paused — ${hint}`,
+        )
+        return
       }
     }
     if (!this._registerRestartAttempt()) {

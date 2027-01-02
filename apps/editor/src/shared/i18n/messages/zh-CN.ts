@@ -1504,7 +1504,7 @@ export const ZH_CN_MESSAGES: MessageMap = {
   'settings.html.preview.lineHeight':
     'HTML 预览的行高（相对字号的倍数）。`0` 表示保持页面自身的行高。',
   'settings.js/ts.tsserver.maxMemory':
-    'TypeScript 服务器可用的最大内存（单位 MB）。在大型项目中若 TypeScript 语言服务因内存不足而崩溃（会弹出崩溃通知），可调大此值。服务器（重新）启动时生效。',
+    'TypeScript 服务器可用的最大内存（单位 MB）。在大型项目中若 TypeScript 语言服务因内存不足而崩溃（会弹出崩溃通知），可调大此值。内置 Electron 运行时的 V8 堆上限约为 4096 MB，设置更大不会生效。服务器（重新）启动时生效。',
   'settings.js/ts.experimental.useTsgo':
     '使用实验性的 Go 原生 TypeScript 语言服务器（tsgo），替代内置的 typescript-language-server（驱动 JS tsserver）。该设置在扩展宿主启动时由主进程读取，修改后需重启窗口才生效。',
   'settings.js/ts.prewarm.projects':

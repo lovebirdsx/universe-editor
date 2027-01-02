@@ -28,6 +28,7 @@ import { URI } from 'vscode-uri'
 import { Emitter } from 'vscode-jsonrpc'
 import type { Location } from 'vscode-languageserver-types'
 import {
+  ELECTRON_HEAP_CAP_MB,
   LspClient,
   type CodeLensSettings,
   type LspServerState,
@@ -271,18 +272,32 @@ export function activate(context: ExtensionContext): void {
   )
   const openLog = localize('ts.btn.openLog', 'Open TypeScript Log')
   client.onServerOOM((limitMb) => {
-    void window
-      .showWarningMessage(
-        localize(
-          'ts.oom.notification',
-          'The TypeScript language server ran out of memory (limit {limitMb} MB). Raise "js/ts.tsserver.maxMemory" in settings.',
-          { limitMb },
-        ),
-        openLog,
-      )
-      .then((picked) => {
-        if (picked === openLog) channel.show()
-      })
+    const hint =
+      limitMb >= ELECTRON_HEAP_CAP_MB
+        ? localize(
+            'ts.oom.hint.atCap',
+            'The Electron runtime caps the V8 heap at ~{capMb} MB, so raising "js/ts.tsserver.maxMemory" further has no effect — switch to "js/ts.experimental.useTsgo" or narrow the project scope.',
+            { capMb: ELECTRON_HEAP_CAP_MB },
+          )
+        : localize(
+            'ts.oom.hint.raise',
+            'Raise "js/ts.tsserver.maxMemory" in settings (up to ~{capMb} MB; the Electron runtime caps the V8 heap there).',
+            { capMb: ELECTRON_HEAP_CAP_MB },
+          )
+    const message =
+      spec.kind === 'native'
+        ? localize(
+            'ts.oom.notification.native',
+            'The TypeScript language server (tsgo) ran out of memory — narrow the project/tsconfig scope and restart it.',
+          )
+        : localize(
+            'ts.oom.notification',
+            'The TypeScript language server ran out of memory (limit {limitMb} MB). {hint}',
+            { limitMb, hint },
+          )
+    void window.showWarningMessage(message, openLog).then((picked) => {
+      if (picked === openLog) channel.show()
+    })
   })
 
   context.subscriptions.push(

@@ -1300,3 +1300,221 @@ describe('LspClient declaration project reuse', () => {
     await heldOpen
   })
 })
+
+/** Electron-as-node exits with code 1 for OOM (not 134), and tsserver's own
+ *  stderr only reaches the client as LSP window/logMessage (the TLS wrapper
+ *  throws on the child's exit, so its own 10-line stderr tail is just the TLS
+ *  stack). These cases pin the evidence path that used to be invisible. */
+describe('LspClient crash forensics for Electron-as-node exits', () => {
+  const KEY = '__universeReportUnexpectedError__'
+  const TLS_STACK = [
+    'at file:///x/node_modules/typescript-language-server/lib/cli.mjs:19945:20',
+    'at file:///x/node_modules/typescript-language-server/lib/cli.mjs:18643:45',
+    'at Set.forEach (<anonymous>)',
+    'at file:///x/node_modules/typescript-language-server/lib/cli.mjs:18643:26',
+    'at file:///x/node_modules/typescript-language-server/lib/cli.mjs:18350:45',
+    'at Set.forEach (<anonymous>)',
+    'at ChildProcess.<anonymous> (file:///x/node_modules/typescript-language-server/lib/cli.mjs:18350:26)',
+    'at ChildProcess.emit (node:events:509:28)',
+    'at ChildProcess._handle.onexit (node:internal/child_process:295:12)',
+    'Node.js v24.18.1',
+  ]
+  const OOM_FATAL =
+    'FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory'
+  /** Real V8 OOM chunk shape: GC preamble lines put the FATAL line past 400
+   *  characters, so whole-message truncation would lose the OOM signature. */
+  const V8_OOM_CHUNK = [
+    '<--- Last few GCs --->',
+    '[12345:0x1]    12345 ms: Mark-Compact 4085.2 (4096.0) -> 4012.3 (4096.0) MB, 1234.5 / 0.0 ms  (average mu = 0.123, current mu = 0.123) allocation failure; scavenge might not succeed',
+    '[12345:0x1]    13500 ms: Mark-Compact 4090.1 (4096.0) -> 4050.4 (4096.0) MB, 1234.5 / 0.0 ms  (average mu = 0.123, current mu = 0.123) allocation failure; scavenge might not succeed',
+    '',
+    OOM_FATAL,
+  ].join('\n')
+
+  interface CrashInternals {
+    _proc: unknown
+    _stderrTail: string[]
+    _stderrHead: string[]
+    _serverLogTail: string[]
+    _restartTimestamps: number[]
+    _oomRestartCount: number
+    _oomPaused: boolean
+    _maxTsServerMemoryMb: number
+    _starting: Promise<void> | undefined
+    _start(): Promise<void>
+    _ready(): Promise<unknown>
+    _recordStderrLine(line: string): void
+    _recordServerLogMessage(type: number | undefined, message: string): void
+    _onProcGone(proc: unknown, reason: string): void
+  }
+
+  let reported: unknown[]
+  let logs: { level: string; message: string }[]
+
+  function makeCrashClient(kind: 'tsls' | 'native' = 'tsls'): {
+    client: LspClient
+    internals: CrashInternals
+    starts: () => number
+  } {
+    logs = []
+    const spec =
+      kind === 'native'
+        ? ({ kind: 'native', binary: 'tsgo', version: '7.0.0' } as const)
+        : ({ kind: 'tsls', cli: 'cli', tsserver: 'tsserver', version: '5.0.0' } as const)
+    const client = new LspClient(spec, '/ws', () => {}, {
+      logger: {
+        error: (m) => logs.push({ level: 'error', message: m }),
+        info: (m) => logs.push({ level: 'info', message: m }),
+        verbose: (m) => logs.push({ level: 'verbose', message: m }),
+      },
+    })
+    const internals = client as unknown as CrashInternals
+    let starts = 0
+    // Keep restarts off the real spawn path.
+    internals._start = () => {
+      starts += 1
+      internals._starting = Promise.resolve()
+      return internals._starting
+    }
+    return { client, internals, starts: () => starts }
+  }
+
+  function crash(internals: CrashInternals, reason = 'exit code=1 signal=null'): void {
+    const proc = {}
+    internals._proc = proc
+    internals._onProcGone(proc, reason)
+  }
+
+  function goneMessage(): string | undefined {
+    return logs.find((l) => l.level === 'error' && l.message.includes('server gone'))?.message
+  }
+
+  beforeEach(() => {
+    reported = []
+    ;(globalThis as Record<string, unknown>)[KEY] = (e: unknown) => reported.push(e)
+  })
+
+  afterEach(() => {
+    delete (globalThis as Record<string, unknown>)[KEY]
+    vi.useRealTimers()
+  })
+
+  it('recognizes Electron-as-node OOM arriving as a multi-line V8 chunk via window/logMessage', () => {
+    const { client, internals } = makeCrashClient()
+    internals._maxTsServerMemoryMb = 8192
+    internals._restartTimestamps.push(...Array(5).fill(Date.now()))
+    internals._stderrTail.push(...TLS_STACK)
+    internals._recordServerLogMessage(1, V8_OOM_CHUNK)
+    const oom: number[] = []
+    client.onServerOOM((mb) => oom.push(mb))
+    crash(internals)
+    expect(oom).toEqual([8192])
+    expect(goneMessage()).toContain('serverErrors=')
+    expect(goneMessage()).toContain('Reached heap limit')
+    const oomErr = reported.find((e) => e instanceof Error && /out of memory/i.test(e.message)) as
+      | Error
+      | undefined
+    expect(oomErr).toBeDefined()
+  })
+
+  it('keeps the TLS error headline when the crash stack pushes past the tail window', () => {
+    const { internals } = makeCrashClient()
+    internals._restartTimestamps.push(...Array(5).fill(Date.now()))
+    internals._recordStderrLine(
+      'Error: tsserver process has exited (exit code: 1, signal: null). Stopping the server.',
+    )
+    for (let i = 0; i < 12; i += 1) {
+      internals._recordStderrLine(`    at fn${i} (file:///x/cli.mjs:${i}:1)`)
+    }
+    internals._recordStderrLine('Node.js v24.18.1')
+    crash(internals)
+    expect(goneMessage()).toContain('tsserver process has exited (exit code: 1')
+  })
+
+  it('does not call a plain tsserver exit an OOM but still reports the server error', () => {
+    const { client, internals } = makeCrashClient()
+    internals._restartTimestamps.push(...Array(5).fill(Date.now()))
+    internals._stderrTail.push(...TLS_STACK)
+    internals._recordServerLogMessage(
+      1,
+      'Error: boom-rejection\n    at drop (node:internal/process:1)',
+    )
+    const oom: number[] = []
+    client.onServerOOM((mb) => oom.push(mb))
+    crash(internals)
+    expect(oom).toEqual([])
+    expect(goneMessage()).toContain('serverErrors=')
+    expect(goneMessage()).toContain('boom-rejection')
+  })
+
+  it('stops auto-restarting after consecutive OOM crashes even when spaced outside the crash window', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2027-01-02T00:00:00Z'))
+    const { client, internals, starts } = makeCrashClient()
+    internals._maxTsServerMemoryMb = 4096
+    for (let i = 0; i < 4; i += 1) {
+      vi.setSystemTime(Date.now() + 33_000)
+      internals._recordServerLogMessage(1, OOM_FATAL)
+      crash(internals)
+    }
+    expect(starts()).toBe(3)
+    expect(client.state).toBe('error')
+  })
+
+  it('forgets the OOM streak after a quiet period and pauses on a fresh streak', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2027-01-02T00:00:00Z'))
+    const { client, internals, starts } = makeCrashClient()
+    internals._recordServerLogMessage(1, OOM_FATAL)
+    crash(internals)
+    crash(internals)
+    expect(starts()).toBe(2)
+    vi.setSystemTime(Date.now() + 11 * 60_000)
+    internals._recordServerLogMessage(1, OOM_FATAL)
+    crash(internals)
+    crash(internals)
+    crash(internals)
+    expect(starts()).toBe(5)
+    crash(internals)
+    expect(starts()).toBe(5)
+    expect(internals._oomPaused).toBe(true)
+    expect(client.state).toBe('error')
+  })
+
+  it('keeps the server paused on request-driven restarts until a manual restart', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2027-01-02T00:00:00Z'))
+    const { client, internals, starts } = makeCrashClient()
+    internals._recordServerLogMessage(1, OOM_FATAL)
+    for (let i = 0; i < 4; i += 1) crash(internals)
+    expect(starts()).toBe(3)
+    await expect(internals._ready()).rejects.toThrow(/paused/i)
+    expect(starts()).toBe(3)
+    await client.restart()
+    expect(starts()).toBe(4)
+    expect(internals._oomPaused).toBe(false)
+  })
+
+  it('reports native (tsgo) OOM without the tsls memory-cap advice', () => {
+    const { internals } = makeCrashClient('native')
+    internals._restartTimestamps.push(...Array(5).fill(Date.now()))
+    internals._recordServerLogMessage(1, 'fatal error: runtime: out of memory')
+    crash(internals)
+    const oomLine = logs.find((l) => l.level === 'error' && l.message.includes('ran out of memory'))
+    expect(oomLine?.message).toContain('tsgo')
+    expect(oomLine?.message).not.toContain('js/ts.tsserver.maxMemory')
+    expect(oomLine?.message).not.toContain('Electron')
+  })
+
+  it('explains the Electron runtime heap cap when maxMemory is at or above it', () => {
+    const { internals } = makeCrashClient()
+    internals._maxTsServerMemoryMb = 8192
+    internals._restartTimestamps.push(...Array(5).fill(Date.now()))
+    internals._recordServerLogMessage(1, OOM_FATAL)
+    crash(internals)
+    const oomLine = logs.find(
+      (l) => l.level === 'error' && l.message.includes('tsserver ran out of memory'),
+    )
+    expect(oomLine?.message).toContain('4096')
+  })
+})
