@@ -198,7 +198,7 @@ describe('OpenAiChatProvider', () => {
     expect(sentBody.reasoning_effort).toBe('high')
   })
 
-  it('maps known params to snake_case and passes custom params through verbatim', async () => {
+  it('maps known params to snake_case and passes custom and nested params through verbatim', async () => {
     const fetchSpy = vi
       .spyOn(globalThis, 'fetch')
       .mockResolvedValue(new Response(streamFromChunks(['data: [DONE]\n']), { status: 200 }))
@@ -216,6 +216,7 @@ describe('OpenAiChatProvider', () => {
           seed: 42,
           // A hand-declared model's custom parameter, sent under its own name.
           top_k: 20,
+          thinking: { type: 'disabled' },
         },
       },
       makeProvider({ apiKey: 'sk-test' }),
@@ -230,6 +231,7 @@ describe('OpenAiChatProvider', () => {
     expect(sentBody.presence_penalty).toBe(0.1)
     expect(sentBody.seed).toBe(42)
     expect(sentBody.top_k).toBe(20)
+    expect(sentBody.thinking).toEqual({ type: 'disabled' })
   })
 
   it('does not let modelConfiguration forge framing body fields', async () => {

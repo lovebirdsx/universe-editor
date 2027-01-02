@@ -14,12 +14,14 @@ import {
   normalizeFsPath,
   normalizePlatform,
   normalizeRemoteAuthority,
+  sanitizeModelConfiguration,
   URI,
   type AiActiveModelKind,
   type AiActiveModelResolution,
   type AiActiveModels,
   type AiConfigLayer,
   type AiModelConfiguration,
+  type AiModelConfigurationValue,
   type AiWorkspaceContext,
   type HostPlatform,
 } from '@universe-editor/platform'
@@ -93,25 +95,12 @@ function isSafeLayerConfigKey(key: string): boolean {
   return key !== '__proto__' && key !== 'constructor' && key !== 'prototype'
 }
 
-function isLayerConfigValue(value: unknown): value is string | number | boolean {
-  return (
-    typeof value === 'string' ||
-    (typeof value === 'number' && Number.isFinite(value)) ||
-    typeof value === 'boolean'
-  )
-}
-
 function parseLayerModelSettings(raw: unknown): Readonly<Record<string, AiModelConfiguration>> {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return {}
   const out: Record<string, AiModelConfiguration> = {}
   for (const [modelId, value] of Object.entries(raw as Record<string, unknown>)) {
     if (modelId.length === 0 || !isSafeLayerConfigKey(modelId)) continue
-    if (value === null || typeof value !== 'object' || Array.isArray(value)) continue
-    const entry: Record<string, string | number | boolean> = {}
-    for (const [key, entryValue] of Object.entries(value as Record<string, unknown>)) {
-      if (!isSafeLayerConfigKey(key) || !isLayerConfigValue(entryValue)) continue
-      entry[key] = entryValue
-    }
+    const entry = sanitizeModelConfiguration(value)
     if (Object.keys(entry).length > 0) out[modelId] = entry
   }
   return out
@@ -177,7 +166,7 @@ export function resolveEffectiveModelSettings(
   ])
   const out: Record<string, AiModelConfiguration> = {}
   for (const modelId of keys) {
-    const merged: Record<string, string | number | boolean> = {}
+    const merged: Record<string, AiModelConfigurationValue> = {}
     for (const layer of [global, workspace, local]) {
       const entry = layer.modelSettings[modelId]
       if (entry !== undefined) Object.assign(merged, entry)

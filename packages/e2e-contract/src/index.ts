@@ -295,6 +295,16 @@ export interface E2EAiProviderIssue {
   readonly detail?: string
 }
 
+/** JSON-compatible per-model configuration value (mirrors AiModelConfigurationValue). */
+export type E2EAiModelConfigurationValue =
+  | string
+  | number
+  | boolean
+  | readonly E2EAiModelConfigurationValue[]
+  | { readonly [key: string]: E2EAiModelConfigurationValue }
+
+export type E2EAiModelConfiguration = Readonly<Record<string, E2EAiModelConfigurationValue>>
+
 /** A single-layer provider entry to persist into aiSettings.json (mirrors AiProviderEntry).
  * A `protocolMap` value is either a bare wire name or the object form the
  * model-declaration editor writes when the wire name and knowledge-base key differ.
@@ -2320,14 +2330,9 @@ export interface E2EProbe {
   /** Configuration problems found while resolving `providers[]`. */
   aiGetProviderIssues(): Promise<readonly E2EAiProviderIssue[]>
   /** Persist per-model configuration into aiSettings.json `modelSettings` (defaults dropped). */
-  aiSetModelConfiguration(
-    modelId: string,
-    config: Readonly<Record<string, string | number | boolean>>,
-  ): Promise<void>
+  aiSetModelConfiguration(modelId: string, config: E2EAiModelConfiguration): Promise<void>
   /** Resolved per-model configuration (schema default → user settings). */
-  aiGetModelConfiguration(
-    modelId: string,
-  ): Promise<Readonly<Record<string, string | number | boolean>>>
+  aiGetModelConfiguration(modelId: string): Promise<E2EAiModelConfiguration>
   /**
    * Aggregated startup timeline (main + renderer perf marks). Backs the @perf
    * spec that records startup phase durations as a CI artifact for regression

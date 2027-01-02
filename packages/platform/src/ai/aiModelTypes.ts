@@ -72,8 +72,16 @@ export interface AiModelConfigProperty {
   readonly group?: 'navigation'
 }
 
+/** A JSON-compatible model configuration value: scalars, nested objects and arrays. */
+export type AiModelConfigurationValue =
+  | string
+  | number
+  | boolean
+  | readonly AiModelConfigurationValue[]
+  | { readonly [key: string]: AiModelConfigurationValue }
+
 /** Resolved per-model configuration values (schema default → user settings). */
-export type AiModelConfiguration = Readonly<Record<string, string | number | boolean>>
+export type AiModelConfiguration = Readonly<Record<string, AiModelConfigurationValue>>
 
 export interface AiModelCapabilities {
   readonly streaming: boolean

@@ -43,6 +43,7 @@ import {
   type AiMessage,
   type AiMessagePart,
   type AiModelConfiguration,
+  type AiModelConfigurationValue,
   type AiModelConfigSchema,
   type AiModelKnowledge,
   type AiModelMetadata,
@@ -1085,7 +1086,7 @@ function dropDefaults(
   schema: AiModelConfigSchema | undefined,
 ): AiModelConfiguration {
   if (!schema) return config
-  const out: Record<string, string | number | boolean> = {}
+  const out: Record<string, AiModelConfigurationValue> = {}
   for (const [key, value] of Object.entries(config)) {
     if (schema[key]?.default === value) continue
     out[key] = value

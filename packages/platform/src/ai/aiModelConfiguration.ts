@@ -11,6 +11,7 @@ import type { AiModelKnowledge, AiProviderEntry } from './aiProviderEntry.js'
 import {
   isAiWireProtocol,
   type AiModelConfiguration,
+  type AiModelConfigurationValue,
   type AiModelConfigProperty,
   type AiModelConfigSchema,
   type AiWireProtocol,
@@ -134,7 +135,7 @@ export function resolveModelConfiguration(
   schema: AiModelConfigSchema | undefined,
   ...layers: readonly (AiModelConfiguration | undefined)[]
 ): AiModelConfiguration {
-  const out: Record<string, string | number | boolean> = {}
+  const out: Record<string, AiModelConfigurationValue> = {}
   if (schema) {
     for (const [key, prop] of Object.entries(schema)) {
       if (prop.default !== undefined) out[key] = prop.default
@@ -142,24 +143,70 @@ export function resolveModelConfiguration(
   }
   for (const layer of layers) {
     if (!layer) continue
-    for (const [key, value] of Object.entries(layer)) {
-      if (!isSafeConfigurationKey(key) || !isSafeConfigurationValue(value)) continue
-      out[key] = value
-    }
+    Object.assign(out, sanitizeModelConfiguration(layer))
   }
   return out
 }
 
-function isSafeConfigurationKey(key: string): boolean {
-  return key !== '__proto__' && key !== 'constructor' && key !== 'prototype'
+const MAX_CONFIGURATION_DEPTH = 16
+
+/**
+ * Deep-copy a model-configuration layer, keeping JSON-compatible values only.
+ * Objects and arrays pass (e.g. `thinking: { type: 'disabled' }`); non-finite
+ * numbers, non-JSON values and prototype-polluting keys are dropped at any depth.
+ */
+export function sanitizeModelConfiguration(raw: unknown): AiModelConfiguration {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return {}
+  return sanitizeConfigurationObject(raw, 0, new WeakSet())
 }
 
-function isSafeConfigurationValue(value: unknown): value is string | number | boolean {
-  return (
-    typeof value === 'string' ||
-    (typeof value === 'number' && Number.isFinite(value)) ||
-    typeof value === 'boolean'
-  )
+function sanitizeConfigurationObject(
+  raw: object,
+  depth: number,
+  seen: WeakSet<object>,
+): Record<string, AiModelConfigurationValue> {
+  const out: Record<string, AiModelConfigurationValue> = {}
+  if (depth >= MAX_CONFIGURATION_DEPTH || seen.has(raw)) return out
+  seen.add(raw)
+  try {
+    for (const [key, value] of Object.entries(raw)) {
+      if (!isSafeConfigurationKey(key)) continue
+      const clean = sanitizeConfigurationValue(value, depth + 1, seen)
+      if (clean !== undefined) out[key] = clean
+    }
+  } finally {
+    seen.delete(raw)
+  }
+  return out
+}
+
+function sanitizeConfigurationValue(
+  value: unknown,
+  depth: number,
+  seen: WeakSet<object>,
+): AiModelConfigurationValue | undefined {
+  if (typeof value === 'string' || typeof value === 'boolean') return value
+  if (typeof value === 'number') return Number.isFinite(value) ? value : undefined
+  if (value === null || typeof value !== 'object') return undefined
+  if (depth >= MAX_CONFIGURATION_DEPTH || seen.has(value)) return undefined
+  if (Array.isArray(value)) {
+    seen.add(value)
+    try {
+      const out: AiModelConfigurationValue[] = []
+      for (const item of value) {
+        const clean = sanitizeConfigurationValue(item, depth + 1, seen)
+        if (clean !== undefined) out.push(clean)
+      }
+      return out
+    } finally {
+      seen.delete(value)
+    }
+  }
+  return sanitizeConfigurationObject(value, depth, seen)
+}
+
+function isSafeConfigurationKey(key: string): boolean {
+  return key !== '__proto__' && key !== 'constructor' && key !== 'prototype'
 }
 
 export function buildModelConfigSchema(

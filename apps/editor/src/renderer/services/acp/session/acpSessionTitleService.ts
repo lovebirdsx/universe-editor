@@ -78,6 +78,7 @@ export const IAcpSessionTitleService =
 
 const MAX_INPUT_CHARS = 2000
 const MAX_TITLE_CHARS = 60
+const DEFAULT_TITLE_MAX_TOKENS = 32
 const NO_MODEL_HINT_KEY = 'acp.sessionTitle.noModelHintShown'
 const OUTPUT_LIMIT_HINT_KEY = 'acp.sessionTitle.outputLimitHintShown'
 
@@ -204,12 +205,13 @@ export class AcpSessionTitleService implements IAcpSessionTitleService {
     workspaceContext?: AiWorkspaceContext,
   ): Promise<string | undefined> {
     try {
+      const maxTokens = await this._sessionTitleMaxTokens(modelId, workspaceContext)
       const response = this._aiModel.sendRequest(
         [
           { role: AiMessageRole.System, content: [{ type: 'text', value: systemPrompt }] },
           { role: AiMessageRole.User, content: [{ type: 'text', value: userPrompt }] },
         ],
-        { modelId, maxTokens: 32, temperature: 0.2, purpose: 'session-title' },
+        { modelId, maxTokens, temperature: 0.2, purpose: 'session-title' },
         token,
         workspaceContext,
       )
@@ -223,6 +225,27 @@ export class AcpSessionTitleService implements IAcpSessionTitleService {
       }
       return undefined
     }
+  }
+
+  /**
+   * Session titles default to a tiny output budget. A per-model `maxTokens`
+   * setting must raise it, otherwise the provider's per-request override would
+   * make the "or raise the token limit" advice in the output-limit hint a no-op.
+   */
+  private async _sessionTitleMaxTokens(
+    modelId: string,
+    workspaceContext?: AiWorkspaceContext,
+  ): Promise<number> {
+    try {
+      const config = await this._aiModel.getModelConfiguration(modelId, workspaceContext)
+      const configured = config['maxTokens']
+      if (typeof configured === 'number' && Number.isFinite(configured) && configured > 0) {
+        return configured
+      }
+    } catch (err) {
+      this._logger.debug(`session-title maxTokens read failed: ${(err as Error).message}`)
+    }
+    return DEFAULT_TITLE_MAX_TOKENS
   }
 
   /** Returns the configured session-title model id only if it is currently available. */

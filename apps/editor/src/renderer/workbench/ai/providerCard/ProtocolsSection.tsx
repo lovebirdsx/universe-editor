@@ -36,6 +36,7 @@ import {
   localize,
   type AiConfigLayer,
   type AiModelConfiguration,
+  type AiModelConfigurationValue,
   type AiModelKnowledge,
   type AiModelMetadata,
   type AiModelPricing,
@@ -551,6 +552,17 @@ function ModelList({ children }: { readonly children: ReactNode }) {
   return <ul className={styles['modelList']}>{children}</ul>
 }
 
+/** Schema-driven form controls edit scalars only; nested values stay in the raw layer. */
+function scalarDraft(config: AiModelConfiguration): Record<string, string | number | boolean> {
+  const out: Record<string, string | number | boolean> = {}
+  for (const [key, value] of Object.entries(config)) {
+    if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
+      out[key] = value
+    }
+  }
+  return out
+}
+
 interface ModelRowProps {
   readonly wireName: string
   readonly knowledgeRef?: string | undefined
@@ -597,7 +609,7 @@ function ModelRow({
       const next = await getConfiguration(model.id)
       if (!aliveRef.current || seq !== requestRef.current) return
       setView(next)
-      setDraft({ ...next.effective })
+      setDraft(scalarDraft(next.effective))
       setExpanded(true)
     } catch (error) {
       console.debug('aiModels: model configuration read failed', error)
@@ -610,7 +622,7 @@ function ModelRow({
 
   const save = useCallback(() => {
     if (model === undefined || view === undefined) return
-    const cleaned: Record<string, string | number | boolean> = {}
+    const cleaned: Record<string, AiModelConfigurationValue> = {}
     for (const [key, value] of Object.entries(view.raw)) {
       if (value !== '') cleaned[key] = value
     }

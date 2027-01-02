@@ -38,25 +38,34 @@ describe('normalizeWorkspaceContext', () => {
 })
 
 describe('parseAiLayerRoot', () => {
-  it('drops blank active models and non-primitive or unsafe model settings', () => {
+  it('drops blank active models and unsafe model settings, keeping nested JSON values', () => {
     const parsed = parseAiLayerRoot({
       activeModels: { chat: '  ', commit: 'fake/ollama/m' },
       modelSettings: {
-        'fake/ollama/m': {
-          maxTokens: 100,
-          temperature: 'hot',
-          nested: { injected: true },
-          list: [1, 2],
-          __proto__: { polluted: true },
-        },
-        '': { maxTokens: 1 },
-        'fake/ollama/empty': { nested: {}, list: [] },
+        ...JSON.parse(`{
+          "fake/ollama/m": {
+            "maxTokens": 100,
+            "temperature": "hot",
+            "thinking": { "type": "disabled" },
+            "list": [1, 2],
+            "__proto__": { "polluted": true }
+          },
+          "fake/ollama/invalid": { "nan": 1e999 },
+          "": { "maxTokens": 1 },
+          "fake/ollama/empty": {}
+        }`),
       },
     })
     expect(parsed.activeModels).toEqual({ commit: 'fake/ollama/m' })
     expect(parsed.modelSettings).toEqual({
-      'fake/ollama/m': { maxTokens: 100, temperature: 'hot' },
+      'fake/ollama/m': {
+        maxTokens: 100,
+        temperature: 'hot',
+        thinking: { type: 'disabled' },
+        list: [1, 2],
+      },
     })
+    expect(({} as Record<string, unknown>)['polluted']).toBeUndefined()
   })
 
   it('does not merge unsafe entries from unparsed layer data', () => {

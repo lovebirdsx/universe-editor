@@ -18,6 +18,7 @@ function makeService(options: {
   hasModel?: boolean
   reply?: string
   fail?: Error
+  modelMaxTokens?: number
 }) {
   const sendRequest = vi.fn(() => {
     if (options.fail !== undefined) throw options.fail
@@ -32,6 +33,9 @@ function makeService(options: {
   const aiModel = {
     getSessionTitleModelId: vi.fn(async () => options.modelId),
     hasModel: vi.fn(async () => options.hasModel ?? true),
+    getModelConfiguration: vi.fn(async () =>
+      options.modelMaxTokens === undefined ? {} : { maxTokens: options.modelMaxTokens },
+    ),
     sendRequest,
   } as unknown as IAiModelService
   const service = new AcpSessionTitleService(
@@ -81,6 +85,20 @@ describe('AcpSessionTitleService.generateConversationTitle', () => {
       purpose: 'session-title',
     })
     expect(JSON.stringify(messages)).toContain('Recent conversation:\\nUser: fix login')
+  })
+
+  it('uses a configured per-model maxTokens instead of the default title budget', async () => {
+    const { service, sendRequest } = makeService({
+      modelId: 'm1',
+      reply: 'Fix login flow',
+      modelMaxTokens: 512,
+    })
+    expect(await service.generateConversationTitle('User: fix login')).toEqual({
+      kind: 'title',
+      title: 'Fix login flow',
+    })
+    const calls = sendRequest.mock.calls as unknown as [unknown, Record<string, unknown>][]
+    expect(calls[0]?.[1]).toMatchObject({ modelId: 'm1', maxTokens: 512 })
   })
 
   it('returns failed when the transcript is empty', async () => {

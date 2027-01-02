@@ -31,6 +31,7 @@ import {
   type AiConfigLayer,
   type AiLayerSettings,
   type AiModelConfiguration,
+  type AiModelConfigurationValue,
   type AiModelMetadata,
   type AiProviderEntry,
   type AiProviderIssue,
@@ -106,7 +107,7 @@ class FakeAiModelService {
           : layer === 'workspace'
             ? ['global', 'workspace']
             : ['global', 'workspace', 'local']
-      const effectiveModelSettings: Record<string, Record<string, string | number | boolean>> = {}
+      const effectiveModelSettings: Record<string, Record<string, AiModelConfigurationValue>> = {}
       const modelSettingSources: Record<string, Record<string, AiConfigLayer>> = {}
       for (const source of priority) {
         for (const [modelId, entry] of Object.entries(this.layerModelSettings[source])) {

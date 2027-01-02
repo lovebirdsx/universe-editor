@@ -113,17 +113,32 @@ describe('resolveModelConfiguration', () => {
     expect(resolveModelConfiguration(undefined, undefined, {})).toEqual({})
   })
 
-  it('ignores non-primitive, non-finite and prototype-polluting layer entries', () => {
-    const unsafe = JSON.parse(
-      '{"maxTokens": 100, "nested": {"x": 1}, "list": [1], "__proto__": {"polluted": true}}',
+  it('keeps JSON objects and arrays while dropping non-JSON and prototype-polluting entries', () => {
+    const raw = JSON.parse(
+      '{"maxTokens": 100, "thinking": {"type": "disabled"}, "nested": {"list": [1, 2.5]}, "par": [{"type": "enabled"}], "__proto__": {"polluted": true}}',
     ) as Record<string, unknown>
-    expect(
-      resolveModelConfiguration(undefined, {
-        ...unsafe,
-        temperature: Number.NaN,
-        seed: undefined,
-      } as never),
-    ).toEqual({ maxTokens: 100 })
+    const resolved = resolveModelConfiguration(undefined, {
+      ...raw,
+      temperature: Number.NaN,
+      seed: undefined,
+      callback: () => 1,
+    } as never)
+    expect(resolved).toEqual({
+      maxTokens: 100,
+      thinking: { type: 'disabled' },
+      nested: { list: [1, 2.5] },
+      par: [{ type: 'enabled' }],
+    })
+    expect(({} as Record<string, unknown>)['polluted']).toBeUndefined()
+  })
+
+  it('drops prototype-polluting keys at any nesting depth', () => {
+    const raw = JSON.parse(
+      '{"thinking": {"__proto__": {"polluted": true}, "type": "disabled"}}',
+    ) as Record<string, unknown>
+    expect(resolveModelConfiguration(undefined, raw as never)).toEqual({
+      thinking: { type: 'disabled' },
+    })
     expect(({} as Record<string, unknown>)['polluted']).toBeUndefined()
   })
 })

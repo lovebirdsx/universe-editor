@@ -450,6 +450,33 @@ describe('AiModelMainService', () => {
     service.dispose()
   })
 
+  it('round-trips nested object model configuration and sends it to the provider', async () => {
+    const { service } = makeServiceFromFile(
+      JSON.stringify({
+        providers: [{ id: 'fake', protocolMap: { ollama: ['m'] } }],
+        modelSettings: { 'fake/ollama/m': { thinking: { type: 'disabled' } } },
+      }),
+    )
+    const handle = fakeProvider({
+      run: (source, result) => {
+        source.resolve()
+        result.complete({})
+      },
+    })
+    addProvider(service, FAKE_PROTOCOL, handle.provider)
+
+    expect(await service.getModelConfiguration('fake/ollama/m')).toEqual({
+      thinking: { type: 'disabled' },
+    })
+    const ended = collectEnd(service)
+    await service.startRequest('r-nested', userMsg, { modelId: 'fake/ollama/m' })
+    await ended
+    expect(handle.lastOptions()?.modelConfiguration).toEqual({
+      thinking: { type: 'disabled' },
+    })
+    service.dispose()
+  })
+
   it('removes a modelSettings entry when the config becomes empty', async () => {
     const { service, dir } = makeServiceFromFile(
       JSON.stringify({
@@ -2003,8 +2030,8 @@ describe('AiModelMainService', () => {
           modelSettings: {
             'fake/ollama/m': {
               maxTokens: 120,
-              nested: { injected: true },
-              list: [1],
+              nested: null,
+              temperature: null,
             },
           },
         }),
