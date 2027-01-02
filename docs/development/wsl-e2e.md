@@ -45,7 +45,7 @@ pnpm --filter @universe-editor/editor exec playwright install --only-shell chrom
 npm --prefix vendor/typescript-language-server ci
 ```
 
-以上步骤已封装为幂等脚本 `scripts/wsl/bootstrap.sh`（含 WSL 环境守卫、AppArmor userns 检测、pnpm 版本动态读取），可一键执行：
+以上步骤已封装为幂等脚本 `scripts/wsl/bootstrap.sh`（含 WSL 环境守卫、AppArmor userns 检测、pnpm 版本动态读取；另装中文字体 `fonts-noto-cjk` 与 fcitx5 输入法，并首次写入拼音 profile），可一键执行：
 
 ```bash
 bash scripts/wsl/bootstrap.sh
@@ -157,6 +157,19 @@ WSL 无法覆盖的部分，agent 不应在此尝试：
 - 视觉基线更新在 WSL 里天然正确（见「局限」），但需要真实 Windows 桌面的 UI 走查仍回 Windows。
 
 ## 常见问题
+
+### 中文乱码 / 无法输入中文（WSLg）
+
+现象：`pnpm dev:run` / `pnpm dev` 打开后中文显示成方块（乱码），输入框敲不出中文。
+
+- **乱码**是 WSL 发行版缺中文字体（`fc-list :lang=zh` 为空）。`scripts/wsl/bootstrap.sh` 会安装 `fonts-noto-cjk`；手动修复：`sudo apt install fonts-noto-cjk && fc-cache -f`，重启应用即可。
+- **无法输入**是 WSLg 的限制：Weston 拒绝发行版客户端绑定 `zwp_input_method_v1`（microsoft/wslg#1552），任何 Linux 输入法都无法在 Wayland 下工作。检测到 `fcitx5` 时，`pnpm dev` / `dev:run` 会自动：
+  - 以 `fcitx5 -d --disable=waylandim,wayland` 拉起 X11 模式 fcitx5（Wayland 前端在 WSLg 下会崩溃退出）；
+  - 给 Electron 注入 `GTK_IM_MODULE=fcitx`、`QT_IM_MODULE=fcitx`、`XMODIFIERS=@im=fcitx`、`SDL_IM_MODULE=fcitx`；
+  - 让 Electron 回退 X11（`--ozone-platform=x11`）。代价是放弃本页「WSLg Wayland」的清晰缩放，窗口略糊。
+- 开关：`UNIVERSE_WSL_WAYLAND=1` 强制 Wayland（清晰但中文输入不可用）、`=0` 强制 X11；`UNIVERSE_WSL_IME=0` 关闭 fcitx5 自动探测/启动与 env 注入。
+- 自查：`fcitx5-remote --check`（退出码 0 表示运行中）、`fcitx5-diagnose`、`fc-list :lang=zh`；缺字体时启动日志会提示跑 `bootstrap.sh`。
+- 其它 GUI 应用（非本仓库启动）：自行 `export` 上述四个环境变量并运行 `fcitx5 -d --disable=waylandim,wayland`。
 
 ### Electron SUID sandbox 报错（Ubuntu 24.04 AppArmor）
 

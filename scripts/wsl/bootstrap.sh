@@ -59,6 +59,59 @@ else
   info "xvfb 安装完成"
 fi
 
+# --- 中文字体（WSL 默认没有 CJK 字体，UI 中文会显示成方块） ---
+ZH_FONTS="$(fc-list :lang=zh 2>/dev/null || true)"
+if [ -n "$ZH_FONTS" ]; then
+  info "中文字体已就绪"
+else
+  warn "安装中文字体 fonts-noto-cjk / fonts-noto-color-emoji（需要 sudo，可能提示输入密码）"
+  sudo apt-get update
+  sudo apt-get install -y fonts-noto-cjk fonts-noto-color-emoji fontconfig
+  fc-cache -f
+  info "中文字体安装完成"
+fi
+
+# --- fcitx5 中文输入法（WSLg 的 Wayland 协议不能接 IME，见 docs/development/wsl-e2e.md） ---
+if command -v fcitx5 >/dev/null 2>&1; then
+  info "fcitx5 已就绪"
+else
+  warn "安装 fcitx5 中文输入法（需要 sudo，可能提示输入密码）"
+  sudo apt-get update
+  sudo apt-get install -y fcitx5 fcitx5-chinese-addons fcitx5-pinyin \
+    fcitx5-frontend-gtk3 fcitx5-frontend-gtk4 fcitx5-frontend-qt5
+  info "fcitx5 安装完成"
+fi
+
+# 首次初始化拼音 profile（已存在则保留用户配置）；pnpm dev / dev:run 会自动拉起 X11 模式 fcitx5。
+if command -v fcitx5 >/dev/null 2>&1 && [ ! -f "$HOME/.config/fcitx5/profile" ]; then
+  mkdir -p "$HOME/.config/fcitx5"
+  cat > "$HOME/.config/fcitx5/profile" <<'EOF'
+[Groups/0]
+# Group Name
+Name=Default
+# Layout
+Default Layout=us
+# Default Input Method
+DefaultIM=pinyin
+
+[Groups/0/Items/0]
+# Name
+Name=keyboard-us
+# Layout
+Layout=
+
+[Groups/0/Items/1]
+# Name
+Name=pinyin
+# Layout
+Layout=
+
+[GroupOrder]
+0=Default
+EOF
+  info "已写入默认 fcitx5 profile（keyboard-us + pinyin）"
+fi
+
 # --- pnpm：版本跟随根 package.json 的 packageManager 字段（动态读取，不硬编码） ---
 if ! command -v corepack >/dev/null 2>&1; then
   fail "未检测到 corepack（Node 16.9+ 自带）。请确认 Node 安装完整。"

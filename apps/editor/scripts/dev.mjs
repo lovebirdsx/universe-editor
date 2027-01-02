@@ -11,6 +11,7 @@ import { resolve } from 'node:path'
 import { loadEnv } from '../../../scripts/lib/env.mjs'
 import { collectConfigurationDefaults } from '../../../scripts/lib/productDefaults.mjs'
 import { wslElectronArgs } from '../../../scripts/lib/wslElectronArgs.mjs'
+import { ensureWslIme, hasWslCjkFonts } from '../../../scripts/lib/wslIme.mjs'
 
 const APP_ROOT = resolve(import.meta.dirname, '..')
 const REPO_ROOT = resolve(APP_ROOT, '../..')
@@ -85,20 +86,33 @@ const remoteWatch = spawn(process.execPath, [REMOTE_SERVER_ESBUILD, '--watch', '
   env: cleanEnv,
 })
 
-// WSLg 下注入 Wayland flags 修复 DPI 缩放（见 scripts/lib/wslElectronArgs.mjs 头注释）。
+// WSLg 下注入显示后端 flags（见 scripts/lib/wslElectronArgs.mjs 头注释）：默认 Wayland 修 DPI，
+// 但启用 fcitx5 时必须回退 X11，WSLg 的 Wayland 协议无法接输入法。
 // electron-vite dev 把 `--` 之后的参数透传给 electron（cli.js → ELECTRON_CLI_ARGS）；
 // 用户已自带 `--` 段时插到其后合并两边 args（不能用 ELECTRON_CLI_ARGS 环境变量——会被覆盖）。
+const ime = ensureWslIme({ log: (message) => console.log(`[dev] ${message}`) })
+if (hasWslCjkFonts() === false) {
+  console.log(
+    '[dev] WSL 未检测到中文字体：中文会显示为方块，运行 bash scripts/wsl/bootstrap.sh 安装',
+  )
+}
 const userArgs = process.argv.slice(2)
 const electronViteArgs = [ELECTRON_VITE_BIN, 'dev', ...userArgs]
-const wsl = await wslElectronArgs()
-if (wsl.active) {
+const wsl = await wslElectronArgs({ ime: ime.active })
+if (wsl.args.length) {
   const separatorIndex = userArgs.indexOf('--')
   if (separatorIndex === -1) {
     electronViteArgs.push('--', ...wsl.args)
   } else {
     electronViteArgs.splice(2 + separatorIndex + 1, 0, ...wsl.args)
   }
+}
+if (wsl.active) {
   console.log(`[dev] WSLg Wayland: injecting ${wsl.args.join(' ')} (${wsl.reason})`)
+} else if (wsl.imeFallback) {
+  console.log(
+    '[dev] WSLg IME: fcitx5 → X11（中文输入可用，窗口缩放略糊；强制 Wayland 设 UNIVERSE_WSL_WAYLAND=1）',
+  )
 } else if (wsl.degraded) {
   console.log(`[dev] WSLg Wayland: skipped — ${wsl.reason}（回退 X11，窗口可能比宿主模糊）`)
 }
@@ -108,6 +122,7 @@ const child = spawn(process.execPath, electronViteArgs, {
   stdio: 'inherit',
   env: {
     ...cleanEnv,
+    ...ime.env,
     UNIVERSE_DEV_T0: String(Date.now()),
     ...(configurationDefaults
       ? { UNIVERSE_CONFIGURATION_DEFAULTS: JSON.stringify(configurationDefaults) }

@@ -35,6 +35,7 @@ import { loadEnv } from '../../../scripts/lib/env.mjs'
 import { inputDirsFor } from '../../../scripts/lib/editorBundlePackages.mjs'
 import { collectConfigurationDefaults } from '../../../scripts/lib/productDefaults.mjs'
 import { wslElectronArgs } from '../../../scripts/lib/wslElectronArgs.mjs'
+import { ensureWslIme, hasWslCjkFonts } from '../../../scripts/lib/wslIme.mjs'
 
 const APP_ROOT = resolve(import.meta.dirname, '..')
 const REPO_ROOT = resolve(APP_ROOT, '../..')
@@ -145,6 +146,7 @@ const GLOBAL_INPUTS = [
   'apps/editor/src/shared',
   'scripts/lib/editorBundlePackages.mjs',
   'scripts/lib/wslElectronArgs.mjs',
+  'scripts/lib/wslIme.mjs',
   ...ENV_INPUTS,
   'pnpm-lock.yaml',
 ]
@@ -284,19 +286,31 @@ const electronExe = createRequire(import.meta.url)('electron')
 }
 
 const t0 = Date.now()
-// WSLg 下注入 Wayland flags 修复 DPI 缩放（见 scripts/lib/wslElectronArgs.mjs 头注释）。
+// WSLg 下注入显示后端 flags（见 scripts/lib/wslElectronArgs.mjs 头注释）：默认 Wayland 修 DPI，
+// 但启用 fcitx5 时必须回退 X11，WSLg 的 Wayland 协议无法接输入法。
 // 注入放在 electronArgs 之前：Chromium 对重复 switch 取最后值，用户显式传参仍可覆盖。
-const wsl = await wslElectronArgs()
+const ime = ensureWslIme({ log: (message) => console.log(`[dev-run] ${message}`) })
+if (hasWslCjkFonts() === false) {
+  console.log(
+    '[dev-run] WSL 未检测到中文字体：中文会显示为方块，运行 bash scripts/wsl/bootstrap.sh 安装',
+  )
+}
+const wsl = await wslElectronArgs({ ime: ime.active })
 if (wsl.active) {
   console.log(`[dev-run] WSLg Wayland: injecting ${wsl.args.join(' ')} (${wsl.reason})`)
+} else if (wsl.imeFallback) {
+  console.log(
+    '[dev-run] WSLg IME: fcitx5 → X11（中文输入可用，窗口缩放略糊；强制 Wayland 设 UNIVERSE_WSL_WAYLAND=1）',
+  )
 } else if (wsl.degraded) {
   console.log(`[dev-run] WSLg Wayland: skipped — ${wsl.reason}（回退 X11，窗口可能比宿主模糊）`)
 }
-const child = spawn(electronExe, [OUT_DEV, ...(wsl.active ? wsl.args : []), ...electronArgs], {
+const child = spawn(electronExe, [OUT_DEV, ...wsl.args, ...electronArgs], {
   cwd: APP_ROOT,
   stdio: 'inherit',
   env: {
     ...cleanEnv,
+    ...ime.env,
     UNIVERSE_DEVRUN_T0: String(t0),
     ...(configurationDefaults
       ? { UNIVERSE_CONFIGURATION_DEFAULTS: JSON.stringify(configurationDefaults) }

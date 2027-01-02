@@ -8,7 +8,12 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:net'
 import { join } from 'node:path'
-import { WSL_WAYLAND_ARGS, waylandSocketPath, wslElectronArgs } from '../wslElectronArgs.mjs'
+import {
+  WSL_WAYLAND_ARGS,
+  WSL_X11_ARGS,
+  waylandSocketPath,
+  wslElectronArgs,
+} from '../wslElectronArgs.mjs'
 import { mkTempDir, removeDirWithRetry } from '../temp-root.mjs'
 
 const WSLG_ENV = {
@@ -70,6 +75,61 @@ test('非 0 的 UNIVERSE_WSL_WAYLAND 值不视为关闭', async () => {
     ...reachable,
   })
   assert.equal(r.active, true)
+})
+
+test('IME 启用 → 回退 X11（不探 Wayland、不标记 degraded）', async () => {
+  let probed = false
+  const r = await wslElectronArgs({
+    platform: 'linux',
+    env: WSLG_ENV,
+    ime: true,
+    probe: async () => {
+      probed = true
+      return true
+    },
+  })
+  assert.equal(r.active, false)
+  assert.deepEqual(r.args, WSL_X11_ARGS)
+  assert.equal(r.imeFallback, true)
+  assert.equal(r.degraded, undefined)
+  assert.match(r.reason, /IME/)
+  assert.equal(probed, false)
+})
+
+test('IME 启用时 UNIVERSE_WSL_WAYLAND=1 强制 Wayland', async () => {
+  const r = await wslElectronArgs({
+    platform: 'linux',
+    env: { ...WSLG_ENV, UNIVERSE_WSL_WAYLAND: '1' },
+    ime: true,
+    ...reachable,
+  })
+  assert.equal(r.active, true)
+  assert.deepEqual(r.args, WSL_WAYLAND_ARGS)
+  assert.equal(r.imeFallback, undefined)
+})
+
+test('IME 启用时 UNIVERSE_WSL_WAYLAND=0 仍返回 X11 args', async () => {
+  const r = await wslElectronArgs({
+    platform: 'linux',
+    env: { ...WSLG_ENV, UNIVERSE_WSL_WAYLAND: '0' },
+    ime: true,
+    ...reachable,
+  })
+  assert.equal(r.active, false)
+  assert.deepEqual(r.args, WSL_X11_ARGS)
+  assert.equal(r.imeFallback, true)
+})
+
+test('非 WSL 时 ime 不生效', async () => {
+  const r = await wslElectronArgs({
+    platform: 'linux',
+    env: { WAYLAND_DISPLAY: 'wayland-0' },
+    ime: true,
+    ...reachable,
+  })
+  assert.equal(r.active, false)
+  assert.deepEqual(r.args, [])
+  assert.equal(r.reason, 'not WSL')
 })
 
 test('非 WSL 的原生 Linux 不生效', async () => {
