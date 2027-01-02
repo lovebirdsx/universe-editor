@@ -35,17 +35,31 @@ const A = `${ROOT}/a.txt`
 const B = `${ROOT}/b.txt`
 const C = `${ROOT}/c.txt`
 
-const stubStorage: IStorageServiceType = {
-  _serviceBrand: undefined,
-  async get() {
-    return undefined
-  },
-  async set() {},
-  async remove() {},
-  onDidChangeWorkspaceScope: Event.None,
+const FOCUS_STATE_KEY = `scm/focusState/${ROOT}`
+
+interface MemoryStorage extends IStorageServiceType {
+  readonly data: Map<string, unknown>
 }
 
-function setup() {
+function makeStorage(): MemoryStorage {
+  const data = new Map<string, unknown>()
+  return {
+    _serviceBrand: undefined,
+    data,
+    async get<T>(key: string): Promise<T | undefined> {
+      return data.get(key) as T | undefined
+    },
+    async set(key: string, value: unknown) {
+      data.set(key, value)
+    },
+    async remove(key: string) {
+      data.delete(key)
+    },
+    onDidChangeWorkspaceScope: Event.None,
+  }
+}
+
+function setup(storage: MemoryStorage = makeStorage()) {
   const scm = new ScmService()
   const registry = new FocusableRegistry()
   const stubCommand: ICommandServiceType = {
@@ -60,7 +74,7 @@ function setup() {
     _serviceBrand: undefined,
     activeGroup: { activeEditor: undefined },
   } as unknown as IEditorGroupsServiceType)
-  services.set(IStorageService, stubStorage)
+  services.set(IStorageService, storage)
   services.set(IEditorResolverService, {
     _serviceBrand: undefined,
     registerEditor: () => ({ dispose() {} }),
@@ -75,7 +89,7 @@ function setup() {
       </ServicesContext.Provider>,
     )
   const view = renderView()
-  return { scm, registry, inst, view, renderView }
+  return { scm, registry, inst, view, renderView, storage }
 }
 
 async function seedRepository(scm: ScmService): Promise<void> {
@@ -130,8 +144,9 @@ describe('ScmView focus memory', () => {
     await seedRepository(scm)
     await screen.findByText('b.txt')
 
-    const target = focusTarget(registry)
-    expect(target?.tagName).toBe('TEXTAREA')
+    await vi.waitFor(() => {
+      expect(focusTarget(registry)?.tagName).toBe('TEXTAREA')
+    })
   })
 
   it('restores the tree region after the user last focused the tree', async () => {
@@ -141,7 +156,9 @@ describe('ScmView focus memory', () => {
 
     await focusTreeRow('b.txt')
 
-    expect(focusTarget(registry)).toBe(treeElement())
+    await vi.waitFor(() => {
+      expect(focusTarget(registry)).toBe(treeElement())
+    })
 
     fireEvent.focusIn(commitInput())
     expect(focusTarget(registry)?.tagName).toBe('TEXTAREA')
@@ -253,6 +270,87 @@ describe('ScmView focus memory', () => {
 
     fireEvent.focusIn(treeElement())
     expect(rowFor('a.txt').getAttribute('aria-selected')).toBe('true')
+  })
+
+  it('restores the remembered region and row from persisted state after a reload', async () => {
+    const storage = makeStorage()
+    const { scm, registry, view, renderView } = setup(storage)
+    await seedRepository(scm)
+    await screen.findByText('b.txt')
+
+    await focusTreeRow('b.txt')
+    expect(storage.data.get(FOCUS_STATE_KEY)).toEqual({ region: 'tree', focusedPath: B })
+
+    view.unmount()
+    _resetScmFocusStateForTests()
+    _resetScmTreeStateForTests()
+
+    renderView()
+    await screen.findByText('b.txt')
+    await vi.waitFor(() => {
+      expect(focusTarget(registry)).toBe(treeElement())
+    })
+
+    fireEvent.focusIn(treeElement())
+    expect(rowFor('b.txt').getAttribute('aria-selected')).toBe('true')
+    expect(rowFor('a.txt').getAttribute('aria-selected')).toBe('false')
+  })
+
+  it('restores the commit input when storage remembers the input region', async () => {
+    const storage = makeStorage()
+    storage.data.set(FOCUS_STATE_KEY, { region: 'input', focusedPath: B })
+    const { scm, registry } = setup(storage)
+    await seedRepository(scm)
+    await screen.findByText('b.txt')
+
+    await vi.waitFor(() => {
+      expect(focusTarget(registry)?.tagName).toBe('TEXTAREA')
+    })
+  })
+
+  it('persists region and focused path changes to storage', async () => {
+    const storage = makeStorage()
+    const { scm } = setup(storage)
+    await seedRepository(scm)
+    await screen.findByText('b.txt')
+
+    await focusTreeRow('b.txt')
+    expect(storage.data.get(FOCUS_STATE_KEY)).toEqual({ region: 'tree', focusedPath: B })
+
+    await focusTreeRow('a.txt')
+    expect(storage.data.get(FOCUS_STATE_KEY)).toEqual({ region: 'tree', focusedPath: A })
+
+    fireEvent.focusIn(commitInput())
+    expect(storage.data.get(FOCUS_STATE_KEY)).toEqual({ region: 'input', focusedPath: A })
+  })
+
+  it('restores the remembered row when the tree focused before resources arrived', async () => {
+    const storage = makeStorage()
+    storage.data.set(FOCUS_STATE_KEY, { region: 'tree', focusedPath: B })
+    const { scm, registry } = setup(storage)
+    await act(async () => {
+      await scm.$registerSourceControl(0, 'git', 'Git', ROOT)
+      await scm.$registerGroup(0, 1, 'changes', 'Changes')
+    })
+    await vi.waitFor(() => {
+      expect(focusTarget(registry)).toBe(treeElement())
+    })
+
+    const tree = treeElement()
+    await act(async () => {
+      tree.focus()
+    })
+    expect(document.activeElement).toBe(tree)
+
+    await act(async () => {
+      await scm.$updateGroupResourceStates(1, [
+        { resourceUri: A, contextValue: 'M' },
+        { resourceUri: B, contextValue: 'M' },
+      ])
+    })
+    await screen.findByText('b.txt')
+    expect(rowFor('b.txt').getAttribute('aria-selected')).toBe('true')
+    expect(rowFor('a.txt').getAttribute('aria-selected')).toBe('false')
   })
 
   it('does not reseed a focused row that is still visible', async () => {

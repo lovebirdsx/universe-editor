@@ -1436,10 +1436,15 @@ async function bootstrapWorkbench(): Promise<void> {
         layoutService,
         contextKeyService,
         viewsService,
+        viewDescriptorService,
+        instantiation.invokeFunction((a) => a.get(IStorageService)),
       )
     })
     .then((result) => {
-      rootLogger.debug(`bootstrap focus restored target=${result.target} ok=${result.ok}`)
+      rootLogger.debug(
+        `bootstrap focus restored target=${result.target} ok=${result.ok}` +
+          (result.viewId ? ` view=${result.viewId}` : ''),
+      )
     })
     .catch((err: unknown) => {
       rootLogger.warn(`workspace state reconcile failed: ${(err as Error).message}`)

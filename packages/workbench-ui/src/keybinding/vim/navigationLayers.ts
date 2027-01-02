@@ -15,6 +15,7 @@ export interface INavigationLayerView {
   readonly enabled?: boolean | undefined
   readonly getElement?: (() => HTMLElement | null) | undefined
   readonly focus?: 'self' | 'within' | undefined
+  readonly claimsUnfocusedDocument?: boolean | undefined
   readonly allowEditableFocus?: boolean | undefined
 }
 
@@ -43,7 +44,12 @@ export function isNavigationLayerActive(
   if (active === null) return false
   if (layer.allowEditableFocus !== true && isEditableElement(active)) return false
   const focus = layer.focus ?? 'self'
-  return focus === 'within' ? element.contains(active) : active === element
+  if (focus !== 'within') return active === element
+  if (element.contains(active)) return true
+  return (
+    layer.claimsUnfocusedDocument === true &&
+    (active === doc.body || active === doc.documentElement)
+  )
 }
 
 /**

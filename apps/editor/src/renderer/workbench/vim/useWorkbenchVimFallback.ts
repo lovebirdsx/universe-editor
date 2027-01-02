@@ -34,6 +34,12 @@ export interface FallbackVimSurfaceOptions {
   readonly getElement: () => HTMLElement | null
   /** Extra gate read on every stroke (e.g. link hints own the keyboard). */
   readonly isInactive?: () => boolean
+  /**
+   * Claim the document while no element is focused (activeElement is body):
+   * only the workbench root uses this, so portal panels do not steal focusless
+   * keys from it.
+   */
+  readonly claimUnfocusedDocument?: boolean
   readonly actions?: IVimSurfaceActions
 }
 
@@ -47,6 +53,7 @@ export function createFallbackSurfaceRegistration(
     // The root wraps every part; `#root` rather than `body` because Quick Input,
     // dialogs and toasts portal to body and must not be covered by the fallback.
     focus: 'within',
+    ...(options.claimUnfocusedDocument === true ? { claimsUnfocusedDocument: true } : {}),
     getElement: options.getElement,
     getSurfaceKey: () => options.surfaceKey,
     defaultMode: 'normal',
@@ -68,6 +75,7 @@ export function useWorkbenchVimFallback(targetDocument: Document): void {
     id: 'vim-workbench-fallback',
     surfaceKey: 'fallback',
     getElement: () => targetDocument.getElementById('root'),
+    claimUnfocusedDocument: true,
   })
   useVimSurface(registration, targetDocument)
 }

@@ -126,6 +126,7 @@ function addSurface(doc: Document, read: () => IVimSurfaceRegistration): { dispo
     kind: registration.kind,
     sequence: nextSequence++,
     focus: registration.focus ?? defaultFocus(registration.kind),
+    claimsUnfocusedDocument: registration.claimsUnfocusedDocument,
     // Monaco and xterm keep focus on a TEXTAREA inside their container, and the
     // Quick Pick filter input stays focused (read-only) while browsing; without
     // this the editable-target guard would reject them.

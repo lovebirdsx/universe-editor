@@ -207,6 +207,13 @@ export interface IVimSurfaceRegistration {
   readonly getElement?: (() => HTMLElement | null) | undefined
   /** Defaults to `self` for lists/tabs, `within` for every other kind. */
   readonly focus?: 'self' | 'within' | undefined
+  /**
+   * When true, a `focus: 'within'` surface also claims the document while no
+   * element is focused (`activeElement` is `body` / `documentElement`). The
+   * workbench fallback opts in so leader chords still work on startup or after
+   * focus lands on the bare page; ordinary surfaces must not claim keys there.
+   */
+  readonly claimsUnfocusedDocument?: boolean | undefined
   /** Identifies the concrete instance for per-surface mode memory. */
   readonly getSurfaceKey: () => string
   /**

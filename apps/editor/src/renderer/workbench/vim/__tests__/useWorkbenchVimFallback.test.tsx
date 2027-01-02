@@ -47,6 +47,59 @@ describe('useWorkbenchVimFallback', () => {
     expect(getActiveVimSurface(document)?.surfaceKey).toBe('fallback')
   })
 
+  it('claims an unfocused document while the workbench root exists', () => {
+    addRoot()
+    document.body.focus()
+    expect(document.activeElement).toBe(document.body)
+    renderHook(() => useWorkbenchVimFallback(document))
+    expect(getActiveVimSurface(document)?.surface.kind).toBe('fallback')
+    expect(getActiveVimSurface(document)?.surfaceKey).toBe('fallback')
+  })
+
+  it('stays out of portal elements and controls outside the workbench root', () => {
+    addRoot()
+    const portal = document.createElement('div')
+    portal.tabIndex = 0
+    document.body.appendChild(portal)
+    renderHook(() => useWorkbenchVimFallback(document))
+
+    portal.focus()
+    expect(getActiveVimSurface(document)).toBeUndefined()
+
+    const input = document.createElement('input')
+    document.body.appendChild(input)
+    input.focus()
+    expect(getActiveVimSurface(document)).toBeUndefined()
+
+    const button = document.createElement('button')
+    document.body.appendChild(button)
+    button.focus()
+    expect(getActiveVimSurface(document)).toBeUndefined()
+  })
+
+  it('leaves unfocused claims off for shared registrations unless opted in', () => {
+    const root = addRoot()
+    document.body.focus()
+    const registration = createFallbackSurfaceRegistration(document, {
+      id: 'vim-mermaid-fallback',
+      surfaceKey: 'fallback:mermaid',
+      getElement: () => root,
+    })
+    const { unmount } = renderHook(() => useVimSurface(registration, document))
+    expect(getActiveVimSurface(document)).toBeUndefined()
+    unmount()
+
+    const claiming = createFallbackSurfaceRegistration(document, {
+      id: 'vim-claiming-fallback',
+      surfaceKey: 'fallback:claiming',
+      getElement: () => root,
+      claimUnfocusedDocument: true,
+    })
+    const optedIn = renderHook(() => useVimSurface(claiming, document))
+    expect(getActiveVimSurface(document)?.surfaceKey).toBe('fallback:claiming')
+    optedIn.unmount()
+  })
+
   it('stays out of native controls so they keep Space and Enter', () => {
     const root = addRoot()
     const button = document.createElement('button')

@@ -2,7 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   ContextKeyService,
   Emitter,
+  Event,
   PartId,
+  ViewContainerLocation,
   observableValue,
   type IEditorGroupsService,
   type IFocusChangeEvent,
@@ -10,6 +12,8 @@ import {
   type ILayoutService,
   type ILogger,
   type ILoggerService,
+  type IStorageService,
+  type IViewDescriptorService,
   type IViewsService,
   type IWorkspace,
   type IWorkspaceService,
@@ -18,7 +22,12 @@ import { WorkspaceFocusRestoreContribution } from '../WorkspaceFocusRestoreContr
 import type { ITerminalManagerService } from '../../services/terminal/TerminalManagerService.js'
 import { EXPLORER_TREE_VIEW_ID } from '../../services/focus/workbenchFocusRestorer.js'
 
-function makeContext() {
+interface ContextOptions {
+  readonly persistedView?: string
+  readonly viewContainerIdForPersisted?: string
+}
+
+function makeContext(options: ContextOptions = {}) {
   const workspaceEmitter = new Emitter<IWorkspace | null>()
   const focusEmitter = new Emitter<IFocusChangeEvent>()
   const focusView = vi.fn(async () => true)
@@ -57,12 +66,31 @@ function makeContext() {
       [PartId.Panel]: false,
       [PartId.StatusBar]: true,
     }),
+    getVisible: () => true,
     focusView,
   } as unknown as ILayoutService
+  const persistedContainerId = options.viewContainerIdForPersisted ?? 'test.container'
   const views = {
     _serviceBrand: undefined,
-    getActiveViewContainerId: () => undefined,
+    getActiveViewContainerId: () => (options.persistedView ? persistedContainerId : undefined),
   } as unknown as IViewsService
+  const viewDescriptors = {
+    _serviceBrand: undefined,
+    getViewContainerByViewId: (viewId: string) =>
+      options.persistedView === viewId
+        ? { id: persistedContainerId, location: ViewContainerLocation.SideBar }
+        : undefined,
+    getViewContainerLocation: () => ViewContainerLocation.SideBar,
+    getViewsByContainer: () => (options.persistedView ? [{ id: options.persistedView }] : []),
+    getViewState: () => ({}),
+  } as unknown as IViewDescriptorService
+  const storage = {
+    _serviceBrand: undefined,
+    get: vi.fn(async () => options.persistedView),
+    set: vi.fn(async () => {}),
+    remove: vi.fn(async () => {}),
+    onDidChangeWorkspaceScope: Event.None,
+  } as unknown as IStorageService
   const terminals = {
     _serviceBrand: undefined,
     panelTerminals: observableValue<readonly never[]>('test.panelTerminals', []),
@@ -102,6 +130,8 @@ function makeContext() {
     terminals,
     loggerService,
     focusTracker,
+    viewDescriptors,
+    storage,
   )
   return {
     contribution,
@@ -139,6 +169,21 @@ describe('WorkspaceFocusRestoreContribution', () => {
     await vi.advanceTimersByTimeAsync(100)
 
     expect(ctx.focusView).toHaveBeenCalledWith(EXPLORER_TREE_VIEW_ID, { source: 'restore' })
+    ctx.contribution.dispose()
+  })
+
+  it('restores the persisted view after a workspace switch and logs the view id', async () => {
+    const ctx = makeContext({
+      persistedView: 'workbench.view.scm.changes',
+      viewContainerIdForPersisted: 'workbench.view.scm',
+    })
+    ctx.changeWorkspace()
+    await vi.advanceTimersByTimeAsync(100)
+
+    expect(ctx.focusView).toHaveBeenCalledWith('workbench.view.scm.changes', { source: 'restore' })
+    expect(ctx.debug).toHaveBeenCalledWith(
+      expect.stringContaining('view=workbench.view.scm.changes'),
+    )
     ctx.contribution.dispose()
   })
 

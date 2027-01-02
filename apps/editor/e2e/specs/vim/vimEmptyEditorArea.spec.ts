@@ -54,6 +54,35 @@ test.describe('@p0 vim empty editor area', () => {
     await closeVimQuickPick(page, workbench)
   })
 
+  test('leader stays reachable when focus is left on document.body', async ({
+    page,
+    workbench,
+  }) => {
+    await workbench.waitForRestored()
+    await workbench.waitForBootstrapFocusSettled()
+    await setVimEnabled(page, true)
+    await page.evaluate(() => {
+      const active = document.activeElement
+      if (active instanceof HTMLElement) active.blur()
+    })
+
+    await expect
+      .poll(() => page.evaluate(() => document.activeElement === document.body))
+      .toBe(true)
+    await expect.poll(() => workbench.getContextKey<string>('vimSurface')).toBe('fallback')
+
+    await page.keyboard.press('Space')
+    await page.keyboard.press('p')
+    await workbench.quickInput.waitForVisible()
+    await expect(workbench.quickInput.input).toBeFocused()
+    await closeVimQuickPick(page, workbench)
+
+    await page.keyboard.press('Space')
+    await expect.poll(() => feedbackText(page)).toBeTruthy()
+    await page.keyboard.press('Escape')
+    await expect.poll(() => feedbackText(page)).toBeUndefined()
+  })
+
   test('closing editors while the Explorer is focused does not steal focus', async ({
     page,
     workbench,

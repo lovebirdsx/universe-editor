@@ -5,6 +5,8 @@ import {
   IFocusTrackerService,
   ILoggerService,
   ILayoutService,
+  IStorageService,
+  IViewDescriptorService,
   IViewsService,
   IWorkspaceService,
   NullLogger,
@@ -43,6 +45,8 @@ export class WorkspaceFocusRestoreContribution
     @ITerminalManagerService terminalManagerService: ITerminalManagerService,
     @ILoggerService loggerService: ILoggerServiceType,
     @IFocusTrackerService focusTracker: IFocusTrackerService,
+    @IViewDescriptorService private readonly _viewDescriptorService: IViewDescriptorService,
+    @IStorageService private readonly _storageService: IStorageService,
   ) {
     super()
     this._logger =
@@ -149,10 +153,13 @@ export class WorkspaceFocusRestoreContribution
       this._layoutService,
       this._contextKeyService,
       this._viewsService,
+      this._viewDescriptorService,
+      this._storageService,
     )
     this._logger.debug(
       `restore focus reason=${reason} target=${result.target} ok=${result.ok}` +
-        (result.editorId ? ` editor=${result.editorId}` : ''),
+        (result.editorId ? ` editor=${result.editorId}` : '') +
+        (result.viewId ? ` view=${result.viewId}` : ''),
     )
   }
 

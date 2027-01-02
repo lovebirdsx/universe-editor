@@ -104,12 +104,17 @@ import {
 import { ScmContextMenu, type ScmContextMenuState } from './ScmContextMenu.js'
 import { scmViewState } from './scmViewState.js'
 import {
+  forgetScmFocusState,
   getHandledScmRevealTick,
   getScmFocusRegion,
   getScmFocusedPath,
+  hasScmFocusState,
+  hydrateScmFocusState,
   markScmRevealHandled,
+  persistScmFocusState,
   rememberScmFocusRegion,
   rememberScmFocusedPath,
+  type ScmFocusRegion,
 } from './scmFocusState.js'
 import {
   peekCollapsedIds,
@@ -1024,6 +1029,47 @@ function ScmProviderView({ model, revision }: { model: IScmSourceControlModel; r
   // Key the persisted tree state by repository — rootUri is stable across
   // reconnects; fall back to the provider id when there is no workspace root.
   const repoKey = model.rootUri ?? model.id
+  // Hydrate the persisted focus region before advertising the view's real focus
+  // target: until then `focusView` parks on the ViewBody fallback, and
+  // FocusableRegistry hands focus over once the primary registers.
+  const [hydratedRepoKey, setHydratedRepoKey] = useState<string | undefined>(() =>
+    hasScmFocusState(repoKey) ? repoKey : undefined,
+  )
+  const focusStateReady = hydratedRepoKey === repoKey || hasScmFocusState(repoKey)
+  useEffect(() => {
+    let active = true
+    const hydrate = (): void => {
+      void hydrateScmFocusState(storage, repoKey).then(() => {
+        if (active) setHydratedRepoKey(repoKey)
+      })
+    }
+    const scopeSub = storage.onDidChangeWorkspaceScope(() => {
+      forgetScmFocusState(repoKey)
+      setHydratedRepoKey(undefined)
+      hydrate()
+    })
+    hydrate()
+    return () => {
+      active = false
+      scopeSub.dispose()
+    }
+  }, [storage, repoKey])
+
+  const rememberRegion = useCallback(
+    (region: ScmFocusRegion): void => {
+      rememberScmFocusRegion(repoKey, region)
+      persistScmFocusState(storage, repoKey)
+    },
+    [repoKey, storage],
+  )
+  const rememberFocusedPath = useCallback(
+    (focusedPath: string): void => {
+      rememberScmFocusedPath(repoKey, focusedPath)
+      persistScmFocusState(storage, repoKey)
+    },
+    [repoKey, storage],
+  )
+
   const treeModel = useOwnedTreeModel<ScmNode>(() => {
     const dataSource: ITreeDataSource<ScmNode> = {
       getId: (n) => n.id,
@@ -1110,12 +1156,58 @@ function ScmProviderView({ model, revision }: { model: IScmSourceControlModel; r
     readonly focusId: string | null
     readonly expiresAt: number
   } | null>(null)
+  // Startup restore can focus the tree while git has only delivered the group
+  // rows. Hold the remembered file row until its snapshot arrives.
+  const pendingRememberedFocusRef = useRef<{
+    readonly path: string
+    readonly seededId: string | null
+    readonly expiresAt: number
+  } | null>(null)
+  const treeRef = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
     const focusedBefore = treeModel.focused
     const previousSnapshot = prevSnapshotRef.current
     // Hand the cursor to the row that took the vanished row's place, then keep
     // it on the same resource when only the group (and thus the id) changed.
     treeModel.refreshWithFocusRecovery()
+
+    const pendingRemembered = pendingRememberedFocusRef.current
+    if (pendingRemembered !== null) {
+      const tree = treeRef.current
+      const stillFocused =
+        tree !== null && (document.activeElement === tree || tree.contains(document.activeElement))
+      const userMovedSelection =
+        pendingRemembered.seededId === null
+          ? treeModel.focused !== null
+          : treeModel.focused !== pendingRemembered.seededId
+      if (!stillFocused || userMovedSelection) {
+        pendingRememberedFocusRef.current = null
+      } else {
+        const visible = treeModel.getVisibleNodes()
+        const rememberedNode = findFileNode(snapshot, pendingRemembered.path)
+        const rememberedVisible =
+          rememberedNode !== undefined && visible.some((node) => node.id === rememberedNode.id)
+            ? rememberedNode
+            : undefined
+        if (rememberedVisible !== undefined) {
+          pendingRememberedFocusRef.current = null
+          treeModel.setSelection([rememberedVisible.id], rememberedVisible.id, { reveal: true })
+          prevSnapshotRef.current = snapshot
+          return
+        }
+        // The remembered row may be hidden by a collapsed group or gone; stop
+        // waiting once the snapshot resolves it or the short restore window ends.
+        if (rememberedNode !== undefined || Date.now() > pendingRemembered.expiresAt) {
+          pendingRememberedFocusRef.current = null
+          const firstFile = visible.find((node) => node.element.kind === 'file')
+          if (firstFile !== undefined) {
+            treeModel.setSelection([firstFile.id], firstFile.id, { reveal: true })
+            prevSnapshotRef.current = snapshot
+            return
+          }
+        }
+      }
+    }
 
     const movedTo = (resourceUri: string): boolean => {
       const moved = treeModel
@@ -1157,7 +1249,6 @@ function ScmProviderView({ model, revision }: { model: IScmSourceControlModel; r
   }, [snapshot, treeModel])
 
   const inputRef = useRef<HTMLTextAreaElement>(null)
-  const treeRef = useRef<HTMLDivElement>(null)
   // The focus target follows the region the user last focused in this repo. The
   // memory is module-level so it survives a ScmProviderView unmount. A pending
   // reveal request wins: an explicit reveal (even one issued before this
@@ -1165,7 +1256,7 @@ function ScmProviderView({ model, revision }: { model: IScmSourceControlModel; r
   // should land on the commit box before the effect consumes it.
   // Only one provider is mounted at a time, so it always owns the view's focus.
   useViewFocusable(
-    'workbench.view.scm.main',
+    focusStateReady ? 'workbench.view.scm.main' : undefined,
     useCallback(() => {
       const request = scmViewState.getRevealRequest()
       if (request !== null && request.tick > getHandledScmRevealTick()) {
@@ -1192,21 +1283,24 @@ function ScmProviderView({ model, revision }: { model: IScmSourceControlModel; r
       if (!focusedId) return
       const node = treeModel.getVisibleNodes().find((n) => n.id === focusedId)
       if (node?.element.kind === 'file') {
-        rememberScmFocusedPath(repoKey, node.element.resource.resourceUri)
+        rememberFocusedPath(node.element.resource.resourceUri)
       }
     })
     return () => d.dispose()
-  }, [treeModel, repoKey])
+  }, [treeModel, rememberFocusedPath])
 
   // Land on the remembered file (only when still visible), else the first file
   // row, else the first visible row. Never consults the reveal request: the
   // reveal effect owns explicit targets, so this seeding cannot override them.
   const onTreeFocus = useCallback(
     (source: ITreeFocusSource) => {
-      rememberScmFocusRegion(repoKey, 'tree')
+      rememberRegion('tree')
       // Pointer focus is the mousedown of a row click; seeding here would set a
       // cursor first and Ctrl-click would then toggle that seeded row instead.
-      if (source === 'pointer') return
+      if (source === 'pointer') {
+        pendingRememberedFocusRef.current = null
+        return
+      }
       const visible = treeModel.getVisibleNodes()
       const focusedId = treeModel.focused
       if (focusedId !== null && visible.some((n) => n.id === focusedId)) return
@@ -1215,17 +1309,22 @@ function ScmProviderView({ model, revision }: { model: IScmSourceControlModel; r
       const rememberedNode =
         remembered !== undefined ? findFileNode(snapshotRef.current, remembered) : undefined
       const rememberedId = rememberedNode?.id
-      let targetId =
+      const rememberedVisible =
         rememberedId !== undefined && visible.some((n) => n.id === rememberedId)
-          ? rememberedId
-          : undefined
-      if (targetId === undefined) {
-        targetId = visible.find((n) => n.element.kind === 'file')?.id
-      }
+      const firstFileId = visible.find((n) => n.element.kind === 'file')?.id
+      let targetId = rememberedVisible ? rememberedId : undefined
+      if (targetId === undefined) targetId = firstFileId
       targetId ??= visible[0]?.id
       if (targetId !== undefined) seedTreeFocusCursor(treeModel, targetId, source)
+      pendingRememberedFocusRef.current =
+        remembered !== undefined &&
+        !rememberedVisible &&
+        rememberedNode === undefined &&
+        firstFileId === undefined
+          ? { path: remembered, seededId: targetId ?? null, expiresAt: Date.now() + 2000 }
+          : null
     },
-    [repoKey, treeModel],
+    [repoKey, rememberRegion, treeModel],
   )
 
   // Reveal the file requested by the show-SCM command: select + scroll its row,
@@ -1245,17 +1344,17 @@ function ScmProviderView({ model, revision }: { model: IScmSourceControlModel; r
       appliedRevealRef.current = { tick: revealRequest.tick, model: treeModel }
       // No file to reveal: keep the remembered region. Only the AI bridge
       // explicitly asks for the commit box.
-      if (revealRequest.focusInput === true) rememberScmFocusRegion(repoKey, 'input')
+      if (revealRequest.focusInput === true) rememberRegion('input')
       return
     }
     const node = findFileNode(snapshotRef.current, revealRequest.fsPath)
     if (!node) return // snapshot not ready yet — retry when it next changes
     markScmRevealHandled(revealRequest.tick)
     appliedRevealRef.current = { tick: revealRequest.tick, model: treeModel }
-    rememberScmFocusRegion(repoKey, 'tree')
-    rememberScmFocusedPath(repoKey, node.resource.resourceUri)
+    rememberRegion('tree')
+    rememberFocusedPath(node.resource.resourceUri)
     void treeModel.reveal(node).then(() => treeRef.current?.focus({ preventScroll: true }))
-  }, [revealRequest, snapshot, treeModel, repoKey])
+  }, [revealRequest, snapshot, treeModel, rememberRegion, rememberFocusedPath])
 
   // Persist the commit message per repository so it survives a window reload.
   const inputStorageKey = `scm/input/${model.rootUri ?? model.id}`
@@ -1509,7 +1608,7 @@ function ScmProviderView({ model, revision }: { model: IScmSourceControlModel; r
               rows={1}
               spellCheck={false}
               onChange={(e) => scm.changeInputBoxValue(model.handle, e.target.value)}
-              onFocus={() => rememberScmFocusRegion(repoKey, 'input')}
+              onFocus={() => rememberRegion('input')}
               onKeyDown={(e) => {
                 if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && acceptCommand) {
                   e.preventDefault()

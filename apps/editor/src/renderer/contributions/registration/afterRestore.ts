@@ -32,6 +32,7 @@ import { SearchResultsFileWatchContribution } from '../SearchResultsFileWatchCon
 import { GlobalDragAndDropContribution } from '../GlobalDragAndDropContribution.js'
 import { WorkspaceRecentMenuContribution } from '../WorkspaceRecentMenuContribution.js'
 import { WorkspaceFocusRestoreContribution } from '../WorkspaceFocusRestoreContribution.js'
+import { ViewFocusMemoryContribution } from '../ViewFocusMemoryContribution.js'
 import { FocusPulseContribution } from '../FocusPulseContribution.js'
 import { WorkspaceExplorerRevealContribution } from '../WorkspaceExplorerRevealContribution.js'
 import { WindowTitleContribution } from '../WindowTitleContribution.js'
@@ -318,6 +319,15 @@ ContributionsRegistry.registerContribution(
 ContributionsRegistry.registerContribution(
   'workbench.contrib.workspaceRecentMenu',
   WorkspaceRecentMenuContribution,
+  WorkbenchPhase.AfterRestore,
+)
+
+// Remember the last focused ordinary view per workspace so restart can land
+// focus on it when there is no active editor. Registered before the focus
+// restorer so the tracker listener is attached before restore lands focus.
+ContributionsRegistry.registerContribution(
+  'workbench.contrib.viewFocusMemory',
+  ViewFocusMemoryContribution,
   WorkbenchPhase.AfterRestore,
 )
 

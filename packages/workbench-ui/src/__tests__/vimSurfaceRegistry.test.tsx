@@ -175,6 +175,54 @@ describe('vimSurfaceRegistry', () => {
     expect(getActiveVimSurface(document)!.sequence.isPending).toBe(false)
   })
 
+  it('claims an unfocused document only when opted in', () => {
+    const root = element()
+    const plain = registerVimSurface(surface('fallback', root, 'fallback:plain'))
+    document.body.focus()
+    expect(getActiveVimSurface(document)).toBeUndefined()
+    document.documentElement.focus()
+    expect(getActiveVimSurface(document)).toBeUndefined()
+    plain.dispose()
+
+    registerVimSurface({
+      ...surface('fallback', root, 'fallback:claiming'),
+      claimsUnfocusedDocument: true,
+    })
+    document.body.focus()
+    expect(getActiveVimSurface(document)?.surfaceKey).toBe('fallback:claiming')
+    document.documentElement.focus()
+    expect(getActiveVimSurface(document)?.surfaceKey).toBe('fallback:claiming')
+  })
+
+  it('keeps normal within behavior for a claiming surface', () => {
+    const root = element()
+    const child = element()
+    root.appendChild(child)
+    registerVimSurface({
+      ...surface('fallback', root, 'fallback:claiming'),
+      claimsUnfocusedDocument: true,
+    })
+    root.focus()
+    expect(getActiveVimSurface(document)?.surfaceKey).toBe('fallback:claiming')
+    child.focus()
+    expect(getActiveVimSurface(document)?.surfaceKey).toBe('fallback:claiming')
+
+    const outside = element()
+    outside.focus()
+    expect(getActiveVimSurface(document)).toBeUndefined()
+  })
+
+  it('does not claim a focused portal element outside the surface', () => {
+    const root = element()
+    const portal = element()
+    registerVimSurface({
+      ...surface('fallback', root, 'fallback:claiming'),
+      claimsUnfocusedDocument: true,
+    })
+    portal.focus()
+    expect(getActiveVimSurface(document)).toBeUndefined()
+  })
+
   it('resets every surface sequence on a document', () => {
     const a = element()
     const b = element()
