@@ -41,13 +41,32 @@ import {
 } from '@universe-editor/platform'
 import { resolveModelPricing } from '../../../../shared/ai/resolveProviderPricing.js'
 import { findProviderById } from '../../../../shared/ai/providerDerivation.js'
-import type { AgentActiveAuth } from '../../../../shared/ai/agentActiveAuth.js'
+import {
+  resolveClaudeActiveAuth,
+  resolveCodexActiveAuth,
+  type AgentActiveAuth,
+  type ClaudeAuthEnvSnapshot,
+} from '../../../../shared/ai/agentActiveAuth.js'
+import { mergeClaudeLayers, mergeCodexLayers } from '../../../../shared/ai/agentConfigLayers.js'
 import {
   resolveEffectiveClaude,
   resolveEffectiveCodex,
 } from '../../../../shared/ai/effectiveAgentConfig.js'
-import { IClaudeConfigService } from '../../../../shared/ipc/claudeConfigService.js'
-import { ICodexConfigService } from '../../../../shared/ipc/codexConfigService.js'
+import {
+  providerBindingFromAuth,
+  providerBindingSourceLayer,
+  type AcpProviderConfigLayer,
+  type AcpSessionProviderBinding,
+} from './acpSessionProviderBinding.js'
+import {
+  IClaudeConfigService,
+  type ClaudeAuthStatus,
+  type ClaudeSettings,
+} from '../../../../shared/ipc/claudeConfigService.js'
+import {
+  ICodexConfigService,
+  type CodexAuthStatus,
+} from '../../../../shared/ipc/codexConfigService.js'
 import { IExchangeRateService } from '../../../../shared/ipc/services.js'
 import { currentRemoteAuthority } from '../../remote/windowRemoteAuthority.js'
 import { usdToCnyRate } from '../../usage/usdToCnyRate.js'
@@ -55,6 +74,25 @@ import { IAiRateMirror } from '../../ai/aiRateMirror.js'
 
 const CLAUDE_AGENT_ID = 'claude-code'
 const CODEX_AGENT_ID = 'codex'
+
+function hostLayerCwd(cwd: string | undefined, authority: string | undefined): string | undefined {
+  if (cwd === undefined || cwd.length === 0 || cwd.includes('\0')) return undefined
+  if (cwd.split(/[\\/]/).includes('..')) return undefined
+  if (authority !== undefined) return cwd.startsWith('/') ? cwd : undefined
+  return cwd.startsWith('/') || /^[a-zA-Z]:[\\/]/.test(cwd) ? cwd : undefined
+}
+
+function claudeAuthEnvMatches(
+  settings: ClaudeSettings,
+  endpoint: ClaudeAuthEnvSnapshot | undefined,
+): boolean {
+  const env = settings.env ?? {}
+  return (
+    (env['ANTHROPIC_API_KEY'] ?? '') === (endpoint?.ANTHROPIC_API_KEY ?? '') &&
+    (env['ANTHROPIC_AUTH_TOKEN'] ?? '') === (endpoint?.ANTHROPIC_AUTH_TOKEN ?? '') &&
+    (env['ANTHROPIC_BASE_URL'] ?? '') === (endpoint?.ANTHROPIC_BASE_URL ?? '')
+  )
+}
 
 const CLAUDE_PROTOCOL: AiWireProtocol = 'anthropic-messages'
 const CODEX_PROTOCOL: AiWireProtocol = 'openai-responses'
@@ -113,6 +151,18 @@ export interface IAcpSessionProviderContext {
   ): SessionProviderContext | undefined
   /** Re-resolve every key seen so far, in the background. */
   refresh(): Promise<void>
+  /**
+   * Resolve a safe description of the provider a session would bind right now.
+   * For Claude an actual bind passes the exact handshake auth-env snapshot (even
+   * when it is empty), so a later config edit cannot change what the session is
+   * recorded as using. Source layers and the provider catalog are read fresh.
+   */
+  resolveProviderBinding?(
+    agentId: string,
+    authority: string | undefined,
+    cwd: string | undefined,
+    pinned?: { readonly authEnv: ClaudeAuthEnvSnapshot | undefined },
+  ): Promise<AcpSessionProviderBinding | undefined>
 }
 
 export const IAcpSessionProviderContext = createDecorator<IAcpSessionProviderContext>(
@@ -221,6 +271,186 @@ export class AcpSessionProviderContext extends Disposable implements IAcpSession
       void this.refresh()
     }
     return this._cache.get(key)
+  }
+
+  async resolveProviderBinding(
+    agentId: string,
+    authority: string | undefined,
+    cwd: string | undefined,
+    pinned?: { readonly authEnv: ClaudeAuthEnvSnapshot | undefined },
+  ): Promise<AcpSessionProviderBinding | undefined> {
+    try {
+      // Start both sides together: the config snapshot must be taken as close
+      // to the agent spawn as possible, not after a slow provider-catalog read.
+      const providers = Promise.all([
+        this._aiModel.getProviders(),
+        this._aiModel.getModelKnowledge(),
+      ]).then(([entries, knowledge]) => resolveProviderEntries(entries, knowledge).providers)
+      if (agentId === CLAUDE_AGENT_ID) {
+        return await this._resolveClaudeBinding(providers, authority, cwd, pinned)
+      }
+      if (agentId === CODEX_AGENT_ID) {
+        return await this._resolveCodexBinding(providers, authority, cwd)
+      }
+      await providers
+      return undefined
+    } catch (err) {
+      this._logger.warn(`resolveProviderBinding(${agentId}) failed: ${(err as Error).message}`)
+      return undefined
+    }
+  }
+
+  private async _resolveClaudeBinding(
+    providersPromise: Promise<readonly AiResolvedProvider[]>,
+    authority: string | undefined,
+    cwd: string | undefined,
+    pinned?: { readonly authEnv: ClaudeAuthEnvSnapshot | undefined },
+  ): Promise<AcpSessionProviderBinding | undefined> {
+    const canReadProject = this._canReadProjectLayer(cwd, authority)
+    const layerCwd = hostLayerCwd(cwd, authority)
+    const [user, project, local, authStatus, providers] = await Promise.all([
+      this._readLayerSafe('claude user config', () => this._claudeConfig.read(authority), {}),
+      canReadProject && layerCwd !== undefined
+        ? this._readLayerSafe(
+            'claude project config',
+            () => this._claudeConfig.readLayer({ scope: 'project', cwd: layerCwd }, authority),
+            {},
+          )
+        : Promise.resolve({}),
+      canReadProject && layerCwd !== undefined
+        ? this._readLayerSafe(
+            'claude local config',
+            () => this._claudeConfig.readLayer({ scope: 'local', cwd: layerCwd }, authority),
+            {},
+          )
+        : Promise.resolve({}),
+      this._readLayerSafe(
+        'claude auth status',
+        () => this._claudeConfig.readAuthStatus(authority),
+        { loggedIn: false, expired: false } as ClaudeAuthStatus,
+      ),
+      providersPromise,
+    ])
+    const steps: { layer: AcpProviderConfigLayer; activeAuth: AgentActiveAuth }[] = []
+    const addStep = (
+      layer: AcpProviderConfigLayer,
+      settings: ReturnType<typeof mergeClaudeLayers>['settings'],
+    ) => {
+      const activeAuth = resolveClaudeActiveAuth(settings, authStatus, providers)
+      steps.push({ layer, activeAuth })
+      return activeAuth
+    }
+    addStep('user', mergeClaudeLayers({ user, project: {}, local: {} }).settings)
+    let finalSettings = mergeClaudeLayers({ user, project: {}, local: {} }).settings
+    if (canReadProject && layerCwd !== undefined) {
+      addStep('project', mergeClaudeLayers({ user, project, local: {} }).settings)
+      finalSettings = mergeClaudeLayers({ user, project, local }).settings
+      addStep('local', finalSettings)
+    }
+    let activeAuth: AgentActiveAuth
+    let baseUrl: string | undefined
+    let sourceLayer: AcpProviderConfigLayer | undefined
+    if (pinned !== undefined) {
+      const env: Record<string, string> =
+        pinned.authEnv === undefined
+          ? {
+              ANTHROPIC_API_KEY: '',
+              ANTHROPIC_AUTH_TOKEN: '',
+              ANTHROPIC_BASE_URL: '',
+            }
+          : {
+              ANTHROPIC_API_KEY: pinned.authEnv.ANTHROPIC_API_KEY,
+              ANTHROPIC_AUTH_TOKEN: pinned.authEnv.ANTHROPIC_AUTH_TOKEN,
+              ANTHROPIC_BASE_URL: pinned.authEnv.ANTHROPIC_BASE_URL,
+            }
+      const settings: ClaudeSettings = { env }
+      activeAuth = resolveClaudeActiveAuth(settings, authStatus, providers)
+      baseUrl = env.ANTHROPIC_BASE_URL || undefined
+      // The layer stack was read now, not when the snapshot was taken. Only
+      // attribute a source when the current merge still reproduces the pinned
+      // auth env; otherwise the honest answer is "source not recorded".
+      if (claudeAuthEnvMatches(finalSettings, pinned.authEnv)) {
+        sourceLayer = providerBindingSourceLayer(steps, activeAuth)
+      }
+    } else {
+      activeAuth = resolveClaudeActiveAuth(finalSettings, authStatus, providers)
+      baseUrl = finalSettings.env?.['ANTHROPIC_BASE_URL']
+      sourceLayer = providerBindingSourceLayer(steps, activeAuth)
+    }
+    return providerBindingFromAuth(activeAuth, providers, CLAUDE_PROTOCOL, {
+      ...(sourceLayer !== undefined ? { sourceLayer } : {}),
+      ...(baseUrl !== undefined ? { baseUrl } : {}),
+    })
+  }
+
+  private async _resolveCodexBinding(
+    providersPromise: Promise<readonly AiResolvedProvider[]>,
+    authority: string | undefined,
+    cwd: string | undefined,
+  ): Promise<AcpSessionProviderBinding | undefined> {
+    const canReadProject = this._canReadProjectLayer(cwd, authority)
+    const layerCwd = hostLayerCwd(cwd, authority)
+    const [user, project, local, authStatus, providers] = await Promise.all([
+      this._readLayerSafe('codex user config', () => this._codexConfig.read(authority), {}),
+      canReadProject && layerCwd !== undefined
+        ? this._readLayerSafe(
+            'codex project config',
+            () => this._codexConfig.readLayer({ scope: 'project', cwd: layerCwd }, authority),
+            {},
+          )
+        : Promise.resolve({}),
+      canReadProject && layerCwd !== undefined
+        ? this._readLayerSafe(
+            'codex local config',
+            () => this._codexConfig.readLayer({ scope: 'local', cwd: layerCwd }, authority),
+            {},
+          )
+        : Promise.resolve({}),
+      this._readLayerSafe('codex auth status', () => this._codexConfig.readAuthStatus(authority), {
+        active: 'none',
+      } as CodexAuthStatus),
+      providersPromise,
+    ])
+    const steps: { layer: AcpProviderConfigLayer; activeAuth: AgentActiveAuth }[] = []
+    const userSettings = mergeCodexLayers({ user, project: {}, local: {} }).settings
+    const projectSettings = mergeCodexLayers({ user, project, local: {} }).settings
+    const finalSettings = mergeCodexLayers({ user, project, local }).settings
+    steps.push({
+      layer: 'user',
+      activeAuth: resolveCodexActiveAuth(userSettings, authStatus, providers),
+    })
+    if (canReadProject && layerCwd !== undefined) {
+      steps.push({
+        layer: 'project',
+        activeAuth: resolveCodexActiveAuth(projectSettings, authStatus, providers),
+      })
+      steps.push({
+        layer: 'local',
+        activeAuth: resolveCodexActiveAuth(finalSettings, authStatus, providers),
+      })
+    }
+    const activeAuth = steps.at(-1)?.activeAuth
+    if (activeAuth === undefined) return undefined
+    const sourceLayer = providerBindingSourceLayer(steps, activeAuth)
+    const baseUrl = codexEndpointBaseUrl(finalSettings)
+    return providerBindingFromAuth(activeAuth, providers, CODEX_PROTOCOL, {
+      ...(sourceLayer !== undefined ? { sourceLayer } : {}),
+      ...(baseUrl !== undefined ? { baseUrl } : {}),
+    })
+  }
+
+  private async _readLayerSafe<T>(label: string, read: () => Promise<T>, fallback: T): Promise<T> {
+    try {
+      return await read()
+    } catch (err) {
+      this._logger.warn(`${label} read failed while resolving provider: ${(err as Error).message}`)
+      return fallback
+    }
+  }
+
+  private _canReadProjectLayer(cwd: string | undefined, authority: string | undefined): boolean {
+    if (hostLayerCwd(cwd, authority) === undefined) return false
+    return this._workspaceTrust?.isWorkspaceTrusted() ?? true
   }
 
   refresh(): Promise<void> {
@@ -371,6 +601,23 @@ export class AcpSessionProviderContext extends Disposable implements IAcpSession
       return undefined
     }
   }
+}
+
+function codexEndpointBaseUrl(settings: Record<string, unknown>): string | undefined {
+  const name = settings['model_provider']
+  if (typeof name === 'string' && name.length > 0 && name !== 'openai') {
+    const blocks = settings['model_providers']
+    const block =
+      blocks !== null && typeof blocks === 'object'
+        ? (blocks as Record<string, unknown>)[name]
+        : undefined
+    if (block !== null && typeof block === 'object') {
+      const url = (block as Record<string, unknown>)['base_url']
+      if (typeof url === 'string' && url.length > 0) return url
+    }
+  }
+  const openai = settings['openai_base_url']
+  return typeof openai === 'string' && openai.length > 0 ? openai : undefined
 }
 
 registerSingleton(IAcpSessionProviderContext, AcpSessionProviderContext, InstantiationType.Delayed)

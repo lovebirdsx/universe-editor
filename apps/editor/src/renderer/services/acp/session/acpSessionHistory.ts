@@ -24,6 +24,7 @@ import {
   IUriIdentityService,
   IWorkspaceService,
   InstantiationType,
+  isAiWireProtocol,
   observableValue,
   registerSingleton,
   type IObservable,
@@ -38,6 +39,7 @@ import {
 } from '../../../../shared/mobileGateway/sessionHistoryFilter.js'
 import { IAcpSideTaskIndexService } from './acpSideTaskIndex.js'
 import type { CollapseMode } from './acpChatViewStateCache.js'
+import type { AcpSessionProviderBinding } from './acpSessionProviderBinding.js'
 import type { AcpPlanEntry } from './acpSessionModel.js'
 import { isPromptEchoTitle } from './acpSessionTitleEcho.js'
 import type {
@@ -207,6 +209,12 @@ export interface AcpSessionHistoryEntry {
    * flow into this session until the user re-enables inheritance.
    */
   readonly mcpServerNames?: readonly string[]
+  /**
+   * Distinct provider bindings actually used by this session, oldest first.
+   * A safe descriptor only — no credentials or raw endpoint URLs. Absent on
+   * sessions recorded before provider attribution existed.
+   */
+  readonly providerBindings?: readonly AcpSessionProviderBinding[]
   /**
    * Parent session id (`sessionIdOnAgent`) when this row is a **side task**
    * forked from another session ("ask in side chat"). Side tasks are hidden
@@ -421,6 +429,11 @@ export interface IAcpSessionHistoryService {
    * unknown or the value is unchanged.
    */
   setHistoryMcpServerNames(sessionId: string, names: readonly string[] | null): void
+  /** Persist the safe provider-binding history for a session. */
+  setHistoryProviderBindings(
+    sessionId: string,
+    bindings: readonly AcpSessionProviderBinding[],
+  ): void
   /**
    * Bulk-merge protocol-reported sessions for one agent. Used by the hydrate
    * sweep that polls each agent's `session/list`. Rows are upserted by
@@ -856,6 +869,9 @@ export class AcpSessionHistoryService
     const carriedTranscriptPath =
       entry.transcriptPath ??
       (existingIdx >= 0 ? this._state[existingIdx]!.transcriptPath : undefined)
+    const carriedProviderBindings =
+      entry.providerBindings ??
+      (existingIdx >= 0 ? this._state[existingIdx]!.providerBindings : undefined)
     // AI Fix isolation: set once at creation, carried across re-adds (resume).
     const carriedAiFix =
       entry.aiFix ?? (existingIdx >= 0 ? this._state[existingIdx]!.aiFix : undefined)
@@ -895,6 +911,9 @@ export class AcpSessionHistoryService
         ? { retractedMessageIds: carriedRetractedMessageIds }
         : {}),
       ...(carriedTranscriptPath !== undefined ? { transcriptPath: carriedTranscriptPath } : {}),
+      ...(carriedProviderBindings !== undefined && carriedProviderBindings.length > 0
+        ? { providerBindings: carriedProviderBindings.map(cloneProviderBinding) }
+        : {}),
       ...(carriedAiFix !== undefined ? { aiFix: carriedAiFix } : {}),
       ...(carriedAutomation !== undefined ? { automation: carriedAutomation } : {}),
       ...(carriedInternal === true ? { internal: true } : {}),
@@ -1245,6 +1264,24 @@ export class AcpSessionHistoryService
     this._scheduleWrite()
   }
 
+  setHistoryProviderBindings(
+    sessionId: string,
+    bindings: readonly AcpSessionProviderBinding[],
+  ): void {
+    const idx = this._state.findIndex((e) => e.id === sessionId)
+    if (idx === -1) return
+    const cur = this._state[idx]!
+    if (JSON.stringify(cur.providerBindings ?? []) === JSON.stringify(bindings)) return
+    const { providerBindings: _previous, ...base } = cur
+    const next: AcpSessionHistoryEntry =
+      bindings.length === 0
+        ? base
+        : { ...base, providerBindings: bindings.map(cloneProviderBinding) }
+    this._state = this._state.map((e, i) => (i === idx ? next : e))
+    this._publish()
+    this._scheduleWrite()
+  }
+
   setHistoryMcpServerNames(sessionId: string, names: readonly string[] | null): void {
     const idx = this._state.findIndex((e) => e.id === sessionId)
     if (idx === -1) return
@@ -1551,12 +1588,15 @@ export class AcpSessionHistoryService
     // old payloads are ordinary user sessions.
     // v7 → v8: `automation` is optional, old rows are ordinary user sessions —
     // no data migration needed.
+    // v8 → v9: `providerBindings` is optional; old rows stay unrecorded rather
+    // than being backfilled from current settings.
     // schema 约定 id === sessionIdOnAgent；老版本曾用自增 id，这里在反序列化时无损归一化，
     // 否则 history.get(sessionIdOnAgent) 永远 miss。
     this._loadedDeleted = Array.isArray(o.deleted)
       ? o.deleted.filter((id): id is string => typeof id === 'string' && id.length > 0)
       : []
     return o.entries
+      .map(stripInvalidProviderBindings)
       .filter(isValidEntry)
       .map((e) => (e.id === e.sessionIdOnAgent ? e : { ...e, id: e.sessionIdOnAgent }))
   }
@@ -1638,6 +1678,50 @@ export class AcpSessionHistoryService
   }
 }
 
+function cloneProviderBinding(binding: AcpSessionProviderBinding): AcpSessionProviderBinding {
+  return binding.source === undefined
+    ? { ...binding }
+    : { ...binding, source: { ...binding.source } }
+}
+
+function isValidProviderBinding(v: unknown): v is AcpSessionProviderBinding {
+  if (typeof v !== 'object' || v === null) return false
+  const o = v as Record<string, unknown>
+  if (o['kind'] !== 'provider' && o['kind'] !== 'subscription' && o['kind'] !== 'external') {
+    return false
+  }
+  if (o['providerId'] !== undefined && typeof o['providerId'] !== 'string') return false
+  if (
+    o['protocol'] !== undefined &&
+    (typeof o['protocol'] !== 'string' || !isAiWireProtocol(o['protocol']))
+  ) {
+    return false
+  }
+  if (o['endpointHost'] !== undefined && typeof o['endpointHost'] !== 'string') return false
+  if (o['source'] === undefined) return true
+  if (typeof o['source'] !== 'object' || o['source'] === null) return false
+  const source = o['source'] as Record<string, unknown>
+  if (source['kind'] === 'layer') {
+    return (
+      source['layer'] === 'user' || source['layer'] === 'project' || source['layer'] === 'local'
+    )
+  }
+  return source['kind'] === 'subscription' || source['kind'] === 'unmanaged'
+}
+
+function isValidProviderBindings(v: unknown): v is readonly AcpSessionProviderBinding[] {
+  return Array.isArray(v) && v.every(isValidProviderBinding)
+}
+
+function stripInvalidProviderBindings(v: unknown): unknown {
+  if (typeof v !== 'object' || v === null) return v
+  const o = v as Record<string, unknown>
+  if (o['providerBindings'] === undefined || isValidProviderBindings(o['providerBindings']))
+    return v
+  const { providerBindings: _invalid, ...rest } = o
+  return rest
+}
+
 function isValidEntry(v: unknown): v is AcpSessionHistoryEntry {
   if (typeof v !== 'object' || v === null) return false
   const o = v as Record<string, unknown>
@@ -1669,6 +1753,7 @@ function isValidEntry(v: unknown): v is AcpSessionHistoryEntry {
       typeof o['sideTaskAnchorMessageId'] === 'string') &&
     (o['retractedMessageIds'] === undefined || isStringArray(o['retractedMessageIds'])) &&
     (o['aiFix'] === undefined || typeof o['aiFix'] === 'boolean') &&
+    (o['providerBindings'] === undefined || isValidProviderBindings(o['providerBindings'])) &&
     (o['automation'] === undefined || isValidAutomation(o['automation']))
   )
 }

@@ -68,6 +68,7 @@ import {
   type SetSessionConfigOptionResponse,
 } from '@agentclientprotocol/sdk'
 import { AcpSessionService, mergeClaudeAuthEnvSettings } from '../acpSessionService.js'
+import type { IAcpSessionProviderContext } from '../acpSessionProviderContext.js'
 import type { AcpAutomationProfile } from '../acpAutomationProfile.js'
 import {
   AcpSession,
@@ -606,6 +607,7 @@ describe('AcpSessionService', () => {
   let permission: StubPermissionHandler
   let config: IConfigurationService
   let history: AcpSessionHistoryService
+  let providerContext: IAcpSessionProviderContext
   beforeEach(() => {
     client = new FakeAcpClientService()
     notifications = new StubNotificationService()
@@ -617,6 +619,19 @@ describe('AcpSessionService', () => {
     const changeTracker = new StubSessionChangeTracker()
     const titleService = new StubSessionTitleService()
     const compactionStats = makeCompactionStats()
+    providerContext = {
+      _serviceBrand: undefined,
+      onDidChangeContext: Event.None,
+      getProviderContext: () => undefined,
+      refresh: async () => undefined,
+      resolveProviderBinding: async () => ({
+        kind: 'provider',
+        providerId: 'acme',
+        protocol: 'anthropic-messages',
+        endpointHost: 'gateway.example.com',
+        source: { kind: 'layer', layer: 'local' },
+      }),
+    } as IAcpSessionProviderContext
     svc = new AcpSessionService(
       client,
       new FakeAgentRegistry(),
@@ -640,6 +655,8 @@ describe('AcpSessionService', () => {
         changeTracker,
         titleService,
         compactionStats,
+        new InMemoryAcpMessageAttachmentStore(),
+        providerContext,
       ),
       new StubFileService(),
       new StubExtensionMcpServersService(),
@@ -658,6 +675,25 @@ describe('AcpSessionService', () => {
 
   afterEach(() => {
     svc.dispose()
+  })
+
+  it('records the actual provider binding after the session starts', async () => {
+    const session = await svc.createSession()
+    await session.whenConnected()
+    await vi.waitFor(() => {
+      const durable = session.sessionIdOnAgent.get()
+      expect(durable).toBeDefined()
+      expect(history.get(durable!)?.providerBindings).toEqual([
+        {
+          kind: 'provider',
+          providerId: 'acme',
+          protocol: 'anthropic-messages',
+          endpointHost: 'gateway.example.com',
+          source: { kind: 'layer', layer: 'local' },
+        },
+      ])
+    })
+    expect(session.providerBindings?.get().status).toBe('recorded')
   })
 
   it('advertises subagent-transcript in the default init params', () => {

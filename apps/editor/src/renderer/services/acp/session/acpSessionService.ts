@@ -113,6 +113,11 @@ import {
   type SessionHistoryScope,
 } from './acpSessionHistory.js'
 import { IAcpAgentDefaultsService } from './acpAgentDefaultsService.js'
+import {
+  recordProviderBinding,
+  sessionProviderBindingState,
+  type AcpSessionProviderBinding,
+} from './acpSessionProviderBinding.js'
 import { IAcpConfigOptionsCacheService } from './acpConfigOptionsCache.js'
 import { ISubProjectService } from './acpSubProjectService.js'
 import { IAcpLastSessionCwdService, rememberedCwdForWindow } from './acpLastSessionCwdService.js'
@@ -890,6 +895,16 @@ export class AcpSessionService
    */
   private readonly _authEnvBySession = new Map<string, ClaudeAuthEnvSnapshot>()
 
+  /**
+   * Safe provider descriptor captured alongside the first handshake of each
+   * live session. Reused on reconnect (especially Claude, whose credentials are
+   * pinned) so a mid-session config edit cannot rewrite what the process uses.
+   */
+  private readonly _providerBindingBySession = new Map<string, AcpSessionProviderBinding>()
+
+  /** Serializes provider-binding history writes per durable session id. */
+  private readonly _providerBindingWrites = new Map<string, Promise<void>>()
+
   /** Session ids (agent-issued) with an MCP reload currently in flight. */
   private readonly _mcpReloadingSessions = new Set<string>()
 
@@ -1151,6 +1166,7 @@ export class AcpSessionService
     // would be picked up by the same id after switching back — pinning a
     // credential the user has since replaced.
     this._authEnvBySession.clear()
+    this._providerBindingBySession.clear()
     for (const session of oldSessions) {
       void session.close().catch((err) => {
         this._logger.warn(`close on workspace swap failed: ${(err as Error).message}`)
@@ -1280,6 +1296,7 @@ export class AcpSessionService
     this._sessionStore.add(session, {
       activate: options?.activate !== false && !internal,
     })
+    this._resolveProvisionalProviderBinding(session, resolvedAgentId, cwd, authority)
     this._telemetry.publicLog('acp.session_created', { agentId: resolvedAgentId })
     if (!internal) this._onDidCreate.fire(session)
 
@@ -1487,6 +1504,16 @@ export class AcpSessionService
     profile.step('didResolveMcp')
     let conn: IAcpClientConnection | undefined
     try {
+      // Snapshot auth and the provider descriptor before spawning: the agent
+      // must launch and be attributed against the same configuration state.
+      const authEnv = await this._handshakeAuthEnv(session.id, resolvedAgentId, authority, cwd)
+      const providerBinding = await this._captureProviderBinding(
+        resolvedAgentId,
+        authority,
+        cwd,
+        authEnv,
+      )
+      this._rememberProviderBinding(session.id, providerBinding)
       profile.step('willConnect')
       conn = await this._client.connect(resolvedAgentId, {
         ...(cwd !== undefined ? { cwd } : {}),
@@ -1511,7 +1538,6 @@ export class AcpSessionService
       const planPolicy = this._handshakePlanPolicy(session.id, resolvedAgentId)
       // Same for the auth env: pinning it keeps a later provider switch from
       // resetting this session's live CLI (see _authEnvBySession).
-      const authEnv = await this._handshakeAuthEnv(session.id, resolvedAgentId, authority, cwd)
       const codexLocalConfig = await this._codexLocalConfigMeta(resolvedAgentId, cwd, authority)
       const newParams: NewSessionRequest = {
         cwd: cwd ?? '',
@@ -1602,10 +1628,13 @@ export class AcpSessionService
         this._configOptionsCache.set(resolvedAgentId, result.configOptions)
       }
       session.attachConnection(activeConn, result.sessionId)
+      this._rememberProviderBinding(result.sessionId, providerBinding)
+      void this._recordProviderBinding(session, result.sessionId, providerBinding)
       profile.step('didAttach')
       this._logger.info(formatSessionCreateProfile(profile.end()))
     } catch (err) {
       if (conn) conn.dispose()
+      this._discardHandshakePins(session.id)
       const msg = (err as Error).message
       this._logger.warn(
         `createSession failed: ${msg} — ${formatSessionCreateProfile(profile.fail(msg))}`,
@@ -1810,6 +1839,22 @@ export class AcpSessionService
       )
       throw new AcpForeignWorktreeError(sessionId, cwd, currentCwd)
     }
+    // A session reopened after a true close picks up the current credentials,
+    // exactly like a new session. Pin them before spawn so the process and the
+    // provider descriptor both run against this single snapshot.
+    const authEnv = await this._handshakeAuthEnv(
+      entry.sessionIdOnAgent,
+      entry.agentId,
+      effectiveAuthority,
+      cwd,
+    )
+    const providerBinding = await this._captureProviderBinding(
+      entry.agentId,
+      effectiveAuthority,
+      cwd,
+      authEnv,
+    )
+    this._rememberProviderBinding(entry.sessionIdOnAgent, providerBinding)
     let conn: IAcpClientConnection
     try {
       conn = await this._client.connect(entry.agentId, {
@@ -1824,6 +1869,7 @@ export class AcpSessionService
       // or discard it silently (empty session the agent never persisted);
       // resumeSession's `finally` then clears the in-flight dedup entry so the
       // poisoned promise can no longer make every later Retry/switch a no-op.
+      this._discardHandshakePins(entry.sessionIdOnAgent)
       this._onResumeFailure(entry, err, readOnly)
     }
     const timeoutMs = this._config.get<number>('acp.startupTimeoutMs') ?? DEFAULT_STARTUP_TIMEOUT_MS
@@ -1902,6 +1948,7 @@ export class AcpSessionService
                 this._persistCollapseMode(entry.agentId, mode),
             }),
       })
+      session.setProviderBindings(sessionProviderBindingState(entry.providerBindings ?? []))
       session.attachConnection(conn, entry.sessionIdOnAgent)
       this._register(session)
       this._wireAuthGuidance(session)
@@ -1979,14 +2026,6 @@ export class AcpSessionService
       // the fork's first plan-mode request is judged by the same setting the
       // fork was created under.
       const planPolicy = this._handshakePlanPolicy(entry.sessionIdOnAgent, entry.agentId)
-      // A session reopened after a true close has no snapshot: it picks up the
-      // current credentials, exactly like a new session.
-      const authEnv = await this._handshakeAuthEnv(
-        entry.sessionIdOnAgent,
-        entry.agentId,
-        effectiveAuthority,
-        cwd,
-      )
       const codexLocalConfig = await this._codexLocalConfigMeta(
         entry.agentId,
         cwd,
@@ -2019,6 +2058,7 @@ export class AcpSessionService
         timeoutMs,
         'ACP session/load',
       )
+      void this._recordProviderBinding(session, entry.sessionIdOnAgent, providerBinding)
       this._maybeWarnMissingContextWindow(
         entry.agentId,
         extraModels,
@@ -2187,6 +2227,19 @@ export class AcpSessionService
               `session ${sid} has no agent-side transcript — rebuilding with session/new instead of resume`,
             )
           }
+          // Reconnect keeps the credentials the session started under. For
+          // Claude the binding also stays fixed to the original snapshot; for
+          // Codex, which re-reads config on spawn, resolve the fresh binding so
+          // a genuine switch is appended rather than silently rewritten.
+          const authEnv = await this._handshakeAuthEnv(session.id, session.agentId, authority, cwd)
+          const providerBinding =
+            (isClaudeAgent(session.agentId)
+              ? this._lookupProviderBinding(session.id, sid)
+              : undefined) ??
+            (await this._captureProviderBinding(session.agentId, authority, cwd, authEnv))
+          if (isClaudeAgent(session.agentId)) {
+            this._rememberProviderBinding(session.id, providerBinding)
+          }
           const conn = await this._client.connect(session.agentId, {
             ...(cwd !== undefined ? { cwd } : {}),
             ...(authority !== undefined ? { authority } : {}),
@@ -2222,15 +2275,6 @@ export class AcpSessionService
             // setting may have changed, but this session's CLI side is
             // re-created from the same value it started with.
             const planPolicy = this._handshakePlanPolicy(session.id, session.agentId)
-            // The connection is being re-created while the session stays alive:
-            // keep the credentials it started under, never whatever the shared
-            // settings say now.
-            const authEnv = await this._handshakeAuthEnv(
-              session.id,
-              session.agentId,
-              authority,
-              cwd,
-            )
             const codexLocalConfig = await this._codexLocalConfigMeta(
               session.agentId,
               cwd,
@@ -2333,6 +2377,8 @@ export class AcpSessionService
             }
             conn.attachSession(attachId)
             session.reattachConnection(conn, attachId)
+            this._rememberProviderBinding(sid, providerBinding)
+            void this._recordProviderBinding(session, sid, providerBinding)
             this._mcpSelectionAtAttach.set(session.id, session.mcpServerSelection.get())
           } catch (err) {
             conn.dispose()
@@ -2674,6 +2720,7 @@ export class AcpSessionService
       if (this._findSession(key) !== session) continue
       this._planPolicyBySession.delete(key)
       this._authEnvBySession.delete(key)
+      this._providerBindingBySession.delete(key)
     }
   }
 
@@ -2682,6 +2729,7 @@ export class AcpSessionService
     this._planPolicyBySession.delete(sessionId)
     this._planPinsDelivered.delete(sessionId)
     this._authEnvBySession.delete(sessionId)
+    this._providerBindingBySession.delete(sessionId)
   }
 
   getById(sessionId: string): IAcpSession | undefined {
@@ -3670,6 +3718,93 @@ export class AcpSessionService
   /** The pin key of a live session id: its local id, else the id itself. */
   private _livePinKey(agentSessionId: string): string {
     return this._findSession(agentSessionId)?.id ?? agentSessionId
+  }
+
+  /**
+   * Provisional display before the first bind. It is deliberately not written
+   * to history: the handshake capture replaces it with what actually ran.
+   */
+  private _resolveProvisionalProviderBinding(
+    session: AcpSession,
+    agentId: string,
+    cwd: string | undefined,
+    authority: string | undefined,
+  ): void {
+    const pending = this._sessionFactory.resolveProviderBinding(agentId, authority, cwd)
+    if (pending === undefined) return
+    void pending
+      .then((binding) => {
+        if (binding === undefined) return
+        const current = session.providerBindings.get()
+        if (current.status === 'recorded') return
+        session.setProviderBindings(sessionProviderBindingState([], binding))
+      })
+      .catch((err) => {
+        this._logger.debug(`provisional provider binding failed: ${(err as Error).message}`)
+      })
+  }
+
+  private async _captureProviderBinding(
+    agentId: string,
+    authority: string | undefined,
+    cwd: string | undefined,
+    authEnv: ClaudeAuthEnvSnapshot | undefined,
+  ): Promise<AcpSessionProviderBinding | undefined> {
+    const pinned = isClaudeAgent(agentId) && authEnv !== undefined ? { authEnv } : undefined
+    const pending = this._sessionFactory.resolveProviderBinding(agentId, authority, cwd, pinned)
+    if (pending === undefined) return undefined
+    try {
+      return await pending
+    } catch (err) {
+      this._logger.warn(`resolve provider binding failed: ${(err as Error).message}`)
+      return undefined
+    }
+  }
+
+  private _rememberProviderBinding(
+    sessionId: string,
+    binding: AcpSessionProviderBinding | undefined,
+  ): void {
+    if (binding !== undefined) this._providerBindingBySession.set(sessionId, binding)
+  }
+
+  private _lookupProviderBinding(
+    sessionId: string,
+    durableId: string,
+  ): AcpSessionProviderBinding | undefined {
+    return (
+      this._providerBindingBySession.get(sessionId) ?? this._providerBindingBySession.get(durableId)
+    )
+  }
+
+  private _recordProviderBinding(
+    session: AcpSession,
+    durableId: string,
+    binding: AcpSessionProviderBinding | undefined,
+  ): Promise<void> {
+    if (binding === undefined) return Promise.resolve()
+    const previous = this._providerBindingWrites.get(durableId) ?? Promise.resolve()
+    const write = previous
+      .then(() => {
+        const entry = this._history.get(durableId)
+        if (entry === undefined) return
+        const next: readonly AcpSessionProviderBinding[] = recordProviderBinding(
+          entry.providerBindings ?? [],
+          binding,
+        )
+        this._history.setHistoryProviderBindings(durableId, next)
+        session.setProviderBindings(sessionProviderBindingState(next))
+      })
+      .catch((err) => {
+        this._logger.warn(`record provider binding failed: ${(err as Error).message}`)
+      })
+    this._providerBindingWrites.set(durableId, write)
+    void write.finally(() => {
+      if (this._providerBindingWrites.get(durableId) === write) {
+        this._providerBindingWrites.delete(durableId)
+      }
+    })
+    return write
   }
 
   private async _readAuthEnv(

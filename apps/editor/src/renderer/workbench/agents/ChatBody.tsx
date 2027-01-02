@@ -109,7 +109,7 @@ import { ElicitationCard } from './ElicitationCard.js'
 import { RecoveryBar } from './RecoveryBar.js'
 import { StickyPlanBar } from './StickyPlanBar.js'
 import { StickyUserMessageBar } from './StickyUserMessageBar.js'
-import { SessionCwdPill } from './SessionCwdPill.js'
+import { SessionContextPills } from './SessionContextPills.js'
 import { TriggerReportChip } from './TriggerReportChip.js'
 import { SideTasksBar, SideTaskQuoteBar, SideTaskParentBar } from './SideTasksBar.js'
 import { PromptInput } from './PromptInput.js'
@@ -760,7 +760,7 @@ function ChatSessionBody({
                 // no first user message to pin; once the sticky bar exists it
                 // hosts the pill inside its header row instead.
                 topAccessory={
-                  hasFirstUserMessage ? undefined : <SessionCwdPill session={session} />
+                  hasFirstUserMessage ? undefined : <SessionContextPills session={session} />
                 }
               />
             </>

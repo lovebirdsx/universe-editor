@@ -2642,12 +2642,26 @@
   color: var(--vscode-editorWarning-foreground, #cca700);
 }
 
-/* Scope badge pinned above the chat: the sub-project directory an agent session
-   is rooted in. Non-interactive (it only describes the session cwd). */
-.sessionCwdPill {
+/* Session context badges pinned above the chat: the sub-project directory and
+   the provider bound to the session. One shape for both; only the provider is
+   interactive. */
+.sessionContextPills {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.sessionContextPills:empty {
+  display: none;
+}
+
+.sessionCwdPill,
+.sessionProviderPill {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  min-width: 0;
   padding: 2px 8px;
   border: 1px solid var(--vscode-workbench-border, #333);
   border-radius: 10px;
@@ -2656,6 +2670,82 @@
   font-size: calc(var(--agent-font-size, 12px) - 1px);
   cursor: default;
   box-shadow: 0 1px 4px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.4));
+}
+
+.sessionMetaPillLabel {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.providerPillAnchor {
+  display: inline-flex;
+  min-width: 0;
+}
+
+.sessionProviderPill {
+  max-width: 190px;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.sessionProviderPill:hover {
+  border-color: var(--vscode-focusBorder, #0078d4);
+  color: var(--vscode-foreground, #ccc);
+}
+
+.sessionProviderPill:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder, #0078d4);
+  outline-offset: 1px;
+}
+
+.providerBindingCard {
+  width: max-content;
+  min-width: 230px;
+  max-width: 360px;
+  padding: 10px 12px;
+  border: 1px solid var(--vscode-workbench-border, #555);
+  border-radius: 4px;
+  background: var(--vscode-agent-messageBackground, #2a2a2a);
+  color: var(--vscode-foreground, #ccc);
+  font-size: calc(var(--agent-font-size, 12px) * 0.92);
+  box-shadow: 0 4px 12px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.5));
+}
+
+.providerBindingCardBody {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.providerBindingCardTitle {
+  font-weight: 600;
+  color: var(--vscode-foreground, #ccc);
+}
+
+.providerBindingCardMuted {
+  color: var(--vscode-descriptionForeground, #999);
+  line-height: 1.4;
+}
+
+.providerBindingCardSeparator {
+  height: 1px;
+  margin: 4px 0;
+  background: var(--vscode-workbench-border, #444);
+}
+
+.providerBindingCardConnection {
+  overflow: hidden;
+  color: var(--vscode-descriptionForeground, #999);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.providerBindingCardEarlier {
+  margin-top: 2px;
+  color: var(--vscode-descriptionForeground, #999);
+  line-height: 1.4;
 }
 
 /* Side-task chats tint the prompt border so the child reads differently from a

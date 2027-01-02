@@ -122,6 +122,38 @@ describe('CollapsibleSlot', () => {
     expect(suffix.compareDocumentPosition(icon) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy()
   })
 
+  it('renders an interactive header suffix beside the toggle button without nesting buttons', () => {
+    const onToggle = vi.fn()
+    render(
+      <ul>
+        <CollapsibleSlot
+          icon={<span data-testid="kind-icon">icon</span>}
+          kindLabel="user"
+          collapsed={false}
+          onToggle={onToggle}
+          interactiveHeaderSuffix={
+            <button type="button" data-testid="header-button">
+              provider
+            </button>
+          }
+        >
+          <div>body</div>
+        </CollapsibleSlot>
+      </ul>,
+    )
+    const toggle = screen.getByTestId('acp-collapsible-toggle')
+    const suffix = screen.getByTestId('header-button')
+    const icon = screen.getByTestId('kind-icon')
+    expect(toggle.contains(suffix)).toBe(false)
+    expect(suffix.parentElement?.contains(toggle)).toBe(false)
+    expect(icon.compareDocumentPosition(suffix) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(suffix.compareDocumentPosition(toggle) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    fireEvent.click(suffix)
+    expect(onToggle).not.toHaveBeenCalled()
+    fireEvent.click(toggle)
+    expect(onToggle).toHaveBeenCalledTimes(1)
+  })
+
   it('renders headerTrailing at the trailing edge immediately left of the chevron', () => {
     render(
       <ul>

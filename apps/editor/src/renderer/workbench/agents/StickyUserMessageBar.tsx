@@ -42,7 +42,7 @@ import { describeAcpChatSlot } from './chatContextSlot.js'
 import { SelectionContextChips, useSelectionContextReveal } from './SelectionContextChips.js'
 import { roleIcon } from './timelineIcons.js'
 import { AgentChatContextMenu, type AgentChatContextMenuState } from './AgentChatContextMenu.js'
-import { SessionCwdPill } from './SessionCwdPill.js'
+import { SessionContextPills } from './SessionContextPills.js'
 import { itemSlotKey } from './stickyScroll.js'
 import { isUserAuthoredTurn } from './timelineCollapse.js'
 import { QueuedPromptIndicator } from './QueuedPromptIndicator.js'
@@ -215,7 +215,7 @@ export function StickyUserMessageBar({
         // The scope badge sits right after the role icon on the header row so
         // it never claims its own vertical line; it renders null for a
         // root/unknown cwd, in which case the header layout is unchanged.
-        headerSuffix={<SessionCwdPill session={session} />}
+        interactiveHeaderSuffix={<SessionContextPills session={session} />}
         rootProps={{
           // The focus ring goes on the card (inset by the bar's 12px padding),
           // not the full-width <ul> — a ring at the chat edge gets painted over

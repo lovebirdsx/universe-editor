@@ -209,7 +209,9 @@ describe('StickyUserMessageBar', () => {
     renderWithServices(
       <StickyUserMessageBar session={makeSession('s-sticky', [message('u1', 'user', 'long')])} />,
     )
-    expect(screen.getByTestId('acp-collapsible-toggle').className).toContain('stickyUserBarHeader')
+    expect(screen.getByTestId('acp-collapsible-toggle').parentElement?.className).toContain(
+      'stickyUserBarHeader',
+    )
   })
 
   // The cwd pill lives inside the bar's header row (no extra vertical space):
@@ -222,11 +224,11 @@ describe('StickyUserMessageBar', () => {
     )
     const pill = screen.getByTestId('acp-session-cwd')
     expect(pill.textContent).toBe('apps')
-    const header = screen.getByTestId('acp-collapsible-toggle')
-    expect(header.contains(pill)).toBe(true)
-    // Pill follows the role icon: it sits in the headerSuffix slot, whose
-    // previous sibling is the icon span.
-    const suffixSlot = pill.parentElement
+    const toggle = screen.getByTestId('acp-collapsible-toggle')
+    expect(toggle.contains(pill)).toBe(false)
+    // The group is a sibling of the toggle so its buttons never nest inside
+    // the collapse button; it still follows the role icon on the same line.
+    const suffixSlot = screen.getByTestId('acp-session-context-pills').parentElement
     expect(suffixSlot?.className).toContain('slotHeaderSuffix')
     const iconSlot = suffixSlot?.previousElementSibling
     expect(iconSlot?.className).toContain('slotIcon')

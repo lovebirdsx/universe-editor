@@ -329,6 +329,41 @@ describe('AcpSessionHistoryService — add / list', () => {
     }
   })
 
+  it('keeps recorded provider bindings when the same session is re-added', async () => {
+    await svc.initialize()
+    svc.add({ agentId: 'a', sessionIdOnAgent: 's-provider', title: 't' })
+    const binding = {
+      kind: 'provider' as const,
+      providerId: 'acme',
+      protocol: 'anthropic-messages' as const,
+      endpointHost: 'gateway.example.com',
+      source: { kind: 'layer' as const, layer: 'local' as const },
+    }
+    svc.setHistoryProviderBindings('s-provider', [binding])
+    svc.add({ agentId: 'a', sessionIdOnAgent: 's-provider', title: 't2' })
+    expect(svc.get('s-provider')?.providerBindings).toEqual([binding])
+  })
+
+  it('strips malformed provider bindings during hydration without dropping the row', async () => {
+    storage.buckets.get(StorageScope.WORKSPACE)!.set('acp.sessionHistory', {
+      schemaVersion: 9,
+      entries: [
+        {
+          id: 's-bad',
+          agentId: 'a',
+          sessionIdOnAgent: 's-bad',
+          title: 't',
+          createdAt: 1,
+          lastUsedAt: 2,
+          providerBindings: [{ kind: 'mystery' }],
+        },
+      ],
+    })
+    await svc.initialize()
+    expect(svc.get('s-bad')?.title).toBe('t')
+    expect(svc.get('s-bad')?.providerBindings).toBeUndefined()
+  })
+
   it('drops a malformed automation field during hydration', async () => {
     storage.buckets.get(StorageScope.WORKSPACE)!.set('acp.sessionHistory', {
       schemaVersion: 8,
@@ -682,7 +717,7 @@ describe('AcpSessionHistoryService — persistence', () => {
     expect(call.key).toBe('acp.sessionHistory')
     expect(call.scope).toBe(StorageScope.WORKSPACE)
     const persisted = call.value as { schemaVersion: number; entries: unknown[] }
-    expect(persisted.schemaVersion).toBe(8)
+    expect(persisted.schemaVersion).toBe(9)
     expect(persisted.entries).toHaveLength(1)
   })
 

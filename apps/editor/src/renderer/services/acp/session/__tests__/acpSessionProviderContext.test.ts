@@ -421,3 +421,159 @@ describe('AcpSessionProviderContext resolution', () => {
     untrusted.service.dispose()
   })
 })
+
+describe('AcpSessionProviderContext safe session bindings', () => {
+  it('records the matched provider and the layer that introduced it', async () => {
+    const { service } = harness({
+      claudeRead: async () => ({}),
+      claudeReadLayer: async (target) =>
+        target.scope === 'local'
+          ? {
+              env: {
+                ANTHROPIC_AUTH_TOKEN: 'sk-one',
+                ANTHROPIC_BASE_URL: 'https://gw1.example.com',
+              },
+            }
+          : {},
+    })
+    const binding = await service.resolveProviderBinding(CLAUDE, undefined, '/repo')
+    expect(binding).toEqual({
+      kind: 'provider',
+      providerId: 'p1',
+      protocol: 'anthropic-messages',
+      endpointHost: 'gw1.example.com',
+      source: { kind: 'layer', layer: 'local' },
+    })
+    expect(JSON.stringify(binding)).not.toContain('sk-one')
+    service.dispose()
+  })
+
+  it('uses a pinned Claude auth env even after the live config changed', async () => {
+    const { service } = harness({
+      claudeRead: async () => ({}),
+      claudeAuthStatus: async () => ({ loggedIn: true, expired: false }),
+    })
+    const binding = await service.resolveProviderBinding(CLAUDE, undefined, '/repo', {
+      authEnv: {
+        ANTHROPIC_API_KEY: '',
+        ANTHROPIC_AUTH_TOKEN: 'sk-one',
+        ANTHROPIC_BASE_URL: 'https://gw1.example.com',
+      },
+    })
+    expect(binding?.kind).toBe('provider')
+    expect(binding?.providerId).toBe('p1')
+    service.dispose()
+  })
+
+  it('keeps official subscriptions explicit instead of reporting no provider', async () => {
+    const { service } = harness({
+      claudeAuthStatus: async () => ({ loggedIn: true, expired: false }),
+    })
+    const binding = await service.resolveProviderBinding(CLAUDE, undefined, '/repo')
+    expect(binding).toEqual({ kind: 'subscription', source: { kind: 'subscription' } })
+    service.dispose()
+  })
+
+  it('reports an unmatched credential as external and strips its URL secrets', async () => {
+    const { service } = harness({
+      claudeRead: async () => ({
+        env: {
+          ANTHROPIC_API_KEY: 'not-configured-anywhere',
+          ANTHROPIC_BASE_URL: 'https://user:pw@gw.example.com/prefix?token=ak-1',
+        },
+      }),
+    })
+    const binding = await service.resolveProviderBinding(CLAUDE, undefined, '/repo')
+    expect(binding).toEqual({
+      kind: 'external',
+      protocol: 'anthropic-messages',
+      endpointHost: 'gw.example.com',
+      source: { kind: 'unmanaged' },
+    })
+    expect(JSON.stringify(binding)).not.toContain('pw')
+    expect(JSON.stringify(binding)).not.toContain('ak-1')
+    service.dispose()
+  })
+
+  it('resolves a Codex gateway from the project config without exposing its token', async () => {
+    const { service } = harness({
+      codexRead: async () => ({}),
+      codexReadLayer: async (target) =>
+        target.scope === 'project'
+          ? {
+              model_provider: 'acme',
+              model_providers: {
+                acme: {
+                  base_url: 'https://gw2.example.com',
+                  experimental_bearer_token: 'sk-two',
+                },
+              },
+            }
+          : {},
+    })
+    const binding = await service.resolveProviderBinding(CODEX, undefined, '/repo')
+    expect(binding).toEqual({
+      kind: 'provider',
+      providerId: 'p2',
+      protocol: 'openai-responses',
+      endpointHost: 'gw2.example.com',
+      source: { kind: 'layer', layer: 'project' },
+    })
+    expect(JSON.stringify(binding)).not.toContain('sk-two')
+    service.dispose()
+  })
+
+  it('keeps the lower-layer binding when one project layer fails to read', async () => {
+    const { service } = harness({
+      claudeRead: async () => ({
+        env: {
+          ANTHROPIC_AUTH_TOKEN: 'sk-one',
+          ANTHROPIC_BASE_URL: 'https://gw1.example.com',
+        },
+      }),
+      claudeReadLayer: async (target) => {
+        if (target.scope === 'project') throw new Error('project unreadable')
+        return {}
+      },
+    })
+    const binding = await service.resolveProviderBinding(CLAUDE, undefined, '/repo')
+    expect(binding).toEqual({
+      kind: 'provider',
+      providerId: 'p1',
+      protocol: 'anthropic-messages',
+      endpointHost: 'gw1.example.com',
+      source: { kind: 'layer', layer: 'user' },
+    })
+    service.dispose()
+  })
+
+  it('does not attribute a pinned credential to a source layer that has since changed', async () => {
+    const { service } = harness({
+      claudeRead: async () => ({
+        env: {
+          ANTHROPIC_AUTH_TOKEN: 'sk-two',
+          ANTHROPIC_BASE_URL: 'https://gw2.example.com',
+        },
+      }),
+    })
+    const binding = await service.resolveProviderBinding(CLAUDE, undefined, '/repo', {
+      authEnv: {
+        ANTHROPIC_API_KEY: '',
+        ANTHROPIC_AUTH_TOKEN: 'sk-one',
+        ANTHROPIC_BASE_URL: 'https://gw1.example.com',
+      },
+    })
+    expect(binding?.kind).toBe('provider')
+    expect(binding?.providerId).toBe('p1')
+    expect(binding?.source).toBeUndefined()
+    service.dispose()
+  })
+
+  it('ignores local project layers for a relative cwd', async () => {
+    const readLayer = vi.fn().mockResolvedValue({})
+    const { service } = harness({ claudeReadLayer: readLayer })
+    await service.resolveProviderBinding(CLAUDE, undefined, 'relative/dir')
+    expect(readLayer).not.toHaveBeenCalled()
+    service.dispose()
+  })
+})

@@ -45,6 +45,9 @@ export interface CollapsibleSlotProps {
    *  title/summary (e.g. a compact scope badge). Shares the header's flex line
    *  so it never adds vertical space. */
   readonly headerSuffix?: ReactNode
+  /** Interactive version of {@link headerSuffix}, rendered beside the toggle
+   *  button rather than inside it so nested buttons stay valid. */
+  readonly interactiveHeaderSuffix?: ReactNode
   /** Optional element rendered at the trailing edge, immediately left of the
    *  collapse chevron (e.g. a compact metric badge). Shares the header's flex
    *  line so it never adds vertical space and stays visible when collapsed. */
@@ -95,6 +98,7 @@ export function CollapsibleSlot({
   headerClassName,
   headerPrefix,
   headerSuffix,
+  interactiveHeaderSuffix,
   headerTrailing,
   as = 'li',
 }: CollapsibleSlotProps) {
@@ -106,15 +110,8 @@ export function CollapsibleSlot({
   const headerCls = headerClassName
     ? `${styles['collapsibleHeader']} ${headerClassName}`
     : styles['collapsibleHeader']
-  const header = (
-    <button
-      type="button"
-      className={headerCls}
-      aria-expanded={!collapsed}
-      onClick={onToggle}
-      data-tooltip={kindLabel}
-      data-testid="acp-collapsible-toggle"
-    >
+  const headerInner = (
+    <>
       {headerPrefix != null && <span className={styles['slotHeaderPrefix']}>{headerPrefix}</span>}
       <span className={styles['slotIcon']} aria-hidden="true">
         {icon}
@@ -135,8 +132,51 @@ export function CollapsibleSlot({
       <span className={styles['slotChevron']} aria-hidden="true">
         <Chevron collapsed={collapsed} />
       </span>
-    </button>
+    </>
   )
+  const header =
+    interactiveHeaderSuffix != null ? (
+      <div className={headerCls}>
+        {headerPrefix != null && <span className={styles['slotHeaderPrefix']}>{headerPrefix}</span>}
+        <span className={styles['slotIcon']} aria-hidden="true">
+          {icon}
+        </span>
+        <span className={styles['slotHeaderSuffix']}>{interactiveHeaderSuffix}</span>
+        <button
+          type="button"
+          className={styles['slotHeaderToggle']}
+          aria-expanded={!collapsed}
+          onClick={onToggle}
+          data-tooltip={kindLabel}
+          data-testid="acp-collapsible-toggle"
+        >
+          {collapsed ? (
+            <span className={styles['slotSummary']}>{summary ?? title}</span>
+          ) : (
+            <span className={styles['slotTitle']}>{title}</span>
+          )}
+          {statusIcon}
+          {actions != null && <span className={styles['slotActionsSlot']} aria-hidden="true" />}
+          {headerTrailing != null && (
+            <span className={styles['slotHeaderTrailing']}>{headerTrailing}</span>
+          )}
+          <span className={styles['slotChevron']} aria-hidden="true">
+            <Chevron collapsed={collapsed} />
+          </span>
+        </button>
+      </div>
+    ) : (
+      <button
+        type="button"
+        className={headerCls}
+        aria-expanded={!collapsed}
+        onClick={onToggle}
+        data-tooltip={kindLabel}
+        data-testid="acp-collapsible-toggle"
+      >
+        {headerInner}
+      </button>
+    )
   return (
     <Tag className={cls} {...restRoot}>
       {badge != null && <span className={styles['slotBadge']}>{badge}</span>}

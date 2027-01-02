@@ -34,6 +34,8 @@ import {
 } from './acpSessionThroughputStore.js'
 import { sharedResidentBudget } from './acpResidentBudget.js'
 import type { AcpAutomationProfile } from './acpAutomationProfile.js'
+import type { ClaudeAuthEnvSnapshot } from '../../../../shared/ai/agentActiveAuth.js'
+import type { AcpSessionProviderBinding } from './acpSessionProviderBinding.js'
 
 export interface IAcpSessionCreateOptions {
   readonly id: string
@@ -87,6 +89,12 @@ export interface IAcpSessionFactory {
   readonly messageAttachments: IAcpMessageAttachmentStore
   readonly throughput: IAcpSessionThroughputStore
   create(opts: IAcpSessionCreateOptions): AcpSession
+  resolveProviderBinding(
+    agentId: string,
+    authority: string | undefined,
+    cwd: string | undefined,
+    pinned?: { readonly authEnv: ClaudeAuthEnvSnapshot | undefined },
+  ): Promise<AcpSessionProviderBinding | undefined> | undefined
 }
 
 export const IAcpSessionFactory = createDecorator<IAcpSessionFactory>('acpSessionFactory')
@@ -166,6 +174,15 @@ export class AcpSessionFactory implements IAcpSessionFactory {
 
   get throughput(): IAcpSessionThroughputStore {
     return this._throughput ?? this._fallbackThroughput
+  }
+
+  resolveProviderBinding(
+    agentId: string,
+    authority: string | undefined,
+    cwd: string | undefined,
+    pinned?: { readonly authEnv: ClaudeAuthEnvSnapshot | undefined },
+  ): Promise<AcpSessionProviderBinding | undefined> | undefined {
+    return this._providerContext?.resolveProviderBinding?.(agentId, authority, cwd, pinned)
   }
 
   create(opts: IAcpSessionCreateOptions): AcpSession {

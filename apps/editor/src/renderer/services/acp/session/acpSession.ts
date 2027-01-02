@@ -41,6 +41,7 @@ import type { IAcpCompactionStatsService } from './acpCompactionStats.js'
 import type { IAcpMessageAttachmentStore } from './acpMessageAttachmentStore.js'
 import type { IAcpSessionThroughputStore } from './acpSessionThroughputStore.js'
 import type { CollapseMode } from './acpChatViewStateCache.js'
+import type { AcpSessionProviderBindingState } from './acpSessionProviderBinding.js'
 import { DEFAULT_COLLAPSE_MODE, isCollapseMode, nextCollapseMode } from './acpCollapseMode.js'
 import { ConfigOptionStateMachine } from './acpSessionConfigOptions.js'
 import { AcpSessionConnection, type QueuedPrompt } from './acpSessionConnection.js'
@@ -890,6 +891,7 @@ export class AcpSession extends Disposable implements IAcpSession {
   readonly queuedPromptMessageIds: ISettableObservable<ReadonlySet<string>>
   readonly isReplayingHistory: ISettableObservable<boolean>
   readonly usage: ISettableObservable<AcpUsage | undefined>
+  readonly providerBindings: ISettableObservable<AcpSessionProviderBindingState>
   readonly pendingPermission: ISettableObservable<AcpPendingPermission | undefined>
   readonly pendingElicitation: ISettableObservable<AcpPendingElicitation | undefined>
   readonly availableCommands: ISettableObservable<readonly AvailableCommand[]>
@@ -1479,6 +1481,10 @@ export class AcpSession extends Disposable implements IAcpSession {
       false,
     )
     this.usage = observableValue<AcpUsage | undefined>(`acp.session.usage.${id}`, undefined)
+    this.providerBindings = observableValue<AcpSessionProviderBindingState>(
+      `acp.session.providerBindings.${id}`,
+      { status: 'unrecorded', earlier: [] },
+    )
     this.pendingPermission = observableValue<AcpPendingPermission | undefined>(
       `acp.session.pendingPermission.${id}`,
       undefined,
@@ -2308,6 +2314,10 @@ export class AcpSession extends Disposable implements IAcpSession {
 
   get configOptions(): IObservable<readonly SessionConfigOption[]> {
     return this._configOptions.configOptions
+  }
+
+  setProviderBindings(state: AcpSessionProviderBindingState): void {
+    this.providerBindings.set(state, undefined)
   }
 
   setCollapseMode(mode: CollapseMode): void {

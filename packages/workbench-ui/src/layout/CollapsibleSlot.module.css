@@ -39,6 +39,22 @@
   cursor: pointer;
 }
 
+.slotHeaderToggle {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+  gap: var(--spacing-4);
+  padding: 0;
+  margin: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
 .slotHeaderPrefix {
   flex: none;
   min-width: 0;

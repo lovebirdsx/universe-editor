@@ -24,6 +24,7 @@ import type { PromptFileAttachment } from '../promptAttachment.js'
 import type { PromptImage } from '../promptImage.js'
 import type { PlacedRef } from '../promptRef.js'
 import type { AcpAutomationProfile, AcpSessionAutomation } from './acpAutomationProfile.js'
+import type { AcpSessionProviderBindingState } from './acpSessionProviderBinding.js'
 
 export type AcpMessageRole = 'user' | 'agent' | 'thought'
 
@@ -859,6 +860,8 @@ export interface IAcpSession {
   readonly isReplayingHistory: IObservable<boolean>
   /** Latest context-window usage reported by the agent, or undefined if never reported. */
   readonly usage: IObservable<AcpUsage | undefined>
+  /** Safe description of the provider bound to this session; absent in legacy stubs. */
+  readonly providerBindings?: IObservable<AcpSessionProviderBindingState>
   readonly pendingPermission: IObservable<AcpPendingPermission | undefined>
   /**
    * Fires once when a permission request leaves the pending slot, no matter
