@@ -166,6 +166,8 @@ export function TimelineView() {
   const cursorsRef = useRef(new Map<number, string>())
   // Dropped responses from a superseded load (uri / providers changed mid-flight).
   const loadGenerationRef = useRef(0)
+  // URI key of the rows currently displayed, used to keep rows across same-file reloads.
+  const loadedUriRef = useRef<string | undefined>(undefined)
 
   // Follow the view target (last-used editor surface) unless pinned. Depending
   // on pinnedUri re-points the view at the target editor right after an unpin.
@@ -198,6 +200,7 @@ export function TimelineView() {
     setLoadMoreBusy(false)
     const target = uri
     if (!target || activeProviders.length === 0) {
+      loadedUriRef.current = undefined
       cursorsRef.current = new Map()
       setItems([])
       setHasMore(false)
@@ -205,11 +208,18 @@ export function TimelineView() {
       setLoading(false)
       return
     }
+    const targetKey = target.toString()
+    const sameTarget = loadedUriRef.current === targetKey
+    loadedUriRef.current = targetKey
+    cursorsRef.current = new Map()
     // Clear the previous file's history before fetching: stale rows from
     // another file must not be read as this file's timeline while loading.
-    cursorsRef.current = new Map()
-    setItems([])
-    setHasMore(false)
+    // Same-file reloads (provider registration, repo refresh) keep the rows
+    // mounted so the tree model does not drop the user's selected row.
+    if (!sameTarget) {
+      setItems([])
+      setHasMore(false)
+    }
     setError(null)
     setLoading(true)
     const limit = configService.get<number>('timeline.pageSize') ?? DEFAULT_PAGE_SIZE
@@ -231,6 +241,8 @@ export function TimelineView() {
       setHasMore(cursors.size > 0)
     } catch (e) {
       if (generation !== loadGenerationRef.current) return
+      setItems([])
+      setHasMore(false)
       setError(e instanceof Error ? e.message : String(e))
     } finally {
       if (generation === loadGenerationRef.current) setLoading(false)

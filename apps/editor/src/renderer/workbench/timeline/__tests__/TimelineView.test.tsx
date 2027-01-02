@@ -33,6 +33,7 @@ import { IEditorViewTargetService } from '../../../services/editor/EditorViewTar
 import { FileEditorInput } from '../../../services/editor/FileEditorInput.js'
 import {
   ITimelineService,
+  type ITimelineChange,
   type ITimelineProviderModel,
   type ITimelineService as ITimelineServiceType,
 } from '../../../services/timeline/TimelineService.js'
@@ -91,10 +92,12 @@ function setup(items: ITimelineItemDto[]) {
     schemes: ['file'],
   }
   const pinnedUri = observableValue<URI | undefined>('t.pinned', undefined)
+  const timelineChange = new Emitter<ITimelineChange>()
+  disposables.push(timelineChange)
   const timelineService = {
     _serviceBrand: undefined,
     providers: observableValue<readonly ITimelineProviderModel[]>('t.providers', [provider]),
-    onDidChangeTimeline: new Emitter<never>().event,
+    onDidChangeTimeline: timelineChange.event,
     uri: observableValue<URI | undefined>('t.uri', FILE_URI),
     pinnedUri,
     followUri: vi.fn(),
@@ -121,7 +124,7 @@ function setup(items: ITimelineItemDto[]) {
   services.set(IContextKeyService, contextKeyService)
   const instantiation = new InstantiationService(services)
   disposables.push(contextKeyService)
-  return { executeCommand, instantiation, timelineService, targetEditor }
+  return { executeCommand, instantiation, timelineService, targetEditor, timelineChange }
 }
 
 async function renderView(instantiation: InstantiationService): Promise<void> {
@@ -193,6 +196,32 @@ describe('TimelineView — inline row actions', () => {
 
     expect(executeCommand).toHaveBeenCalledTimes(1)
     expect(executeCommand).toHaveBeenCalledWith('_workbench.openGitGraph', item.id)
+  })
+
+  it('keeps the selected row while the same file reloads', async () => {
+    const item = makeGitCommitItem()
+    const { instantiation, timelineService, timelineChange } = setup([item])
+    await renderView(instantiation)
+
+    const selected = () =>
+      screen.getByText(item.label).closest('[role="treeitem"]')?.getAttribute('aria-selected')
+    act(() => fireEvent.click(screen.getByText(item.label)))
+    expect(selected()).toBe('true')
+
+    // Provider registration / repo refresh re-fetches the same file: the old
+    // rows stay mounted while the request is in flight so the model keeps
+    // the selection, and the refetched list must not drop it either.
+    const reload = deferred<ITimelineDto>()
+    timelineService.getTimeline.mockImplementation(async () => reload.promise)
+    act(() => {
+      timelineChange.fire({ source: 'git-history', uri: FILE_URI, reset: true })
+    })
+    expect(selected()).toBe('true')
+
+    await act(async () => {
+      reload.resolve({ source: 'git-history', items: [item] })
+    })
+    expect(selected()).toBe('true')
   })
 })
 

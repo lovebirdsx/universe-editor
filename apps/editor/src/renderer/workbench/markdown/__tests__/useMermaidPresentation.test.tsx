@@ -314,8 +314,8 @@ describe('useMermaidPresentation', () => {
     cleanups.push(unmount)
 
     await waitFor(() => {
-      expect(result.current[0]?.artifact).toBeDefined()
-      expect(result.current[1]?.artifact).toBeDefined()
+      expect(result.current[0]?.artifact?.svg).toBeTruthy()
+      expect(result.current[1]?.artifact?.svg).toBeTruthy()
     })
     const first = result.current[0]?.artifact?.svg
     const second = result.current[1]?.artifact?.svg
